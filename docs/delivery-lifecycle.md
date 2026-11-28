@@ -19,81 +19,14 @@ Any moved `HEAD` SHA, stale/dismissed review, unresolved summary-only finding, u
 
 ## Lifecycle state machine, sequence, and data flow diagrams
 
-### 1. Issue-to-acceptance state machine (`stateDiagram-v2`)
+### 1. Issue-to-acceptance state machine
 
-```mermaid
-stateDiagram-v2
-  [*] --> Discovered: Trusted issue/event on protected main
-  Discovered --> Admitted: Acyclic deps clear + $0 overage hard-stops (#105) + non-estimated quota (#7)
-  Discovered --> Blocked: Missing/stale metadata or dependencies incomplete
-
-  Admitted --> Leased: Non-force Git-Ref CAS claim on refs/heads/work-queue (disjoint ownedPaths)
-  Admitted --> Blocked: CAS contention or lane already reserved
-
-  Leased --> Implementing: Dispatch native @copilot worker (Target M02: + .NET 10 MAF inner workflow)
-  Implementing --> Validating: Ready-for-review PR opened on exact HEAD SHA
-  Implementing --> KillSwitchTripped: Protected control-plane or out-of-lane path touched
-
-  Validating --> Reviewing: Linux/Windows CI (>=98%/95%), Aspire OTLP, and CodeQL green
-  Validating --> Implementing: Bounded repair iteration (<= MaxRepairIterations)
-  Validating --> Blocked: Fork PR, failing required check, or repair cap exhausted
-
-  Reviewing --> Eligible: Exact-head independent review clear (0 inline or summary findings)
-  Reviewing --> Implementing: Consolidated review-repair push + explicit final-head re-review request
-  Reviewing --> Blocked: Stale/dismissed/CHANGES_REQUESTED review
-
-  Eligible --> MergeQueued: enqueuePullRequest(expectedHeadOid, jump: false)
-  MergeQueued --> MainVerified: merge_group ALLGREEN -> atomic squash + main push checks green
-  MergeQueued --> Blocked: Base incompatible or merge_group check failure
-  MainVerified --> KillSwitchTripped: Post-merge main regression detected
-
-  MainVerified --> Accepted: Complete 9-link traceparent receipt + CAS lease released + dependents unblocked
-  Accepted --> [*]
-```
+![Issue-to-acceptance lifecycle state machine showing ten progressive states from Discovered to Accepted, bounded repair loops, and fail-closed Blocked and KillSwitchTripped transitions](images/diagrams/delivery-lifecycle-states.svg)
 
 ### 2. Review-repair and Squash Merge Queue sequence diagram
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant Worker as Native @copilot Lane (Target: + .NET 10 MAF)
-  participant PR as Candidate PR
-  participant Checks as validate.yml + dotnet-agents.yml + windows-aspire.yml + CodeQL
-  participant Rev as Independent Reviewer (Ruleset 28054442)
-  participant Gate as core.mjs + protected-squash.mjs
-  participant MQ as GitHub Squash Merge Queue (ALLGREEN)
-  participant Main as Protected refs/heads/main
-
-  Worker->>PR: Push candidate HEAD_1 & mark ready for review
-  par Parallel Automated Checks & Initial Review Trigger
-    PR->>Checks: Run exact-head Linux/Windows 98%/95% + CodeQL
-    PR->>Rev: Trigger initial review (review_on_push: false)
-  end
-  Rev-->>PR: Inline comment or summary finding on HEAD_1
-  Gate->>PR: Block eligibility (REVIEW_MISSING / unresolved thread)
-  Worker->>PR: Batch all fixes into HEAD_2 + reply & resolve HEAD_1 review threads
-  Worker->>Rev: Explicitly request fresh review on HEAD_2 (review_on_push: false)
-  par Re-Verify Final HEAD_2 Checks & Final HEAD_2 Review
-    PR->>Checks: Re-run exact-head checks on HEAD_2
-    Rev-->>Gate: Submit clear review on exact HEAD_2 (summaryDisposition: clear)
-  end
-  Checks-->>Gate: All checks green + coverage >=98%/95% on HEAD_2
-  Gate->>MQ: enqueuePullRequest(expectedHeadOid: HEAD_2, jump: false)
-  MQ->>Checks: Trigger merge_group (checks_requested)
-  Checks-->>MQ: ALLGREEN
-  MQ->>Main: Squash commit landed on main
-  Main->>Gate: Verify main-health-audit.mjs + emit 9-link W3C traceparent receipt
-```
+![Review-repair and Squash Merge Queue sequence diagram showing HEAD_1 review findings, consolidated HEAD_2 repair push, explicit final-head re-review, and ALLGREEN squash integration](images/diagrams/delivery-lifecycle-review-sequence.svg)
 
 ### 3. Stage-gate evidence data flow diagram (including target `M02` inner handoff)
 
-```mermaid
-flowchart TD
-  RAW["GitHub REST / Event Payloads"] --> STRIP["event-envelope.mjs + issue-event.mjs + pull-signals.mjs<br/>(Discard Untrusted Prose, Verify Repo ID & Head SHA)"]
-  STRIP --> PLAN_DF["planner.mjs + work-queue-cas.mjs<br/>(Disjoint Path Lease + TTL <= 3600s)"]
-  PLAN_DF --> ADMIT_DF["billing-hardstop-smoke.mjs + cloud-agent-admission.mjs<br/>(Verified Included Quota, $0 Overage Hard-Stops)"]
-  ADMIT_DF --> EXEC_DF["Native @copilot Worker Execution<br/>(Target M02 Inner Handoff: curated-lessons.mjs + SpecialistWorkflowEngine)"]
-  EXEC_DF --> GATE_DF["coverage-evidence.mjs + review-history.mjs + protected-squash.mjs<br/>(Exact-Head 98%/95% + Summary Review + Ruleset Parity)"]
-  GATE_DF --> AUDIT_DF["anti-rogue-audit.mjs + main-health-audit.mjs<br/>(9-Link W3C traceparent Receipt)"]
-  AUDIT_DF --> KAIZEN_DF["ai-credit-scorecard.mjs (#18) + optimistic-improver.mjs (#137)<br/>(>=5-Outcome Matched Cohort Readout & Auto-Revert Guard)"]
-```
+![Seven-stage delivery lifecycle evidence data flow diagram from raw GitHub payloads through prose stripping, CAS lease, $0 billing admission, worker execution, exact-head gates, 9-link audit, and Kaizen readout](images/diagrams/delivery-lifecycle-stage-dataflow.svg)

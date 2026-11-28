@@ -4,16 +4,7 @@ Owner standard: **Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET SDK 10.0.404`
 
 ## Shipped local and hosted synthetic topology
 
-```mermaid
-flowchart TD
-  A[Aspire 17.0.0 AppHost: apphost.cs] -->|AddNodeApp WithExplicitStart| B[synthetic-shadow: Node 26.13.1]
-  A -->|AddDotnetProject WithExplicitStart| M[maf-specialist-shadow: .NET 10.0.404 + MAF 1.28.0 GA]
-  B --> C[Pure Node evaluators: zero telemetry I/O]
-  M --> N[Pregel supersteps + SHA-256 JSON checkpoints]
-  B -->|local-otel-sdk.mjs + telemetry.mjs| E[Sanitized OTLP HTTP/protobuf]
-  M -->|LocalOtlpBootstrap + ActivitySource| E
-  E -->|Authenticated loopback 127.0.0.1 / ::1| F[Aspire Dashboard + Run-mode SQLite]
-```
+![Shipped local and hosted synthetic Aspire 17.0.0 topology showing apphost.cs orchestrating Node 26 synthetic-shadow and .NET 10 maf-specialist-shadow over authenticated loopback OTLP](images/diagrams/local-dev-aspire-topology.svg)
 
 `apphost.cs` orchestrates two explicit-start synthetic shadow resources without Docker, external collectors, retired July 2026 GitHub Models packages, or live GitHub mutations:
 
@@ -57,38 +48,11 @@ Use low-cardinality allowlists for metric labels; never attach raw repository/is
 
 > **Resource scope note:** Both hosted Aspire workflows (`validate.yml` and `windows-aspire.yml`) explicitly start and verify dashboard/SQLite telemetry reception for the Node **`synthetic-shadow`** resource; `maf-specialist-shadow` (`.NET 10.0.404` + MAF `1.28.0` GA) is registered with `WithExplicitStart()` and remains stopped during those hosted dashboard jobs (its headless smoke/benchmark runs in `dotnet-agents.yml`, and hosted dashboard telemetry verification for `maf-specialist-shadow` remains outstanding).
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant CI as GitHub-Hosted Runner (Linux / Windows)
-  participant TLS as Ephemeral PEM CA (NODE_EXTRA_CA_CERTS)
-  participant Host as Aspire 17.0.0 AppHost (apphost.cs)
-  participant App as synthetic-shadow (Node 26; maf-specialist-shadow stopped)
-  participant Ver as Node-Only Dashboard & SQLite Verifiers
-
-  CI->>TLS: Generate scoped loopback certificate (never touch OS root store on Windows)
-  CI->>Host: Launch apphost.cs (ASPIRE_ALLOW_UNSECURED_TRANSPORT=false, login required)
-  CI->>App: Explicit start synthetic-shadow -> emit span, counter, histogram, correlated log -> clean 3s drain
-  App-->>CI: Emit STOPPED + LOCAL_SDK_SHUTDOWN_COMPLETE
-  alt Linux Runner
-    CI->>Ver: verify-dashboard-export.mjs (ZIP traceId/spanId correlation)
-  else Windows Runner
-    CI->>Ver: verify-dashboard-api.mjs (Authenticated loopback HTTPS API readback)
-  end
-  CI->>Host: Bounded clean AppHost shutdown
-  CI->>Ver: verify-dashboard-metric-receipt.mjs <aspire-data-root> (Read-only Run-mode SQLite cumulative points)
-  CI->>CI: Delete runner-temp exports & DB (zero raw telemetry uploaded)
-```
+![Hosted Linux and Windows OTLP verification sequence diagram showing ephemeral PEM TLS generation, apphost.cs launch, synthetic-shadow drain, OS-specific trace readback, and SQLite metric verification](images/diagrams/local-dev-hosted-otlp-sequence.svg)
 
 ### Sanitized telemetry data flow diagram
 
-```mermaid
-flowchart LR
-  RAW_STAGE["Adapter / Workflow Boundary Event"] --> ALLOW["telemetry.mjs + LocalOtlpBootstrap<br/>Allowlist Filter (stage, outcome, reason, lane, superstep)"]
-  DROP["Dropped Never-Exported Data:<br/>Prompts, Issue Prose, Tokens,<br/>Exception Text, Raw Repo/User IDs"] -. "Blocked at Source" .-> ALLOW
-  ALLOW --> PROTO["HTTP/protobuf Loopback Exporter<br/>(127.0.0.1 / [::1], x-otlp-api-key, 3s Deadline)"]
-  PROTO --> DASH["Authenticated Aspire Dashboard +<br/>Isolated Run-Mode SQLite Store"]
-```
+![Sanitized telemetry data flow diagram showing allowlist attribute filtering blocking prompts, issue prose, tokens, and PII at the source before loopback HTTP/protobuf export](images/diagrams/local-dev-sanitized-telemetry.svg)
 
 ## Verification checklist
 

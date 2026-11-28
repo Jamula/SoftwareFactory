@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="516" height="1026" viewBox="0 0 516 1026" role="img" aria-labelledby="title desc">
+<title id="title">Consumer Isolation &amp; M03 -&gt; M04 -&gt; M05 Rollout Architecture</title>
+<desc id="desc">Rollout architecture from Customer One Jamula/SoftwareFactory (Repo ID 1471342715) via dual 40-hex SHA pins to M03.02 Consumer #1 Jamula/Spellbook (#11 P0), followed by M04.01 Consumer #2 Jamula/FamilyTree (#36 P1) and M05.01 Consumer #3 FamilyHub (#12 P1).</desc>
+<defs>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="515" height="1025" rx="14" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="258" y="31" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Consumer Isolation &amp; M03 -&gt; M04 -&gt; M05 Rollout</text>
+<text x="258" y="53.5" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Architecture</text>
+<text x="258" y="77" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Shared versioned SoftwareFactory core with repository-local</text>
+<text x="258" y="94.5" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">disabled policies, unique credentials &amp; stricter gates</text>
+<rect x="16" y="114" width="484" height="289.5" rx="12" fill="#e1eaf7" fill-opacity="0.48" stroke="#6e8eb0" stroke-width="1.5"/>
+<rect x="16" y="114" width="484" height="48" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="258" y="133.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Customer One: Jamula/SoftwareFactory (M01 + M02 • Repo ID</text>
+<text x="258" y="151.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">1471342715)</text>
+<rect x="28.0" y="172.0" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="195.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">evaluator-core (core.mjs v1)</text>
+<text x="258.0" y="216.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Pure deterministic evaluator (&gt;=98% line / &gt;=95% branch)</text>
+<rect x="28.0" y="248.5" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="271.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">shadow-tests.yml (workflow_call)</text>
+<text x="258.0" y="292.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Pinned 40-hex workflow SHA + internal checkoutRef SHA</text>
+<rect x="28.0" y="325.0" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="348.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">consumer-onboarding.mjs (#13)</text>
+<text x="258.0" y="369.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Stage 0 plan, Stage 1 shadow &amp; Stage 2 acceptance verifier</text>
+<path d="M258.0 405.5 V462.5" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="51.5" y="413.5" width="413" height="43" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="430.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Dual 40-hex SHA pin after M01 (#10) acceptance + owner</text>
+<text x="258.0" y="446.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">authorization</text>
+<rect x="16" y="466.5" width="484" height="230.5" rx="12" fill="#e2f1ea" fill-opacity="0.48" stroke="#5c947c" stroke-width="1.5"/>
+<rect x="16" y="466.5" width="484" height="48" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
+<text x="258" y="486.0" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">M03.02 P0 — Consumer #1: Jamula/Spellbook (#11 • First</text>
+<text x="258" y="504.0" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">External Pilot)</text>
+<rect x="28.0" y="524.5" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="547.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">.github/softwarefactory-policy.json</text>
+<text x="258.0" y="568.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">mode: disabled, killSwitch: true, 1-commit rollback</text>
+<rect x="28.0" y="601.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="624.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Stricter Local Gates Preserved</text>
+<text x="258.0" y="645.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">&gt;=97%/90% app coverage + WebKit/iOS/release checks + formal</text>
+<text x="258.0" y="662.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">APPROVED + maxActive: 2</text>
+<path d="M258.0 699.0 V756.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="55.0" y="707.0" width="406" height="43" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="723.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Independent per-repo credentials &amp; rollout gates (#36</text>
+<text x="258.0" y="740.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">FamilyTree, #12 FamilyHub + freeze lift)</text>
+<rect x="16" y="760" width="484" height="248" rx="12" fill="#f5e8cb" fill-opacity="0.48" stroke="#b5893a" stroke-width="1.5"/>
+<rect x="16" y="760" width="484" height="48" rx="12" fill="#eed9ad" stroke="#b5893a" stroke-width="1"/>
+<text x="258" y="779.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Subsequent Independent Consumers (After M01 #10 + #13 +</text>
+<text x="258" y="797.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">#11 Spellbook Acceptance)</text>
+<rect x="28.0" y="818.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="841.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">M04.01 P1 — Consumer #2: Jamula/FamilyTree (#36)</text>
+<text x="258.0" y="862.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">mode: disabled, killSwitch: true • &gt;=95%/90% coverage •</text>
+<text x="258.0" y="879.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">genealogy private-data isolation • maxActive: 1</text>
+<rect x="28.0" y="912.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="935.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">M05.01 P1 — Consumer #3: FamilyHub (#12)</text>
+<text x="258.0" y="956.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">migrationFreezeClear: true hard gate • strict trunk base</text>
+<text x="258.0" y="973.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">freshness • formal exact-head APPROVED • prod isolation</text>
+</g>
+</svg>

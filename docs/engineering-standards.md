@@ -23,28 +23,7 @@ Establish a reproducible baseline before claiming gains. Report end-to-end accep
 
 ### Hard gates vs. velocity SLOs and Kaizen feedback data flow diagram
 
-```mermaid
-flowchart TB
-  subgraph HARD["Non-Bypassable Mandatory Merge Gates (Block Action on Unknown/Failure)"]
-    G1["Exact-Head Coverage:<br/>SF >=98%/95% (Node + .NET)<br/>Consumers >=95%/90% or Stricter"]
-    G2["Security & Provenance:<br/>CodeQL + Secret Scan + Zero Python +<br/>gh-aw .lock.yml SHA-256"]
-    G3["Independent Exact-Head Review:<br/>0 Unresolved Inline or Summary Findings<br/>(Ruleset 28054442 review_on_push: false)"]
-    G4["Budget & Anti-Rogue Guard:<br/>#105 $0 Overage Hard-Stops +<br/>9-Link W3C traceparent + Disjoint Paths"]
-  end
-
-  subgraph MQ_GATE["Protected Integration"]
-    SQ["GitHub Native Squash Merge Queue (ALLGREEN)<br/>+ Post-Merge main Health Verification"]
-  end
-
-  subgraph SLO["Measured Velocity & Quality Readout (Never Overrides Hard Gates)"]
-    S1["Stage SLOs: CI p50 <75s, PR Turnaround p50 <=10m, Merge <=2m"]
-    S2["#18 AI-Credit & Autonomy Scorecard (1 AI credit = $0.01)"]
-    S3["#137 Kaizen Loop: >=5-Outcome Matched Cohort<br/>(Isolated PR Proposals + Auto-Revert on Regression)"]
-  end
-
-  G1 & G2 & G3 & G4 --> SQ --> S1 --> S2 --> S3
-  S3 -. "Candidate PRs Re-Enter Full Gate Pipeline<br/>(Human Sign-Off for Control-Plane Paths)" .-> HARD
-```
+![Hard merge gates versus velocity SLOs and Kaizen feedback loop diagram showing mandatory coverage, security, review, and budget gates preceding Squash Merge Queue and Kaizen cohort proposals](images/diagrams/engineering-standards-gates-slos.svg)
 
 ## Mandatory quality and acceptance gates
 

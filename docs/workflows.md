@@ -23,68 +23,15 @@ Hosted coding-agent execution standardizes on native GitHub Cloud Agents (`copil
 
 ### 1. Workflow privilege-separation architecture diagram
 
-```mermaid
-flowchart TB
-  subgraph ORCH["Protected main Orchestrators & Zero-Trust Gatekeepers"]
-    W1["factory-orchestrator.md + .lock.yml<br/>(gh-aw v1.2.2, safe-outputs staged: true, contents: read)"]
-    W9["factory-automode-enqueue.yml<br/>(evaluate read-only -> apply-queue-actions enqueue/dequeue)"]
-    W2["shadow-reconcile.yml<br/>(Manual workflow_dispatch fallback, contents: read)"]
-  end
-
-  subgraph GATES["Exact-Head Candidate, merge_group, and Protected main Gates"]
-    W3["validate.yml<br/>(Node 26.13.1 98%/95% + Linux Aspire OTLP/SQLite + build-test + upload-coverage)"]
-    W4["dotnet-agents.yml<br/>(Linux & Windows .NET 10.0.404 MAF 1.28.0 Coverlet 98%/95% + --smoke/--benchmark)"]
-    W5["windows-aspire.yml<br/>(Windows Server Aspire 17.0.0 HTTPS OTLP API + SQLite Metrics)"]
-    CQL["Organization Ruleset 16162572<br/>(CodeQL + Secret Scanning)"]
-  end
-
-  subgraph REUSE["Consumer Contract, Cloud Agent Setup & Dependency Provenance"]
-    W6["reusable-replay-smoke.yml<br/>(Calls pinned shadow-tests.yml)"]
-    W7["shadow-tests.yml<br/>(workflow_call 40-hex SHA synthetic replay)"]
-    W8["otel-sdk-lock-evidence.yml<br/>(Isolated @opentelemetry/* registry & SRI check)"]
-    W10["copilot-setup-steps.yml<br/>(Pre-firewall Node 26.13.1 + .NET 10.0.404 setup for @copilot)"]
-  end
-
-  W6 -->|"Immutable 40-Hex SHA"| W7
-  W3 & W4 & W5 -->|"workflow_run completed"| W1 & W9
-  W9 -->|"Zero-trust enqueuePullRequest / dequeuePullRequest"| MQ["GitHub Native Squash Merge Queue (ALLGREEN)"]
-  W3 & W5 & CQL -->|"Required by Ruleset 28054442 / 16162572"| MQ
-```
+![Workflow privilege-separation architecture diagram across ten SoftwareFactory GitHub Actions workflows, Organization Ruleset 16162572, Default-Branch-Ruleset 28054442, and Native Squash Merge Queue](images/diagrams/workflows-privilege-separation.svg)
 
 ### 2. Candidate PR, `merge_group`, and protected-`main` sequence diagram
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant PR as Pull Request (Same-Repo Head)
-  participant Cache as Actions Cache (Exact-Lockfile Keys)
-  participant CI as validate.yml + dotnet-agents.yml + windows-aspire.yml
-  participant MQ as Squash Merge Queue (Ruleset 28054442)
-  participant Main as Protected refs/heads/main
-
-  PR->>Cache: actions/cache/restore ONLY (read-only; never writes cache on PR)
-  Cache-->>CI: Restore ~/.npm, NuGet, and Aspire.Cli 17.0.0 if exact lockfile hash matches
-  CI->>CI: Verify git rev-parse HEAD == EXPECTED_HEAD + Node 26.13.1 + .NET 10.0.404
-  CI-->>PR: build-test + upload-coverage-javascript + windows-aspire-runtime green
-  PR->>MQ: Enqueue after independent review & 0 unresolved threads
-  MQ->>Cache: actions/cache/restore ONLY on merge_group (checks_requested)
-  MQ->>CI: Re-execute required Linux & Windows runtime/coverage checks on queue SHA
-  CI-->>MQ: ALLGREEN
-  MQ->>Main: Atomic squash commit pushed to refs/heads/main
-  Main->>Cache: actions/cache save (ONLY when ref == refs/heads/main & ref_protected == true)
-```
+![Candidate PR, merge_group, and protected-main cache isolation sequence diagram showing read-only cache restore on PR and merge_group and cache save strictly on protected main](images/diagrams/workflows-pr-merge-queue-sequence.svg)
 
 ### 3. Poison-safe CI cache data flow diagram (`#15` / `#174`)
 
-```mermaid
-flowchart LR
-  LOCKS["Lockfile Inputs:<br/>package.json + package-lock.json<br/>global.json + apphost.cs + *.csproj + packages.lock.json"] --> KEY["SHA-256 Cache Key:<br/>OS + Arch + Pinned Runtime + Lockfile Hash"]
-  KEY --> PR_R["pull_request & merge_group:<br/>actions/cache/restore (Read-Only)"]
-  KEY --> MAIN_W["push on protected refs/heads/main<br/>(Repo ID 1471342715 Verified):<br/>actions/cache Restore + Save"]
-  MAIN_W --> STORE[("GitHub Actions Cache Store:<br/>~/.npm + NuGet + Aspire.Cli 17.0.0")]
-  STORE --> PR_R
-  FORK["Fork PRs:<br/>head.repo.full_name != github.repository"] -. "Runtime/Upload Skipped -> Fails build-test Closed" .-> DENY["FORK_PR_PLATFORM_GATES_UNTRUSTED"]
-```
+![Poison-safe CI cache data flow diagram showing exact SHA-256 lockfile keys, protected main cache writes, read-only PR and merge_group restores, and fail-closed fork PR rejection](images/diagrams/workflows-poison-safe-cache.svg)
 
 ## Effective `main` rulesets vs. exact-head merge gates
 

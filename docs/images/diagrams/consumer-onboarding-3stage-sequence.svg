@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="516" height="1437" viewBox="0 0 516 1437" role="img" aria-labelledby="title desc">
+<title id="title">3-Stage Consumer Onboarding &amp; 1-Commit Rollback Sequence</title>
+<desc id="desc">Sequence diagram tracing Repository Owner requesting a read-only plan from &lt;=5 settings, verifying 6 shadow denials, merging a disabled-at-rest 2-file PR for STAGE_1_SHADOW_ONBOARDED, separately authorizing real @copilot delivery for STAGE_2_AUTONOMOUS_ACCEPTED, and optional 1-commit independent rollback.</desc>
+<defs>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="515" height="1436" rx="14" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="258" y="31" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">3-Stage Consumer Onboarding &amp; 1-Commit</text>
+<text x="258" y="53.5" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Rollback Sequence</text>
+<text x="258" y="77" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Stage 0 dry-run (&lt;=5m) -&gt; Stage 1 disabled shadow PR (&lt;=15m) -&gt;</text>
+<text x="258" y="94.5" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Stage 2 real @copilot merge ($0 spend)</text>
+<rect x="16" y="114" width="484" height="208" rx="11" fill="#ffffff" fill-opacity="0.6" stroke="#9ab0c4" stroke-width="1.4"/>
+<rect x="16" y="114" width="484" height="30" rx="11" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="258" y="134" text-anchor="middle" font-size="13.5" font-weight="700" fill="#183047">Sequence Participants (5)</text>
+<rect x="28.0" y="152.0" width="225.0" height="48" rx="8" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.3"/>
+<text x="140.5" y="180.5" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">1. Actor: Repository Owner</text>
+<rect x="263.0" y="152.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="375.5" y="172.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">2.</text>
+<text x="375.5" y="189.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">buildReadOnlyOnboardingPlan</text>
+<rect x="28.0" y="208.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="140.5" y="228.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">3. Consumer Repo (Default</text>
+<text x="140.5" y="245.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">Branch)</text>
+<rect x="263.0" y="208.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="375.5" y="228.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">4. Onboarding Verifier +</text>
+<text x="375.5" y="245.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">Scorecard</text>
+<rect x="145.5" y="264.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="258.0" y="284.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">5. @copilot</text>
+<text x="258.0" y="301.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">(copilot-swe-agent)</text>
+<path d="M34.0 344.0 V1404.5" fill="none" stroke="#9fb1c3" stroke-width="2" stroke-dasharray="5 4"/>
+<rect x="16.0" y="1178.5" width="484.0" height="232.0" rx="10" fill="#e8eff7" fill-opacity="0.4" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="16.0" y="1178.5" width="484.0" height="27.0" rx="10" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.1"/>
+<text x="28.0" y="1196.5" font-size="13" font-weight="700" fill="#183047">[OPT] Independent Single-Repository Rollback</text>
+<circle cx="34.0" cy="350.5" r="12" fill="#183047"/>
+<text x="34.0" y="354.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">1</text>
+<rect x="56.0" y="336.0" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="336.0" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="353.5" font-size="13" font-weight="700" fill="#183047">Repository Owner -&gt; buildReadOnlyOnboardingPlan</text>
+<text x="68.0" y="379.0" font-size="14" font-weight="500" fill="#183047">1 natural-language request + &lt;=5 settings (0</text>
+<text x="68.0" y="397.5" font-size="14" font-weight="500" fill="#183047">mutations, $0 spend)</text>
+<circle cx="34.0" cy="438.5" r="12" fill="#183047"/>
+<text x="34.0" y="442.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">2</text>
+<rect x="56.0" y="424.0" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#607589" stroke-width="1.4"/>
+<rect x="56.0" y="424.0" width="444.0" height="25.0" rx="9" fill="#eef3f8" stroke="#607589" stroke-width="1"/>
+<text x="68.0" y="441.5" font-size="13" font-weight="700" fill="#183047">buildReadOnlyOnboardingPlan --&gt; Repository Owner</text>
+<text x="68.0" y="467.0" font-size="14" font-weight="500" fill="#183047">2 files (softwarefactory-shadow-replay.yml +</text>
+<text x="68.0" y="485.5" font-size="14" font-weight="500" fill="#183047">softwarefactory-policy.json) in &lt;=5 min</text>
+<circle cx="34.0" cy="526.5" r="12" fill="#183047"/>
+<text x="34.0" y="530.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">3</text>
+<rect x="56.0" y="512.0" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="512.0" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="529.5" font-size="13" font-weight="700" fill="#183047">Repository Owner -&gt; Onboarding Verifier + Scorecard</text>
+<text x="68.0" y="555.0" font-size="14" font-weight="500" fill="#183047">Run 6 single-mutation shadow denials + dual 40-hex</text>
+<text x="68.0" y="573.5" font-size="14" font-weight="500" fill="#183047">SHA pin check</text>
+<circle cx="34.0" cy="614.5" r="12" fill="#183047"/>
+<text x="34.0" y="618.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">4</text>
+<rect x="56.0" y="600.0" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#607589" stroke-width="1.4"/>
+<rect x="56.0" y="600.0" width="444.0" height="25.0" rx="9" fill="#eef3f8" stroke="#607589" stroke-width="1"/>
+<text x="68.0" y="617.5" font-size="13" font-weight="700" fill="#183047">Onboarding Verifier + Scorecard --&gt; Repository Owner</text>
+<text x="68.0" y="643.0" font-size="14" font-weight="500" fill="#183047">ONBOARDING_CONTRACT_VERIFIED (0 overwritten files, 0</text>
+<text x="68.0" y="661.5" font-size="14" font-weight="500" fill="#183047">external services)</text>
+<circle cx="34.0" cy="702.5" r="12" fill="#183047"/>
+<text x="34.0" y="706.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">5</text>
+<rect x="56.0" y="688.0" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="688.0" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="705.5" font-size="13" font-weight="700" fill="#183047">Repository Owner -&gt; Consumer Repo (Default Branch)</text>
+<text x="68.0" y="731.0" font-size="14" font-weight="500" fill="#183047">Merge disabled-at-rest 2-file PR in &lt;=15 min (mode:</text>
+<text x="68.0" y="749.5" font-size="14" font-weight="500" fill="#183047">disabled, killSwitch: true)</text>
+<circle cx="34.0" cy="799.0" r="12" fill="#183047"/>
+<text x="34.0" y="803.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">6</text>
+<rect x="56.0" y="776.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="776.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="793.5" font-size="13" font-weight="700" fill="#183047">Consumer Repo (Default Branch) -&gt; Onboarding Verifier +</text>
+<text x="68.0" y="810.5" font-size="13" font-weight="700" fill="#183047">Scorecard</text>
+<text x="68.0" y="836.0" font-size="14" font-weight="500" fill="#183047">evaluateConsumerOnboardingSuccess -&gt;</text>
+<text x="68.0" y="854.5" font-size="14" font-weight="500" fill="#183047">STAGE_1_SHADOW_ONBOARDED (accepted: false)</text>
+<rect x="56.0" y="881.0" width="444.0" height="77.5" rx="9" fill="#fff4db" stroke="#c8963e" stroke-width="1.4"/>
+<text x="68.0" y="900.0" font-size="12.5" font-weight="700" fill="#7a4b12">Note (Repository Owner &lt;-&gt; @copilot (copilot-swe-agent))</text>
+<text x="68.0" y="919.5" font-size="13" font-weight="500" fill="#5b3a08">Separate owner authorization + GitHub Billing $0 overage</text>
+<text x="68.0" y="937.0" font-size="13" font-weight="500" fill="#5b3a08">hard-stops verified</text>
+<circle cx="34.0" cy="991.5" r="12" fill="#183047"/>
+<text x="34.0" y="995.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">7</text>
+<rect x="56.0" y="968.5" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="968.5" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="986.0" font-size="13" font-weight="700" fill="#183047">@copilot (copilot-swe-agent) -&gt; Consumer Repo (Default</text>
+<text x="68.0" y="1003.0" font-size="13" font-weight="700" fill="#183047">Branch)</text>
+<text x="68.0" y="1028.5" font-size="14" font-weight="500" fill="#183047">Land &gt;=1 real bounded unattended issue on healthy</text>
+<text x="68.0" y="1047.0" font-size="14" font-weight="500" fill="#183047">protected defaultBranch</text>
+<circle cx="34.0" cy="1096.5" r="12" fill="#183047"/>
+<text x="34.0" y="1100.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">8</text>
+<rect x="56.0" y="1073.5" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="1073.5" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="1091.0" font-size="13" font-weight="700" fill="#183047">Consumer Repo (Default Branch) -&gt; Onboarding Verifier +</text>
+<text x="68.0" y="1108.0" font-size="13" font-weight="700" fill="#183047">Scorecard</text>
+<text x="68.0" y="1133.5" font-size="14" font-weight="500" fill="#183047">evaluateConsumerOnboardingSuccess(synthetic: false)</text>
+<text x="68.0" y="1152.0" font-size="14" font-weight="500" fill="#183047">-&gt; STAGE_2_AUTONOMOUS_ACCEPTED</text>
+<circle cx="42.0" cy="1228.0" r="12" fill="#183047"/>
+<text x="42.0" y="1232.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">9</text>
+<rect x="64.0" y="1213.5" width="428.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="64.0" y="1213.5" width="428.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="76.0" y="1231.0" font-size="13" font-weight="700" fill="#183047">Repository Owner -&gt; Consumer Repo (Default Branch)</text>
+<text x="76.0" y="1256.5" font-size="14" font-weight="500" fill="#183047">Revert 1 onboarding commit + revoke only target</text>
+<text x="76.0" y="1275.0" font-size="14" font-weight="500" fill="#183047">credentialId</text>
+<circle cx="42.0" cy="1324.5" r="12" fill="#183047"/>
+<text x="42.0" y="1328.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">10</text>
+<rect x="64.0" y="1301.5" width="428.0" height="95.0" rx="9" fill="#ffffff" stroke="#607589" stroke-width="1.4"/>
+<rect x="64.0" y="1301.5" width="428.0" height="42.0" rx="9" fill="#eef3f8" stroke="#607589" stroke-width="1"/>
+<text x="76.0" y="1319.0" font-size="13" font-weight="700" fill="#183047">Consumer Repo (Default Branch) --&gt; Onboarding Verifier</text>
+<text x="76.0" y="1336.0" font-size="13" font-weight="700" fill="#183047">+ Scorecard</text>
+<text x="76.0" y="1361.5" font-size="14" font-weight="500" fill="#183047">verifyIndependentRollback -&gt; STOPPED</text>
+<text x="76.0" y="1380.0" font-size="14" font-weight="500" fill="#183047">(SoftwareFactory &amp; peers unaffected)</text>
+</g>
+</svg>

@@ -8,70 +8,15 @@ The integration model is shared code with independently pinned, repository-local
 
 ### 1. Consumer isolation & `M03` → `M04` → `M05` rollout architecture diagram
 
-```mermaid
-flowchart TB
-  subgraph SF["Jamula/SoftwareFactory (Customer One: M01 + M02, Repo ID 1471342715)"]
-    CORE["evaluator-core (core.mjs v1)<br/>>=98% Line / >=95% Branch"]
-    WF["shadow-tests.yml (workflow_call)<br/>Workflow SHA + Internal checkoutRef SHA"]
-    VER["consumer-onboarding.mjs (#13 Closed)<br/>Stage 0 / Stage 1 / Stage 2 Verifier"]
-  end
-
-  subgraph C1["M03.02 P0 — Consumer #1: Jamula/Spellbook (#11)"]
-    S_POL[".github/softwarefactory-policy.json<br/>mode: disabled, killSwitch: true"]
-    S_GATE[">=97%/90% App Coverage + WebKit/iOS/Release Checks<br/>Formal APPROVED + maxActive: 2 + Unique credentialId"]
-  end
-
-  subgraph C2["M04.01 P1 — Consumer #2: Jamula/FamilyTree (#36)"]
-    F_POL[".github/softwarefactory-policy.json<br/>mode: disabled, killSwitch: true"]
-    F_GATE[">=95%/90% Coverage + Genealogy Private-Data Isolation<br/>Formal APPROVED + maxActive: 1 + Unique credentialId"]
-  end
-
-  subgraph C3["M05.01 P1 — Consumer #3: FamilyHub (#12)"]
-    H_POL[".github/softwarefactory-policy.json<br/>mode: disabled, killSwitch: true"]
-    H_GATE["migrationFreezeClear: true + Strict trunk Base<br/>Formal Exact-Head APPROVED + Production Isolation"]
-  end
-
-  CORE & WF & VER -->|"Dual 40-Hex SHA Pin"| S_POL --> S_GATE
-  S_GATE -->|"After M01 #10 + #13 + #11 Accepted"| F_POL --> F_GATE
-  S_GATE -->|"After M01 #10 + #13 + #11 + Freeze Clear"| H_POL --> H_GATE
-```
+![Consumer isolation and M03 Spellbook to M04 FamilyTree to M05 FamilyHub rollout architecture diagram with dual 40-hex SHA pins and per-repository gates](images/diagrams/consumer-onboarding-rollout.svg)
 
 ### 2. 3-stage onboarding & independent `1`-commit rollback sequence diagram
 
-```mermaid
-sequenceDiagram
-  autonumber
-  actor Owner as Repository Owner
-  participant Plan as buildReadOnlyOnboardingPlan (<=5 min)
-  participant PR as Consumer Repo (Disabled-at-Rest PR)
-  participant Ver as verifyConsumerOnboardingPackage + Scorecard
-  participant Bot as @copilot (copilot-swe-agent[bot])
-
-  Owner->>Plan: 1 natural-language request + <=5 settings (0 mutations, $0 spend)
-  Plan-->>Owner: 2 files (.github/workflows/softwarefactory-shadow-replay.yml + policy.json)
-  Owner->>Ver: Run 6 single-mutation shadow denials + dual 40-hex SHA pin check
-  Ver-->>Owner: ONBOARDING_CONTRACT_VERIFIED (0 overwritten files, 0 external services)
-  Owner->>PR: Merge disabled-at-rest 2-file PR in <=15 min (mode: disabled, killSwitch: true)
-  PR->>Ver: evaluateConsumerOnboardingSuccess -> STAGE_1_SHADOW_ONBOARDED (accepted: false)
-  Note over Owner,Bot: Separate owner authorization + $0 overage hard-stops verified
-  Bot->>PR: Land >=1 real bounded unattended issue on healthy protected defaultBranch
-  PR->>Ver: evaluateConsumerOnboardingSuccess(synthetic: false) -> STAGE_2_AUTONOMOUS_ACCEPTED
-  opt Independent Single-Repository Rollback
-    Owner->>PR: Revert 1 onboarding commit + revoke only target credentialId
-    PR->>Ver: verifyIndependentRollback -> STOPPED (SoftwareFactory & peers unaffected)
-  end
-```
+![Three-stage consumer onboarding and independent 1-commit rollback sequence diagram from <=5-minute read-only plan through <=15-minute Stage 1 shadow PR and Stage 2 unattended Copilot acceptance](images/diagrams/consumer-onboarding-3stage-sequence.svg)
 
 ### 3. Discovery-to-scorecard data flow diagram
 
-```mermaid
-flowchart LR
-  SET["<=5 User Settings:<br/>repository, repositoryId,<br/>pinnedFactorySha, stackProfile,<br/>optional stricterCoverageThresholds"] --> PLANNER["buildReadOnlyOnboardingPlan<br/>(Greenfield or Existing-Repo Mode)"]
-  DISC["Read-Only discoveredRepository:<br/>Existing Checks, Coverage,<br/>Concurrency, Reviewers, File List"] --> PLANNER
-  PLANNER --> FILES["2 Generated Files:<br/>softwarefactory-shadow-replay.yml<br/>softwarefactory-policy.json<br/>(overwriteExistingFiles: false)"]
-  FILES --> PKG["verifyWorkflowPin +<br/>verifyConsumerOnboardingPackage<br/>(6 Mandatory Shadow Denials)"]
-  PKG --> SCORE["evaluateConsumerOnboardingSuccess<br/>Stage 1 (Shadow) vs Stage 2 (Real @copilot)"]
-```
+![Discovery-to-scorecard onboarding data flow diagram from <=5 mandatory user settings and read-only discovered repository metadata into 2 generated files, contract verifier, and Stage 1/2 scorecard](images/diagrams/consumer-onboarding-discovery-dataflow.svg)
 
 ## What Success Looks Like: 3-Stage New-Repo Onboarding Rubric (Discovery → Shadow PR → First Unattended Merge)
 

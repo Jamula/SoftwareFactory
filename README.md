@@ -12,110 +12,15 @@ SoftwareFactory is an Apache-2.0, policy-driven autonomous software delivery eng
 
 ### 1. Architecture diagram (`v2` GitHub-orchestrated engine)
 
-```mermaid
-flowchart TB
-  subgraph GH["GitHub Control Plane (Authoritative Backlog & Events)"]
-    ISS["GitHub Issues & Trusted Events"]
-    GHAW["github/gh-aw v1.2.2+ (.lock.yml + SHA-256 Lock Verifier)"]
-    SAFE["safe-outputs Read/Write Privilege Separation"]
-    CAS["Ruleset-Protected refs/heads/work-queue (Non-Force Git-Ref CAS)"]
-  end
-
-  subgraph MOAT["Deterministic Node.js 26.13.1 Control Plane (70+ .mjs Modules, >=98%/95%)"]
-    PLAN["planner.mjs + coordinator.mjs (Disjoint Path Lanes & Bounded TTL)"]
-    ADMIT["billing-hardstop-smoke.mjs + cloud-agent-admission.mjs ($0 Overage Hard-Stop)"]
-    EVAL["core.mjs + coverage-evidence.mjs + review-history.mjs + protected-squash.mjs"]
-    AUDIT["anti-rogue-audit.mjs + optimistic-improver.mjs (9-Link W3C traceparent & Kaizen)"]
-  end
-
-  subgraph EXEC["Worker & Inner Specialist Execution"]
-    CA["GitHub Copilot Cloud Agent (copilot-swe-agent[bot]) & Private Cloud Automations"]
-    MAF[".NET 10.0.404 + Microsoft Agent Framework 1.28.0 GA (Pregel Supersteps + SHA-256 JSON Checkpoints)"]
-  end
-
-  subgraph MERGE["Protected Integration & Observability"]
-    CI["Exact-Head CI: validate.yml + dotnet-agents.yml + windows-aspire.yml + CodeQL"]
-    MQ["Default-Branch-Ruleset 28054442 + GitHub Native Squash Merge Queue (ALLGREEN)"]
-    OBS["Aspire 17.0.0 AppHost (Loopback OTLP) + factory-board Live Canvas"]
-  end
-
-  subgraph CONSUMERS["Independently SHA-Pinned Consumers (Disabled at Rest, 1-Commit Rollback)"]
-    M03["M03 Consumer #1: Jamula/Spellbook (#11 P0, >=97%/90%, 2-Agent Cap)"]
-    M04["M04 Consumer #2: Jamula/FamilyTree (#36 P1, >=95%/90%, Genealogy Isolation)"]
-    M05["M05 Consumer #3: FamilyHub (#12 P1, Migration-Freeze Gate, Strict trunk)"]
-  end
-
-  ISS --> GHAW --> SAFE --> PLAN
-  PLAN <--> CAS
-  PLAN --> ADMIT --> CA
-  CA -. "Target M02 Inner Specialist Handoff" .-> MAF
-  CA --> CI --> EVAL --> MQ
-  MQ --> AUDIT --> OBS
-  EVAL -. "Immutable 40-Hex SHA Pin" .-> M03 --> M04 --> M05
-```
+![SoftwareFactory v2 GitHub-orchestrated system architecture across GitHub control plane, Node 26 moat, workers, protected integration, and SHA-pinned consumers](docs/images/diagrams/readme-architecture.svg)
 
 ### 2. Target sequence diagram (unattended issue-to-Squash-Merge-Queue loop; Node-to-MAF handoff is target M02 integration)
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant GH as GitHub Issues / Events
-  participant AW as gh-aw Outer Orchestrator (.lock.yml)
-  participant WQ as refs/heads/work-queue (Git-Ref CAS)
-  participant AD as Admission & Anti-Rogue Moat (Node 26)
-  participant WK as Native @copilot Worker (Target: + .NET 10 MAF Inner Loop)
-  participant CI as Exact-Head CI + Independent Review
-  participant MQ as Native Squash Merge Queue (ALLGREEN)
-
-  GH->>AW: Trusted event on protected main
-  AW->>AD: Verify .lock.yml SHA-256 + $0 billing hard-stops (#105)
-  AD->>WQ: Non-force CAS claim (disjoint ownedPaths + TTL <= 3600s)
-  WQ-->>AD: Fenced lease generation granted
-  AD->>WK: Dispatch bounded @copilot lane with W3C traceparent
-  Note over WK: Target M02 inner integration: .NET 10 MAF Pregel supersteps + SHA-256 checkpoints (currently standalone synthetic CLI/AppHost)
-  WK->>CI: Open ready-for-review PR (review_on_push: false)
-  CI-->>AD: >=98%/95% coverage + CodeQL + exact-head review clear
-  AD->>MQ: enqueuePullRequest(expectedHeadOid, jump: false)
-  MQ->>CI: Run merge_group (checks_requested) on exact queue SHA
-  CI-->>MQ: All required checks green
-  MQ->>GH: Atomic squash merge to main
-  GH->>AD: Verify healthy main + record 9-link traceparent receipt + release CAS lease
-```
+![Target unattended issue-to-Squash-Merge-Queue sequence diagram from trusted GitHub event through CAS lease, Copilot worker, exact-head CI, and atomic squash merge](docs/images/diagrams/readme-sequence.svg)
 
 ### 3. Data flow diagram (trust boundaries, sanitization, and receipts)
 
-```mermaid
-flowchart LR
-  subgraph UNTRUSTED["Untrusted Inputs (Never Executed as Instructions)"]
-    U1["Issue / PR Prose & Comments"]
-    U2["Candidate PR Branch Code"]
-    U3["Model / Agent Output"]
-  end
-
-  subgraph TRUSTED["Trusted Default-Branch Inputs"]
-    T1["Reviewed Policy & Config (main)"]
-    T2["Pinned .lock.yml & Package Locks"]
-    T3["Verified Billing & Ruleset API Facts"]
-  end
-
-  subgraph BOUNDARY["Fail-Closed Normalization Boundary"]
-    NORM["Strip Prose, Reject Proxies/Getters, Verify 40-Hex SHAs & Repo ID 1471342715"]
-  end
-
-  subgraph ENGINE["Deterministic Pure Evaluators"]
-    DEC["core.mjs / coverage-evidence.mjs / anti-rogue-audit.mjs"]
-  end
-
-  subgraph OUTPUTS["Sanitized Read-Only Outputs"]
-    O1["Frozen Shadow Decision { state, reason, shadow: true }"]
-    O2["Loopback OTLP Spans/Metrics/Logs (Aspire 17.0.0)"]
-    O3["Auditable JSON Receipts & factory-board Canvas"]
-  end
-
-  U1 & U2 & U3 -->|"Metadata IDs & SHAs only"| NORM
-  T1 & T2 & T3 --> NORM
-  NORM --> DEC --> O1 & O2 & O3
-```
+![Trust-boundary data flow diagram showing untrusted and trusted inputs normalized fail-closed before pure deterministic evaluation and sanitized read-only outputs](docs/images/diagrams/readme-dataflow.svg)
 
 ## Product direction
 

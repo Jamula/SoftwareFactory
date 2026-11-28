@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="516" height="1217" viewBox="0 0 516 1217" role="img" aria-labelledby="title desc">
+<title id="title">Hosted Linux &amp; Windows Aspire OTLP Verification (#17, #118)</title>
+<desc id="desc">Nine-step sequence diagram tracing GitHub-hosted Linux and Windows runners generating ephemeral loopback TLS certs, starting apphost.cs and synthetic-shadow, verifying STOPPED and LOCAL_SDK_SHUTDOWN_COMPLETE markers, running ZIP or HTTPS API trace correlation, and checking Run-mode SQLite metrics.</desc>
+<defs>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="515" height="1216" rx="14" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="258" y="31" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Hosted Linux &amp; Windows Aspire OTLP</text>
+<text x="258" y="53.5" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Verification (#17, #118)</text>
+<text x="258" y="77" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Zero Python, zero OS root-store mutation on Windows, and zero</text>
+<text x="258" y="94.5" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">raw telemetry uploaded as CI artifacts</text>
+<rect x="16" y="114" width="484" height="200" rx="11" fill="#ffffff" fill-opacity="0.6" stroke="#9ab0c4" stroke-width="1.4"/>
+<rect x="16" y="114" width="484" height="30" rx="11" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="258" y="134" text-anchor="middle" font-size="13.5" font-weight="700" fill="#183047">Sequence Participants (5)</text>
+<rect x="28.0" y="152.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="140.5" y="172.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">1. GitHub Runner (Linux /</text>
+<text x="140.5" y="189.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">Win)</text>
+<rect x="263.0" y="152.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="375.5" y="180.5" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">2. Ephemeral PEM CA</text>
+<rect x="28.0" y="208.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="140.5" y="236.5" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">3. Aspire 17.0.0 AppHost</text>
+<rect x="263.0" y="208.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="375.5" y="228.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">4. synthetic-shadow (Node</text>
+<text x="375.5" y="245.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">26)</text>
+<rect x="145.5" y="264.0" width="225.0" height="40" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="258.0" y="288.5" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">5. Node-Only Verifiers</text>
+<path d="M34.0 336.0 V1185.0" fill="none" stroke="#9fb1c3" stroke-width="2" stroke-dasharray="5 4"/>
+<rect x="16.0" y="697.0" width="484.0" height="245.5" rx="10" fill="#e8eff7" fill-opacity="0.4" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="16.0" y="697.0" width="484.0" height="27.0" rx="10" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.1"/>
+<text x="28.0" y="715.0" font-size="13" font-weight="700" fill="#183047">[ALT] Linux Runner (validate.yml)</text>
+<rect x="20.0" y="820.0" width="476.0" height="24.5" rx="6" fill="#eef3f8" stroke="#6c859e" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="30.0" y="836.5" font-size="12.5" font-weight="700" fill="#183047">[else Windows Runner (windows-aspire.yml)]</text>
+<circle cx="34.0" cy="342.5" r="12" fill="#183047"/>
+<text x="34.0" y="346.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">1</text>
+<rect x="56.0" y="328.0" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="328.0" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="345.5" font-size="13" font-weight="700" fill="#183047">GitHub Runner (Linux / Win) -&gt; Ephemeral PEM CA</text>
+<text x="68.0" y="371.0" font-size="14" font-weight="500" fill="#183047">Generate scoped loopback cert (NODE_EXTRA_CA_CERTS;</text>
+<text x="68.0" y="389.5" font-size="14" font-weight="500" fill="#183047">never touch OS root store)</text>
+<circle cx="34.0" cy="430.5" r="12" fill="#183047"/>
+<text x="34.0" y="434.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">2</text>
+<rect x="56.0" y="416.0" width="444.0" height="96.5" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="416.0" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="433.5" font-size="13" font-weight="700" fill="#183047">GitHub Runner (Linux / Win) -&gt; Aspire 17.0.0 AppHost</text>
+<text x="68.0" y="459.0" font-size="14" font-weight="500" fill="#183047">Launch apphost.cs</text>
+<text x="68.0" y="477.5" font-size="14" font-weight="500" fill="#183047">(ASPIRE_ALLOW_UNSECURED_TRANSPORT=false, login</text>
+<text x="68.0" y="496.0" font-size="14" font-weight="500" fill="#183047">required)</text>
+<circle cx="34.0" cy="537.0" r="12" fill="#183047"/>
+<text x="34.0" y="541.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">3</text>
+<rect x="56.0" y="522.5" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="522.5" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="540.0" font-size="13" font-weight="700" fill="#183047">GitHub Runner (Linux / Win) -&gt; synthetic-shadow (Node 26)</text>
+<text x="68.0" y="565.5" font-size="14" font-weight="500" fill="#183047">Explicit start synthetic-shadow -&gt; emit span,</text>
+<text x="68.0" y="584.0" font-size="14" font-weight="500" fill="#183047">counter, histogram &amp; log -&gt; 3s drain</text>
+<circle cx="34.0" cy="633.5" r="12" fill="#183047"/>
+<text x="34.0" y="637.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">4</text>
+<rect x="56.0" y="610.5" width="444.0" height="76.5" rx="9" fill="#ffffff" stroke="#607589" stroke-width="1.4"/>
+<rect x="56.0" y="610.5" width="444.0" height="42.0" rx="9" fill="#eef3f8" stroke="#607589" stroke-width="1"/>
+<text x="68.0" y="628.0" font-size="13" font-weight="700" fill="#183047">synthetic-shadow (Node 26) --&gt; GitHub Runner (Linux /</text>
+<text x="68.0" y="645.0" font-size="13" font-weight="700" fill="#183047">Win)</text>
+<text x="68.0" y="670.5" font-size="14" font-weight="500" fill="#183047">Emit STOPPED + LOCAL_SDK_SHUTDOWN_COMPLETE markers</text>
+<circle cx="42.0" cy="746.5" r="12" fill="#183047"/>
+<text x="42.0" y="750.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">5</text>
+<rect x="64.0" y="732.0" width="428.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="64.0" y="732.0" width="428.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="76.0" y="749.5" font-size="13" font-weight="700" fill="#183047">GitHub Runner (Linux / Win) -&gt; Node-Only Verifiers</text>
+<text x="76.0" y="775.0" font-size="14" font-weight="500" fill="#183047">verify-dashboard-export.mjs &lt;archive.zip&gt; (W3C</text>
+<text x="76.0" y="793.5" font-size="14" font-weight="500" fill="#183047">traceId/spanId correlation)</text>
+<circle cx="42.0" cy="865.0" r="12" fill="#183047"/>
+<text x="42.0" y="869.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">6</text>
+<rect x="64.0" y="850.5" width="428.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="64.0" y="850.5" width="428.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="76.0" y="868.0" font-size="13" font-weight="700" fill="#183047">GitHub Runner (Linux / Win) -&gt; Node-Only Verifiers</text>
+<text x="76.0" y="893.5" font-size="14" font-weight="500" fill="#183047">verify-dashboard-api.mjs (authenticated loopback</text>
+<text x="76.0" y="912.0" font-size="14" font-weight="500" fill="#183047">HTTPS API readback)</text>
+<circle cx="34.0" cy="965.0" r="12" fill="#183047"/>
+<text x="34.0" y="969.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">7</text>
+<rect x="56.0" y="950.5" width="444.0" height="59.5" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="950.5" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="968.0" font-size="13" font-weight="700" fill="#183047">GitHub Runner (Linux / Win) -&gt; Aspire 17.0.0 AppHost</text>
+<text x="68.0" y="993.5" font-size="14" font-weight="500" fill="#183047">Bounded clean AppHost shutdown</text>
+<circle cx="34.0" cy="1034.5" r="12" fill="#183047"/>
+<text x="34.0" y="1038.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">8</text>
+<rect x="56.0" y="1020.0" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="1020.0" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="1037.5" font-size="13" font-weight="700" fill="#183047">GitHub Runner (Linux / Win) -&gt; Node-Only Verifiers</text>
+<text x="68.0" y="1063.0" font-size="14" font-weight="500" fill="#183047">verify-dashboard-metric-receipt.mjs</text>
+<text x="68.0" y="1081.5" font-size="14" font-weight="500" fill="#183047">&lt;aspire-data-root&gt; (Run-mode SQLite metrics)</text>
+<circle cx="34.0" cy="1124.0" r="12" fill="#183047"/>
+<text x="34.0" y="1128.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">9</text>
+<rect x="56.0" y="1108.0" width="444.0" height="81.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="1108.0" width="444.0" height="28.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<path d="M462.0 1115.0 H486.0 V1130.0 H465.0" fill="none" stroke="#4f667d" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="68.0" y="1125.5" font-size="13" font-weight="700" fill="#183047">GitHub Runner (Linux / Win) (self-check)</text>
+<text x="68.0" y="1154.0" font-size="14" font-weight="500" fill="#183047">Delete runner-temp exports &amp; SQLite DB (zero raw</text>
+<text x="68.0" y="1172.5" font-size="14" font-weight="500" fill="#183047">telemetry uploaded)</text>
+</g>
+</svg>
