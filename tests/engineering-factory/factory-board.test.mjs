@@ -2956,3 +2956,84 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     rmSync(outDir, { recursive: true, force: true });
   }
 });
+
+test(".github/workflows/deploy-pages.yml enforces 40-hex SHA-pinned Actions, least-privilege permissions, and main/kill-switch guards", () => {
+  const workflowSource = readFileSync(
+    new URL("../../.github/workflows/deploy-pages.yml", import.meta.url),
+    "utf8",
+  );
+  assert.equal(workflowSource.includes("\t"), false);
+  assert.equal(workflowSource.includes("\r"), false);
+
+  const usesLines = workflowSource
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^(?:-\s+)?uses:\s+/.test(line));
+  assert.equal(usesLines.length, 5);
+  for (const line of usesLines) {
+    assert.match(
+      line,
+      /^(?:-\s+)?uses:\s+actions\/[a-z0-9-]+@[0-9a-f]{40}\s+#\s+v\d+\.\d+\.\d+$/,
+    );
+  }
+  assert.match(workflowSource, /actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1/);
+  assert.match(workflowSource, /actions\/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7\.1\.0/);
+  assert.match(workflowSource, /actions\/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6\.0\.0/);
+  assert.match(workflowSource, /actions\/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5\.0\.0/);
+  assert.match(workflowSource, /actions\/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5\.0\.1/);
+
+  assert.match(workflowSource, /\npermissions:\n  contents: read\n/);
+  assert.match(workflowSource, /\nconcurrency:\n  group: 'pages'\n  cancel-in-progress: false\n/);
+  assert.match(workflowSource, /persist-credentials: false/);
+  assert.match(workflowSource, /node-version: '26\.13\.1'/);
+  assert.match(workflowSource, /node scripts\/build-factory-board-pages\.mjs dist\/pages/);
+  assert.match(workflowSource, /github\.repository == 'Jamula\/SoftwareFactory'/);
+  assert.match(workflowSource, /github\.repository_id == '1471342715'/);
+  assert.match(workflowSource, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(workflowSource, /vars\.FACTORY_KILL_SWITCH != 'true'/);
+  assert.match(workflowSource, /environment:\n\s+name: github-pages\n\s+url: \$\{\{ steps\.deployment\.outputs\.page_url \}\}/);
+  assert.match(workflowSource, /permissions:\n\s+pages: write\n\s+id-token: write/);
+
+  // Ensure no untrusted GitHub expression interpolation inside any scalar run: form
+  const assertNoRunInterpolation = (yamlText) => {
+    let runKeyIndent = -1;
+    for (const line of yamlText.split("\n")) {
+      if (runKeyIndent >= 0) {
+        const trimmed = line.trim();
+        if (trimmed.length > 0) {
+          const indent = line.search(/\S/);
+          if (indent <= runKeyIndent) {
+            runKeyIndent = -1;
+          } else {
+            assert.equal(
+              line.includes("${{"),
+              false,
+              `Disallowed template expression in run block: ${line}`,
+            );
+          }
+        }
+      }
+      const runMatch = /^(\s*)(-\s+)?run:(?:\s.*)?$/.exec(line);
+      if (runMatch) {
+        assert.equal(
+          line.includes("${{"),
+          false,
+          `Disallowed template expression in run scalar: ${line}`,
+        );
+        runKeyIndent = runMatch[1].length + (runMatch[2] ? runMatch[2].length : 0);
+      }
+    }
+  };
+
+  assertNoRunInterpolation(workflowSource);
+  for (const unsafeSample of [
+    'steps:\n  - name: inline\n    run: echo "${{ github.event.head_commit.message }}"\n',
+    'steps:\n  - run: echo "${{ github.sha }}"\n',
+    'steps:\n  - name: folded\n    run: >\n      echo "${{ github.sha }}"\n',
+    'steps:\n  - run: |\n      echo "${{ github.sha }}"\n',
+    'steps:\n  - name: plain\n    run:\n      echo "${{ github.sha }}"\n',
+  ]) {
+    assert.throws(() => assertNoRunInterpolation(unsafeSample), /Disallowed template expression/);
+  }
+});
+
