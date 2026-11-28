@@ -18,8 +18,8 @@
 <text x="108" y="130.5" font-size="13" font-weight="700" fill="#183047">Trusted issue / event on protected main</text>
 <path d="M300.0 149.5 V169.5" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="173.5" width="448.0" height="86.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="86.0" y="181.5" width="72.6" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="95.0" y="195.5" font-size="12" font-weight="700" fill="#183047">STATE 1</text>
+<rect x="86.0" y="181.5" width="74.0" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="95.0" y="195.7" font-size="12.5" font-weight="700" fill="#183047">STATE 1</text>
 <text x="300.0" y="216.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Discovered</text>
 <text x="300.0" y="237.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Trusted GitHub issue or event observed on protected main</text>
 <path d="M110.0 260.0 V291.5 H125.0" fill="none" stroke="#bf8a3d" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-dashed)"/>
@@ -28,8 +28,8 @@
 <text x="326.0" y="302.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">dependencies incomplete</text>
 <path d="M94.0 262.0 V338.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="341.0" width="448.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="86.0" y="349.0" width="72.6" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="95.0" y="363.0" font-size="12" font-weight="700" fill="#183047">STATE 2</text>
+<rect x="86.0" y="349.0" width="74.0" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="95.0" y="363.2" font-size="12.5" font-weight="700" fill="#183047">STATE 2</text>
 <text x="300.0" y="384.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Admitted</text>
 <text x="300.0" y="405.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Acyclic deps clear + #105 $0 hard-stops + #7 non-estimated</text>
 <text x="300.0" y="422.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">quota</text>
@@ -39,15 +39,15 @@
 <text x="326.0" y="487.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">already reserved</text>
 <path d="M94.0 447.0 V523.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="526.0" width="448.0" height="104.0" rx="10" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
-<rect x="86.0" y="534.0" width="72.6" height="20" rx="10" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
-<text x="95.0" y="548.0" font-size="12" font-weight="700" fill="#183047">STATE 3</text>
+<rect x="86.0" y="534.0" width="74.0" height="20" rx="10" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="95.0" y="548.2" font-size="12.5" font-weight="700" fill="#183047">STATE 3</text>
 <text x="300.0" y="569.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Leased</text>
 <text x="300.0" y="590.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Non-force Git-Ref CAS claim on refs/heads/work-queue</text>
 <text x="300.0" y="607.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">(disjoint ownedPaths)</text>
 <path d="M300.0 632.0 V653.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="656.0" width="448.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="86.0" y="664.0" width="72.6" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="95.0" y="678.0" font-size="12" font-weight="700" fill="#183047">STATE 4</text>
+<rect x="86.0" y="664.0" width="74.0" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="95.0" y="678.2" font-size="12.5" font-weight="700" fill="#183047">STATE 4</text>
 <text x="300.0" y="699.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Implementing</text>
 <text x="300.0" y="720.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Native @copilot worker lane (Target M02: + .NET 10 MAF</text>
 <text x="300.0" y="737.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">inner workflow)</text>
@@ -57,8 +57,8 @@
 <text x="326.0" y="802.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#6e1c17">control-plane or out-of-lane path touched</text>
 <path d="M94.0 762.0 V838.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="841.0" width="448.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="86.0" y="849.0" width="72.6" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="95.0" y="863.0" font-size="12" font-weight="700" fill="#183047">STATE 5</text>
+<rect x="86.0" y="849.0" width="74.0" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="95.0" y="863.2" font-size="12.5" font-weight="700" fill="#183047">STATE 5</text>
 <text x="300.0" y="884.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Validating</text>
 <text x="300.0" y="905.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Ready-for-review PR opened on exact HEAD SHA; CI &amp; CodeQL</text>
 <text x="300.0" y="922.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">running</text>
@@ -68,8 +68,8 @@
 <text x="326.0" y="987.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">check, or repair cap exhausted</text>
 <path d="M94.0 947.0 V1023.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="1026.0" width="448.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="86.0" y="1034.0" width="72.6" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="95.0" y="1048.0" font-size="12" font-weight="700" fill="#183047">STATE 6</text>
+<rect x="86.0" y="1034.0" width="74.0" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="95.0" y="1048.2" font-size="12.5" font-weight="700" fill="#183047">STATE 6</text>
 <text x="300.0" y="1069.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Reviewing</text>
 <text x="300.0" y="1090.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Linux/Windows CI (&gt;=98%/95%), Aspire OTLP &amp; CodeQL green;</text>
 <text x="300.0" y="1107.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">awaiting review</text>
@@ -79,15 +79,15 @@
 <text x="326.0" y="1172.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">CHANGES_REQUESTED review</text>
 <path d="M94.0 1132.0 V1208.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="1211.0" width="448.0" height="104.0" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
-<rect x="86.0" y="1219.0" width="72.6" height="20" rx="10" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
-<text x="95.0" y="1233.0" font-size="12" font-weight="700" fill="#183047">STATE 7</text>
+<rect x="86.0" y="1219.0" width="74.0" height="20" rx="10" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
+<text x="95.0" y="1233.2" font-size="12.5" font-weight="700" fill="#183047">STATE 7</text>
 <text x="300.0" y="1254.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Eligible</text>
 <text x="300.0" y="1275.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Exact-head independent review clear (0 inline or summary</text>
 <text x="300.0" y="1292.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">findings)</text>
 <path d="M300.0 1317.0 V1338.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="1341.0" width="448.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="86.0" y="1349.0" width="72.6" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="95.0" y="1363.0" font-size="12" font-weight="700" fill="#183047">STATE 8</text>
+<rect x="86.0" y="1349.0" width="74.0" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="95.0" y="1363.2" font-size="12.5" font-weight="700" fill="#183047">STATE 8</text>
 <text x="300.0" y="1384.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">MergeQueued</text>
 <text x="300.0" y="1405.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">enqueuePullRequest(expectedHeadOid, jump: false) in Squash</text>
 <text x="300.0" y="1422.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Merge Queue</text>
@@ -97,8 +97,8 @@
 <text x="326.0" y="1487.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">merge_group check failure</text>
 <path d="M94.0 1447.0 V1523.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="1526.0" width="448.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="86.0" y="1534.0" width="72.6" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="95.0" y="1548.0" font-size="12" font-weight="700" fill="#183047">STATE 9</text>
+<rect x="86.0" y="1534.0" width="74.0" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="95.0" y="1548.2" font-size="12.5" font-weight="700" fill="#183047">STATE 9</text>
 <text x="300.0" y="1569.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">MainVerified</text>
 <text x="300.0" y="1590.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">merge_group ALLGREEN -&gt; atomic squash + main push checks</text>
 <text x="300.0" y="1607.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">green</text>
@@ -108,8 +108,8 @@
 <text x="326.0" y="1672.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#6e1c17">regression detected</text>
 <path d="M94.0 1632.0 V1708.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="76.0" y="1711.0" width="448.0" height="104.0" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
-<rect x="86.0" y="1719.0" width="80.4" height="20" rx="10" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
-<text x="95.0" y="1733.0" font-size="12" font-weight="700" fill="#183047">STATE 10</text>
+<rect x="86.0" y="1719.0" width="82.0" height="20" rx="10" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
+<text x="95.0" y="1733.2" font-size="12.5" font-weight="700" fill="#183047">STATE 10</text>
 <text x="300.0" y="1754.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Accepted</text>
 <text x="300.0" y="1775.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">9-link W3C traceparent receipt + CAS lease settled +</text>
 <text x="300.0" y="1792.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">dependents unblocked</text>

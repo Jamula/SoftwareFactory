@@ -89,7 +89,8 @@ export function wrapText(text, maxPixelWidth, fontSize) {
   return lines;
 }
 
-export const RAW_MERMAID_FENCE_RE = /^[ \t>]*(?:`{3,}|~{3,})[ \t]*mermaid(?:\b|\{|$)/im;
+export const RAW_MERMAID_FENCE_RE =
+  /^(?:[ \t>]|[-+*][ \t]+|\d+[.)][ \t]+)*(?:`{3,}|~{3,})[ \t]*mermaid(?:\b|\{|$)/im;
 export const MIN_PHONE_VIEWPORT_PX = 375;
 export const MIN_EFFECTIVE_MOBILE_CSS_PX = 8.0;
 
@@ -173,10 +174,10 @@ function renderCard({ x, y, w, h, titleLines, detailLines, themeName = 'white', 
   );
   let textY = y + 23;
   if (badge) {
-    const badgeW = Math.min(w - 20, badge.length * 7.8 + 18);
+    const badgeW = Math.min(w - 20, badge.length * 8 + 18);
     out.push(
       `<rect x="${(x + 10).toFixed(1)}" y="${(y + 8).toFixed(1)}" width="${badgeW.toFixed(1)}" height="20" rx="10" fill="${theme.header}" stroke="${theme.stroke}" stroke-width="1"/>`,
-      `<text x="${(x + 19).toFixed(1)}" y="${(y + 22).toFixed(1)}" font-size="12" font-weight="700" fill="${theme.text}">${escapeXml(badge)}</text>`
+      `<text x="${(x + 19).toFixed(1)}" y="${(y + 22.2).toFixed(1)}" font-size="12.5" font-weight="700" fill="${theme.text}">${escapeXml(badge)}</text>`
     );
     textY += 20;
   }
@@ -234,10 +235,10 @@ function renderPillLabel({ cx, cy, text, maxW = 440, dashed = false, danger = fa
 
 export function renderLayeredDiagram(spec) {
   const hasLeftRail = Boolean(spec.leftRail);
-  const hasFeedbackRail = Boolean(spec.feedbackRail);
+  const rightRails = spec.rightRails ?? (spec.feedbackRail ? [spec.feedbackRail] : []);
   const leftReserve = hasLeftRail ? 38 : 0;
-  const rightReserve = hasFeedbackRail ? 38 : 0;
-  const width = 516 + (hasLeftRail ? 20 : 0) + (hasFeedbackRail ? 20 : 0);
+  const rightReserve = rightRails.length > 0 ? rightRails.length * 32 + 6 : 0;
+  const width = 516 + (hasLeftRail ? 20 : 0) + rightRails.length * 22;
   const marginX = 16;
   const bandLeftX = marginX + leftReserve;
   const contentWidth = width - marginX * 2 - leftReserve - rightReserve;
@@ -428,24 +429,24 @@ export function renderLayeredDiagram(spec) {
       if (label) {
         const midRailY = (src.midY + dst.midY) / 2;
         const spanH = Math.max(120, Math.abs(src.midY - dst.midY) - 24);
-        const pillLen = Math.min(spanH, Math.max(130, label.length * 7.2 + 24));
+        const pillLen = Math.min(spanH, Math.max(130, label.length * 7.4 + 24));
         body.push(
           `<g transform="translate(${railX}, ${midRailY.toFixed(1)}) rotate(-90)">`,
           `<rect x="${(-pillLen / 2).toFixed(1)}" y="-11" width="${pillLen.toFixed(1)}" height="22" rx="11" fill="#ffffff" stroke="${stroke}" stroke-width="1.1"/>`,
-          `<text x="0" y="4" text-anchor="middle" font-size="12" font-weight="600" fill="${PALETTE.ink}">${escapeXml(label)}</text>`,
+          `<text x="0" y="4.2" text-anchor="middle" font-size="12.5" font-weight="600" fill="${PALETTE.ink}">${escapeXml(label)}</text>`,
           '</g>'
         );
       }
     }
   }
 
-  if (hasFeedbackRail) {
-    const { fromBand, toBand, label, dashed = true } = spec.feedbackRail;
+  for (let rrIdx = 0; rrIdx < rightRails.length; rrIdx++) {
+    const { fromBand, toBand, label, dashed = true } = rightRails[rrIdx];
     const src = bandBounds[fromBand];
     const dst = bandBounds[toBand];
     if (src && dst) {
       const xEdge = bandLeftX + contentWidth;
-      const railX = width - 19;
+      const railX = width - 19 - rrIdx * 30;
       const stroke = dashed ? PALETTE.arrowDashed : PALETTE.arrow;
       const marker = dashed ? 'arrow-dashed' : 'arrow';
       const dash = dashed ? ' stroke-dasharray="6 4"' : '';
@@ -455,11 +456,11 @@ export function renderLayeredDiagram(spec) {
       if (label) {
         const midRailY = (src.midY + dst.midY) / 2;
         const spanH = Math.max(120, Math.abs(src.midY - dst.midY) - 24);
-        const pillLen = Math.min(spanH, Math.max(130, label.length * 7.2 + 24));
+        const pillLen = Math.min(spanH, Math.max(130, label.length * 7.4 + 24));
         body.push(
           `<g transform="translate(${railX}, ${midRailY.toFixed(1)}) rotate(-90)">`,
           `<rect x="${(-pillLen / 2).toFixed(1)}" y="-11" width="${pillLen.toFixed(1)}" height="22" rx="11" fill="#ffffff" stroke="${stroke}" stroke-width="1.1"/>`,
-          `<text x="0" y="4" text-anchor="middle" font-size="12" font-weight="600" fill="${PALETTE.ink}">${escapeXml(label)}</text>`,
+          `<text x="0" y="4.2" text-anchor="middle" font-size="12.5" font-weight="600" fill="${PALETTE.ink}">${escapeXml(label)}</text>`,
           '</g>'
         );
       }
@@ -2357,15 +2358,25 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
       desc: 'Privacy boundary data flow showing adapter/workflow events passing through telemetry.mjs and LocalOtlpBootstrap allowlist filters while prompts, issue prose, tokens, exception text, and raw user/repo IDs are dropped at source.',
       bands: [
         {
-          columns: 2,
+          columns: 1,
           items: [
-            { title: 'Adapter / Workflow Boundary Event', detail: 'Stage transition, superstep, latency & gate decision', theme: 'blue', badge: 'CANDIDATE SIGNAL' },
             {
               title: 'Dropped Never-Exported Data (Blocked at Source)',
               detail: 'Prompts, issue/PR prose, tokens, exception text, genealogy/private records & raw IDs',
               theme: 'red',
               badge: 'NEVER EXPORTED',
               dashed: true
+            }
+          ]
+        },
+        {
+          columns: 1,
+          items: [
+            {
+              title: 'Adapter / Workflow Boundary Event',
+              detail: 'Stage transition, superstep, latency & gate decision',
+              theme: 'blue',
+              badge: 'CANDIDATE SIGNAL'
             }
           ]
         },
@@ -2380,7 +2391,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           ]
         },
         {
-          columns: 2,
+          columns: 1,
           rowFlow: 'lr',
           items: [
             { title: 'HTTP/protobuf Loopback Exporter', detail: '127.0.0.1 / [::1] only • x-otlp-api-key • 3-second deadline', theme: 'purple' },
@@ -2389,9 +2400,16 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
         }
       ],
       connectors: [
-        { label: 'Strip unallowlisted fields before SDK span/metric/log creation' },
-        { label: 'Export over authenticated local loopback only' }
-      ]
+        { none: true },
+        { label: 'Adapter / workflow boundary event enters allowlist filter' },
+        { label: 'Export allowlisted attributes over authenticated local loopback only' }
+      ],
+      leftRail: {
+        fromBand: 0,
+        toBand: 2,
+        label: 'Blocked at source (never exported)',
+        dashed: true
+      }
     }
   },
 
@@ -2498,23 +2516,27 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     spec: {
       title: '.NET 10 MAF 1.28.0 GA • Specialist Pregel Superstep Topology (#14)',
       subtitle: 'Parallel fan-out/fan-in verification with SHA-256 JSON checkpoints and bounded repair iterations (<=5)',
-      desc: 'Pregel workflow graph in src/SoftwareFactory.Agents showing PlannerExecutor routing blocked contracts immediately or advancing to CoderExecutor, parallel AddFanOutEdge to TestAndCoverageExecutor and SecurityAndReviewExecutor, AddFanInBarrierEdge at GateAggregatorExecutor, bounded RepairLoopBridgeExecutor, and DecisionOutputExecutor.',
+      desc: 'Pregel workflow graph in src/SoftwareFactory.Agents showing PlannerExecutor routing blocked contracts via BlockedOrderToDecisionExecutor to DecisionOutputExecutor or advancing !IsBlocked to CoderExecutor, parallel AddFanOutEdge to TestAndCoverageExecutor and SecurityAndReviewExecutor, AddFanInBarrierEdge at GateAggregatorExecutor, bounded RepairLoopBridgeExecutor looping back to CoderExecutor, and terminal DecisionOutputExecutor.',
       bands: [
         {
-          title: 'Superstep 1: Contract & PathOwnershipGuard Validation',
-          theme: 'blue',
-          columns: 2,
+          columns: 1,
           items: [
-            { title: 'PlannerExecutor', detail: 'Validates WorkItemContract, RepoId, OwnedPaths & offline shadow client', theme: 'white', badge: 'ENTRY' },
-            { title: 'BlockedOrderToDecisionExecutor', detail: 'Immediate fail-closed exit when IsBlocked == true (0 retries)', theme: 'red', badge: 'ISBLOCKED' }
+            {
+              title: 'PlannerExecutor (Superstep 1)',
+              detail: 'Validates WorkItemContract, RepoId, OwnedPaths & offline shadow client',
+              theme: 'blue',
+              badge: 'ENTRY'
+            }
           ]
         },
         {
-          title: 'Superstep 2: Scoped Specialist Implementation',
-          theme: 'amber',
           columns: 1,
           items: [
-            { title: 'CoderExecutor', detail: 'Executes !IsBlocked lane within disjoint OwnedPaths (protected control-plane paths blocked)', theme: 'white' }
+            {
+              title: 'CoderExecutor (Superstep 2)',
+              detail: 'Executes !IsBlocked lane within disjoint OwnedPaths (protected control-plane paths blocked)',
+              theme: 'amber'
+            }
           ]
         },
         {
@@ -2527,12 +2549,35 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           ]
         },
         {
-          title: 'Superstep 4: Barrier Aggregation & SHA-256 Checkpoint (AddFanInBarrierEdge)',
-          theme: 'purple',
-          columns: 2,
+          columns: 1,
           items: [
-            { title: 'GateAggregatorExecutor', detail: 'Synchronizes fan-in results & writes atomic SHA-256 JSON checkpoint', theme: 'white' },
-            { title: 'RepairLoopBridgeExecutor', detail: 'Repairable test/coverage deficit only (Iteration < MaxRepairIterations <= 5)', theme: 'warn', dashed: true }
+            {
+              title: 'GateAggregatorExecutor (Superstep 4 • AddFanInBarrierEdge)',
+              detail: 'Synchronizes fan-in results & writes atomic SHA-256 JSON checkpoint',
+              theme: 'purple'
+            }
+          ]
+        },
+        {
+          columns: 1,
+          items: [
+            {
+              title: 'RepairLoopBridgeExecutor (Bounded Repair Bridge)',
+              detail: 'Repairable test/coverage deficit only (Iteration < MaxRepairIterations <= 5)',
+              theme: 'warn',
+              dashed: true
+            }
+          ]
+        },
+        {
+          columns: 1,
+          items: [
+            {
+              title: 'BlockedOrderToDecisionExecutor (Fail-Closed Short-Circuit)',
+              detail: 'Receives IsBlocked == true contracts from PlannerExecutor (0 repair retries)',
+              theme: 'red',
+              badge: 'ISBLOCKED'
+            }
           ]
         },
         {
@@ -2550,20 +2595,30 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
         { label: '!IsBlocked advances to CoderExecutor' },
         { label: 'AddFanOutEdge dispatches both verification specialists concurrently' },
         { label: 'AddFanInBarrierEdge synchronizes both specialist outcomes' },
-        { label: 'Terminal pass or non-repairable block' }
+        { label: 'NeedsRepair <= MaxRepairIterations -> RepairLoopBridgeExecutor', dashed: true },
+        { none: true },
+        { label: 'BlockedOrderToDecisionExecutor -> DecisionOutputExecutor' }
       ],
       leftRail: {
         fromBand: 0,
-        toBand: 4,
-        label: 'IsBlocked -> DecisionOutput',
+        toBand: 5,
+        label: 'IsBlocked -> BlockedOrderToDecision',
         dashed: true
       },
-      feedbackRail: {
-        fromBand: 3,
-        toBand: 1,
-        label: 'Bounded repair -> CoderExecutor',
-        dashed: true
-      }
+      rightRails: [
+        {
+          fromBand: 4,
+          toBand: 1,
+          label: 'RepairLoopBridge -> CoderExecutor',
+          dashed: true
+        },
+        {
+          fromBand: 3,
+          toBand: 6,
+          label: 'GateAggregator Terminal -> DecisionOutput',
+          dashed: false
+        }
+      ]
     }
   },
 
@@ -2851,6 +2906,19 @@ function strictParseSupportedSvgXml(svgContent, expectedId) {
       if (hasUnescapedEntity(attrChunk)) {
         return { valid: false, reason: `UNESCAPED_AMPERSAND:${expectedId}` };
       }
+      const seenAttrs = new Set();
+      const attrPairRe = /\s+([a-zA-Z_:][a-zA-Z0-9_.:-]*)="([^<>"]*)"/g;
+      let attrMatch;
+      while ((attrMatch = attrPairRe.exec(attrChunk)) !== null) {
+        const attrName = attrMatch[1];
+        if (seenAttrs.has(attrName)) {
+          return {
+            valid: false,
+            reason: `DUPLICATE_XML_ATTRIBUTE:${expectedId}:${tagName}:${attrName}`
+          };
+        }
+        seenAttrs.add(attrName);
+      }
       if (selfClosing !== '/') {
         stack.push(tagName);
       }
@@ -2893,7 +2961,7 @@ export function validateRenderedSvg(svgContent, expectedId = 'diagram') {
   const [, wAttr, hAttr, vbW, vbH] = rootMatch;
   const width = Number(wAttr);
   const height = Number(hAttr);
-  if (width !== Number(vbW) || height !== Number(vbH) || width < 360 || width > 564 || height < 180 || height > 3600) {
+  if (width !== Number(vbW) || height !== Number(vbH) || width < 360 || width > 584 || height < 180 || height > 3600) {
     return { valid: false, reason: `INVALID_SVG_DIMENSIONS:${expectedId}:${wAttr}x${hAttr}` };
   }
   if (!svgContent.includes('<title id="title">') || !svgContent.includes('<desc id="desc">')) {
@@ -3027,7 +3095,8 @@ export function verifyDocDiagramsAndMarkdown({ repoRoot = DEFAULT_REPO_ROOT } = 
   }
 
   const referencedDiagramIds = new Set();
-  const imageLinkRe = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+  const imageLinkRe =
+    /!\[([^\]]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)"']+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
 
   for (const relMd of markdownFiles) {
     const absMd = join(repoRoot, relMd);
@@ -3037,7 +3106,8 @@ export function verifyDocDiagramsAndMarkdown({ repoRoot = DEFAULT_REPO_ROOT } = 
     }
     let m;
     while ((m = imageLinkRe.exec(content)) !== null) {
-      const [, altText, targetHref] = m;
+      const altText = m[1];
+      const targetHref = m[2] ?? m[3];
       if (/^https?:\/\//i.test(targetHref)) continue;
       if (!altText.trim()) {
         return { valid: false, reason: `EMPTY_IMAGE_ALT:${relMd}:${targetHref}` };

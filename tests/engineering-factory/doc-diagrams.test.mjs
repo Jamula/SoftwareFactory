@@ -18,7 +18,7 @@ test('verifies all 32 mobile-ready SVG diagrams match deterministic specs, scale
   assert.equal(DOC_DIAGRAM_SPECS.length, 32);
   const generated = generateAllDocDiagrams({ write: false });
   for (const item of generated) {
-    assert.ok(item.width <= 564, `${item.id} width ${item.width} exceeds mobile-first ceiling`);
+    assert.ok(item.width <= 584, `${item.id} width ${item.width} exceeds mobile-first ceiling`);
     const fontSizes = [...item.svg.matchAll(/\bfont-size="(\d+(?:\.\d+)?)"/g)].map((m) => Number(m[1]));
     assert.ok(fontSizes.length > 0);
     for (const fs of fontSizes) {
@@ -49,6 +49,21 @@ test('verifies all 32 mobile-ready SVG diagrams match deterministic specs, scale
   const readmeDfText = extractPlainText(generated.find((g) => g.id === 'readme-dataflow').svg);
   assert.match(readmeDfText, /Untrusted metadata IDs &amp; SHAs only/);
   assert.doesNotMatch(readmeDfText, /Combined at normalization boundary/);
+
+  // local-dev-sanitized-telemetry connects Adapter/Workflow Boundary Event directly to allowlist filter
+  // and routes Dropped Never-Exported Data separately via Blocked at source rail
+  const sanitizedText = extractPlainText(
+    generated.find((g) => g.id === 'local-dev-sanitized-telemetry').svg
+  );
+  assert.match(sanitizedText, /Adapter \/ workflow boundary event enters allowlist filter/);
+  assert.match(sanitizedText, /Blocked at source \(never exported\)/);
+
+  // maf-specialist-supersteps preserves exact node-to-node routes for RepairLoopBridge, BlockedOrder, and Terminal
+  const mafText = extractPlainText(generated.find((g) => g.id === 'maf-specialist-supersteps').svg);
+  assert.match(mafText, /NeedsRepair &lt;= MaxRepairIterations -&gt; RepairLoopBridgeExecutor/);
+  assert.match(mafText, /RepairLoopBridge -&gt; CoderExecutor/);
+  assert.match(mafText, /GateAggregator Terminal -&gt; DecisionOutput/);
+  assert.match(mafText, /IsBlocked -&gt; BlockedOrderToDecision/);
 
   // workflows-privilege-separation connects Squash Merge Queue to factory-automode-enqueue.yml, not consumer replay
   const workflowsText = extractPlainText(
@@ -133,13 +148,16 @@ test('validateRenderedSvg enforces opaque light background, mobile font-size flo
   const withTrailingGarbage = `${validSample}trailing`;
   assert.match(validateRenderedSvg(withTrailingGarbage, 'trail').reason, /^TRAILING_CONTENT_AFTER_ROOT:/);
 
+  const withDuplicateAttr = validSample.replace('font-size="18.5"', 'font-size="18.5" font-size="18.5"');
+  assert.match(validateRenderedSvg(withDuplicateAttr, 'dup-attr').reason, /^DUPLICATE_XML_ATTRIBUTE:/);
+
   const withBrokenTag = validSample.replace('</desc>', '</title>');
   assert.match(validateRenderedSvg(withBrokenTag, 'tag').reason, /^MISMATCHED_CLOSING_TAG:/);
 
   assert.equal(escapeXml('a < b & c >= "d" \'e\''), 'a &lt; b &amp; c &gt;= &quot;d&quot; &apos;e&apos;');
 });
 
-test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (3+/4+ backticks, tildes, whitespace, uppercase, directives), broken SVG links, empty alt text, or stale diagrams', () => {
+test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (list-items, 3+/4+ backticks, tildes, whitespace, uppercase, directives), titled/broken SVG links, empty alt text, or stale diagrams', () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'sf-doc-diagrams-'));
   try {
     assert.deepEqual(verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }), {
@@ -155,7 +173,7 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (3
     writeFileSync(join(tempRoot, 'README.md'), `# Root\n\n${allLinks}\n`, 'utf8');
     assert.equal(verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).valid, true);
 
-    // Every valid CommonMark / GFM Mermaid fence variant fails closed
+    // Every valid CommonMark / GFM Mermaid fence variant (including list items) fails closed
     for (const fenceVariant of [
       '```mermaid\nflowchart LR\n  A --> B\n```',
       '````mermaid\nflowchart LR\n  A --> B\n````',
@@ -166,6 +184,9 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (3
       '~~~   mermaid\nflowchart LR\n  A --> B\n~~~',
       '   ````  Mermaid\nflowchart LR\n  A --> B\n   ````',
       '> ```MERMAID\n> flowchart LR\n> ```',
+      '- ```mermaid\n  flowchart LR\n  ```',
+      '1. ~~~mermaid\n   flowchart LR\n   ~~~',
+      '  * 2) ```` mermaid\n    flowchart LR\n    ````',
       '```mermaid{init: {"theme": "neutral"}}\nflowchart LR\n  A --> B\n```'
     ]) {
       assert.equal(RAW_MERMAID_FENCE_RE.test(fenceVariant), true, `expected regex match for:\n${fenceVariant}`);
@@ -176,19 +197,31 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (3
       );
     }
 
-    // Broken relative SVG link fails closed
-    writeFileSync(join(tempRoot, 'docs/guide.md'), '# Guide\n\n![Missing](images/diagrams/does-not-exist.svg)\n', 'utf8');
-    assert.equal(
-      verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).reason,
-      'BROKEN_IMAGE_PATH:docs/guide.md:images/diagrams/does-not-exist.svg'
-    );
+    // Broken relative SVG links (both bare and with optional Markdown titles / angle brackets) fail closed
+    for (const brokenEmbed of [
+      '![Missing](images/diagrams/does-not-exist.svg)',
+      '![Missing](images/diagrams/does-not-exist.svg "caption")',
+      "![Missing](images/diagrams/does-not-exist.svg 'caption')",
+      '![Missing](<images/diagrams/does-not-exist.svg> (caption))'
+    ]) {
+      writeFileSync(join(tempRoot, 'docs/guide.md'), `# Guide\n\n${brokenEmbed}\n`, 'utf8');
+      assert.equal(
+        verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).reason,
+        'BROKEN_IMAGE_PATH:docs/guide.md:images/diagrams/does-not-exist.svg'
+      );
+    }
 
-    // Empty alt text fails closed
-    writeFileSync(join(tempRoot, 'docs/guide.md'), `# Guide\n\n![](images/diagrams/${generated[0].id}.svg)\n`, 'utf8');
-    assert.equal(
-      verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).reason,
-      `EMPTY_IMAGE_ALT:docs/guide.md:images/diagrams/${generated[0].id}.svg`
-    );
+    // Empty alt text (both bare and titled) fails closed
+    for (const emptyAltEmbed of [
+      `![](images/diagrams/${generated[0].id}.svg)`,
+      `![](images/diagrams/${generated[0].id}.svg "caption")`
+    ]) {
+      writeFileSync(join(tempRoot, 'docs/guide.md'), `# Guide\n\n${emptyAltEmbed}\n`, 'utf8');
+      assert.equal(
+        verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).reason,
+        `EMPTY_IMAGE_ALT:docs/guide.md:images/diagrams/${generated[0].id}.svg`
+      );
+    }
 
     // Clean guide passes, then stale SVG fails closed
     writeFileSync(join(tempRoot, 'docs/guide.md'), '# Guide\n', 'utf8');
