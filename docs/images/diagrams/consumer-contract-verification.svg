@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="995" viewBox="0 0 900 995" role="img" aria-labelledby="title desc">
+<title id="title">Consumer Onboarding Contract Verification Pipeline (#13)</title>
+<desc id="desc">Five-gate fail-closed verification cascade for Consumer Onboarding Package v1 checking plain-object envelope, dual 40-hex workflow and checkout SHAs, local gate preservation, per-repo credential isolation, and all 6 single-mutation shadow denials.</desc>
+<defs>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="899" height="994" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="450" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">Consumer Onboarding Contract Verification Pipeline (#13)</text>
+<text x="450" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Every gate fails closed immediately with a deterministic reason code; eligible output remains shadow-only</text>
+<rect x="32" y="74" width="430" height="81" rx="10" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="247" y="96" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Consumer Onboarding Package (contractVersion: 1)</text>
+<text x="247" y="116" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Supplied to verifyConsumerOnboardingPackage(pkg,</text>
+<text x="247" y="132.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">peerPackages)</text>
+<path d="M247 157 V181" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="32" y="185" width="430" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="42" y="193" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="50" y="206.5" font-size="11" font-weight="700" fill="#183047">GATE 1</text>
+<text x="247" y="225" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Plain-Object Envelope &amp; Migration-Freeze Guard</text>
+<text x="247" y="245" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Rejects Proxy/getter descriptors, unknown versions &amp;</text>
+<text x="247" y="261.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">active migration freezes</text>
+<rect x="558" y="185" width="310" height="99" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<rect x="568" y="193" width="145.6" height="19" rx="9.5" fill="#f5d5d5" stroke="#c46862" stroke-width="1"/>
+<text x="576" y="206.5" font-size="11" font-weight="700" fill="#6e1c17">FAIL-CLOSED DENIAL</text>
+<text x="713" y="225" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">PACKAGE_INVALID /</text>
+<text x="713" y="243" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">ENROLLMENT_NOT_AUTHORIZED</text>
+<text x="713" y="263" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Proxy/getter trap, bad schema, or</text>
+<text x="713" y="279.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">migrationFreezeClear != true</text>
+<path d="M464 234.5 H554" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
+<rect x="476" y="215.5" width="68" height="17" rx="8.5" fill="#fbeaea" stroke="#b84a42" stroke-width="1"/>
+<text x="510" y="227.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#6e1c17">Reject</text>
+<path d="M247 286 V318" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="257" y="292" width="113.2" height="18" rx="9" fill="#e2f1ea" stroke="#5c947c" stroke-width="1"/>
+<text x="266" y="304.5" font-size="11" font-weight="700" fill="#183047">Valid envelope</text>
+<rect x="32" y="322" width="430" height="117" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="42" y="330" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="50" y="343.5" font-size="11" font-weight="700" fill="#183047">GATE 2</text>
+<text x="247" y="362" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">verifyWorkflowPin: Dual 40-Hex SHAs + Least</text>
+<text x="247" y="380" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Privilege</text>
+<text x="247" y="400" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Requires immutable 40-hex workflow SHA &amp; checkoutRef SHA,</text>
+<text x="247" y="416.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">contents: read, persistCredentials: false</text>
+<rect x="558" y="322" width="310" height="117" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<rect x="568" y="330" width="145.6" height="19" rx="9.5" fill="#f5d5d5" stroke="#c46862" stroke-width="1"/>
+<text x="576" y="343.5" font-size="11" font-weight="700" fill="#6e1c17">FAIL-CLOSED DENIAL</text>
+<text x="713" y="362" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">PIN_REF_NOT_IMMUTABLE_SHA /</text>
+<text x="713" y="380" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">PIN_SHA_MISMATCH</text>
+<text x="713" y="400" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Branch/tag ref, untrusted repo, or</text>
+<text x="713" y="416.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">workflow vs checkout SHA mismatch</text>
+<path d="M464 380.5 H554" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
+<rect x="476" y="361.5" width="68" height="17" rx="8.5" fill="#fbeaea" stroke="#b84a42" stroke-width="1"/>
+<text x="510" y="373.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#6e1c17">Reject</text>
+<path d="M247 441 V473" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="257" y="447" width="99.6" height="18" rx="9" fill="#e2f1ea" stroke="#5c947c" stroke-width="1"/>
+<text x="266" y="459.5" font-size="11" font-weight="700" fill="#183047">PIN_VERIFIED</text>
+<rect x="32" y="477" width="430" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="42" y="485" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="50" y="498.5" font-size="11" font-weight="700" fill="#183047">GATE 3</text>
+<text x="247" y="517" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Policy &amp; Stronger Local Gate Floor</text>
+<text x="247" y="537" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">mode: disabled, killSwitch: true, coverage &gt;= max(95/90,</text>
+<text x="247" y="553.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">existingGates), maxActive &lt;= maxConcurrency</text>
+<rect x="558" y="477" width="310" height="99" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<rect x="568" y="485" width="145.6" height="19" rx="9.5" fill="#f5d5d5" stroke="#c46862" stroke-width="1"/>
+<text x="576" y="498.5" font-size="11" font-weight="700" fill="#6e1c17">FAIL-CLOSED DENIAL</text>
+<text x="713" y="517" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">LOCAL_GATE_WEAKENED /</text>
+<text x="713" y="535" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">SHADOW_POSTURE_REQUIRED</text>
+<text x="713" y="555" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Lowered coverage/check producer, active</text>
+<text x="713" y="571.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">mode, or commented-bot approval</text>
+<path d="M464 526.5 H554" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
+<rect x="476" y="507.5" width="68" height="17" rx="8.5" fill="#fbeaea" stroke="#b84a42" stroke-width="1"/>
+<text x="510" y="519.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#6e1c17">Reject</text>
+<path d="M247 578 V610" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="257" y="584" width="120" height="18" rx="9" fill="#e2f1ea" stroke="#5c947c" stroke-width="1"/>
+<text x="266" y="596.5" font-size="11" font-weight="700" fill="#183047">Gates preserved</text>
+<rect x="32" y="614" width="430" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="42" y="622" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="50" y="635.5" font-size="11" font-weight="700" fill="#183047">GATE 4</text>
+<text x="247" y="654" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Per-Repository Credential Isolation</text>
+<text x="247" y="674" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">scope: repo-read-only-shadow, sharedAdminToken: false,</text>
+<text x="247" y="690.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">unique credentialId across peers</text>
+<rect x="558" y="614" width="310" height="99" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<rect x="568" y="622" width="145.6" height="19" rx="9.5" fill="#f5d5d5" stroke="#c46862" stroke-width="1"/>
+<text x="576" y="635.5" font-size="11" font-weight="700" fill="#6e1c17">FAIL-CLOSED DENIAL</text>
+<text x="713" y="654" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">CREDENTIAL_ISOLATION_VIOLATION</text>
+<text x="713" y="674" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Shared admin token, multi-repo scope, or</text>
+<text x="713" y="690.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">reused peer credentialId</text>
+<path d="M464 663.5 H554" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
+<rect x="476" y="644.5" width="68" height="17" rx="8.5" fill="#fbeaea" stroke="#b84a42" stroke-width="1"/>
+<text x="510" y="656.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#6e1c17">Reject</text>
+<path d="M247 715 V747" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="257" y="721" width="147.2" height="18" rx="9" fill="#e2f1ea" stroke="#5c947c" stroke-width="1"/>
+<text x="266" y="733.5" font-size="11" font-weight="700" fill="#183047">Credential isolated</text>
+<rect x="32" y="751" width="430" height="117" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="42" y="759" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="50" y="772.5" font-size="11" font-weight="700" fill="#183047">GATE 5</text>
+<text x="247" y="791" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">6 Single-Mutation Shadow Denials + 1-Commit</text>
+<text x="247" y="809" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Rollback Spec</text>
+<text x="247" y="829" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Stale/dismissed/commented-bot review, wrong repo, 0</text>
+<text x="247" y="845.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">quota, killSwitch + commitsToRevert === 1</text>
+<rect x="558" y="751" width="310" height="117" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<rect x="568" y="759" width="145.6" height="19" rx="9.5" fill="#f5d5d5" stroke="#c46862" stroke-width="1"/>
+<text x="576" y="772.5" font-size="11" font-weight="700" fill="#6e1c17">FAIL-CLOSED DENIAL</text>
+<text x="713" y="791" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">SHADOW_REPLAY_INCOMPLETE /</text>
+<text x="713" y="809" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">ROLLBACK_INVALID</text>
+<text x="713" y="829" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Mutated baseline, missing denial proof,</text>
+<text x="713" y="845.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">or &gt;1 rollback commit</text>
+<path d="M464 809.5 H554" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
+<rect x="476" y="790.5" width="68" height="17" rx="8.5" fill="#fbeaea" stroke="#b84a42" stroke-width="1"/>
+<text x="510" y="802.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#6e1c17">Reject</text>
+<path d="M247 870 V902" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="257" y="876" width="154" height="18" rx="9" fill="#e2f1ea" stroke="#5c947c" stroke-width="1"/>
+<text x="266" y="888.5" font-size="11" font-weight="700" fill="#183047">All 6 denials proven</text>
+<rect x="32" y="906" width="836" height="64.5" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
+<text x="450" y="928" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">ONBOARDING_CONTRACT_VERIFIED (shadow: true, liveActivation: false)</text>
+<text x="450" y="948" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Ready for disabled-at-rest Stage 1 PR; Stage 2 requires separate owner auth &amp; real unattended @copilot merge</text>
+</g>
+</svg>

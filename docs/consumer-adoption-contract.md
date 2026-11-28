@@ -24,42 +24,13 @@ Shared contract [#13](https://github.com/Jamula/SoftwareFactory/issues/13) (`M03
 
 ## Contract verifier data flow and rollback sequence diagrams
 
-### 1. Onboarding contract verification pipeline (`flowchart TD`)
+### 1. Onboarding contract verification pipeline
 
-```mermaid
-flowchart TD
-  IN["Consumer Onboarding Package (contractVersion: 1)"] --> ENV{"Plain-Object Envelope &<br/>Registry Guard"}
-  ENV -->|"Proxy / Getter / Frozen Migration"| DENY1["PACKAGE_INVALID /<br/>ENROLLMENT_NOT_AUTHORIZED"]
-  ENV -->|"Valid"| PIN{"verifyWorkflowPin:<br/>Dual 40-Hex SHAs +<br/>contents:read"}
-  PIN -->|"Branch/Tag or SHA Mismatch"| DENY2["PIN_REF_NOT_IMMUTABLE_SHA /<br/>PIN_SHA_MISMATCH"]
-  PIN -->|"PIN_VERIFIED"| GATES{"Policy & Local Gate Floor:<br/>mode: disabled, killSwitch: true,<br/>>= max(95/90, existingGates)"}
-  GATES -->|"Weakened Gate or Active Mode"| DENY3["LOCAL_GATE_WEAKENED /<br/>SHADOW_POSTURE_REQUIRED"]
-  GATES -->|"Preserved"| CRED{"Credential Isolation:<br/>repo-read-only-shadow,<br/>Unique credentialId"}
-  CRED -->|"Shared Token / Multi-Repo"| DENY4["CREDENTIAL_ISOLATION_VIOLATION"]
-  CRED -->|"Isolated"| REPLAY{"6 Exact Single-Mutation<br/>Shadow Denials + Rollback Spec"}
-  REPLAY -->|"Incomplete Mutation"| DENY5["SHADOW_REPLAY_INCOMPLETE /<br/>ROLLBACK_INVALID"]
-  REPLAY -->|"All 6 Denials Proven"| OK["ONBOARDING_CONTRACT_VERIFIED<br/>(shadow: true, liveActivation: false)"]
-```
+![Onboarding contract verification pipeline showing five sequential fail-closed gates and their exact denial codes from envelope guard through dual 40-hex SHA pin, gate floor, credential isolation, and 6 shadow denials](images/diagrams/consumer-contract-verification.svg)
 
 ### 2. Single-consumer rollback isolation sequence diagram
 
-```mermaid
-sequenceDiagram
-  autonumber
-  actor Owner as Target Repo Owner (e.g., Spellbook)
-  participant Target as Target Consumer Repo
-  participant Ver as verifyIndependentRollback
-  participant Peers as Jamula/SoftwareFactory + FamilyTree + FamilyHub
-
-  Owner->>Target: Set mode: "disabled" & killSwitch: true
-  Owner->>Target: Revoke only target repo credentialId (cred-shadow-spellbook)
-  Owner->>Target: Merge reviewed 1-commit revert of 2-file onboarding pin
-  Target->>Ver: Supply rollback receipt (queuedLiveMutations: 0)
-  Ver->>Target: Confirm evaluate() === STOPPED & credential revoked
-  Ver->>Peers: Re-verify peer packages & unique credentialIds unchanged
-  Peers-->>Ver: ONBOARDING_CONTRACT_VERIFIED (0 cross-repo impact)
-  Ver-->>Owner: SINGLE_REPO_ROLLBACK_VERIFIED
-```
+![Single-consumer rollback isolation sequence diagram proving stopping and reverting one consumer leaves SoftwareFactory and peer consumers completely unaffected](images/diagrams/consumer-contract-rollback-sequence.svg)
 
 ## Component compatibility and provenance catalog
 `CONSUMER_COMPONENT_CATALOG` enumerates the frozen, read-only factory surfaces reusable by consumers without copying consumer secrets or mutating GitHub:

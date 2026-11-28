@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="938" height="1006" viewBox="0 0 938 1006" role="img" aria-labelledby="title desc">
+<title id="title">3-Stage Consumer Onboarding &amp; 1-Commit Rollback Sequence</title>
+<desc id="desc">Sequence diagram tracing Repository Owner requesting a read-only plan from &lt;=5 settings, verifying 6 shadow denials, merging a disabled-at-rest 2-file PR for STAGE_1_SHADOW_ONBOARDED, separately authorizing real @copilot delivery for STAGE_2_AUTONOMOUS_ACCEPTED, and optional 1-commit independent rollback.</desc>
+<defs>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="937" height="1005" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="469" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">3-Stage Consumer Onboarding &amp; 1-Commit Rollback Sequence</text>
+<text x="469" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Stage 0 dry-run (&lt;=5m) -&gt; Stage 1 disabled shadow PR (&lt;=15m) -&gt; Stage 2 real @copilot merge ($0 spend)</text>
+<path d="M117.0 124.0 V939.5" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M293.0 124.0 V939.5" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M469.0 124.0 V939.5" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M645.0 124.0 V939.5" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M821.0 124.0 V939.5" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<rect x="36.0" y="74" width="162" height="50" rx="9" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.5"/>
+<text x="117.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Actor: Repository</text>
+<text x="117.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Owner</text>
+<rect x="36.0" y="939.5" width="162" height="44" rx="8" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.2"/>
+<text x="117.0" y="965.3" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Repository Owner</text>
+<rect x="212.0" y="74" width="162" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="293.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">buildReadOnlyOnboard</text>
+<text x="293.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">ingPlan</text>
+<rect x="212.0" y="939.5" width="162" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="293.0" y="958.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">buildReadOnlyOnboardingP</text>
+<text x="293.0" y="972.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">lan</text>
+<rect x="388.0" y="74" width="162" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="469.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Consumer Repo</text>
+<text x="469.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">(Default Branch)</text>
+<rect x="388.0" y="939.5" width="162" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="469.0" y="958.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Consumer Repo (Default</text>
+<text x="469.0" y="972.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Branch)</text>
+<rect x="564.0" y="74" width="162" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="645.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Onboarding Verifier</text>
+<text x="645.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">+ Scorecard</text>
+<rect x="564.0" y="939.5" width="162" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="645.0" y="958.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Onboarding Verifier +</text>
+<text x="645.0" y="972.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Scorecard</text>
+<rect x="740.0" y="74" width="162" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="821.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">@copilot</text>
+<text x="821.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">(copilot-swe-agent)</text>
+<rect x="740.0" y="939.5" width="162" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="821.0" y="958.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">@copilot</text>
+<text x="821.0" y="972.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">(copilot-swe-agent)</text>
+<rect x="20" y="761" width="898" height="160.5" rx="9" fill="#e8eff7" fill-opacity="0.38" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="20" y="761" width="46" height="23" rx="6" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.2"/>
+<text x="43" y="776.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">OPT</text>
+<text x="76" y="777" font-size="12" font-weight="700" fill="#183047">Independent Single-Repository Rollback</text>
+<rect x="84.5" y="146.0" width="241" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="205.0" y="161.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">1 natural-language request + &lt;=5</text>
+<text x="205.0" y="177.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">settings (0 mutations, $0 spend)</text>
+<path d="M117.0 195.0 H289.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="117.0" cy="195.0" r="9.5" fill="#183047"/>
+<text x="117.0" y="198.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">1</text>
+<rect x="61.0" y="213.0" width="288" height="56.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="205.0" y="228.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">2 files</text>
+<text x="205.0" y="244.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">(softwarefactory-shadow-replay.yml +</text>
+<text x="205.0" y="259.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">softwarefactory-policy.json) in &lt;=5 min</text>
+<path d="M293.0 277.5 H121.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="293.0" cy="277.5" r="9.5" fill="#183047"/>
+<text x="293.0" y="281.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">2</text>
+<rect x="153.5" y="295.5" width="455" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="381.0" y="311.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Run 6 single-mutation shadow denials + dual 40-hex SHA pin check</text>
+<path d="M117.0 329.0 H641.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="117.0" cy="329.0" r="9.5" fill="#183047"/>
+<text x="117.0" y="332.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">3</text>
+<rect x="163.5" y="347.0" width="435" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="381.0" y="362.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">ONBOARDING_CONTRACT_VERIFIED (0 overwritten files, 0 external</text>
+<text x="381.0" y="378.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">services)</text>
+<path d="M645.0 396.0 H121.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="645.0" cy="396.0" r="9.5" fill="#183047"/>
+<text x="645.0" y="399.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">4</text>
+<rect x="75.5" y="414.0" width="435" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="293.0" y="429.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Merge disabled-at-rest 2-file PR in &lt;=15 min (mode: disabled,</text>
+<text x="293.0" y="445.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">killSwitch: true)</text>
+<path d="M117.0 463.0 H465.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="117.0" cy="463.0" r="9.5" fill="#183047"/>
+<text x="117.0" y="466.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">5</text>
+<rect x="423.0" y="481.0" width="268" height="56.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="557.0" y="496.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">evaluateConsumerOnboardingSuccess -&gt;</text>
+<text x="557.0" y="512.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">STAGE_1_SHADOW_ONBOARDED (accepted:</text>
+<text x="557.0" y="527.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">false)</text>
+<path d="M469.0 545.5 H641.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="469.0" cy="545.5" r="9.5" fill="#183047"/>
+<text x="469.0" y="549.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">6</text>
+<rect x="44.0" y="563.5" width="850.0" height="32" rx="8" fill="#fff4db" stroke="#c8963e" stroke-width="1.3"/>
+<text x="469.0" y="582.5" text-anchor="middle" font-size="12" font-weight="600" fill="#5b3a08">Separate owner authorization + GitHub Billing $0 overage hard-stops verified</text>
+<rect x="434.0" y="611.5" width="422" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="645.0" y="627.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Land &gt;=1 real bounded unattended issue on healthy protected</text>
+<text x="645.0" y="642.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">defaultBranch</text>
+<path d="M821.0 660.5 H473.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="821.0" cy="660.5" r="9.5" fill="#183047"/>
+<text x="821.0" y="664.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">7</text>
+<rect x="410.0" y="678.5" width="294" height="56.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="557.0" y="694.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">evaluateConsumerOnboardingSuccess(synthe</text>
+<text x="557.0" y="709.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">tic: false) -&gt;</text>
+<text x="557.0" y="725.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">STAGE_2_AUTONOMOUS_ACCEPTED</text>
+<path d="M469.0 743.0 H641.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="469.0" cy="743.0" r="9.5" fill="#183047"/>
+<text x="469.0" y="746.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">8</text>
+<rect x="79.0" y="795.0" width="428" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="293.0" y="810.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Revert 1 onboarding commit + revoke only target credentialId</text>
+<path d="M117.0 828.5 H465.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="117.0" cy="828.5" r="9.5" fill="#183047"/>
+<text x="117.0" y="832.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">9</text>
+<rect x="423.0" y="846.5" width="268" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="557.0" y="862.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">verifyIndependentRollback -&gt; STOPPED</text>
+<text x="557.0" y="877.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">(SoftwareFactory &amp; peers unaffected)</text>
+<path d="M469.0 895.5 H641.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="469.0" cy="895.5" r="9.5" fill="#183047"/>
+<text x="469.0" y="899.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">10</text>
+</g>
+</svg>

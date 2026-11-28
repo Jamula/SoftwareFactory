@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1030" height="1077" viewBox="0 0 1030 1077" role="img" aria-labelledby="title desc">
+<title id="title">Target M02 Cross-Runtime Orchestration &amp; Checkpoint Sequence</title>
+<desc id="desc">Sequence diagram showing target M02 integration from factory-orchestrator.lock.yml and Node 26 run.mjs CAS claim into .NET 10 MAF Planner/Coder executors, parallel Test/Coverage and Security/Review fan-out, SHA-256 checkpointing, bounded repair resume, and Squash Merge Queue.</desc>
+<defs>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="1029" height="1076" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="515" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">Target M02 Cross-Runtime Orchestration &amp; Checkpoint Sequence</text>
+<text x="515" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Outer gh-aw &amp; Node 26 admission paired with inner .NET 10 MAF Pregel supersteps and SHA-256 checkpoints</text>
+<path d="M110.0 124.0 V995.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M272.0 124.0 V995.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M434.0 124.0 V995.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M596.0 124.0 V995.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M758.0 124.0 V995.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M920.0 124.0 V995.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<rect x="36.0" y="74" width="148" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="110.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">factory-orchestrat</text>
+<text x="110.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">or.lock.yml</text>
+<rect x="36.0" y="995" width="148" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="110.0" y="1014.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">factory-orchestrator.</text>
+<text x="110.0" y="1027.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">lock.yml</text>
+<rect x="198.0" y="74" width="148" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="272.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Node 26 run.mjs +</text>
+<text x="272.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">CAS</text>
+<rect x="198.0" y="995" width="148" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="272.0" y="1020.8" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Node 26 run.mjs + CAS</text>
+<rect x="360.0" y="74" width="148" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="434.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">MAF Planner &amp;</text>
+<text x="434.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Coder (.NET 10)</text>
+<rect x="360.0" y="995" width="148" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="434.0" y="1014.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">MAF Planner &amp; Coder</text>
+<text x="434.0" y="1027.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">(.NET 10)</text>
+<rect x="522.0" y="74" width="148" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="596.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Fan-Out Test +</text>
+<text x="596.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Security</text>
+<rect x="522.0" y="995" width="148" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="596.0" y="1014.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Fan-Out Test +</text>
+<text x="596.0" y="1027.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Security</text>
+<rect x="684.0" y="74" width="148" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="758.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">GateAggregator +</text>
+<text x="758.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Checkpoint</text>
+<rect x="684.0" y="995" width="148" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="758.0" y="1014.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">GateAggregator +</text>
+<text x="758.0" y="1027.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Checkpoint</text>
+<rect x="846.0" y="74" width="148" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="920.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">protected-squash +</text>
+<text x="920.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">MQ</text>
+<rect x="846.0" y="995" width="148" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="920.0" y="1020.8" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">protected-squash + MQ</text>
+<rect x="20" y="657.5" width="990" height="319.5" rx="9" fill="#e8eff7" fill-opacity="0.38" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="20" y="657.5" width="46" height="23" rx="6" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.2"/>
+<text x="43" y="673" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">ALT</text>
+<text x="76" y="673.5" font-size="12" font-weight="700" fill="#183047">Repairable test/coverage deficit (&lt; MaxRepairIterations)</text>
+<path d="M20 743 H1010" fill="none" stroke="#6c859e" stroke-width="1.3" stroke-dasharray="5 4"/>
+<rect x="32" y="747" width="442" height="19" rx="9.5" fill="#ffffff" stroke="#8fa3b8" stroke-width="1"/>
+<text x="42" y="760.5" font-size="11.5" font-weight="700" fill="#183047">[else Security/ownership violation or repair budget exhausted]</text>
+<path d="M20 822.5 H1010" fill="none" stroke="#6c859e" stroke-width="1.3" stroke-dasharray="5 4"/>
+<rect x="32" y="826.5" width="400" height="19" rx="9.5" fill="#ffffff" stroke="#8fa3b8" stroke-width="1"/>
+<text x="42" y="840" font-size="11.5" font-weight="700" fill="#183047">[else All specialist &amp; exact-head CI/review gates clear]</text>
+<rect x="70.5" y="146.0" width="241" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="191.0" y="161.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Trigger read-only reconcile with</text>
+<text x="191.0" y="177.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">deliveryId &amp; W3C traceparent</text>
+<path d="M110.0 195.0 H268.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="110.0" cy="195.0" r="9.5" fill="#183047"/>
+<text x="110.0" y="198.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">1</text>
+<path d="M272.0 219.0 H306.0 V250.0 H276.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="272.0" cy="219.0" r="9.5" fill="#183047"/>
+<text x="272.0" y="222.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">2</text>
+<rect x="316.0" y="213.0" width="375" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="503.5" y="228.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Verify .lock.yml SHA-256, $0 billing meters (#105) &amp;</text>
+<text x="503.5" y="244.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">non-estimated quota (#7)</text>
+<path d="M272.0 276.0 H306.0 V307.0 H276.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="272.0" cy="276.0" r="9.5" fill="#183047"/>
+<text x="272.0" y="279.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">3</text>
+<rect x="316.0" y="270.0" width="335" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="483.5" y="285.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Claim disjoint ownedPaths via non-force CAS on</text>
+<text x="483.5" y="301.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">refs/heads/work-queue</text>
+<rect x="219.0" y="327.0" width="268" height="56.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="353.0" y="342.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Target M02 handoff: WorkItemContract</text>
+<text x="353.0" y="358.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">(RepositoryId, HeadSha, OwnedPaths,</text>
+<text x="353.0" y="373.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">TraceParent)</text>
+<path d="M272.0 391.5 H430.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="272.0" cy="391.5" r="9.5" fill="#183047"/>
+<text x="272.0" y="395.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">4</text>
+<path d="M434.0 415.5 H468.0 V446.5 H438.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="434.0" cy="415.5" r="9.5" fill="#183047"/>
+<text x="434.0" y="419.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">5</text>
+<rect x="478.0" y="409.5" width="368" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="662.0" y="425.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">PathOwnershipGuard blocks protected control-plane &amp;</text>
+<text x="662.0" y="440.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">out-of-lane paths</text>
+<rect x="374.5" y="466.5" width="281" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="515.0" y="482.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">AddFanOutEdge (execute Test/Coverage &amp;</text>
+<text x="515.0" y="497.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Security/Review in same superstep)</text>
+<path d="M434.0 515.5 H592.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="434.0" cy="515.5" r="9.5" fill="#183047"/>
+<text x="434.0" y="519.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">6</text>
+<rect x="556.5" y="533.5" width="241" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="677.0" y="549.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">AddFanInBarrierEdge synchronizes</text>
+<text x="677.0" y="564.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">specialist outputs</text>
+<path d="M596.0 582.5 H754.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="596.0" cy="582.5" r="9.5" fill="#183047"/>
+<text x="596.0" y="586.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">7</text>
+<path d="M758.0 606.5 H792.0 V637.5 H762.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="758.0" cy="606.5" r="9.5" fill="#183047"/>
+<text x="758.0" y="610.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">8</text>
+<rect x="624.0" y="600.5" width="382" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="815.0" y="616.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Atomic .tmp -&gt; move checkpoint write (FixedTimeEquals</text>
+<text x="815.0" y="631.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">SHA-256 digest)</text>
+<rect x="382.0" y="691.5" width="428" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="596.0" y="707.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Resume from committed superstep (priorSuperstepsRepeated: 0)</text>
+<path d="M758.0 725.0 H438.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="758.0" cy="725.0" r="9.5" fill="#183047"/>
+<text x="758.0" y="728.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">9</text>
+<rect x="301.0" y="771.0" width="428" height="25.5" rx="8" fill="#fbeaea" stroke="#b84a42" stroke-width="1.1"/>
+<text x="515.0" y="786.5" text-anchor="middle" font-size="12" font-weight="500" fill="#6e1c17">Fail closed (blocked) &amp; trip circuit breaker on rogue signal</text>
+<path d="M758.0 804.5 H276.0" fill="none" stroke="#b84a42" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#cross-danger)"/>
+<circle cx="758.0" cy="804.5" r="9.5" fill="#b84a42"/>
+<text x="758.0" y="808.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">10</text>
+<rect x="371.0" y="850.5" width="288" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="515.0" y="866.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">DecisionOutput (eligible, shadow: true)</text>
+<path d="M758.0 884.0 H276.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="758.0" cy="884.0" r="9.5" fill="#183047"/>
+<text x="758.0" y="887.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">11</text>
+<rect x="361.5" y="902.0" width="469" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="596.0" y="917.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Build enqueuePullRequest(expectedHeadOid, jump: false) -&gt; ALLGREEN</text>
+<text x="596.0" y="933.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Squash</text>
+<path d="M272.0 951.0 H916.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="272.0" cy="951.0" r="9.5" fill="#183047"/>
+<text x="272.0" y="954.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">12</text>
+<text x="515" y="1059" text-anchor="middle" font-size="12.5" font-weight="500" fill="#4c647c">Boundary note: today run.mjs and SoftwareFactory.Agents run independently; live M01 uses native copilot-swe-agent[bot].</text>
+</g>
+</svg>

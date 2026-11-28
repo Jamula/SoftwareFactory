@@ -20,24 +20,7 @@ References: https://aspire.dev/dashboard/explore/ ; https://aspire.dev/dashboard
 
 ### Consumer AppHost telemetry & verification sequence diagram
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant Owner as Consumer CI / Developer
-  participant Host as Isolated AppHost (Loopback TLS + Auth)
-  participant Shadow as Explicit-Start Synthetic Resource
-  participant Store as Loopback OTLP + Run-Mode SQLite
-  participant Ver as Node 26 Read-Only Verifiers
-
-  Owner->>Host: Start with pinned runtime & scoped NODE_EXTRA_CA_CERTS
-  Owner->>Shadow: Trigger single synthetic evaluation (0 live GitHub/provider calls)
-  Shadow->>Store: Export factory.evaluate span + stage.count + stage.duration + correlated log
-  Shadow-->>Owner: Emit STOPPED + LOCAL_SDK_SHUTDOWN_COMPLETE
-  Owner->>Ver: Verify trace/log correlation (verify-dashboard-export.mjs or verify-dashboard-api.mjs)
-  Owner->>Host: Bounded clean stop
-  Owner->>Ver: Verify cumulative SQLite metrics (verify-dashboard-metric-receipt.mjs <aspire-data-root>)
-  Owner->>Owner: Delete temporary files (never upload raw DB or exports)
-```
+![Consumer AppHost telemetry and Node-only verification sequence diagram showing isolated loopback TLS startup, explicit-start synthetic evaluation, trace/log correlation, and SQLite cumulative metric checks](images/diagrams/aspire-consumer-telemetry-sequence.svg)
 
 ## Consumer boundary (`M03` → `M04` → `M05`)
 

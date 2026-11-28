@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1122" height="1205" viewBox="0 0 1122 1205" role="img" aria-labelledby="title desc">
+<title id="title">Review-Repair &amp; Squash Merge Queue Integration Sequence</title>
+<desc id="desc">Sequence diagram showing candidate HEAD_1 parallel checks and initial review, Gate blocking on HEAD_1 findings, Worker pushing consolidated HEAD_2 fix and explicitly re-requesting review, parallel HEAD_2 verification, and ALLGREEN Squash Merge Queue landing on main.</desc>
+<defs>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="1121" height="1204" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="561" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">Review-Repair &amp; Squash Merge Queue Integration Sequence</text>
+<text x="561" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Ruleset 28054442 sets review_on_push: false — any repair commit requires explicit final-head re-review</text>
+<path d="M105.0 124.0 V1139.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M257.0 124.0 V1139.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M409.0 124.0 V1139.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M561.0 124.0 V1139.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M713.0 124.0 V1139.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M865.0 124.0 V1139.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M1017.0 124.0 V1139.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
+<rect x="36.0" y="74" width="138" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="105.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Native @copilot</text>
+<text x="105.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Lane</text>
+<rect x="36.0" y="1139" width="138" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="105.0" y="1164.8" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Native @copilot Lane</text>
+<rect x="188.0" y="74" width="138" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="257.0" y="103.8" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Candidate PR</text>
+<rect x="188.0" y="1139" width="138" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="257.0" y="1164.8" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Candidate PR</text>
+<rect x="340.0" y="74" width="138" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="409.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Linux/Win CI +</text>
+<text x="409.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">CodeQL</text>
+<rect x="340.0" y="1139" width="138" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="409.0" y="1158.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Linux/Win CI +</text>
+<text x="409.0" y="1171.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">CodeQL</text>
+<rect x="492.0" y="74" width="138" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="561.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Independent</text>
+<text x="561.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Reviewer</text>
+<rect x="492.0" y="1139" width="138" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="561.0" y="1164.8" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Independent Reviewer</text>
+<rect x="644.0" y="74" width="138" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="713.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">core +</text>
+<text x="713.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">protected-squash</text>
+<rect x="644.0" y="1139" width="138" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="713.0" y="1158.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">core +</text>
+<text x="713.0" y="1171.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">protected-squash</text>
+<rect x="796.0" y="74" width="138" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="865.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Squash Merge</text>
+<text x="865.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Queue</text>
+<rect x="796.0" y="1139" width="138" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="865.0" y="1164.8" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Squash Merge Queue</text>
+<rect x="948.0" y="74" width="138" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="1017.0" y="103.8" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Protected main</text>
+<rect x="948.0" y="1139" width="138" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
+<text x="1017.0" y="1164.8" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Protected main</text>
+<rect x="20" y="605" width="1082" height="160.5" rx="9" fill="#e8eff7" fill-opacity="0.38" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="20" y="605" width="46" height="23" rx="6" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.2"/>
+<text x="43" y="620.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">PAR</text>
+<text x="76" y="621" font-size="12" font-weight="700" fill="#183047">Re-Verify Final HEAD_2 Checks &amp; Final HEAD_2 Review</text>
+<rect x="20" y="213" width="1082" height="160.5" rx="9" fill="#e8eff7" fill-opacity="0.38" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="20" y="213" width="46" height="23" rx="6" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.2"/>
+<text x="43" y="228.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">PAR</text>
+<text x="76" y="229" font-size="12" font-weight="700" fill="#183047">Parallel Automated Checks &amp; Initial Review Trigger</text>
+<rect x="54.0" y="146.0" width="254" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="181.0" y="161.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Push candidate HEAD_1 &amp; mark ready</text>
+<text x="181.0" y="177.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">for review</text>
+<path d="M105.0 195.0 H253.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="105.0" cy="195.0" r="9.5" fill="#183047"/>
+<text x="105.0" y="198.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">1</text>
+<rect x="199.0" y="247.0" width="268" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="333.0" y="262.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Run exact-head Linux/Windows 98%/95%</text>
+<text x="333.0" y="278.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">+ CodeQL</text>
+<path d="M257.0 296.0 H405.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="257.0" cy="296.0" r="9.5" fill="#183047"/>
+<text x="257.0" y="299.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">2</text>
+<rect x="241.5" y="314.0" width="335" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="409.0" y="329.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Trigger initial review (review_on_push: false)</text>
+<path d="M257.0 347.5 H557.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="257.0" cy="347.5" r="9.5" fill="#183047"/>
+<text x="257.0" y="351.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">3</text>
+<rect x="251.5" y="383.5" width="315" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="409.0" y="399.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Inline comment or summary finding on HEAD_1</text>
+<path d="M561.0 417.0 H261.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="561.0" cy="417.0" r="9.5" fill="#183047"/>
+<text x="561.0" y="420.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">4</text>
+<rect x="291.0" y="435.0" width="388" height="25.5" rx="8" fill="#fbeaea" stroke="#b84a42" stroke-width="1.1"/>
+<text x="485.0" y="450.5" text-anchor="middle" font-size="12" font-weight="500" fill="#6e1c17">Block eligibility (REVIEW_MISSING / unresolved thread)</text>
+<path d="M713.0 468.5 H261.0" fill="none" stroke="#b84a42" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#cross-danger)"/>
+<circle cx="713.0" cy="468.5" r="9.5" fill="#b84a42"/>
+<text x="713.0" y="472.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">5</text>
+<rect x="50.5" y="486.5" width="261" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="181.0" y="502.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Batch all fixes into HEAD_2 + reply</text>
+<text x="181.0" y="517.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">&amp; resolve HEAD_1 threads</text>
+<path d="M105.0 535.5 H253.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="105.0" cy="535.5" r="9.5" fill="#183047"/>
+<text x="105.0" y="539.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">6</text>
+<rect x="102.0" y="553.5" width="462" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="333.0" y="569.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Explicitly request fresh review on HEAD_2 (review_on_push: false)</text>
+<path d="M105.0 587.0 H557.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="105.0" cy="587.0" r="9.5" fill="#183047"/>
+<text x="105.0" y="590.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">7</text>
+<rect x="206.0" y="639.0" width="254" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="333.0" y="654.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Re-run exact-head checks on HEAD_2</text>
+<path d="M257.0 672.5 H405.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="257.0" cy="672.5" r="9.5" fill="#183047"/>
+<text x="257.0" y="676.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">8</text>
+<rect x="506.5" y="690.5" width="261" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="637.0" y="706.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Submit clear review on exact HEAD_2</text>
+<text x="637.0" y="721.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">(summaryDisposition: clear)</text>
+<path d="M561.0 739.5 H709.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="561.0" cy="739.5" r="9.5" fill="#183047"/>
+<text x="561.0" y="743.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">9</text>
+<rect x="390.5" y="775.5" width="341" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="561.0" y="791.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">All checks green + coverage &gt;=98%/95% on HEAD_2</text>
+<path d="M409.0 809.0 H709.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="409.0" cy="809.0" r="9.5" fill="#183047"/>
+<text x="409.0" y="812.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">10</text>
+<rect x="658.5" y="827.0" width="261" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="789.0" y="842.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">enqueuePullRequest(expectedHeadOid:</text>
+<text x="789.0" y="858.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">HEAD_2, jump: false)</text>
+<path d="M713.0 876.0 H861.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="713.0" cy="876.0" r="9.5" fill="#183047"/>
+<text x="713.0" y="879.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">11</text>
+<rect x="496.5" y="894.0" width="281" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="637.0" y="909.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Trigger merge_group (checks_requested)</text>
+<path d="M865.0 927.5 H413.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="865.0" cy="927.5" r="9.5" fill="#183047"/>
+<text x="865.0" y="931.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">12</text>
+<rect x="577.0" y="945.5" width="120" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="637.0" y="961.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">ALLGREEN</text>
+<path d="M409.0 979.0 H861.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<circle cx="409.0" cy="979.0" r="9.5" fill="#183047"/>
+<text x="409.0" y="982.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">13</text>
+<rect x="850.5" y="997.0" width="181" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="941.0" y="1012.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Squash commit landed on</text>
+<text x="941.0" y="1028.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">refs/heads/main</text>
+<path d="M865.0 1046.0 H1013.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="865.0" cy="1046.0" r="9.5" fill="#183047"/>
+<text x="865.0" y="1049.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">14</text>
+<rect x="657.5" y="1064.0" width="415" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
+<text x="865.0" y="1079.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Verify main-health-audit.mjs + emit 9-link W3C traceparent</text>
+<text x="865.0" y="1095.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">receipt</text>
+<path d="M1017.0 1113.0 H717.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="1017.0" cy="1113.0" r="9.5" fill="#183047"/>
+<text x="1017.0" y="1116.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">15</text>
+</g>
+</svg>

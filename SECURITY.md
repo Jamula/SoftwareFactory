@@ -22,38 +22,7 @@ For threat scenarios and validation requirements see [threat model](docs/threat-
 
 ## Security trust-boundary and data flow diagram
 
-```mermaid
-flowchart LR
-  subgraph EXT["Untrusted External Surface"]
-    E1["Issue / PR Bodies & Comments"]
-    E2["Fork / Unmerged PR Code"]
-    E3["Curated Lessons & LLM Proposals"]
-  end
-
-  subgraph SAN["Deterministic Fail-Closed Boundary"]
-    S1["Descriptor & Prototype Guard (Reject Proxy/Getter)"]
-    S2["gh-aw-lock-verifier.mjs (SHA-256 .lock.yml + persist-credentials: false)"]
-    S3["billing-hardstop-smoke.mjs ($0 Overage Hard-Stops across 3 Meters)"]
-  end
-
-  subgraph CB["External Anti-Rogue Circuit Breakers (Outside Agent Loop)"]
-    C1["Protected Control-Plane Lock (.github/workflows, *.lock.yml, policy, rulesets)"]
-    C2["PathOwnershipGuard (Disjoint Owned Paths Only)"]
-    C3["9-Link W3C traceparent Provenance Verifier"]
-  end
-
-  subgraph ACT["Scoped Outcomes"]
-    A1["Blocked + Kill Switch Tripped (On Any Violation)"]
-    A2["Read-Only Shadow Receipt / Staged safe-outputs"]
-    A3["GitHub Native Squash Merge Queue (Sole Path to main)"]
-  end
-
-  EXT -->|"Metadata & SHA refs only (never executed in privileged jobs)"| SAN
-  SAN --> CB
-  CB -->|"Violation / Unknown"| A1
-  CB -->|"Verified Shadow"| A2
-  CB -->|"All Gates + Independent Review Clear"| A3
-```
+![Security trust-boundary and anti-rogue circuit-breaker data flow diagram showing untrusted surface, deterministic fail-closed boundary, external circuit breakers, and scoped outcomes](docs/images/diagrams/security-trust-boundary.svg)
 
 Velocity targets never override mandatory security gates. Refer to the [engineering standards](docs/engineering-standards.md) for independent exact-head review, coverage evidence, authorization, exceptions and rollout requirements. No synthetic replay result or administrative setting is authority to merge.
 

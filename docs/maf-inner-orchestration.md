@@ -14,19 +14,7 @@ No Semantic Kernel, archived AutoGen, or retired GitHub Models packages are refe
 
 ## Specialist superstep topology (`#14`)
 
-```mermaid
-flowchart LR
-  P[PlannerExecutor] -->|!IsBlocked| C[CoderExecutor]
-  P -->|IsBlocked| B[BlockedOrderToDecisionExecutor]
-  B --> D[DecisionOutputExecutor]
-  C -->|AddFanOutEdge| T[TestAndCoverageExecutor]
-  C -->|AddFanOutEdge| S[SecurityAndReviewExecutor]
-  T -->|AddFanInBarrierEdge| G[GateAggregatorExecutor]
-  S -->|AddFanInBarrierEdge| G
-  G -->|NeedsRepair <= MaxRepairIterations| R[RepairLoopBridgeExecutor]
-  R --> C
-  G -->|Terminal| D
-```
+![Microsoft Agent Framework .NET 10 specialist Pregel superstep topology showing PlannerExecutor, CoderExecutor, parallel TestAndCoverage and SecurityAndReview fan-out, GateAggregator barrier, bounded repair bridge, and DecisionOutput](images/diagrams/maf-specialist-supersteps.svg)
 
 1. **Contract and path-ownership enforcement (`WorkItemContract` & `PathOwnershipGuard`)**:
    - Validates `RepositoryId` against the trusted repository scope, `RepositorySlug`, 40-char lowercase `HeadSha`, `IssueNumber`, kebab-case `LaneId`, allowlisted `SpecialistRole` (`api`, `data`, `security`, `test`, `infra`, `ui`, `docs`, `coordinator`), `OwnedPaths`, W3C `TraceParent`, `MaxRepairIterations` (`0..5`), and coverage floors (`>=98%` lines / `>=95%` branches for SoftwareFactory; `>=95%` / `>=90%` or stricter consumer floors).

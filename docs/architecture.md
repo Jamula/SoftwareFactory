@@ -14,96 +14,17 @@ Every evaluator, inner workflow, and shadow adapter is deterministic, fail-close
 
 ### 1. Layered system architecture diagram
 
-```mermaid
-flowchart TB
-  subgraph L1["Layer 1: Outer GitHub Orchestration & Durable Queue (M01)"]
-    EV["Trusted GitHub Events (issues, pull_request_target, workflow_run, push, 10m schedule)"]
-    LOCK["factory-orchestrator.md + .lock.yml (github/gh-aw v1.2.2+, safe-outputs staged: true)"]
-    WQ["refs/heads/work-queue (work-queue-cas.mjs Non-Force Git-Ref CAS, Protocol v3)"]
-  end
-
-  subgraph L2["Layer 2: Node.js 26.13.1 Deterministic Control Plane (71 .mjs Modules)"]
-    COORD["tools/engineering-coordinator/ (10 modules: planner, coordinator, project-config, work-queue-cas, review-provider)"]
-    FACT["tools/engineering-factory/ (61 modules: core, coverage-evidence, protected-squash, automode-enqueuer, anti-rogue-audit)"]
-    CLI["run.mjs Unified CLI (9 stage flags + --receipt, <=262KB plain-JSON guard)"]
-  end
-
-  subgraph L3["Layer 3: Native Cloud Workers (M01) & Standalone .NET 10 MAF Engine (M02)"]
-    CLOUD["Native Workers: copilot-swe-agent[bot] (Public/Private) & Cloud Automations (Private/Internal)"]
-    DOTNET["src/SoftwareFactory.Agents/ (.NET 10.0.404 + MAF 1.28.0 GA; standalone synthetic CLI/AppHost today)"]
-    CP["IntegrityVerifiedJsonCheckpointStore (SHA-256 JSON Digests, priorSuperstepsRepeated: 0)"]
-    MEM["curated-lessons.mjs (Provenance-Bound Scoped Context Selector)"]
-  end
-
-  subgraph L4["Layer 4: Protected Integration, Observability & Consumers (M01-M05)"]
-    RULES["Default-Branch-Ruleset 28054442 + Org Ruleset 16162572 + Squash Merge Queue (ALLGREEN)"]
-    ASPIRE["apphost.cs (Aspire 17.0.0 Loopback OTLP + Run-Mode SQLite Metrics)"]
-    BOARD[".github/extensions/factory-board (Read-Only Milestones, Issues, PRs & Merge Queue #135)"]
-    CONS["Consumer Onboarding (#13): M03 Spellbook (#11) -> M04 FamilyTree (#36) -> M05 FamilyHub (#12)"]
-  end
-
-  EV --> LOCK --> CLI
-  CLI --> COORD & FACT
-  COORD <--> WQ
-  FACT --> CLOUD
-  MEM -. "Target M02 Context Feed" .-> DOTNET
-  FACT -. "Target M02 WorkItemContract Handoff" .-> DOTNET
-  DOTNET <--> CP
-  FACT --> RULES
-  FACT & DOTNET --> ASPIRE
-  EV --> BOARD
-  FACT -. "Dual 40-Hex SHA Pin" .-> CONS
-```
+![Four-layer SoftwareFactory v2 system architecture diagram covering outer GitHub orchestration, Node 26 71-module control plane, cloud workers and standalone .NET 10 MAF engine, and protected integration with M03-M05 consumers](images/diagrams/architecture-layered-system.svg)
 
 ### 2. Target cross-runtime orchestration and checkpoint resume sequence diagram
 
 > **Implementation boundary note:** Today `run.mjs` does **not** spawn `SoftwareFactory.Agents` or transmit a live `WorkItemContract`; `src/SoftwareFactory.Agents/` runs independently via its synthetic CLI (`--smoke` / `--benchmark`) and explicit-start AppHost resource while live `M01` worker tasks use native `copilot-swe-agent[bot]` / Cloud Automations. The sequence below illustrates the **target `M02` cross-runtime integration** combining outer `gh-aw`/Node admission with inner `.NET 10` MAF specialist supersteps.
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant Lock as factory-orchestrator.lock.yml
-  participant CLI as Node 26 run.mjs + work-queue-cas.mjs
-  participant Plan as Target Handoff: MAF PlannerExecutor & CoderExecutor (.NET 10)
-  participant Fan as Parallel TestAndCoverage + SecurityAndReview
-  participant Agg as GateAggregator + SHA-256 CheckpointStore
-  participant Squash as protected-squash.mjs + Squash Merge Queue
-
-  Lock->>CLI: Trigger read-only reconcile with deliveryId & traceparent
-  CLI->>CLI: Verify .lock.yml SHA-256, $0 billing meters (#105), non-estimated quota (#7)
-  CLI->>CLI: Claim disjoint ownedPaths via non-force CAS on refs/heads/work-queue
-  CLI-->>Plan: Target M02 handoff: supply WorkItemContract (RepositoryId, HeadSha, OwnedPaths, TraceParent)
-  Plan->>Plan: PathOwnershipGuard blocks protected control-plane & out-of-lane paths
-  Plan->>Fan: AddFanOutEdge (execute Test/Coverage & Security/Review in same superstep)
-  Fan->>Agg: AddFanInBarrierEdge synchronize results
-  Agg->>Agg: Atomic .tmp -> move checkpoint write (FixedTimeEquals SHA-256 digest)
-  alt Repairable test/coverage deficit (< MaxRepairIterations)
-    Agg->>Plan: Resume from committed superstep (priorSuperstepsRepeated: 0)
-  else Security/ownership violation or repair budget exhausted
-    Agg-->>CLI: Fail closed (blocked) & trip circuit breaker if rogue signal detected
-  else All specialist & exact-head CI/review gates clear
-    Agg-->>CLI: DecisionOutput (eligible, shadow: true)
-    CLI->>Squash: Build enqueuePullRequest(expectedHeadOid, jump: false) -> ALLGREEN Squash
-  end
-```
+![Target cross-runtime orchestration and SHA-256 checkpoint resume sequence diagram from factory-orchestrator.lock.yml and Node 26 run.mjs to .NET 10 MAF executors and Squash Merge Queue](images/diagrams/architecture-cross-runtime-sequence.svg)
 
 ### 3. 9-link W3C `traceparent` provenance and anti-rogue data flow diagram
 
-```mermaid
-flowchart LR
-  L1["1. Event deliveryId"] --> L2["2. gh-aw .lock.yml SHA-256"]
-  L2 --> L3["3. Git-Ref CAS Lease Gen"]
-  L3 --> L4["4. Mission Control taskId/sessionId"]
-  L4 --> L5["5. Signed Commit SHA"]
-  L5 --> L6["6. Exact-Head CI / CodeQL / 98-95 Coverage"]
-  L6 --> L7["7. Independent Review ID (Summary Clear)"]
-  L7 --> L8["8. Merge Queue Squash SHA"]
-  L8 --> L9["9. Verified Healthy main Receipt"]
-
-  L3 & L5 & L6 & L9 --> CB{"anti-rogue-audit.mjs<br/>Circuit Breaker<br/>(Outside Agent Loop)"}
-  CB -->|"Chain intact & owned paths valid"| KAIZEN["ai-credit-scorecard.mjs (#18) +<br/>optimistic-improver.mjs (#137)"]
-  CB -->|"Missing link, protected path touch,<br/>burn spike, or main failure"| KILL["Immediate Repository Kill Switch<br/>(killSwitch: true)"]
-```
+![Nine-link W3C traceparent causal provenance chain flowing into anti-rogue-audit.mjs circuit breaker with Kaizen scorecard approval or immediate repository kill switch](images/diagrams/architecture-traceparent-provenance.svg)
 
 ### `tools/engineering-factory/` (`61` modules) — policy evaluators, admission/audit gates, metadata adapters, and telemetry
 

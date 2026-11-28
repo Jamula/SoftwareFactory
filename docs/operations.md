@@ -30,74 +30,17 @@ dotnet run --project src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj --
 
 ### 1. Operational control plane & circuit-breaker architecture diagram
 
-```mermaid
-flowchart TB
-  subgraph OP["Human Operator Controls (GitHub Settings & Rulesets)"]
-    V1["vars.FACTORY_GHAW_ENABLED / vars.FACTORY_SHADOW_ENABLED (Default-Off)"]
-    V2["GitHub Billing $0 Overage Hard-Stops (AI Credits, Premium Requests, Sandboxes/Actions)"]
-    V3["Per-Repository Policy (mode: disabled, killSwitch: true, 1-Commit Rollback)"]
-  end
-
-  subgraph AUTO["Automated External Circuit Breakers (Outside Agent Loop)"]
-    CB1["gh-aw-lock-verifier.mjs (.md <-> .lock.yml SHA-256 Parity)"]
-    CB2["work-queue-cas.mjs (Non-Force Git-Ref CAS + Bounded Lease TTL)"]
-    CB3["anti-rogue-audit.mjs (Protected Path Lock + 9-Link W3C traceparent)"]
-    CB4["main-health-audit.mjs (Post-Merge Wave Halt on main Failure)"]
-  end
-
-  subgraph HALT["Fail-Closed Stop States"]
-    STOP1["STOPPED / SHADOW_POSTURE_REQUIRED"]
-    STOP2["BUDGET_UNKNOWN / PAID_OVERAGE_ALLOWED"]
-    STOP3["HALTED_ON_POST_MERGE_MAIN_FAILURE"]
-  end
-
-  V1 & V2 & V3 --> CB1 & CB2 & CB3 & CB4
-  CB1 & CB3 -->|"Drift / Rogue Edit"| STOP1
-  CB2 -->|"Quota Missing / Overage"| STOP2
-  CB4 -->|"Broken main Check"| STOP3
-```
+![Operational control plane and automated external circuit-breaker diagram mapping human operator controls and automated verifiers to deterministic fail-closed stop states](images/diagrams/operations-control-plane.svg)
 
 ### 2. Lease crash-recovery and post-merge wave-halt sequence diagram
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant W1 as Stalled Worker Run #1
-  participant WQ as refs/heads/work-queue (Git-Ref CAS)
-  participant Rec as 10-Min Recovery Tick (factory-orchestrator)
-  participant W2 as Fresh Worker Run #2
-  participant Main as Protected main + main-health-audit.mjs
-
-  W1->>WQ: claimWorkQueueLease -> gen=7 (issue #42, TTL=3600s)
-  Note over W1: Runner lost / timed out without terminal release
-  Rec->>WQ: reconcileWorkQueueRunStates({refStore, observedRuns, nowMs})
-  WQ-->>Rec: Non-force CAS marks entry requeued at gen=8 (gen=7 fenced)
-  W1--xWQ: Late renew/settle with stale gen=7 rejected (STALE_GENERATION)
-  W2->>WQ: claimWorkQueueLease(issue #42) -> replacement lease gen=9 (0 duplicate active leases)
-  W2->>Main: PR squashed via Merge Queue -> post-merge push checks run
-  alt Post-merge main check fails
-    Main->>Rec: Emit HALTED_ON_POST_MERGE_MAIN_FAILURE + trip kill switch
-    Note over Rec,Main: Next wave blocked until remediation PR restores mainRecoveryVerified: true
-  else Post-merge main green
-    Main->>WQ: settleWorkQueueLease({ ..., generation: 9, outcome: "completed" }) & unblock dependents
-  end
-```
+![Lease crash-recovery and post-merge wave-halt sequence diagram showing stale worker generation fencing on refs/heads/work-queue and post-merge main health checks](images/diagrams/operations-lease-recovery-sequence.svg)
 
 ### 3. Unified `run.mjs` CLI and Kaizen telemetry data flow diagram
 
 `run.mjs --receipt` serializes a sanitized JSON execution receipt to `stdout` only—its default `observe` adapter is a no-op and `run.mjs` constructs no OTLP SDK or exporter. Loopback OTLP export occurs only when an explicit local/AppHost bootstrap (`local-otel-sdk.mjs` + `telemetry.mjs` `createSignals`) injects an `observe` callback around the runner.
 
-```mermaid
-flowchart LR
-  IN["FACTORY_INPUT_JSON (<=262KB)<br/>or Bounded Public REST Metadata"] --> CLI["tools/engineering-factory/run.mjs<br/>(Default observe: no-op)"]
-  CLI --> M1["--smoke / --inventory"]
-  CLI --> M2["--reconcile-pull / --reconcile-issue / --reconcile-event"]
-  CLI --> M3["--plan-lanes / --evaluate-squash"]
-  CLI --> M4["--verify-admission / --verify-m01-readiness"]
-  M1 & M2 & M3 & M4 --> REC["createExecutionReceipt (--receipt)<br/>Sanitized JSON Receipt on stdout"]
-  CLI -. "Optional Explicit Bootstrap Injection<br/>(local-otel-sdk.mjs + createSignals)" .-> OTLP["Loopback OTLP<br/>(Aspire 17.0.0 Dashboard)"]
-  REC --> KAIZEN["ai-credit-scorecard.mjs (#18) +<br/>optimistic-improver.mjs (#137)<br/>(>=5-Outcome Cohort & Auto-Revert Spec)"]
-```
+![Unified run.mjs CLI and Kaizen telemetry data flow diagram showing bounded input, nine CLI stage flags, sanitized stdout JSON receipts, optional loopback OTLP injection, and Kaizen cohort evaluation](images/diagrams/operations-cli-telemetry-dataflow.svg)
 
 ## Incident response and troubleshooting
 

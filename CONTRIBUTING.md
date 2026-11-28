@@ -13,45 +13,11 @@ Thank you for helping build a reusable, deterministic, fail-closed engineering f
 
 ### Contributor PR-to-Merge-Queue sequence diagram
 
-```mermaid
-sequenceDiagram
-  autonumber
-  actor Dev as Contributor / Isolated Lane Agent
-  participant Local as Local Toolchain (Node 26.13.1 + .NET 10.0.404)
-  participant PR as GitHub Pull Request (main)
-  participant CI as Exact-Head CI + CodeQL + Copilot Review
-  participant MQ as Squash Merge Queue (Ruleset 28054442)
-
-  Dev->>Local: Claim disjoint ownedPaths (0 overlap, <=3 concurrent worktrees)
-  Dev->>Local: npm ci --ignore-scripts && npm run test:coverage (>=98%/95%)
-  Dev->>Local: dotnet test --configuration Release -p:CollectCoverage=true (>=98%/95%)
-  Dev->>Local: node tools/engineering-factory/run.mjs --smoke && rm -rf coverage artifacts
-  Dev->>PR: Push HEAD_1 & open ready-for-review PR (non-closing if partial)
-  PR->>CI: Trigger Linux/Windows checks + initial Copilot review (review_on_push: false)
-  CI-->>Dev: Review comments & check statuses on HEAD_1
-  opt If review findings require code/doc changes (HEAD_2)
-    Dev->>PR: Batch all fixes into 1 consolidated push (HEAD_2) & resolve HEAD_1 threads
-    Dev->>PR: Explicitly re-request independent review on final HEAD_2 (review_on_push: false)
-    PR->>CI: Re-run exact-head checks + await clear review on final HEAD_2
-    CI-->>Dev: Final HEAD_2 checks green & final HEAD_2 review clear
-  end
-  Dev->>MQ: enqueuePullRequest(expectedHeadOid: final HEAD) once 0 unresolved threads & green checks
-  MQ->>CI: Re-verify merge_group (checks_requested)
-  CI-->>MQ: ALLGREEN
-  MQ->>PR: Atomic squash merge into protected main
-```
+![Contributor pull request to Squash Merge Queue sequence diagram showing local 98/95 validation, ready-for-review PR, consolidated HEAD_2 repair re-review, and ALLGREEN merge queue](docs/images/diagrams/contributing-pr-sequence.svg)
 
 ### Local validation data flow diagram
 
-```mermaid
-flowchart LR
-  SRC["Edited Files (Disjoint Lane)"] --> GUARD["no-python-guard.mjs + Secret-Pattern Scan"]
-  SRC --> NODE["Node 26.13.1 Test Runner (70+ .mjs Modules)"]
-  SRC --> DOTNET[".NET 10.0.404 xUnit + Coverlet (18 Tests)"]
-  NODE --> REP["coverage-reporter.mjs (>=98% Line / >=95% Branch Per File & Total)"]
-  DOTNET --> COV["Coverlet MSBuild Gate (>=98% Line / >=95% Branch)"]
-  GUARD & REP & COV --> CLEAN["Clean Temp Artifacts -> Ready to Commit & Push"]
-```
+![Local validation data flow diagram from disjoint edited files through zero-Python guard, Node 26 coverage reporter, and .NET 10 Coverlet gate to clean commit readiness](docs/images/diagrams/contributing-validation-dataflow.svg)
 
 ## Required local validation commands
 
@@ -113,6 +79,6 @@ Workflow, ruleset, policy, and privilege changes require explicit human owner si
 
 ## Documentation and local runtime standards
 
-Update architecture, CLI flags, workflow tables, and consumer contracts alongside code changes, and verify doc-contract assertions via `npm run test:coverage` before pushing. Keep target capabilities clearly distinguished from evidenced live outcomes.
+Update architecture, CLI flags, workflow tables, and consumer contracts alongside code changes, regenerate/verify mobile-compatible SVG documentation diagrams via `node scripts/render-doc-diagrams.mjs` (`node scripts/render-doc-diagrams.mjs --check`), and verify doc-contract assertions via `npm run test:coverage` before pushing. Keep target capabilities clearly distinguished from evidenced live outcomes.
 
 Follow [local development and observability](docs/local-development.md): **Aspire `17.0.0` AppHost** (`apphost.cs`) and loopback-authenticated **OpenTelemetry/OTLP** are verified on GitHub-hosted Linux and Windows runners ([#17](https://github.com/Jamula/SoftwareFactory/issues/17), [#118](https://github.com/Jamula/SoftwareFactory/issues/118)), while headless Node and `.NET` test suites remain independently runnable without Docker or external collectors. GitHub is the orchestrator; a personal laptop or open chat is never a runtime dependency.

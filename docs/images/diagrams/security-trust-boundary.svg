@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="834" viewBox="0 0 880 834" role="img" aria-labelledby="title desc">
+<title id="title">Security Trust-Boundary &amp; Anti-Rogue Circuit-Breaker Flow</title>
+<desc id="desc">Four-stage security trust-boundary diagram from untrusted external surface through deterministic fail-closed guards and external anti-rogue circuit breakers to scoped blocked, shadow, or Squash Merge Queue outcomes.</desc>
+<defs>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="879" height="833" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="440" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">Security Trust-Boundary &amp; Anti-Rogue Circuit-Breaker Flow</text>
+<text x="440" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Velocity objectives never override mandatory provenance, ownership, billing, or Squash Merge Queue gates</text>
+<rect x="32" y="74" width="816" height="151" rx="12" fill="#fff0d9" fill-opacity="0.45" stroke="#bf8a3d" stroke-width="1.5"/>
+<rect x="32" y="74" width="816" height="30" rx="12" fill="#fae2be" stroke="#bf8a3d" stroke-width="1"/>
+<text x="440" y="94" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">1. Untrusted External Surface (Never Executed as Instructions)</text>
+<rect x="50" y="110" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="175.33333333333331" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Issue / PR Bodies &amp; Comments</text>
+<text x="175.33333333333331" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Treated strictly as untrusted</text>
+<text x="175.33333333333331" y="168.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">user prose</text>
+<rect x="314.66666666666663" y="110" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="439.99999999999994" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Fork / Unmerged PR Code</text>
+<text x="439.99999999999994" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Never checked out in privileged</text>
+<text x="439.99999999999994" y="168.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">workflows</text>
+<rect x="579.3333333333333" y="110" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="704.6666666666666" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Curated Lessons &amp; LLM</text>
+<text x="704.6666666666666" y="150" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Proposals</text>
+<text x="704.6666666666666" y="170" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Cannot weaken gates or touch</text>
+<text x="704.6666666666666" y="186.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">control plane</text>
+<path d="M440 227 V269" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="200.0" y="236.3" width="480" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="440.0" y="252.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Metadata &amp; 40-hex SHA refs only (never executed in privileged jobs)</text>
+<rect x="32" y="273" width="816" height="133" rx="12" fill="#f5e8cb" fill-opacity="0.45" stroke="#b5893a" stroke-width="1.5"/>
+<rect x="32" y="273" width="816" height="30" rx="12" fill="#eed9ad" stroke="#b5893a" stroke-width="1"/>
+<text x="440" y="293" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">2. Deterministic Fail-Closed Boundary</text>
+<rect x="50" y="309" width="250.66666666666666" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="175.33333333333331" y="331" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Descriptor &amp; Prototype Guard</text>
+<text x="175.33333333333331" y="351" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Rejects Proxy traps, getters &amp;</text>
+<text x="175.33333333333331" y="367.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">custom prototypes</text>
+<rect x="314.66666666666663" y="309" width="250.66666666666666" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="439.99999999999994" y="331" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">gh-aw-lock-verifier.mjs</text>
+<text x="439.99999999999994" y="351" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">SHA-256 .md &lt;-&gt; .lock.yml +</text>
+<text x="439.99999999999994" y="367.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">persist-credentials: false</text>
+<rect x="579.3333333333333" y="309" width="250.66666666666666" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="704.6666666666666" y="331" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">billing-hardstop-smoke.mjs</text>
+<text x="704.6666666666666" y="351" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">#105 $0 overage hard-stops</text>
+<text x="704.6666666666666" y="367.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">across all 3 meters</text>
+<path d="M440 408 V450" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="343.0" y="417.3" width="194" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="440.0" y="433.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Plain-JSON verified facts</text>
+<rect x="32" y="454" width="816" height="151" rx="12" fill="#e1eaf7" fill-opacity="0.45" stroke="#6e8eb0" stroke-width="1.5"/>
+<rect x="32" y="454" width="816" height="30" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="440" y="474" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">3. External Anti-Rogue Circuit Breakers (Outside Every Agent Loop)</text>
+<rect x="50" y="490" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="175.33333333333331" y="512" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Protected Control-Plane Lock</text>
+<text x="175.33333333333331" y="532" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">.github/workflows, *.lock.yml,</text>
+<text x="175.33333333333331" y="548.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">policy, rulesets &amp; evaluators</text>
+<rect x="314.66666666666663" y="490" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="439.99999999999994" y="512" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">PathOwnershipGuard</text>
+<text x="439.99999999999994" y="532" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Disjoint owned paths only; 0</text>
+<text x="439.99999999999994" y="548.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">out-of-lane edits</text>
+<rect x="579.3333333333333" y="490" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="704.6666666666666" y="512" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">9-Link W3C traceparent</text>
+<text x="704.6666666666666" y="530" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Verifier</text>
+<text x="704.6666666666666" y="550" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Unbroken causal chain from event</text>
+<text x="704.6666666666666" y="566.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">deliveryId to main</text>
+<path d="M440 607 V623" fill="none" stroke="#4f667d" stroke-width="2"/>
+<path d="M440 623 H175.3 V656.0" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
+<rect x="107.3" y="628.0" width="136" height="19" rx="9.5" fill="#ffffff" stroke="#b84a42" stroke-width="1"/>
+<text x="175.3" y="641.5" text-anchor="middle" font-size="11" font-weight="600" fill="#183047">Violation / Unknown</text>
+<path d="M440 623 H440.0 V656.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="372.0" y="628.0" width="136" height="19" rx="9.5" fill="#ffffff" stroke="#4f667d" stroke-width="1"/>
+<text x="440.0" y="641.5" text-anchor="middle" font-size="11" font-weight="600" fill="#183047">Verified Shadow</text>
+<path d="M440 623 H704.7 V656.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="636.7" y="628.0" width="136" height="19" rx="9.5" fill="#ffffff" stroke="#4f667d" stroke-width="1"/>
+<text x="704.7" y="641.5" text-anchor="middle" font-size="11" font-weight="600" fill="#183047">All Gates + Review Clear</text>
+<rect x="32" y="659" width="816" height="151" rx="12" fill="#ffffff" fill-opacity="0.45" stroke="#9ab0c4" stroke-width="1.5"/>
+<rect x="32" y="659" width="816" height="30" rx="12" fill="#e8eff6" stroke="#9ab0c4" stroke-width="1"/>
+<text x="440" y="679" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">4. Scoped Deterministic Outcomes</text>
+<rect x="50" y="695" width="250.66666666666666" height="99" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<text x="175.33333333333331" y="717" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">Blocked + Kill Switch</text>
+<text x="175.33333333333331" y="735" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">Tripped</text>
+<text x="175.33333333333331" y="755" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Immediate halt on any violation</text>
+<text x="175.33333333333331" y="771.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">or unknown fact</text>
+<rect x="314.66666666666663" y="695" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="439.99999999999994" y="717" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Read-Only Shadow Receipt</text>
+<text x="439.99999999999994" y="737" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Sanitized JSON receipt / staged</text>
+<text x="439.99999999999994" y="753.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">safe-outputs</text>
+<rect x="579.3333333333333" y="695" width="250.66666666666666" height="99" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
+<text x="704.6666666666666" y="717" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">GitHub Native Squash Merge</text>
+<text x="704.6666666666666" y="735" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Queue</text>
+<text x="704.6666666666666" y="755" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Sole authorized path to</text>
+<text x="704.6666666666666" y="771.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">protected main (ALLGREEN)</text>
+</g>
+</svg>

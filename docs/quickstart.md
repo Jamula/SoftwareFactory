@@ -2,13 +2,7 @@
 
 **No GitHub credential, cloud service, agent subscription, or external collector is needed to run the offline validation and synthetic smoke suites.**
 
-```mermaid
-flowchart LR
-  CLONE["1. Clone Reviewed Commit<br/>(Node 26.13.1 + .NET 10.0.404)"] --> SMOKE["2. Zero-Install Smoke:<br/>node tools/engineering-factory/run.mjs --smoke"]
-  SMOKE --> NODE_COV["3. Node 98%/95% Gate:<br/>npm ci --ignore-scripts &&<br/>npm run test:coverage (70+ .mjs)"]
-  NODE_COV --> NET_COV["4. .NET MAF 1.28.0 Gate:<br/>dotnet test -p:CollectCoverage=true<br/>(18 xUnit Tests, 98%/95%)"]
-  NET_COV --> ASPIRE_OPT["5. Optional Local OTLP:<br/>aspire run --apphost apphost.cs<br/>(Loopback Dashboard)"]
-```
+![Five-step local quickstart pipeline from cloning reviewed commit through zero-install smoke check, Node 26 98/95 coverage gate, .NET 10 MAF 98/95 gate, and optional Aspire loopback dashboard](images/diagrams/quickstart-pipeline.svg)
 
 ## 1. Prerequisites
 

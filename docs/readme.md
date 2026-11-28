@@ -83,7 +83,9 @@ Reusable caller example: [`consumer-shadow-tests.yml`](consumer-shadow-tests.yml
 - [Shared engine and isolated consumer boundaries](images/architecture.svg)
 - [Issue-to-merge delivery lifecycle](images/lifecycle.svg)
 
-### Interactive Mermaid diagrams across the documentation suite
+### Mobile-compatible SVG diagrams across the documentation suite (`images/diagrams/*.svg`)
+
+All `32` architecture, sequence, state-machine, and data-flow diagrams across `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `agents/engineering-coordinator.md`, and `docs/*.md` are rendered deterministically via `node scripts/render-doc-diagrams.mjs` (verified with `node scripts/render-doc-diagrams.mjs --check`) into self-contained, opaque high-contrast `.svg` assets so every diagram renders natively on GitHub Mobile (iOS/Android), mobile browsers, desktop `github.com`, and IDE previews without client-side Mermaid JS.
 
 | Diagram type | Where to view |
 | --- | --- |
@@ -93,12 +95,4 @@ Reusable caller example: [`consumer-shadow-tests.yml`](consumer-shadow-tests.yml
 
 ### Documentation map overview
 
-```mermaid
-flowchart LR
-  START["README.md & docs/quickstart.md"] --> ARCH["docs/architecture.md & docs/roadmap.md"]
-  ARCH --> OUTER["Outer Orchestration: workflows.md + gh-aw-orchestration.md + merge-queue-readiness.md"]
-  ARCH --> INNER["Inner Engine: maf-inner-orchestration.md + engineering-coordinator.md + curated-lessons-memory.md"]
-  ARCH --> SAFETY["Safety & Kaizen: engineering-standards.md + policy.md + threat-model.md + anti-rogue-and-optimistic-improvement.md"]
-  ARCH --> OBS["Observability: local-development.md + aspire-telemetry-acceptance.md + factory-board-canvas.md"]
-  ARCH --> ONBOARD["Consumers (M03->M04->M05): consumer-onboarding.md + consumer-adoption-contract.md + aspire-consumer-reference.md"]
-```
+![Documentation map overview connecting README.md and quickstart.md through architecture.md and roadmap.md to five domain guide tracks](images/diagrams/docs-map-overview.svg)

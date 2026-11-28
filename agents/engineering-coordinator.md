@@ -19,16 +19,7 @@ Coordinate approved engineering work for the project named by the separately loa
 
 Authoritative lanes are always loaded from the validated project configuration, never assumed from this prompt. In `config/examples/softwarefactory.json`, the SoftwareFactory reference map partitions every repository surface across five non-overlapping shadow lanes and seven disjoint `knowledgeMap` subsystem components:
 
-```mermaid
-flowchart LR
-  CFG["Trusted Project Config + Fresh knowledgeMap<br/>(source: trusted-default-branch)"] --> PLAN["planner.mjs<br/>Disjoint Path & Acyclic DAG Check"]
-  PLAN --> CAS["work-queue-cas.mjs<br/>Non-Force Git-Ref CAS Lease"]
-  CAS --> L1["engineering-coordinator<br/>(coordinator)"]
-  CAS --> L2["engineering-factory + factory-board<br/>(api / ui)"]
-  CAS --> L3["apphost + dotnet-agents<br/>(infra / api)"]
-  CAS --> L4["workflows<br/>(security)"]
-  CAS --> L5["docs<br/>(docs)"]
-```
+![Engineering Coordinator reference subsystem lane routing from trusted default-branch config through planner.mjs and work-queue-cas.mjs into five disjoint ownership lanes](../docs/images/diagrams/coordinator-subsystem-lanes.svg)
 
 | Component | Shadow lane | Specialist | Non-overlapping owned paths |
 | --- | --- | --- | --- |

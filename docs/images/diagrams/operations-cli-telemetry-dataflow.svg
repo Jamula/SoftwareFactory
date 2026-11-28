@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="615" viewBox="0 0 880 615" role="img" aria-labelledby="title desc">
+<title id="title">Unified run.mjs CLI, Loopback OTLP &amp; Kaizen Data Flow</title>
+<desc id="desc">Data flow from bounded FACTORY_INPUT_JSON or public REST metadata into tools/engineering-factory/run.mjs across nine stage modes, emitting sanitized JSON execution receipts to stdout for AI-credit and Kaizen evaluators plus optional loopback OTLP.</desc>
+<defs>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+</defs>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<rect x="0.5" y="0.5" width="879" height="614" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="440" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">Unified run.mjs CLI, Loopback OTLP &amp; Kaizen Data Flow</text>
+<text x="440" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Default observe callback is a pure no-op; loopback OTLP activates only via explicit AppHost/bootstrap injection</text>
+<rect x="32" y="74" width="394" height="81" rx="10" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="229" y="96" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Bounded Input Source</text>
+<text x="229" y="116" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">FACTORY_INPUT_JSON (&lt;=262KB plain JSON) or same-repo</text>
+<text x="229" y="132.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">REST metadata</text>
+<path d="M428.0 114.5 H450.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="454" y="74" width="394" height="81" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
+<text x="651" y="96" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">tools/engineering-factory/run.mjs</text>
+<text x="651" y="116" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Default observe: no-op (zero network OTLP SDK</text>
+<text x="651" y="132.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">constructed by default)</text>
+<path d="M440 157 V199" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="251.0" y="166.3" width="378" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="440.0" y="182.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Dispatch selected CLI mode (rejects proxies/getters)</text>
+<rect x="32" y="203" width="816" height="259" rx="12" fill="#ffffff" fill-opacity="0.45" stroke="#9ab0c4" stroke-width="1.5"/>
+<rect x="32" y="203" width="816" height="30" rx="12" fill="#e8eff6" stroke="#9ab0c4" stroke-width="1"/>
+<text x="440" y="223" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Nine Deterministic Stage Modes + Optional Loopback OTLP Bootstrap</text>
+<rect x="50" y="239" width="250.66666666666666" height="97.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="175.33333333333331" y="261" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Smoke &amp; Inventory</text>
+<text x="175.33333333333331" y="281" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">--smoke • --inventory</text>
+<rect x="314.66666666666663" y="239" width="250.66666666666666" height="97.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="439.99999999999994" y="261" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Metadata Reconcilers</text>
+<text x="439.99999999999994" y="281" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">--reconcile-pull •</text>
+<text x="439.99999999999994" y="297.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">--reconcile-issue •</text>
+<text x="439.99999999999994" y="314" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">--reconcile-event</text>
+<rect x="579.3333333333333" y="239" width="250.66666666666666" height="97.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="704.6666666666666" y="261" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Lane &amp; Squash Planners</text>
+<text x="704.6666666666666" y="281" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">--plan-lanes • --evaluate-squash</text>
+<rect x="182.33333333333337" y="348.5" width="250.66666666666666" height="97.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="307.6666666666667" y="370.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Admission &amp; M01 Dossier</text>
+<text x="307.6666666666667" y="390.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">--verify-admission •</text>
+<text x="307.6666666666667" y="407" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">--verify-m01-readiness</text>
+<rect x="447" y="348.5" width="250.66666666666666" height="97.5" rx="10" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="572.3333333333334" y="370.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Optional OTLP Bootstrap</text>
+<text x="572.3333333333334" y="390.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">local-otel-sdk.mjs +</text>
+<text x="572.3333333333334" y="407" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">createSignals -&gt; Aspire 17.0.0</text>
+<text x="572.3333333333334" y="423.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">loopback dashboard</text>
+<path d="M440 464 V506" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="183.0" y="473.3" width="514" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="440.0" y="489.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Serialize sanitized stdout receipt -&gt; feed offline Kaizen cohort readout</text>
+<rect x="32" y="510" width="394" height="81" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
+<text x="229" y="532" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">createExecutionReceipt (--receipt)</text>
+<text x="229" y="552" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Sanitized deterministic JSON receipt written to</text>
+<text x="229" y="568.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">stdout</text>
+<path d="M428.0 550.5 H450.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="454" y="510" width="394" height="81" rx="10" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="651" y="532" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Scorecard (#18) &amp; Kaizen (#137)</text>
+<text x="651" y="552" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">ai-credit-scorecard.mjs + optimistic-improver.mjs</text>
+<text x="651" y="568.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">(&gt;=5-outcome cohort)</text>
+</g>
+</svg>
