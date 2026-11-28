@@ -1,114 +1,114 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="1226" viewBox="0 0 880 1226" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="516" height="1994" viewBox="0 0 516 1994" role="img" aria-labelledby="title desc">
 <title id="title">SoftwareFactory v2 • GitHub-Orchestrated Engine</title>
 <desc id="desc">Five-layer architecture showing GitHub Issues and gh-aw v1.2.2+ flowing through the Node.js 26.13.1 deterministic control plane into Copilot Cloud Agent and target .NET 10 MAF execution, protected Squash Merge Queue integration, and M03-M05 consumers.</desc>
 <defs>
-  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
-  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
-  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
 </defs>
 <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-<rect x="0.5" y="0.5" width="879" height="1225" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
-<text x="440" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">SoftwareFactory v2 • GitHub-Orchestrated Engine</text>
-<text x="440" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Authoritative GitHub control plane, deterministic Node 26 moat, workers, Squash Merge Queue, and SHA-pinned consumers</text>
-<rect x="32" y="74" width="816" height="226" rx="12" fill="#e1eaf7" fill-opacity="0.45" stroke="#6e8eb0" stroke-width="1.5"/>
-<rect x="32" y="74" width="816" height="30" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
-<text x="440" y="94" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">1. GitHub Control Plane (Authoritative Backlog &amp; Events)</text>
-<rect x="50" y="110" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">GitHub Issues &amp; Trusted Events</text>
-<text x="241.5" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Authoritative backlog, deliveryId, protected main</text>
-<text x="241.5" y="168.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">events</text>
-<rect x="447" y="110" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="638.5" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">github/gh-aw v1.2.2+ (.lock.yml)</text>
-<text x="638.5" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">SHA-256 frontmatter/body lock verifier</text>
-<rect x="50" y="203" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="225" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">safe-outputs Privilege Separation</text>
-<text x="241.5" y="245" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Read-only agent sandbox -&gt; threat scan -&gt; staged</text>
-<text x="241.5" y="261.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">write jobs</text>
-<rect x="447" y="203" width="383" height="81" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
-<text x="638.5" y="225" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">refs/heads/work-queue (Git-Ref CAS)</text>
-<text x="638.5" y="245" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Ruleset-protected non-force Compare-and-Swap lease</text>
-<text x="638.5" y="261.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">store</text>
-<path d="M440 306 V344" fill="none" stroke="#4f667d" stroke-width="2" marker-start="url(#arrow-rev)" marker-end="url(#arrow)"/>
-<rect x="203.5" y="311.3" width="473" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="327.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Trusted events + bidirectional non-force Git-Ref CAS lease fencing</text>
-<rect x="32" y="348" width="816" height="262" rx="12" fill="#e2f1ea" fill-opacity="0.45" stroke="#5c947c" stroke-width="1.5"/>
-<rect x="32" y="348" width="816" height="30" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
-<text x="440" y="368" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">2. Deterministic Node.js 26.13.1 Control Plane (71 .mjs Modules, &gt;=98% Line / &gt;=95% Branch)</text>
-<rect x="50" y="384" width="383" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="406" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">planner.mjs + coordinator.mjs</text>
-<text x="241.5" y="426" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Disjoint path lanes, acyclic DAG &amp; bounded lease</text>
-<text x="241.5" y="442.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">TTL</text>
-<rect x="447" y="384" width="383" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="638.5" y="406" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">billing-hardstop-smoke.mjs +</text>
-<text x="638.5" y="424" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">cloud-agent-admission.mjs</text>
-<text x="638.5" y="444" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">#105 $0 overage hard-stops &amp; verified non-estimated</text>
-<text x="638.5" y="460.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">quota</text>
-<rect x="50" y="495" width="383" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="517" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">core.mjs + coverage-evidence.mjs +</text>
-<text x="241.5" y="535" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">review-history.mjs</text>
-<text x="241.5" y="555" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Exact-head 98%/95% coverage, summary review &amp;</text>
-<text x="241.5" y="571.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">protected-squash.mjs</text>
-<rect x="447" y="495" width="383" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="638.5" y="517" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">anti-rogue-audit.mjs +</text>
-<text x="638.5" y="535" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">optimistic-improver.mjs</text>
-<text x="638.5" y="555" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">9-link W3C traceparent circuit breaker &amp;</text>
-<text x="638.5" y="571.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">&gt;=5-outcome Kaizen loop</text>
-<path d="M440 612 V654" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="186.5" y="621.3" width="507" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="637.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">$0 overage admission + bounded lane dispatch (Target M02 inner handoff)</text>
-<rect x="32" y="658" width="816" height="151" rx="12" fill="#f5e8cb" fill-opacity="0.45" stroke="#b5893a" stroke-width="1.5"/>
-<rect x="32" y="658" width="816" height="30" rx="12" fill="#eed9ad" stroke="#b5893a" stroke-width="1"/>
-<text x="440" y="678" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">3. Worker &amp; Inner Specialist Execution</text>
-<rect x="50" y="694" width="383" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="716" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">GitHub Copilot Cloud Agent &amp; Automations</text>
-<text x="241.5" y="736" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">copilot-swe-agent[bot] (public/private) &amp; private</text>
-<text x="241.5" y="752.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Cloud Automations</text>
-<rect x="447" y="694" width="383" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="638.5" y="716" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">.NET 10.0.404 + Microsoft Agent Framework</text>
-<text x="638.5" y="734" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">1.28.0 GA</text>
-<text x="638.5" y="754" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Target M02 inner specialist handoff: Pregel</text>
-<text x="638.5" y="770.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">supersteps + SHA-256 checkpoints</text>
-<path d="M440 811 V853" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="200.0" y="820.3" width="480" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="836.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Ready-for-review PR -&gt; exact-head 98%/95% CI, review &amp; 9-link audit</text>
-<rect x="32" y="857" width="816" height="133" rx="12" fill="#fff0d9" fill-opacity="0.45" stroke="#bf8a3d" stroke-width="1.5"/>
-<rect x="32" y="857" width="816" height="30" rx="12" fill="#fae2be" stroke="#bf8a3d" stroke-width="1"/>
-<text x="440" y="877" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">4. Protected Integration &amp; Loopback Observability</text>
-<rect x="50" y="893" width="250.66666666666666" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="175.33333333333331" y="915" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Exact-Head CI &amp; CodeQL</text>
-<text x="175.33333333333331" y="935" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">validate.yml + dotnet-agents.yml</text>
-<text x="175.33333333333331" y="951.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">+ windows-aspire.yml + CodeQL</text>
-<rect x="314.66666666666663" y="893" width="250.66666666666666" height="81" rx="10" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
-<text x="439.99999999999994" y="915" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Squash Merge Queue</text>
-<text x="439.99999999999994" y="935" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Default-Branch-Ruleset 28054442</text>
-<text x="439.99999999999994" y="951.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">+ ALLGREEN atomic squash</text>
-<rect x="579.3333333333333" y="893" width="250.66666666666666" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="704.6666666666666" y="915" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Aspire 17.0.0 + Live Canvas</text>
-<text x="704.6666666666666" y="935" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Authenticated loopback OTLP +</text>
-<text x="704.6666666666666" y="951.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">factory-board read-only Canvas</text>
-<path d="M440 992 V1049" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
-<rect x="200.0" y="1001.0" width="480" height="41" rx="10" fill="#ffffff" stroke="#607589" stroke-width="1.2"/>
-<text x="440.0" y="1017.0" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Immutable dual 40-hex SHA pin (shadow: true, independent repository</text>
-<text x="440.0" y="1032.5" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">authority)</text>
-<rect x="32" y="1053" width="816" height="133" rx="12" fill="#e2f1ea" fill-opacity="0.45" stroke="#5c947c" stroke-width="1.5"/>
-<rect x="32" y="1053" width="816" height="30" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
-<text x="440" y="1073" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">5. Independently SHA-Pinned Consumers (Disabled at Rest, 1-Commit Rollback)</text>
-<rect x="50" y="1089" width="241.33333333333334" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="170.66666666666669" y="1111" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">M03 Consumer #1: Spellbook</text>
-<text x="170.66666666666669" y="1131" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">#11 P0 • &gt;=97%/90% • WebKit/iOS</text>
-<text x="170.66666666666669" y="1147.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">• 2-agent cap</text>
-<path d="M293.3 1129.5 H315.3" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="319.33333333333337" y="1089" width="241.33333333333334" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="440.00000000000006" y="1111" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">M04 Consumer #2: FamilyTree</text>
-<text x="440.00000000000006" y="1131" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">#36 P1 • &gt;=95%/90% • Genealogy</text>
-<text x="440.00000000000006" y="1147.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">data isolation</text>
-<path d="M562.7 1129.5 H584.7" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="588.6666666666667" y="1089" width="241.33333333333334" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="709.3333333333334" y="1111" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">M05 Consumer #3: FamilyHub</text>
-<text x="709.3333333333334" y="1131" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">#12 P1 • Migration-freeze gate</text>
-<text x="709.3333333333334" y="1147.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">• Strict trunk</text>
-<text x="440" y="1208" text-anchor="middle" font-size="12.5" font-weight="500" fill="#4c647c">All repository evaluators remain deterministic and fail-closed ($0 unapproved incremental spend).</text>
+<rect x="0.5" y="0.5" width="515" height="1993" rx="14" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="258" y="31" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">SoftwareFactory v2 • GitHub-Orchestrated</text>
+<text x="258" y="53.5" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Engine</text>
+<text x="258" y="77" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Authoritative GitHub control plane, deterministic Node 26 moat,</text>
+<text x="258" y="94.5" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">workers, Squash Merge Queue, and SHA-pinned consumers</text>
+<rect x="16" y="114" width="484" height="348" rx="12" fill="#e1eaf7" fill-opacity="0.48" stroke="#6e8eb0" stroke-width="1.5"/>
+<rect x="16" y="114" width="484" height="30" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="258" y="133.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">1. GitHub Control Plane (Authoritative Backlog &amp; Events)</text>
+<rect x="28.0" y="154.0" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="177.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">GitHub Issues &amp; Trusted Events</text>
+<text x="258.0" y="198.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Authoritative backlog, deliveryId, protected main events</text>
+<rect x="28.0" y="230.5" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="253.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">github/gh-aw v1.2.2+ (.lock.yml)</text>
+<text x="258.0" y="274.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">SHA-256 frontmatter/body lock verifier</text>
+<rect x="28.0" y="307.0" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="330.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">safe-outputs Privilege Separation</text>
+<text x="258.0" y="351.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Read-only agent sandbox -&gt; threat scan -&gt; staged write jobs</text>
+<rect x="28.0" y="383.5" width="460.0" height="66.5" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
+<text x="258.0" y="406.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">refs/heads/work-queue (Git-Ref CAS)</text>
+<text x="258.0" y="427.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Ruleset-protected non-force Compare-and-Swap lease store</text>
+<path d="M258.0 468.0 V521.0" fill="none" stroke="#4f667d" stroke-width="2" marker-start="url(#arrow-rev)" marker-end="url(#arrow)"/>
+<rect x="37.0" y="472.0" width="442" height="43" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="488.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Trusted events + bidirectional non-force Git-Ref CAS lease</text>
+<text x="258.0" y="505.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">fencing</text>
+<rect x="16" y="525" width="484" height="420" rx="12" fill="#e2f1ea" fill-opacity="0.48" stroke="#5c947c" stroke-width="1.5"/>
+<rect x="16" y="525" width="484" height="48" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
+<text x="258" y="544.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">2. Deterministic Node.js 26.13.1 Control Plane (71 .mjs</text>
+<text x="258" y="562.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Modules, &gt;=98% Line / &gt;=95% Branch)</text>
+<rect x="28.0" y="583.0" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="606.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">planner.mjs + coordinator.mjs</text>
+<text x="258.0" y="627.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Disjoint path lanes, acyclic DAG &amp; bounded lease TTL</text>
+<rect x="28.0" y="659.5" width="460.0" height="85.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="682.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">billing-hardstop-smoke.mjs +</text>
+<text x="258.0" y="701.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">cloud-agent-admission.mjs</text>
+<text x="258.0" y="722.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">#105 $0 overage hard-stops &amp; verified non-estimated quota</text>
+<rect x="28.0" y="755.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="778.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">core.mjs + coverage-evidence.mjs + review-history.mjs</text>
+<text x="258.0" y="799.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Exact-head 98%/95% coverage, summary review &amp;</text>
+<text x="258.0" y="816.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">protected-squash.mjs</text>
+<rect x="28.0" y="849.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="872.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">anti-rogue-audit.mjs + optimistic-improver.mjs</text>
+<text x="258.0" y="893.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">9-link W3C traceparent circuit breaker &amp; &gt;=5-outcome Kaizen</text>
+<text x="258.0" y="910.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">loop</text>
+<path d="M258.0 947.0 V1004.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="24.0" y="955.0" width="468" height="43" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="971.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">$0 overage admission + bounded lane dispatch (Target M02 inner</text>
+<text x="258.0" y="988.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">handoff)</text>
+<rect x="16" y="1008" width="484" height="230" rx="12" fill="#f5e8cb" fill-opacity="0.48" stroke="#b5893a" stroke-width="1.5"/>
+<rect x="16" y="1008" width="484" height="30" rx="12" fill="#eed9ad" stroke="#b5893a" stroke-width="1"/>
+<text x="258" y="1027.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">3. Worker &amp; Inner Specialist Execution</text>
+<rect x="28.0" y="1048.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="1071.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">GitHub Copilot Cloud Agent &amp; Automations</text>
+<text x="258.0" y="1092.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">copilot-swe-agent[bot] (public/private) &amp; private Cloud</text>
+<text x="258.0" y="1109.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Automations</text>
+<rect x="28.0" y="1142.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="258.0" y="1165.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">.NET 10.0.404 + Microsoft Agent Framework 1.28.0 GA</text>
+<text x="258.0" y="1186.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Target M02 inner specialist handoff: Pregel supersteps +</text>
+<text x="258.0" y="1203.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">SHA-256 checkpoints</text>
+<path d="M258.0 1240.0 V1297.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="26.0" y="1248.0" width="464" height="43" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="1264.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Ready-for-review PR -&gt; exact-head 98%/95% CI, review &amp; 9-link</text>
+<text x="258.0" y="1281.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">audit</text>
+<rect x="16" y="1301" width="484" height="289" rx="12" fill="#fff0d9" fill-opacity="0.48" stroke="#bf8a3d" stroke-width="1.5"/>
+<rect x="16" y="1301" width="484" height="30" rx="12" fill="#fae2be" stroke="#bf8a3d" stroke-width="1"/>
+<text x="258" y="1320.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">4. Protected Integration &amp; Loopback Observability</text>
+<rect x="28.0" y="1341.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="1364.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Exact-Head CI &amp; CodeQL</text>
+<text x="258.0" y="1385.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">validate.yml + dotnet-agents.yml + windows-aspire.yml +</text>
+<text x="258.0" y="1402.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">CodeQL</text>
+<rect x="28.0" y="1435.0" width="460.0" height="66.5" rx="10" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
+<text x="258.0" y="1458.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Squash Merge Queue</text>
+<text x="258.0" y="1479.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Default-Branch-Ruleset 28054442 + ALLGREEN atomic squash</text>
+<rect x="28.0" y="1511.5" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="1534.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Aspire 17.0.0 + Live Canvas</text>
+<text x="258.0" y="1555.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Authenticated loopback OTLP + factory-board read-only Canvas</text>
+<path d="M258.0 1592.0 V1649.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
+<rect x="44.0" y="1600.0" width="428" height="43" rx="10" fill="#ffffff" stroke="#607589" stroke-width="1.2"/>
+<text x="258.0" y="1616.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Immutable dual 40-hex SHA pin (shadow: true, independent</text>
+<text x="258.0" y="1633.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">repository authority)</text>
+<rect x="16" y="1653" width="484" height="286" rx="12" fill="#e2f1ea" fill-opacity="0.48" stroke="#5c947c" stroke-width="1.5"/>
+<rect x="16" y="1653" width="484" height="48" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
+<text x="258" y="1672.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">5. Independently SHA-Pinned Consumers (Disabled at Rest,</text>
+<text x="258" y="1690.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">1-Commit Rollback)</text>
+<rect x="28.0" y="1711.0" width="219.0" height="103.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="137.5" y="1734.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">M03 Consumer #1:</text>
+<text x="137.5" y="1753.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Spellbook</text>
+<text x="137.5" y="1774.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">#11 P0 • &gt;=97%/90% •</text>
+<text x="137.5" y="1791.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">WebKit/iOS • 2-agent cap</text>
+<path d="M249.0 1762.5 H266.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="269.0" y="1711.0" width="219.0" height="103.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="378.5" y="1734.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">M04 Consumer #2:</text>
+<text x="378.5" y="1753.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">FamilyTree</text>
+<text x="378.5" y="1774.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">#36 P1 • &gt;=95%/90% •</text>
+<text x="378.5" y="1791.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Genealogy data isolation</text>
+<rect x="148.5" y="1824.0" width="219.0" height="103.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="1847.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">M05 Consumer #3:</text>
+<text x="258.0" y="1866.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">FamilyHub</text>
+<text x="258.0" y="1887.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">#12 P1 • Migration-freeze</text>
+<text x="258.0" y="1904.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">gate • Strict trunk</text>
+<text x="258" y="1959.0" text-anchor="middle" font-size="12.5" font-weight="500" fill="#4c647c">All repository evaluators remain deterministic and fail-closed ($0</text>
+<text x="258" y="1975.5" text-anchor="middle" font-size="12.5" font-weight="500" fill="#4c647c">unapproved incremental spend).</text>
 </g>
 </svg>

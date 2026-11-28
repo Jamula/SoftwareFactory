@@ -1,138 +1,152 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="938" height="1184" viewBox="0 0 938 1184" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="516" height="1834" viewBox="0 0 516 1834" role="img" aria-labelledby="title desc">
 <title id="title">Contributor Pull Request to Squash Merge Queue Workflow</title>
 <desc id="desc">Sequence diagram showing contributor workflow from local Node 26.13.1 and .NET 10.0.404 validation through PR creation, optional consolidated HEAD_2 review repair with explicit re-review under review_on_push: false, and Squash Merge Queue integration.</desc>
 <defs>
-  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
-  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
-  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
 </defs>
 <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-<rect x="0.5" y="0.5" width="937" height="1183" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
-<text x="469" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">Contributor Pull Request to Squash Merge Queue Workflow</text>
-<text x="469" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Disjoint lane ownership, local 98%/95% preflight, explicit final-head review, and ALLGREEN Squash Merge Queue</text>
-<path d="M117.0 124.0 V1118.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
-<path d="M293.0 124.0 V1118.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
-<path d="M469.0 124.0 V1118.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
-<path d="M645.0 124.0 V1118.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
-<path d="M821.0 124.0 V1118.0" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>
-<rect x="36.0" y="74" width="162" height="50" rx="9" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.5"/>
-<text x="117.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Actor: Contributor /</text>
-<text x="117.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Lane Agent</text>
-<rect x="36.0" y="1118" width="162" height="44" rx="8" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.2"/>
-<text x="117.0" y="1143.8" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Contributor / Lane Agent</text>
-<rect x="212.0" y="74" width="162" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
-<text x="293.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Local Toolchain</text>
-<text x="293.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">(Node 26 + .NET 10)</text>
-<rect x="212.0" y="1118" width="162" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
-<text x="293.0" y="1137.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Local Toolchain (Node 26</text>
-<text x="293.0" y="1150.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">+ .NET 10)</text>
-<rect x="388.0" y="74" width="162" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
-<text x="469.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">GitHub Pull Request</text>
-<text x="469.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">(main)</text>
-<rect x="388.0" y="1118" width="162" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
-<text x="469.0" y="1137.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">GitHub Pull Request</text>
-<text x="469.0" y="1150.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">(main)</text>
-<rect x="564.0" y="74" width="162" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
-<text x="645.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Exact-Head CI +</text>
-<text x="645.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Copilot Review</text>
-<rect x="564.0" y="1118" width="162" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
-<text x="645.0" y="1137.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Exact-Head CI + Copilot</text>
-<text x="645.0" y="1150.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Review</text>
-<rect x="740.0" y="74" width="162" height="50" rx="9" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.5"/>
-<text x="821.0" y="96.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">Squash Merge Queue</text>
-<text x="821.0" y="111.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#183047">(28054442)</text>
-<rect x="740.0" y="1118" width="162" height="44" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.2"/>
-<text x="821.0" y="1137.0" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">Squash Merge Queue</text>
-<text x="821.0" y="1150.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">(28054442)</text>
-<rect x="20" y="584" width="898" height="294.5" rx="9" fill="#e8eff7" fill-opacity="0.38" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>
-<rect x="20" y="584" width="46" height="23" rx="6" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.2"/>
-<text x="43" y="599.5" text-anchor="middle" font-size="11" font-weight="700" fill="#183047">OPT</text>
-<text x="76" y="600" font-size="12" font-weight="700" fill="#183047">If review findings require code or doc changes (HEAD_2)</text>
-<rect x="68.0" y="146.0" width="274" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="205.0" y="161.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Claim disjoint ownedPaths (0 overlap,</text>
-<text x="205.0" y="177.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">&lt;=3 concurrent worktrees)</text>
-<path d="M117.0 195.0 H289.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="117.0" cy="195.0" r="9.5" fill="#183047"/>
-<text x="117.0" y="198.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">1</text>
-<rect x="78.0" y="213.0" width="254" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="205.0" y="228.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">npm ci --ignore-scripts &amp;&amp; npm run</text>
-<text x="205.0" y="244.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">test:coverage (&gt;=98%/95%)</text>
-<path d="M117.0 262.0 H289.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="117.0" cy="262.0" r="9.5" fill="#183047"/>
-<text x="117.0" y="265.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">2</text>
-<rect x="74.5" y="280.0" width="261" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="205.0" y="295.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">dotnet test --configuration Release</text>
-<text x="205.0" y="311.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">-p:CollectCoverage=true (&gt;=98%/95%)</text>
-<path d="M117.0 329.0 H289.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="117.0" cy="329.0" r="9.5" fill="#183047"/>
-<text x="117.0" y="332.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">3</text>
-<rect x="64.5" y="347.0" width="281" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="205.0" y="362.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">node tools/engineering-factory/run.mjs</text>
-<text x="205.0" y="378.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">--smoke &amp;&amp; clean temp coverage files</text>
-<path d="M117.0 396.0 H289.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="117.0" cy="396.0" r="9.5" fill="#183047"/>
-<text x="117.0" y="399.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">4</text>
-<rect x="68.5" y="414.0" width="449" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="293.0" y="429.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Push HEAD_1 &amp; open ready-for-review PR (non-closing if partial)</text>
-<path d="M117.0 447.5 H465.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="117.0" cy="447.5" r="9.5" fill="#183047"/>
-<text x="117.0" y="451.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">5</text>
-<rect x="416.5" y="465.5" width="281" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="557.0" y="481.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Trigger Linux/Windows checks + initial</text>
-<text x="557.0" y="496.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Copilot review (review_on_push: false)</text>
-<path d="M469.0 514.5 H641.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="469.0" cy="514.5" r="9.5" fill="#183047"/>
-<text x="469.0" y="518.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">6</text>
-<rect x="190.0" y="532.5" width="382" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="381.0" y="548.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Review comments &amp; exact-head check statuses on HEAD_1</text>
-<path d="M645.0 566.0 H121.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
-<circle cx="645.0" cy="566.0" r="9.5" fill="#183047"/>
-<text x="645.0" y="569.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">7</text>
-<rect x="58.5" y="618.0" width="469" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="293.0" y="633.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Batch all fixes into 1 consolidated push (HEAD_2) &amp; resolve HEAD_1</text>
-<text x="293.0" y="649.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">threads</text>
-<path d="M117.0 667.0 H465.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="117.0" cy="667.0" r="9.5" fill="#183047"/>
-<text x="117.0" y="670.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">8</text>
-<rect x="92.0" y="685.0" width="402" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="293.0" y="700.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Explicitly re-request independent review on final HEAD_2</text>
-<text x="293.0" y="716.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">(review_on_push: false)</text>
-<path d="M117.0 734.0 H465.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="117.0" cy="734.0" r="9.5" fill="#183047"/>
-<text x="117.0" y="737.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">9</text>
-<rect x="416.5" y="752.0" width="281" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="557.0" y="767.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Re-run exact-head checks + await clear</text>
-<text x="557.0" y="783.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">review on final HEAD_2</text>
-<path d="M469.0 801.0 H641.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="469.0" cy="801.0" r="9.5" fill="#183047"/>
-<text x="469.0" y="804.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">10</text>
-<rect x="190.0" y="819.0" width="382" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="381.0" y="834.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Final HEAD_2 checks green &amp; final HEAD_2 review clear</text>
-<path d="M645.0 852.5 H121.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
-<circle cx="645.0" cy="852.5" r="9.5" fill="#183047"/>
-<text x="645.0" y="856.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">11</text>
-<rect x="238.0" y="888.5" width="462" height="41" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="469.0" y="904.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">enqueuePullRequest(expectedHeadOid: final HEAD) once 0 unresolved</text>
-<text x="469.0" y="919.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">threads</text>
-<path d="M117.0 937.5 H817.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="117.0" cy="937.5" r="9.5" fill="#183047"/>
-<text x="117.0" y="941.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">12</text>
-<rect x="586.0" y="955.5" width="294" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="733.0" y="971.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Re-verify merge_group (checks_requested)</text>
-<path d="M821.0 989.0 H649.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="821.0" cy="989.0" r="9.5" fill="#183047"/>
-<text x="821.0" y="992.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">13</text>
-<rect x="673.0" y="1007.0" width="120" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="733.0" y="1022.5" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">ALLGREEN</text>
-<path d="M645.0 1040.5 H817.0" fill="none" stroke="#607589" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>
-<circle cx="645.0" cy="1040.5" r="9.5" fill="#183047"/>
-<text x="645.0" y="1044.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">14</text>
-<rect x="501.0" y="1058.5" width="288" height="25.5" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>
-<text x="645.0" y="1074.0" text-anchor="middle" font-size="12" font-weight="500" fill="#183047">Atomic squash merge into protected main</text>
-<path d="M821.0 1092.0 H473.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<circle cx="821.0" cy="1092.0" r="9.5" fill="#183047"/>
-<text x="821.0" y="1095.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">15</text>
+<rect x="0.5" y="0.5" width="515" height="1833" rx="14" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="258" y="31" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Contributor Pull Request to Squash Merge Queue</text>
+<text x="258" y="53.5" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Workflow</text>
+<text x="258" y="77" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Disjoint lane ownership, local 98%/95% preflight, explicit</text>
+<text x="258" y="94.5" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">final-head review, and ALLGREEN Squash Merge Queue</text>
+<rect x="16" y="114" width="484" height="208" rx="11" fill="#ffffff" fill-opacity="0.6" stroke="#9ab0c4" stroke-width="1.4"/>
+<rect x="16" y="114" width="484" height="30" rx="11" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="258" y="134" text-anchor="middle" font-size="13.5" font-weight="700" fill="#183047">Sequence Participants (5)</text>
+<rect x="28.0" y="152.0" width="225.0" height="48" rx="8" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.3"/>
+<text x="140.5" y="172.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">1. Actor: Contributor / Lane</text>
+<text x="140.5" y="189.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">Agent</text>
+<rect x="263.0" y="152.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="375.5" y="172.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">2. Local Toolchain (Node 26</text>
+<text x="375.5" y="189.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">+ .NET 10)</text>
+<rect x="28.0" y="208.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="140.5" y="228.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">3. GitHub Pull Request</text>
+<text x="140.5" y="245.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">(main)</text>
+<rect x="263.0" y="208.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="375.5" y="228.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">4. Exact-Head CI + Copilot</text>
+<text x="375.5" y="245.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">Review</text>
+<rect x="145.5" y="264.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
+<text x="258.0" y="284.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">5. Squash Merge Queue</text>
+<text x="258.0" y="301.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">(28054442)</text>
+<path d="M34.0 344.0 V1802.0" fill="none" stroke="#9fb1c3" stroke-width="2" stroke-dasharray="5 4"/>
+<rect x="16.0" y="1035.5" width="484.0" height="425.0" rx="10" fill="#e8eff7" fill-opacity="0.4" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="16.0" y="1035.5" width="484.0" height="27.0" rx="10" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.1"/>
+<text x="28.0" y="1053.5" font-size="13" font-weight="700" fill="#183047">[OPT] If review findings require code or doc changes (HEAD_2)</text>
+<circle cx="34.0" cy="359.0" r="12" fill="#183047"/>
+<text x="34.0" y="363.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">1</text>
+<rect x="56.0" y="336.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="336.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="353.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Local Toolchain (Node 26 +</text>
+<text x="68.0" y="370.5" font-size="13" font-weight="700" fill="#183047">.NET 10)</text>
+<text x="68.0" y="396.0" font-size="14" font-weight="500" fill="#183047">Claim disjoint ownedPaths (0 overlap, &lt;=3 concurrent</text>
+<text x="68.0" y="414.5" font-size="14" font-weight="500" fill="#183047">worktrees)</text>
+<circle cx="34.0" cy="464.0" r="12" fill="#183047"/>
+<text x="34.0" y="468.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">2</text>
+<rect x="56.0" y="441.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="441.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="458.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Local Toolchain (Node 26 +</text>
+<text x="68.0" y="475.5" font-size="13" font-weight="700" fill="#183047">.NET 10)</text>
+<text x="68.0" y="501.0" font-size="14" font-weight="500" fill="#183047">npm ci --ignore-scripts &amp;&amp; npm run test:coverage</text>
+<text x="68.0" y="519.5" font-size="14" font-weight="500" fill="#183047">(&gt;=98%/95%)</text>
+<circle cx="34.0" cy="569.0" r="12" fill="#183047"/>
+<text x="34.0" y="573.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">3</text>
+<rect x="56.0" y="546.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="546.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="563.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Local Toolchain (Node 26 +</text>
+<text x="68.0" y="580.5" font-size="13" font-weight="700" fill="#183047">.NET 10)</text>
+<text x="68.0" y="606.0" font-size="14" font-weight="500" fill="#183047">dotnet test --configuration Release</text>
+<text x="68.0" y="624.5" font-size="14" font-weight="500" fill="#183047">-p:CollectCoverage=true (&gt;=98%/95%)</text>
+<circle cx="34.0" cy="674.0" r="12" fill="#183047"/>
+<text x="34.0" y="678.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">4</text>
+<rect x="56.0" y="651.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="651.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="668.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Local Toolchain (Node 26 +</text>
+<text x="68.0" y="685.5" font-size="13" font-weight="700" fill="#183047">.NET 10)</text>
+<text x="68.0" y="711.0" font-size="14" font-weight="500" fill="#183047">node tools/engineering-factory/run.mjs --smoke &amp;&amp;</text>
+<text x="68.0" y="729.5" font-size="14" font-weight="500" fill="#183047">clean temp coverage files</text>
+<circle cx="34.0" cy="770.5" r="12" fill="#183047"/>
+<text x="34.0" y="774.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">5</text>
+<rect x="56.0" y="756.0" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="756.0" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="773.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; GitHub Pull Request (main)</text>
+<text x="68.0" y="799.0" font-size="14" font-weight="500" fill="#183047">Push HEAD_1 &amp; open ready-for-review PR (non-closing</text>
+<text x="68.0" y="817.5" font-size="14" font-weight="500" fill="#183047">if partial)</text>
+<circle cx="34.0" cy="867.0" r="12" fill="#183047"/>
+<text x="34.0" y="871.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">6</text>
+<rect x="56.0" y="844.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="844.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="861.5" font-size="13" font-weight="700" fill="#183047">GitHub Pull Request (main) -&gt; Exact-Head CI + Copilot</text>
+<text x="68.0" y="878.5" font-size="13" font-weight="700" fill="#183047">Review</text>
+<text x="68.0" y="904.0" font-size="14" font-weight="500" fill="#183047">Trigger Linux/Windows checks + initial Copilot review</text>
+<text x="68.0" y="922.5" font-size="14" font-weight="500" fill="#183047">(review_on_push: false)</text>
+<circle cx="34.0" cy="972.0" r="12" fill="#183047"/>
+<text x="34.0" y="976.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">7</text>
+<rect x="56.0" y="949.0" width="444.0" height="76.5" rx="9" fill="#ffffff" stroke="#607589" stroke-width="1.4"/>
+<rect x="56.0" y="949.0" width="444.0" height="42.0" rx="9" fill="#eef3f8" stroke="#607589" stroke-width="1"/>
+<text x="68.0" y="966.5" font-size="13" font-weight="700" fill="#183047">Exact-Head CI + Copilot Review --&gt; Contributor / Lane</text>
+<text x="68.0" y="983.5" font-size="13" font-weight="700" fill="#183047">Agent</text>
+<text x="68.0" y="1009.0" font-size="14" font-weight="500" fill="#183047">Review comments &amp; exact-head check statuses on HEAD_1</text>
+<circle cx="42.0" cy="1085.0" r="12" fill="#183047"/>
+<text x="42.0" y="1089.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">8</text>
+<rect x="64.0" y="1070.5" width="428.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="64.0" y="1070.5" width="428.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="76.0" y="1088.0" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; GitHub Pull Request (main)</text>
+<text x="76.0" y="1113.5" font-size="14" font-weight="500" fill="#183047">Batch all fixes into 1 consolidated push (HEAD_2) &amp;</text>
+<text x="76.0" y="1132.0" font-size="14" font-weight="500" fill="#183047">resolve HEAD_1 threads</text>
+<circle cx="42.0" cy="1173.0" r="12" fill="#183047"/>
+<text x="42.0" y="1177.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">9</text>
+<rect x="64.0" y="1158.5" width="428.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="64.0" y="1158.5" width="428.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="76.0" y="1176.0" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; GitHub Pull Request (main)</text>
+<text x="76.0" y="1201.5" font-size="14" font-weight="500" fill="#183047">Explicitly re-request independent review on final</text>
+<text x="76.0" y="1220.0" font-size="14" font-weight="500" fill="#183047">HEAD_2 (review_on_push: false)</text>
+<circle cx="42.0" cy="1269.5" r="12" fill="#183047"/>
+<text x="42.0" y="1273.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">10</text>
+<rect x="64.0" y="1246.5" width="428.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="64.0" y="1246.5" width="428.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="76.0" y="1264.0" font-size="13" font-weight="700" fill="#183047">GitHub Pull Request (main) -&gt; Exact-Head CI + Copilot</text>
+<text x="76.0" y="1281.0" font-size="13" font-weight="700" fill="#183047">Review</text>
+<text x="76.0" y="1306.5" font-size="14" font-weight="500" fill="#183047">Re-run exact-head checks + await clear review on</text>
+<text x="76.0" y="1325.0" font-size="14" font-weight="500" fill="#183047">final HEAD_2</text>
+<circle cx="42.0" cy="1374.5" r="12" fill="#183047"/>
+<text x="42.0" y="1378.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">11</text>
+<rect x="64.0" y="1351.5" width="428.0" height="95.0" rx="9" fill="#ffffff" stroke="#607589" stroke-width="1.4"/>
+<rect x="64.0" y="1351.5" width="428.0" height="42.0" rx="9" fill="#eef3f8" stroke="#607589" stroke-width="1"/>
+<text x="76.0" y="1369.0" font-size="13" font-weight="700" fill="#183047">Exact-Head CI + Copilot Review --&gt; Contributor / Lane</text>
+<text x="76.0" y="1386.0" font-size="13" font-weight="700" fill="#183047">Agent</text>
+<text x="76.0" y="1411.5" font-size="14" font-weight="500" fill="#183047">Final HEAD_2 checks green &amp; final HEAD_2 review</text>
+<text x="76.0" y="1430.0" font-size="14" font-weight="500" fill="#183047">clear</text>
+<circle cx="34.0" cy="1483.0" r="12" fill="#183047"/>
+<text x="34.0" y="1487.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">12</text>
+<rect x="56.0" y="1468.5" width="444.0" height="78.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="1468.5" width="444.0" height="25.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="1486.0" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Squash Merge Queue (28054442)</text>
+<text x="68.0" y="1511.5" font-size="14" font-weight="500" fill="#183047">enqueuePullRequest(expectedHeadOid: final HEAD) once</text>
+<text x="68.0" y="1530.0" font-size="14" font-weight="500" fill="#183047">0 unresolved threads</text>
+<circle cx="34.0" cy="1579.5" r="12" fill="#183047"/>
+<text x="34.0" y="1583.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">13</text>
+<rect x="56.0" y="1556.5" width="444.0" height="76.5" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="1556.5" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="1574.0" font-size="13" font-weight="700" fill="#183047">Squash Merge Queue (28054442) -&gt; Exact-Head CI + Copilot</text>
+<text x="68.0" y="1591.0" font-size="13" font-weight="700" fill="#183047">Review</text>
+<text x="68.0" y="1616.5" font-size="14" font-weight="500" fill="#183047">Re-verify merge_group (checks_requested)</text>
+<circle cx="34.0" cy="1666.0" r="12" fill="#183047"/>
+<text x="34.0" y="1670.2" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">14</text>
+<rect x="56.0" y="1643.0" width="444.0" height="76.5" rx="9" fill="#ffffff" stroke="#607589" stroke-width="1.4"/>
+<rect x="56.0" y="1643.0" width="444.0" height="42.0" rx="9" fill="#eef3f8" stroke="#607589" stroke-width="1"/>
+<text x="68.0" y="1660.5" font-size="13" font-weight="700" fill="#183047">Exact-Head CI + Copilot Review --&gt; Squash Merge Queue</text>
+<text x="68.0" y="1677.5" font-size="13" font-weight="700" fill="#183047">(28054442)</text>
+<text x="68.0" y="1703.0" font-size="14" font-weight="500" fill="#183047">ALLGREEN</text>
+<circle cx="34.0" cy="1752.5" r="12" fill="#183047"/>
+<text x="34.0" y="1756.7" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">15</text>
+<rect x="56.0" y="1729.5" width="444.0" height="76.5" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
+<rect x="56.0" y="1729.5" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
+<text x="68.0" y="1747.0" font-size="13" font-weight="700" fill="#183047">Squash Merge Queue (28054442) -&gt; GitHub Pull Request</text>
+<text x="68.0" y="1764.0" font-size="13" font-weight="700" fill="#183047">(main)</text>
+<text x="68.0" y="1789.5" font-size="14" font-weight="500" fill="#183047">Atomic squash merge into protected main</text>
 </g>
 </svg>

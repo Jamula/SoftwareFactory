@@ -1,113 +1,114 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="929" viewBox="0 0 880 929" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="516" height="1504" viewBox="0 0 516 1504" role="img" aria-labelledby="title desc">
 <title id="title">9-Link W3C traceparent Causal Provenance &amp; Circuit Breaker</title>
 <desc id="desc">Nine ordered W3C traceparent provenance links validated outside the agent loop by anti-rogue-audit.mjs, routing valid runs to ai-credit-scorecard.mjs and optimistic-improver.mjs or tripping the immediate repository kill switch on any missing link or rogue signal.</desc>
 <defs>
-  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
-  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
-  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
 </defs>
 <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-<rect x="0.5" y="0.5" width="879" height="928" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
-<text x="440" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">9-Link W3C traceparent Causal Provenance &amp; Circuit Breaker</text>
-<text x="440" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Unbroken causal audit trail from GitHub event deliveryId to verified healthy main receipt (#9, #137)</text>
-<rect x="32" y="74" width="816" height="151" rx="12" fill="#e1eaf7" fill-opacity="0.45" stroke="#6e8eb0" stroke-width="1.5"/>
-<rect x="32" y="74" width="816" height="30" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
-<text x="440" y="94" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Links 1–3: Trusted Ingress, Workflow Lock &amp; Fenced Lease</text>
-<rect x="50" y="110" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="60" y="118" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="68" y="131.5" font-size="11" font-weight="700" fill="#183047">LINK 1</text>
-<text x="170.66666666666669" y="150" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">1. Event deliveryId</text>
-<text x="170.66666666666669" y="170" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Trusted GitHub webhook / event</text>
-<text x="170.66666666666669" y="186.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">ID</text>
-<path d="M293.3 159.5 H315.3" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="319.33333333333337" y="110" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="329.33333333333337" y="118" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="337.33333333333337" y="131.5" font-size="11" font-weight="700" fill="#183047">LINK 2</text>
-<text x="440.00000000000006" y="150" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">2. gh-aw .lock.yml SHA-256</text>
-<text x="440.00000000000006" y="170" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Verified frontmatter &amp; body</text>
-<text x="440.00000000000006" y="186.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">parity</text>
-<path d="M562.7 159.5 H584.7" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="588.6666666666667" y="110" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="598.6666666666667" y="118" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="606.6666666666667" y="131.5" font-size="11" font-weight="700" fill="#183047">LINK 3</text>
-<text x="709.3333333333334" y="150" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">3. Git-Ref CAS Lease Gen</text>
-<text x="709.3333333333334" y="170" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Fenced refs/heads/work-queue</text>
-<text x="709.3333333333334" y="186.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">claim</text>
-<path d="M440 227 V269" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="285.0" y="236.3" width="310" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="252.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Propagate W3C traceparent into worker task</text>
-<rect x="32" y="273" width="816" height="151" rx="12" fill="#e2f1ea" fill-opacity="0.45" stroke="#5c947c" stroke-width="1.5"/>
-<rect x="32" y="273" width="816" height="30" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
-<text x="440" y="293" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Links 4–6: Scoped Agent Session, Signed Commit &amp; Exact-Head CI</text>
-<rect x="50" y="309" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="60" y="317" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="68" y="330.5" font-size="11" font-weight="700" fill="#183047">LINK 4</text>
-<text x="170.66666666666669" y="349" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">4. Mission Control IDs</text>
-<text x="170.66666666666669" y="369" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Correlated taskId &amp; sessionId</text>
-<path d="M293.3 358.5 H315.3" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="319.33333333333337" y="309" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="329.33333333333337" y="317" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="337.33333333333337" y="330.5" font-size="11" font-weight="700" fill="#183047">LINK 5</text>
-<text x="440.00000000000006" y="349" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">5. Signed Commit SHA</text>
-<text x="440.00000000000006" y="369" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Disjoint ownedPaths candidate</text>
-<text x="440.00000000000006" y="385.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">HEAD</text>
-<path d="M562.7 358.5 H584.7" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="588.6666666666667" y="309" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="598.6666666666667" y="317" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="606.6666666666667" y="330.5" font-size="11" font-weight="700" fill="#183047">LINK 6</text>
-<text x="709.3333333333334" y="349" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">6. Exact-Head CI &amp; 98/95</text>
-<text x="709.3333333333334" y="369" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Linux/Windows CI, CodeQL &amp;</text>
-<text x="709.3333333333334" y="385.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">coverage</text>
-<path d="M440 426 V468" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="261.0" y="435.3" width="358" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="451.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Bind exact candidate HEAD to review &amp; Merge Queue</text>
-<rect x="32" y="472" width="816" height="151" rx="12" fill="#f5e8cb" fill-opacity="0.45" stroke="#b5893a" stroke-width="1.5"/>
-<rect x="32" y="472" width="816" height="30" rx="12" fill="#eed9ad" stroke="#b5893a" stroke-width="1"/>
-<text x="440" y="492" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Links 7–9: Independent Review, Squash Queue &amp; Healthy main</text>
-<rect x="50" y="508" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="60" y="516" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="68" y="529.5" font-size="11" font-weight="700" fill="#183047">LINK 7</text>
-<text x="170.66666666666669" y="548" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">7. Independent Review ID</text>
-<text x="170.66666666666669" y="568" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Exact-head review &amp; summary</text>
-<text x="170.66666666666669" y="584.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">clear</text>
-<path d="M293.3 557.5 H315.3" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="319.33333333333337" y="508" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="329.33333333333337" y="516" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="337.33333333333337" y="529.5" font-size="11" font-weight="700" fill="#183047">LINK 8</text>
-<text x="440.00000000000006" y="548" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">8. Merge Queue Squash SHA</text>
-<text x="440.00000000000006" y="568" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">ALLGREEN merge_group atomic</text>
-<text x="440.00000000000006" y="584.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">commit</text>
-<path d="M562.7 557.5 H584.7" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="588.6666666666667" y="508" width="241.33333333333334" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<rect x="598.6666666666667" y="516" width="59.2" height="19" rx="9.5" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
-<text x="606.6666666666667" y="529.5" font-size="11" font-weight="700" fill="#183047">LINK 9</text>
-<text x="709.3333333333334" y="548" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">9. Verified main Receipt</text>
-<text x="709.3333333333334" y="568" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Post-merge push checks green</text>
-<path d="M440 625 V667" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="251.0" y="634.3" width="378" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="650.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Verify unbroken 9-link chain &amp; owned-path boundaries</text>
-<rect x="32" y="671" width="816" height="81" rx="10" fill="#ece8f8" stroke="#8273b0" stroke-width="1.5"/>
-<text x="440" y="693" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">anti-rogue-audit.mjs • External Circuit Breaker (Outside Every Agent Loop)</text>
-<text x="440" y="713" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Verifies all 9 W3C traceparent links, PathOwnershipGuard disjoint lane bounds, protected control-plane lock &amp; $0</text>
-<text x="440" y="729.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">burn caps</text>
-<path d="M440 754 V770" fill="none" stroke="#4f667d" stroke-width="2"/>
-<path d="M440 770 H232.5 V803.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="164.5" y="775.0" width="136" height="19" rx="9.5" fill="#ffffff" stroke="#4f667d" stroke-width="1"/>
-<text x="232.5" y="788.5" text-anchor="middle" font-size="11" font-weight="600" fill="#183047">Chain Intact &amp; Paths Valid</text>
-<path d="M440 770 H647.5 V803.0" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
-<rect x="579.5" y="775.0" width="136" height="19" rx="9.5" fill="#ffffff" stroke="#b84a42" stroke-width="1"/>
-<text x="647.5" y="788.5" text-anchor="middle" font-size="11" font-weight="600" fill="#183047">Rogue / Missing Link</text>
-<rect x="32" y="806" width="401" height="99" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
-<text x="232.5" y="828" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">ai-credit-scorecard.mjs (#18) +</text>
-<text x="232.5" y="846" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">optimistic-improver.mjs (#137)</text>
-<text x="232.5" y="866" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Read-only cost/velocity scorecard &amp; &gt;=5-outcome</text>
-<text x="232.5" y="882.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">matched Kaizen cohort</text>
-<rect x="447" y="806" width="401" height="99" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
-<text x="647.5" y="828" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">Immediate Repository Kill Switch (killSwitch:</text>
-<text x="647.5" y="846" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">true)</text>
-<text x="647.5" y="866" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Halts wave on missing link, protected-path touch,</text>
-<text x="647.5" y="882.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">burn spike, or main failure</text>
+<rect x="0.5" y="0.5" width="515" height="1503" rx="14" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="258" y="31" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">9-Link W3C traceparent Causal Provenance &amp;</text>
+<text x="258" y="53.5" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Circuit Breaker</text>
+<text x="258" y="77" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Unbroken causal audit trail from GitHub event deliveryId to</text>
+<text x="258" y="94.5" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">verified healthy main receipt (#9, #137)</text>
+<rect x="16" y="114" width="484" height="289" rx="12" fill="#e1eaf7" fill-opacity="0.48" stroke="#6e8eb0" stroke-width="1.5"/>
+<rect x="16" y="114" width="484" height="30" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="258" y="133.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Links 1–3: Trusted Ingress, Workflow Lock &amp; Fenced Lease</text>
+<rect x="28.0" y="154.0" width="219.0" height="123.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="38.0" y="162.0" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="47.0" y="176.0" font-size="12" font-weight="700" fill="#183047">LINK 1</text>
+<text x="137.5" y="197.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">1. Event deliveryId</text>
+<text x="137.5" y="218.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Trusted GitHub webhook /</text>
+<text x="137.5" y="235.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">event ID</text>
+<path d="M249.0 215.5 H266.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="269.0" y="154.0" width="219.0" height="123.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="279.0" y="162.0" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="288.0" y="176.0" font-size="12" font-weight="700" fill="#183047">LINK 2</text>
+<text x="378.5" y="197.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">2. gh-aw .lock.yml</text>
+<text x="378.5" y="216.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">SHA-256</text>
+<text x="378.5" y="237.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Verified frontmatter &amp; body</text>
+<text x="378.5" y="254.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">parity</text>
+<rect x="148.5" y="287.0" width="219.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="158.5" y="295.0" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="167.5" y="309.0" font-size="12" font-weight="700" fill="#183047">LINK 3</text>
+<text x="258.0" y="330.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">3. Git-Ref CAS Lease Gen</text>
+<text x="258.0" y="351.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Fenced</text>
+<text x="258.0" y="368.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">refs/heads/work-queue claim</text>
+<path d="M258.0 405.0 V445.5" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="94.5" y="413.0" width="327" height="26.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="429.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Propagate W3C traceparent into worker task</text>
+<rect x="16" y="449.5" width="484" height="288" rx="12" fill="#e2f1ea" fill-opacity="0.48" stroke="#5c947c" stroke-width="1.5"/>
+<rect x="16" y="449.5" width="484" height="48" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
+<text x="258" y="469.0" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Links 4–6: Scoped Agent Session, Signed Commit &amp;</text>
+<text x="258" y="487.0" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Exact-Head CI</text>
+<rect x="28.0" y="507.5" width="219.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="38.0" y="515.5" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="47.0" y="529.5" font-size="12" font-weight="700" fill="#183047">LINK 4</text>
+<text x="137.5" y="550.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">4. Mission Control IDs</text>
+<text x="137.5" y="571.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Correlated taskId &amp;</text>
+<text x="137.5" y="589.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">sessionId</text>
+<path d="M249.0 559.5 H266.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="269.0" y="507.5" width="219.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="279.0" y="515.5" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="288.0" y="529.5" font-size="12" font-weight="700" fill="#183047">LINK 5</text>
+<text x="378.5" y="550.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">5. Signed Commit SHA</text>
+<text x="378.5" y="571.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Disjoint ownedPaths</text>
+<text x="378.5" y="589.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">candidate HEAD</text>
+<rect x="148.5" y="621.5" width="219.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="158.5" y="629.5" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="167.5" y="643.5" font-size="12" font-weight="700" fill="#183047">LINK 6</text>
+<text x="258.0" y="664.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">6. Exact-Head CI &amp; 98/95</text>
+<text x="258.0" y="685.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Linux/Windows CI, CodeQL &amp;</text>
+<text x="258.0" y="703.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">coverage</text>
+<path d="M258.0 739.5 V780.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="69.5" y="747.5" width="377" height="26.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="764.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Bind exact candidate HEAD to review &amp; Merge Queue</text>
+<rect x="16" y="784" width="484" height="289" rx="12" fill="#f5e8cb" fill-opacity="0.48" stroke="#b5893a" stroke-width="1.5"/>
+<rect x="16" y="784" width="484" height="30" rx="12" fill="#eed9ad" stroke="#b5893a" stroke-width="1"/>
+<text x="258" y="803.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Links 7–9: Independent Review, Squash Queue &amp; Healthy main</text>
+<rect x="28.0" y="824.0" width="219.0" height="123.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="38.0" y="832.0" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="47.0" y="846.0" font-size="12" font-weight="700" fill="#183047">LINK 7</text>
+<text x="137.5" y="867.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">7. Independent Review ID</text>
+<text x="137.5" y="888.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Exact-head review &amp; summary</text>
+<text x="137.5" y="905.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">clear</text>
+<path d="M249.0 885.5 H266.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="269.0" y="824.0" width="219.0" height="123.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="279.0" y="832.0" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="288.0" y="846.0" font-size="12" font-weight="700" fill="#183047">LINK 8</text>
+<text x="378.5" y="867.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">8. Merge Queue Squash</text>
+<text x="378.5" y="886.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">SHA</text>
+<text x="378.5" y="907.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">ALLGREEN merge_group atomic</text>
+<text x="378.5" y="924.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">commit</text>
+<rect x="148.5" y="957.0" width="219.0" height="104.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<rect x="158.5" y="965.0" width="64.8" height="20" rx="10" fill="#eef3f8" stroke="#8fa3b8" stroke-width="1"/>
+<text x="167.5" y="979.0" font-size="12" font-weight="700" fill="#183047">LINK 9</text>
+<text x="258.0" y="1000.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">9. Verified main Receipt</text>
+<text x="258.0" y="1021.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Post-merge push checks</text>
+<text x="258.0" y="1038.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">green</text>
+<path d="M258.0 1075.0 V1115.5" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="58.5" y="1083.0" width="399" height="26.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="1099.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Verify unbroken 9-link chain &amp; owned-path boundaries</text>
+<rect x="16.0" y="1119.5" width="484.0" height="120.5" rx="10" fill="#ece8f8" stroke="#8273b0" stroke-width="1.5"/>
+<text x="258.0" y="1142.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">anti-rogue-audit.mjs • External Circuit Breaker (Outside</text>
+<text x="258.0" y="1161.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Every Agent Loop)</text>
+<text x="258.0" y="1182.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Verifies all 9 W3C traceparent links, PathOwnershipGuard</text>
+<text x="258.0" y="1200.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">disjoint lane bounds, protected control-plane lock &amp; $0 burn</text>
+<text x="258.0" y="1217.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">caps</text>
+<path d="M258.0 1242.0 V1284.5" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
+<rect x="40.5" y="1251.0" width="435" height="26.5" rx="10" fill="#fbeaea" stroke="#b84a42" stroke-width="1.2"/>
+<text x="258.0" y="1267.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#6e1c17">Chain Intact &amp; Paths Valid • Reject: Rogue / Missing Link</text>
+<rect x="16.0" y="1288.5" width="484.0" height="103.0" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
+<text x="258.0" y="1311.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">ai-credit-scorecard.mjs (#18) + optimistic-improver.mjs</text>
+<text x="258.0" y="1330.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">(#137)</text>
+<text x="258.0" y="1351.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Read-only cost/velocity scorecard &amp; &gt;=5-outcome matched Kaizen</text>
+<text x="258.0" y="1369.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">cohort</text>
+<rect x="16.0" y="1401.5" width="484.0" height="84.0" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<text x="258.0" y="1424.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#6e1c17">Immediate Repository Kill Switch (killSwitch: true)</text>
+<text x="258.0" y="1445.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Halts wave on missing link, protected-path touch, burn spike,</text>
+<text x="258.0" y="1463.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">or main failure</text>
 </g>
 </svg>

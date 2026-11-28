@@ -1,82 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="727" viewBox="0 0 880 727" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="516" height="1240" viewBox="0 0 516 1240" role="img" aria-labelledby="title desc">
 <title id="title">Operational Control Plane &amp; Circuit-Breaker Architecture</title>
 <desc id="desc">Three-tier operational architecture showing GitHub repository variables, $0 billing hard-stops, and per-repo policies feeding four external circuit breakers that route drift, quota, or post-merge main failures to fail-closed stop states.</desc>
 <defs>
-  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
-  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
-  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
 </defs>
 <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-<rect x="0.5" y="0.5" width="879" height="726" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
-<text x="440" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">Operational Control Plane &amp; Circuit-Breaker Architecture</text>
-<text x="440" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Human operator settings and external circuit breakers halt execution deterministically on drift or uncertainty</text>
-<rect x="32" y="74" width="816" height="149.5" rx="12" fill="#e1eaf7" fill-opacity="0.45" stroke="#6e8eb0" stroke-width="1.5"/>
-<rect x="32" y="74" width="816" height="30" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
-<text x="440" y="94" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">1. Human Operator Controls (GitHub Settings, Billing &amp; Repository Policies)</text>
-<rect x="50" y="110" width="250.66666666666666" height="97.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="175.33333333333331" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Default-Off Repo Variables</text>
-<text x="175.33333333333331" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">FACTORY_GHAW_ENABLED,</text>
-<text x="175.33333333333331" y="168.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">FACTORY_SHADOW_ENABLED,</text>
-<text x="175.33333333333331" y="185" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">FACTORY_KILL_SWITCH</text>
-<rect x="314.66666666666663" y="110" width="250.66666666666666" height="97.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="439.99999999999994" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">GitHub Billing $0 Hard-Stops</text>
-<text x="439.99999999999994" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">AI Credits, Premium Requests &amp;</text>
-<text x="439.99999999999994" y="168.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Cloud Sandboxes/Actions (#105)</text>
-<rect x="579.3333333333333" y="110" width="250.66666666666666" height="97.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="704.6666666666666" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Per-Repository Policy</text>
-<text x="704.6666666666666" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">mode: disabled, killSwitch: true</text>
-<text x="704.6666666666666" y="168.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">&amp; independent 1-commit rollback</text>
-<path d="M440 225.5 V267.5" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="203.5" y="234.8" width="473" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="250.8" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Enforced before every reconcile, dispatch, or queue admission tick</text>
-<rect x="32" y="271.5" width="816" height="226" rx="12" fill="#f5e8cb" fill-opacity="0.45" stroke="#b5893a" stroke-width="1.5"/>
-<rect x="32" y="271.5" width="816" height="30" rx="12" fill="#eed9ad" stroke="#b5893a" stroke-width="1"/>
-<text x="440" y="291.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">2. Automated External Circuit Breakers (Outside Every Agent Loop)</text>
-<rect x="50" y="307.5" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="329.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">gh-aw-lock-verifier.mjs</text>
-<text x="241.5" y="349.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Verifies .md &lt;-&gt; .lock.yml SHA-256 frontmatter &amp;</text>
-<text x="241.5" y="366" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">body parity</text>
-<rect x="447" y="307.5" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="638.5" y="329.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">work-queue-cas.mjs</text>
-<text x="638.5" y="349.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Non-force Git-Ref CAS lease fencing + bounded TTL</text>
-<text x="638.5" y="366" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">&lt;= 3600s</text>
-<rect x="50" y="400.5" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="422.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">anti-rogue-audit.mjs</text>
-<text x="241.5" y="442.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Protected control-plane path lock + 9-link W3C</text>
-<text x="241.5" y="459" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">traceparent</text>
-<rect x="447" y="400.5" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="638.5" y="422.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">main-health-audit.mjs</text>
-<text x="638.5" y="442.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Post-merge push check verifier &amp; wave-halt circuit</text>
-<text x="638.5" y="459" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">breaker</text>
-<path d="M440 499.5 V515.5" fill="none" stroke="#4f667d" stroke-width="2"/>
-<path d="M440 515.5 H175.3 V548.5" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
-<rect x="107.3" y="520.5" width="136" height="19" rx="9.5" fill="#ffffff" stroke="#b84a42" stroke-width="1"/>
-<text x="175.3" y="534.0" text-anchor="middle" font-size="11" font-weight="600" fill="#183047">Drift / Rogue Edit</text>
-<path d="M440 515.5 H440.0 V548.5" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
-<rect x="372.0" y="520.5" width="136" height="19" rx="9.5" fill="#ffffff" stroke="#b84a42" stroke-width="1"/>
-<text x="440.0" y="534.0" text-anchor="middle" font-size="11" font-weight="600" fill="#183047">Quota / Overage</text>
-<path d="M440 515.5 H704.7 V548.5" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
-<rect x="636.7" y="520.5" width="136" height="19" rx="9.5" fill="#ffffff" stroke="#b84a42" stroke-width="1"/>
-<text x="704.7" y="534.0" text-anchor="middle" font-size="11" font-weight="600" fill="#183047">Broken main Check</text>
-<rect x="32" y="551.5" width="816" height="151" rx="12" fill="#fbeaea" fill-opacity="0.45" stroke="#c46862" stroke-width="1.5"/>
-<rect x="32" y="551.5" width="816" height="30" rx="12" fill="#f5d5d5" stroke="#c46862" stroke-width="1"/>
-<text x="440" y="571.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">3. Deterministic Fail-Closed Stop States</text>
-<rect x="50" y="587.5" width="250.66666666666666" height="99" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
-<text x="175.33333333333331" y="609.5" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">STOPPED /</text>
-<text x="175.33333333333331" y="627.5" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">SHADOW_POSTURE_REQUIRED</text>
-<text x="175.33333333333331" y="647.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Triggered by lock drift, kill</text>
-<text x="175.33333333333331" y="664" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">switch, or rogue path edit</text>
-<rect x="314.66666666666663" y="587.5" width="250.66666666666666" height="99" rx="10" fill="#fff0d9" stroke="#bf8a3d" stroke-width="1.5"/>
-<text x="439.99999999999994" y="609.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">BUDGET_UNKNOWN /</text>
-<text x="439.99999999999994" y="627.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">PAID_OVERAGE_ALLOWED</text>
-<text x="439.99999999999994" y="647.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Triggered by missing/estimated</text>
-<text x="439.99999999999994" y="664" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">quota or overage risk</text>
-<rect x="579.3333333333333" y="587.5" width="250.66666666666666" height="99" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
-<text x="704.6666666666666" y="609.5" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">HALTED_ON_POST_MERGE_MAIN_</text>
-<text x="704.6666666666666" y="627.5" text-anchor="middle" font-size="14" font-weight="700" fill="#6e1c17">FAILURE</text>
-<text x="704.6666666666666" y="647.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Triggered by broken main check</text>
-<text x="704.6666666666666" y="664" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">until recovery PR merges</text>
+<rect x="0.5" y="0.5" width="515" height="1239" rx="14" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="258" y="31" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Operational Control Plane &amp; Circuit-Breaker</text>
+<text x="258" y="53.5" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Architecture</text>
+<text x="258" y="77" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Human operator settings and external circuit breakers halt</text>
+<text x="258" y="94.5" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">execution deterministically on drift or uncertainty</text>
+<rect x="16" y="114" width="484" height="342" rx="12" fill="#e1eaf7" fill-opacity="0.48" stroke="#6e8eb0" stroke-width="1.5"/>
+<rect x="16" y="114" width="484" height="48" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="258" y="133.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">1. Human Operator Controls (GitHub Settings, Billing &amp;</text>
+<text x="258" y="151.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Repository Policies)</text>
+<rect x="28.0" y="172.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="195.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Default-Off Repo Variables</text>
+<text x="258.0" y="216.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">FACTORY_GHAW_ENABLED, FACTORY_SHADOW_ENABLED,</text>
+<text x="258.0" y="233.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">FACTORY_KILL_SWITCH</text>
+<rect x="28.0" y="266.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="289.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">GitHub Billing $0 Hard-Stops</text>
+<text x="258.0" y="310.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">AI Credits, Premium Requests &amp; Cloud Sandboxes/Actions</text>
+<text x="258.0" y="327.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">(#105)</text>
+<rect x="28.0" y="360.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="383.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Per-Repository Policy</text>
+<text x="258.0" y="404.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">mode: disabled, killSwitch: true &amp; independent 1-commit</text>
+<text x="258.0" y="421.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">rollback</text>
+<path d="M258.0 458.0 V515.0" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="26.0" y="466.0" width="464" height="43" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="482.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Enforced before every reconcile, dispatch, or queue admission</text>
+<text x="258.0" y="499.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">tick</text>
+<rect x="16" y="519" width="484" height="366" rx="12" fill="#f5e8cb" fill-opacity="0.48" stroke="#b5893a" stroke-width="1.5"/>
+<rect x="16" y="519" width="484" height="48" rx="12" fill="#eed9ad" stroke="#b5893a" stroke-width="1"/>
+<text x="258" y="538.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">2. Automated External Circuit Breakers (Outside Every</text>
+<text x="258" y="556.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Agent Loop)</text>
+<rect x="28.0" y="577.0" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="600.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">gh-aw-lock-verifier.mjs</text>
+<text x="258.0" y="621.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Verifies .md &lt;-&gt; .lock.yml SHA-256 frontmatter &amp; body parity</text>
+<rect x="28.0" y="653.5" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="676.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">work-queue-cas.mjs</text>
+<text x="258.0" y="697.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Non-force Git-Ref CAS lease fencing + bounded TTL &lt;= 3600s</text>
+<rect x="28.0" y="730.0" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="753.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">anti-rogue-audit.mjs</text>
+<text x="258.0" y="774.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Protected control-plane path lock + 9-link W3C traceparent</text>
+<rect x="28.0" y="806.5" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="829.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">main-health-audit.mjs</text>
+<text x="258.0" y="850.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Post-merge push check verifier &amp; wave-halt circuit breaker</text>
+<path d="M258.0 887.0 V946.0" fill="none" stroke="#b84a42" stroke-width="2" marker-end="url(#arrow-danger)"/>
+<rect x="24.0" y="896.0" width="468" height="43" rx="10" fill="#fbeaea" stroke="#b84a42" stroke-width="1.2"/>
+<text x="258.0" y="912.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#6e1c17">Reject: Drift / Rogue Edit • Reject: Quota / Overage • Reject:</text>
+<text x="258.0" y="929.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#6e1c17">Broken main Check</text>
+<rect x="16" y="950" width="484" height="271.5" rx="12" fill="#fbeaea" fill-opacity="0.48" stroke="#c46862" stroke-width="1.5"/>
+<rect x="16" y="950" width="484" height="30" rx="12" fill="#f5d5d5" stroke="#c46862" stroke-width="1"/>
+<text x="258" y="969.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">3. Deterministic Fail-Closed Stop States</text>
+<rect x="28.0" y="990.0" width="460.0" height="66.5" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<text x="258.0" y="1013.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#6e1c17">STOPPED / SHADOW_POSTURE_REQUIRED</text>
+<text x="258.0" y="1034.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Triggered by lock drift, kill switch, or rogue path edit</text>
+<rect x="28.0" y="1066.5" width="460.0" height="66.5" rx="10" fill="#fff0d9" stroke="#bf8a3d" stroke-width="1.5"/>
+<text x="258.0" y="1089.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">BUDGET_UNKNOWN / PAID_OVERAGE_ALLOWED</text>
+<text x="258.0" y="1110.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Triggered by missing/estimated quota or overage risk</text>
+<rect x="28.0" y="1143.0" width="460.0" height="66.5" rx="10" fill="#fbeaea" stroke="#c46862" stroke-width="1.5"/>
+<text x="258.0" y="1166.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#6e1c17">HALTED_ON_POST_MERGE_MAIN_FAILURE</text>
+<text x="258.0" y="1187.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Triggered by broken main check until recovery PR merges</text>
 </g>
 </svg>

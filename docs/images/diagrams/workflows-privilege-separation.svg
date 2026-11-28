@@ -1,78 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="851" viewBox="0 0 880 851" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="516" height="1382" viewBox="0 0 516 1382" role="img" aria-labelledby="title desc">
 <title id="title">GitHub Actions Workflow Privilege-Separation Architecture</title>
 <desc id="desc">Workflow topology grouping ten SoftwareFactory workflows into Exact-Head Candidate/main Gates, Protected main Orchestrators &amp; Zero-Trust Gatekeepers, Consumer Contract/Setup/Provenance workflows, and GitHub Native Squash Merge Queue.</desc>
 <defs>
-  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="#4f667d"/></marker>
-  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#607589"/></marker>
-  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="#b84a42"/></marker>
-  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
+  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#607589"/></marker>
+  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#b84a42"/></marker>
+  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="#b84a42" stroke-width="2" fill="none"/></marker>
 </defs>
 <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-<rect x="0.5" y="0.5" width="879" height="850" rx="16" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
-<text x="440" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#183047">GitHub Actions Workflow Privilege-Separation Architecture</text>
-<text x="440" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Read-only evaluation jobs separated from scoped queue actions, pinned reusable workflows, and Squash Merge Queue</text>
-<rect x="32" y="74" width="816" height="226" rx="12" fill="#e2f1ea" fill-opacity="0.45" stroke="#5c947c" stroke-width="1.5"/>
-<rect x="32" y="74" width="816" height="30" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
-<text x="440" y="94" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">1. Exact-Head Candidate, merge_group &amp; Protected main Gates (contents: read)</text>
-<rect x="50" y="110" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">validate.yml</text>
-<text x="241.5" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Node 26.13.1 98%/95% + Linux Aspire OTLP/SQLite +</text>
-<text x="241.5" y="168.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">build-test + upload-coverage</text>
-<rect x="447" y="110" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="638.5" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">dotnet-agents.yml</text>
-<text x="638.5" y="152" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Linux &amp; Windows .NET 10.0.404 MAF 1.28.0 Coverlet</text>
-<text x="638.5" y="168.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">98%/95% + --smoke/--benchmark</text>
-<rect x="50" y="203" width="383" height="81" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="225" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">windows-aspire.yml</text>
-<text x="241.5" y="245" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Windows Server Aspire 17.0.0 HTTPS OTLP API +</text>
-<text x="241.5" y="261.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">SQLite metrics</text>
-<rect x="447" y="203" width="383" height="81" rx="10" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.5"/>
-<text x="638.5" y="225" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Organization Ruleset 16162572</text>
-<text x="638.5" y="245" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">CodeQL code scanning + secret scanning alert</text>
-<text x="638.5" y="261.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">resolution</text>
-<path d="M440 302 V344" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="227.0" y="311.3" width="426" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="327.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">workflow_run completed signals trigger read-only evaluation</text>
-<rect x="32" y="348" width="816" height="151" rx="12" fill="#e1eaf7" fill-opacity="0.45" stroke="#6e8eb0" stroke-width="1.5"/>
-<rect x="32" y="348" width="816" height="30" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
-<text x="440" y="368" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">2. Protected main Orchestrators &amp; Zero-Trust Queue Gatekeepers</text>
-<rect x="50" y="384" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="175.33333333333331" y="406" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">factory-orchestrator (.md +</text>
-<text x="175.33333333333331" y="424" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">.lock.yml)</text>
-<text x="175.33333333333331" y="444" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">gh-aw v1.2.2 • safe-outputs</text>
-<text x="175.33333333333331" y="460.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">staged: true • contents: read</text>
-<rect x="314.66666666666663" y="384" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="439.99999999999994" y="406" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">factory-automode-enqueue.yml</text>
-<text x="439.99999999999994" y="426" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">evaluate (read-only) -&gt;</text>
-<text x="439.99999999999994" y="442.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">apply-queue-actions</text>
-<text x="439.99999999999994" y="459" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">(enqueue/dequeue)</text>
-<rect x="579.3333333333333" y="384" width="250.66666666666666" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="704.6666666666666" y="406" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">shadow-reconcile.yml</text>
-<text x="704.6666666666666" y="426" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Default-off manual</text>
-<text x="704.6666666666666" y="442.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">workflow_dispatch fallback</text>
-<text x="704.6666666666666" y="459" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">(contents: read)</text>
-<path d="M440 501 V543" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="258.0" y="510.3" width="364" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="526.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Pinned 40-hex action &amp; reusable workflow contracts</text>
-<rect x="32" y="547" width="816" height="151" rx="12" fill="#ece8f8" fill-opacity="0.45" stroke="#8273b0" stroke-width="1.5"/>
-<rect x="32" y="547" width="816" height="30" rx="12" fill="#ddd6f3" stroke="#8273b0" stroke-width="1"/>
-<text x="440" y="567" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">3. Consumer Integration, Cloud Agent Setup &amp; Dependency Provenance</text>
-<rect x="50" y="583" width="383" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="241.5" y="605" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">reusable-replay-smoke.yml -&gt; shadow-tests.yml</text>
-<text x="241.5" y="625" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Immutable 40-hex SHA workflow_call synthetic replay</text>
-<text x="241.5" y="641.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">(persist-credentials: false)</text>
-<rect x="447" y="583" width="383" height="99" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
-<text x="638.5" y="605" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">copilot-setup-steps.yml +</text>
-<text x="638.5" y="623" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">otel-sdk-lock-evidence.yml</text>
-<text x="638.5" y="643" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Pre-firewall Node 26.13.1 + .NET 10.0.404 setup for</text>
-<text x="638.5" y="659.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">@copilot &amp; @opentelemetry SRI audit</text>
-<path d="M440 700 V742" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
-<rect x="169.5" y="709.3" width="541" height="25.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
-<text x="440.0" y="725.3" text-anchor="middle" font-size="12" font-weight="600" fill="#183047">Zero-trust enqueuePullRequest / dequeuePullRequest + required ruleset checks</text>
-<rect x="32" y="746" width="816" height="81" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
-<text x="440" y="768" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">GitHub Native Squash Merge Queue (ALLGREEN • Default-Branch-Ruleset 28054442)</text>
-<text x="440" y="788" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">Requires build-test, upload-coverage-javascript, windows-aspire-runtime (appId 15368), CodeQL, &gt;=98% coverage &amp; 0</text>
-<text x="440" y="804.5" text-anchor="middle" font-size="12.5" font-weight="400" fill="#344e66">unresolved threads</text>
+<rect x="0.5" y="0.5" width="515" height="1381" rx="14" fill="#f4f7fa" stroke="#cfdbe6" stroke-width="1"/>
+<text x="258" y="31" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">GitHub Actions Workflow Privilege-Separation</text>
+<text x="258" y="53.5" text-anchor="middle" font-size="18.5" font-weight="700" fill="#183047">Architecture</text>
+<text x="258" y="77" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">Read-only evaluation jobs separated from scoped queue actions,</text>
+<text x="258" y="94.5" text-anchor="middle" font-size="13.5" font-weight="400" fill="#344e66">pinned reusable workflows, and Squash Merge Queue</text>
+<rect x="16" y="114" width="484" height="401" rx="12" fill="#e2f1ea" fill-opacity="0.48" stroke="#5c947c" stroke-width="1.5"/>
+<rect x="16" y="114" width="484" height="48" rx="12" fill="#cfe8dd" stroke="#5c947c" stroke-width="1"/>
+<text x="258" y="133.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">1. Exact-Head Candidate, merge_group &amp; Protected main</text>
+<text x="258" y="151.5" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Gates (contents: read)</text>
+<rect x="28.0" y="172.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="195.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">validate.yml</text>
+<text x="258.0" y="216.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Node 26.13.1 98%/95% + Linux Aspire OTLP/SQLite + build-test</text>
+<text x="258.0" y="233.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">+ upload-coverage</text>
+<rect x="28.0" y="266.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="289.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">dotnet-agents.yml</text>
+<text x="258.0" y="310.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Linux &amp; Windows .NET 10.0.404 MAF 1.28.0 Coverlet 98%/95% +</text>
+<text x="258.0" y="327.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">--smoke/--benchmark</text>
+<rect x="28.0" y="360.0" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="383.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">windows-aspire.yml</text>
+<text x="258.0" y="404.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Windows Server Aspire 17.0.0 HTTPS OTLP API + SQLite metrics</text>
+<rect x="28.0" y="436.5" width="460.0" height="66.5" rx="10" fill="#f5e8cb" stroke="#b5893a" stroke-width="1.5"/>
+<text x="258.0" y="459.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Organization Ruleset 16162572</text>
+<text x="258.0" y="480.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">CodeQL code scanning + secret scanning alert resolution</text>
+<path d="M258.0 517.0 V557.5" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="33.5" y="525.0" width="449" height="26.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="541.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">workflow_run completed signals trigger read-only evaluation</text>
+<rect x="16" y="561.5" width="484" height="324.5" rx="12" fill="#e1eaf7" fill-opacity="0.48" stroke="#6e8eb0" stroke-width="1.5"/>
+<rect x="16" y="561.5" width="484" height="48" rx="12" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>
+<text x="258" y="581.0" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">2. Protected main Orchestrators &amp; Zero-Trust Queue</text>
+<text x="258" y="599.0" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Gatekeepers</text>
+<rect x="28.0" y="619.5" width="460.0" height="66.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="642.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">factory-orchestrator (.md + .lock.yml)</text>
+<text x="258.0" y="663.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">gh-aw v1.2.2 • safe-outputs staged: true • contents: read</text>
+<rect x="28.0" y="696.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="719.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">factory-automode-enqueue.yml</text>
+<text x="258.0" y="740.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">evaluate (read-only) -&gt; apply-queue-actions</text>
+<text x="258.0" y="757.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">(enqueue/dequeue)</text>
+<rect x="28.0" y="790.0" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="813.0" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">shadow-reconcile.yml</text>
+<text x="258.0" y="834.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Default-off manual workflow_dispatch fallback (contents:</text>
+<text x="258.0" y="851.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">read)</text>
+<path d="M258.0 888.0 V928.5" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="66.0" y="896.0" width="384" height="26.5" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="912.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Pinned 40-hex action &amp; reusable workflow contracts</text>
+<rect x="16" y="932.5" width="484" height="248" rx="12" fill="#ece8f8" fill-opacity="0.48" stroke="#8273b0" stroke-width="1.5"/>
+<rect x="16" y="932.5" width="484" height="48" rx="12" fill="#ddd6f3" stroke="#8273b0" stroke-width="1"/>
+<text x="258" y="952.0" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">3. Consumer Integration, Cloud Agent Setup &amp; Dependency</text>
+<text x="258" y="970.0" text-anchor="middle" font-size="14" font-weight="700" fill="#183047">Provenance</text>
+<rect x="28.0" y="990.5" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="1013.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">reusable-replay-smoke.yml -&gt; shadow-tests.yml</text>
+<text x="258.0" y="1034.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Immutable 40-hex SHA workflow_call synthetic replay</text>
+<text x="258.0" y="1052.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">(persist-credentials: false)</text>
+<rect x="28.0" y="1084.5" width="460.0" height="84.0" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.5"/>
+<text x="258.0" y="1107.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">copilot-setup-steps.yml + otel-sdk-lock-evidence.yml</text>
+<text x="258.0" y="1128.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Pre-firewall Node 26.13.1 + .NET 10.0.404 setup for @copilot</text>
+<text x="258.0" y="1146.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">&amp; @opentelemetry SRI audit</text>
+<path d="M258.0 1182.5 V1239.5" fill="none" stroke="#4f667d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="26.0" y="1190.5" width="464" height="43" rx="10" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.2"/>
+<text x="258.0" y="1207.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">Zero-trust enqueuePullRequest / dequeuePullRequest + required</text>
+<text x="258.0" y="1223.5" text-anchor="middle" font-size="12.5" font-weight="600" fill="#183047">ruleset checks</text>
+<rect x="16.0" y="1243.5" width="484.0" height="120.5" rx="10" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.5"/>
+<text x="258.0" y="1266.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">GitHub Native Squash Merge Queue (ALLGREEN •</text>
+<text x="258.0" y="1285.5" text-anchor="middle" font-size="14.5" font-weight="700" fill="#183047">Default-Branch-Ruleset 28054442)</text>
+<text x="258.0" y="1306.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">Requires build-test, upload-coverage-javascript,</text>
+<text x="258.0" y="1324.0" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">windows-aspire-runtime (appId 15368), CodeQL, &gt;=98% coverage &amp;</text>
+<text x="258.0" y="1341.5" text-anchor="middle" font-size="13" font-weight="400" fill="#344e66">0 unresolved threads</text>
 </g>
 </svg>

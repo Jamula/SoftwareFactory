@@ -89,33 +89,65 @@ export function wrapText(text, maxPixelWidth, fontSize) {
   return lines;
 }
 
+export const RAW_MERMAID_FENCE_RE = /^[ \t>]*(?:`{3,}|~{3,})[ \t]*mermaid(?:\b|\{|$)/im;
+export const MIN_PHONE_VIEWPORT_PX = 375;
+export const MIN_EFFECTIVE_MOBILE_CSS_PX = 8.0;
+
 function svgDefs() {
   return [
     '<defs>',
-    `  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="${PALETTE.arrow}"/></marker>`,
-    `  <marker id="arrow-rev" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M9 0 L0 3 L9 6 Z" fill="${PALETTE.arrow}"/></marker>`,
-    `  <marker id="arrow-dashed" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="${PALETTE.arrowDashed}"/></marker>`,
-    `  <marker id="arrow-danger" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L9 3 L0 6 Z" fill="${PALETTE.dangerArrow}"/></marker>`,
-    `  <marker id="cross-danger" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="${PALETTE.dangerArrow}" stroke-width="2" fill="none"/></marker>`,
+    `  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="${PALETTE.arrow}"/></marker>`,
+    `  <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="${PALETTE.arrow}"/></marker>`,
+    `  <marker id="arrow-dashed" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="${PALETTE.arrowDashed}"/></marker>`,
+    `  <marker id="arrow-danger" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="${PALETTE.dangerArrow}"/></marker>`,
+    `  <marker id="cross-danger" markerWidth="9" markerHeight="9" refX="5" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M1 1 L9 9 M9 1 L1 9" stroke="${PALETTE.dangerArrow}" stroke-width="2" fill="none"/></marker>`,
     '</defs>'
   ].join('\n');
 }
 
-function wrapSvgDocument({ width, height, title, desc, subtitle, bodyElements, footer }) {
+function measureHeaderAndFooter({ width, title, subtitle, footer }) {
+  const innerW = width - 36;
+  const titleLines = wrapText(title, innerW, 18.5);
+  const subtitleLines = subtitle ? wrapText(subtitle, innerW, 13.5) : [];
+  const footerLines = footer ? wrapText(footer, innerW, 12.5) : [];
+  const headerHeight =
+    18 + titleLines.length * 22.5 + (subtitleLines.length > 0 ? 4 + subtitleLines.length * 17.5 : 0) + 12;
+  const footerHeight = footerLines.length > 0 ? footerLines.length * 16.5 + 22 : 18;
+  return { titleLines, subtitleLines, footerLines, headerHeight, footerHeight };
+}
+
+function wrapSvgDocument({ width, bodyBottomY, title, desc, subtitle, bodyElements, footer, meta }) {
+  const { titleLines, subtitleLines, footerLines, footerHeight } =
+    meta ?? measureHeaderAndFooter({ width, title, subtitle, footer });
+  const height = Math.ceil(bodyBottomY + footerHeight);
   const headerElements = [
-    `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="16" fill="${PALETTE.canvasBg}" stroke="${PALETTE.canvasStroke}" stroke-width="1"/>`,
-    `<text x="${width / 2}" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="${PALETTE.ink}">${escapeXml(title)}</text>`
+    `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="14" fill="${PALETTE.canvasBg}" stroke="${PALETTE.canvasStroke}" stroke-width="1"/>`
   ];
-  if (subtitle) {
+  let hy = 31;
+  for (const line of titleLines) {
     headerElements.push(
-      `<text x="${width / 2}" y="55" text-anchor="middle" font-size="13" font-weight="400" fill="${PALETTE.subInk}">${escapeXml(subtitle)}</text>`
+      `<text x="${width / 2}" y="${hy}" text-anchor="middle" font-size="18.5" font-weight="700" fill="${PALETTE.ink}">${escapeXml(line)}</text>`
     );
+    hy += 22.5;
+  }
+  if (subtitleLines.length > 0) {
+    hy += 1;
+    for (const line of subtitleLines) {
+      headerElements.push(
+        `<text x="${width / 2}" y="${hy}" text-anchor="middle" font-size="13.5" font-weight="400" fill="${PALETTE.subInk}">${escapeXml(line)}</text>`
+      );
+      hy += 17.5;
+    }
   }
   const footerElements = [];
-  if (footer) {
-    footerElements.push(
-      `<text x="${width / 2}" y="${height - 18}" text-anchor="middle" font-size="12.5" font-weight="500" fill="${PALETTE.mutedInk}">${escapeXml(footer)}</text>`
-    );
+  if (footerLines.length > 0) {
+    let fy = bodyBottomY + 20;
+    for (const line of footerLines) {
+      footerElements.push(
+        `<text x="${width / 2}" y="${fy.toFixed(1)}" text-anchor="middle" font-size="12.5" font-weight="500" fill="${PALETTE.mutedInk}">${escapeXml(line)}</text>`
+      );
+      fy += 16.5;
+    }
   }
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="title desc">`,
@@ -137,50 +169,51 @@ function renderCard({ x, y, w, h, titleLines, detailLines, themeName = 'white', 
   const out = [];
   const dashAttr = dashed ? ' stroke-dasharray="6 4"' : '';
   out.push(
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${theme.fill}" stroke="${theme.stroke}" stroke-width="1.5"${dashAttr}/>`
+    `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="10" fill="${theme.fill}" stroke="${theme.stroke}" stroke-width="1.5"${dashAttr}/>`
   );
-  let textY = y + 22;
+  let textY = y + 23;
   if (badge) {
+    const badgeW = Math.min(w - 20, badge.length * 7.8 + 18);
     out.push(
-      `<rect x="${x + 10}" y="${y + 8}" width="${Math.min(w - 20, badge.length * 7.2 + 16)}" height="19" rx="9.5" fill="${theme.header}" stroke="${theme.stroke}" stroke-width="1"/>`,
-      `<text x="${x + 18}" y="${y + 21.5}" font-size="11" font-weight="700" fill="${theme.text}">${escapeXml(badge)}</text>`
+      `<rect x="${(x + 10).toFixed(1)}" y="${(y + 8).toFixed(1)}" width="${badgeW.toFixed(1)}" height="20" rx="10" fill="${theme.header}" stroke="${theme.stroke}" stroke-width="1"/>`,
+      `<text x="${(x + 19).toFixed(1)}" y="${(y + 22).toFixed(1)}" font-size="12" font-weight="700" fill="${theme.text}">${escapeXml(badge)}</text>`
     );
-    textY += 18;
+    textY += 20;
   }
   for (const line of titleLines) {
     out.push(
-      `<text x="${x + w / 2}" y="${textY}" text-anchor="middle" font-size="14" font-weight="700" fill="${theme.text}">${escapeXml(line)}</text>`
+      `<text x="${(x + w / 2).toFixed(1)}" y="${textY.toFixed(1)}" text-anchor="middle" font-size="14.5" font-weight="700" fill="${theme.text}">${escapeXml(line)}</text>`
     );
-    textY += 18;
+    textY += 19;
   }
   if (detailLines.length > 0) {
     textY += 2;
     for (const line of detailLines) {
       out.push(
-        `<text x="${x + w / 2}" y="${textY}" text-anchor="middle" font-size="12.5" font-weight="400" fill="${PALETTE.subInk}">${escapeXml(line)}</text>`
+        `<text x="${(x + w / 2).toFixed(1)}" y="${textY.toFixed(1)}" text-anchor="middle" font-size="13" font-weight="400" fill="${PALETTE.subInk}">${escapeXml(line)}</text>`
       );
-      textY += 16.5;
+      textY += 17.5;
     }
   }
   return out;
 }
 
 function measureCard(item, cardWidth) {
-  const innerWidth = cardWidth - 24;
-  const titleLines = wrapText(item.title, innerWidth, 14);
-  const detailLines = item.detail ? wrapText(item.detail, innerWidth, 12.5) : [];
-  const badgeExtra = item.badge ? 18 : 0;
-  const detailHeight = detailLines.length > 0 ? 4 + detailLines.length * 16.5 : 0;
-  const height = Math.max(54, 16 + badgeExtra + titleLines.length * 18 + detailHeight + 10);
+  const innerWidth = cardWidth - 22;
+  const titleLines = wrapText(item.title, innerWidth, 14.5);
+  const detailLines = item.detail ? wrapText(item.detail, innerWidth, 13) : [];
+  const badgeExtra = item.badge ? 20 : 0;
+  const detailHeight = detailLines.length > 0 ? 4 + detailLines.length * 17.5 : 0;
+  const height = Math.max(54, 16 + badgeExtra + titleLines.length * 19 + detailHeight + 10);
   return { titleLines, detailLines, height };
 }
 
-function renderPillLabel({ cx, cy, text, dashed = false, danger = false }) {
-  const fontSize = 12;
-  const lines = wrapText(text, 520, fontSize);
+function renderPillLabel({ cx, cy, text, maxW = 440, dashed = false, danger = false }) {
+  const fontSize = 12.5;
+  const lines = wrapText(text, maxW - 24, fontSize);
   const maxLen = Math.max(...lines.map((l) => l.length), 4);
-  const pillW = Math.min(580, Math.max(88, Math.ceil(maxLen * 6.8) + 24));
-  const pillH = lines.length * 15.5 + 10;
+  const pillW = Math.min(maxW, Math.max(96, Math.ceil(maxLen * 7.2) + 24));
+  const pillH = lines.length * 16.5 + 10;
   const x = cx - pillW / 2;
   const y = cy - pillH / 2;
   const stroke = danger ? PALETTE.dangerArrow : dashed ? PALETTE.arrowDashed : '#8fa3b8';
@@ -189,34 +222,44 @@ function renderPillLabel({ cx, cy, text, dashed = false, danger = false }) {
   const out = [
     `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${pillW}" height="${pillH}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`
   ];
-  let ty = y + 16;
+  let ty = y + 16.5;
   for (const line of lines) {
     out.push(
       `<text x="${cx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" font-size="${fontSize}" font-weight="600" fill="${ink}">${escapeXml(line)}</text>`
     );
-    ty += 15.5;
+    ty += 16.5;
   }
   return { elements: out, pillH };
 }
 
 export function renderLayeredDiagram(spec) {
   const hasFeedbackRail = Boolean(spec.feedbackRail);
-  const width = spec.width ?? (hasFeedbackRail ? 940 : 880);
-  const marginX = 32;
-  const railReserve = hasFeedbackRail ? 64 : 0;
+  const width = hasFeedbackRail ? 540 : 516;
+  const marginX = 16;
+  const railReserve = hasFeedbackRail ? 38 : 0;
   const contentWidth = width - marginX * 2 - railReserve;
+  const meta = measureHeaderAndFooter({
+    width,
+    title: spec.title,
+    subtitle: spec.subtitle,
+    footer: spec.footer
+  });
   const body = [];
-  let cursorY = spec.subtitle ? 74 : 56;
+  let cursorY = meta.headerHeight;
   const bandBounds = [];
 
   for (let bIdx = 0; bIdx < spec.bands.length; bIdx++) {
     const band = spec.bands[bIdx];
     const isContainer = Boolean(band.title);
-    const padX = isContainer ? 18 : 0;
+    const padX = isContainer ? 12 : 0;
     const innerBandW = contentWidth - padX * 2;
-    const cols = Math.min(band.columns ?? Math.min(band.items.length, 3), band.items.length);
-    const gapX = band.rowFlow === 'lr' ? 28 : 14;
-    const gapY = 12;
+    const hasDenseItem = band.items.some(
+      (it) => (it.title?.length ?? 0) + (it.detail?.length ?? 0) > 76
+    );
+    const maxCols = hasDenseItem ? 1 : 2;
+    const cols = Math.min(band.columns ?? maxCols, maxCols, band.items.length);
+    const gapX = band.rowFlow === 'lr' && cols > 1 ? 22 : 10;
+    const gapY = band.rowFlow === 'lr' && cols === 1 ? 22 : 10;
     const cardW = (innerBandW - gapX * (cols - 1)) / cols;
 
     const rows = [];
@@ -227,8 +270,10 @@ export function renderLayeredDiagram(spec) {
       rows.push({ measured, rowH });
     }
 
-    const headerH = isContainer ? 36 : 0;
-    const padBottom = isContainer ? 16 : 0;
+    const headerLines = isContainer ? wrapText(band.title, contentWidth - 24, 14) : [];
+    const headerBarH = isContainer ? headerLines.length * 18 + 12 : 0;
+    const headerH = isContainer ? headerBarH + 10 : 0;
+    const padBottom = isContainer ? 12 : 0;
     const rowsTotalH = rows.reduce((acc, r) => acc + r.rowH, 0) + Math.max(0, rows.length - 1) * gapY;
     const bandH = headerH + rowsTotalH + padBottom;
     const bandStartY = cursorY;
@@ -236,14 +281,21 @@ export function renderLayeredDiagram(spec) {
     if (isContainer) {
       const bTheme = PALETTE.themes[band.theme ?? 'band'] ?? PALETTE.themes.band;
       body.push(
-        `<rect x="${marginX}" y="${bandStartY}" width="${contentWidth}" height="${bandH}" rx="12" fill="${bTheme.fill}" fill-opacity="0.45" stroke="${bTheme.stroke}" stroke-width="1.5"/>`,
-        `<rect x="${marginX}" y="${bandStartY}" width="${contentWidth}" height="30" rx="12" fill="${bTheme.header}" stroke="${bTheme.stroke}" stroke-width="1"/>`,
-        `<text x="${marginX + contentWidth / 2}" y="${bandStartY + 20}" text-anchor="middle" font-size="14.5" font-weight="700" fill="${PALETTE.ink}">${escapeXml(band.title)}</text>`
+        `<rect x="${marginX}" y="${bandStartY}" width="${contentWidth}" height="${bandH}" rx="12" fill="${bTheme.fill}" fill-opacity="0.48" stroke="${bTheme.stroke}" stroke-width="1.5"/>`,
+        `<rect x="${marginX}" y="${bandStartY}" width="${contentWidth}" height="${headerBarH}" rx="12" fill="${bTheme.header}" stroke="${bTheme.stroke}" stroke-width="1"/>`
       );
+      let hty = bandStartY + 19.5;
+      for (const hLine of headerLines) {
+        body.push(
+          `<text x="${marginX + contentWidth / 2}" y="${hty.toFixed(1)}" text-anchor="middle" font-size="14" font-weight="700" fill="${PALETTE.ink}">${escapeXml(hLine)}</text>`
+        );
+        hty += 18;
+      }
     }
 
     let rowY = bandStartY + headerH;
-    for (const row of rows) {
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx];
       const rowCount = row.measured.length;
       const rowTotalW = rowCount * cardW + (rowCount - 1) * gapX;
       const startX = marginX + padX + (innerBandW - rowTotalW) / 2;
@@ -265,12 +317,18 @@ export function renderLayeredDiagram(spec) {
         );
         if (band.rowFlow === 'lr' && c < rowCount - 1) {
           const ax1 = cardX + cardW + 2;
-          const ax2 = cardX + cardW + gapX - 4;
+          const ax2 = cardX + cardW + gapX - 3;
           const ay = rowY + row.rowH / 2;
           body.push(
             `<path d="M${ax1.toFixed(1)} ${ay.toFixed(1)} H${ax2.toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
           );
         }
+      }
+      if (band.rowFlow === 'lr' && cols === 1 && rIdx < rows.length - 1) {
+        const cx = marginX + contentWidth / 2;
+        body.push(
+          `<path d="M${cx.toFixed(1)} ${(rowY + row.rowH + 2).toFixed(1)} V${(rowY + row.rowH + gapY - 3).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
+        );
       }
       rowY += row.rowH + gapY;
     }
@@ -280,53 +338,47 @@ export function renderLayeredDiagram(spec) {
 
     if (bIdx < spec.bands.length - 1) {
       const conn = spec.connectors?.[bIdx] ?? {};
+      const centerX = marginX + contentWidth / 2;
       if (conn.none) {
-        cursorY += 16;
+        cursorY += 14;
       } else if (conn.branches && conn.branches.length > 0) {
-        const branchCount = conn.branches.length;
-        const connectorH = 54;
-        const centerX = marginX + contentWidth / 2;
-        const midBusY = cursorY + 18;
+        const summaryText = conn.branches
+          .map((b) => `${b.danger ? 'Reject: ' : ''}${b.label ?? 'Route'}`)
+          .join(' • ');
+        const hasDanger = conn.branches.some((b) => b.danger);
+        const pillProbe = renderPillLabel({
+          cx: centerX,
+          cy: cursorY + 26,
+          text: summaryText,
+          maxW: contentWidth - 16,
+          danger: hasDanger
+        });
+        const connH = Math.max(48, pillProbe.pillH + 22);
+        const centeredPill = renderPillLabel({
+          cx: centerX,
+          cy: cursorY + connH / 2,
+          text: summaryText,
+          maxW: contentWidth - 16,
+          danger: hasDanger
+        });
         body.push(
-          `<path d="M${centerX} ${cursorY + 2} V${midBusY}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2"/>`
+          `<path d="M${centerX.toFixed(1)} ${(cursorY + 2).toFixed(1)} V${(cursorY + connH - 4).toFixed(1)}" fill="none" stroke="${hasDanger ? PALETTE.dangerArrow : PALETTE.arrow}" stroke-width="2" marker-end="url(#${hasDanger ? 'arrow-danger' : 'arrow'})"/>`,
+          ...centeredPill.elements
         );
-        const nextBand = spec.bands[bIdx + 1];
-        const nextCols = Math.min(nextBand.columns ?? Math.min(nextBand.items.length, 3), nextBand.items.length);
-        const nextGapX = 14;
-        const nextPadX = nextBand.title ? 18 : 0;
-        const nextInnerW = contentWidth - nextPadX * 2;
-        const nextCardW = (nextInnerW - nextGapX * (nextCols - 1)) / nextCols;
-        for (let bi = 0; bi < branchCount; bi++) {
-          const targetCol = Math.min(bi, nextCols - 1);
-          const tx = marginX + nextPadX + targetCol * (nextCardW + nextGapX) + nextCardW / 2;
-          const bSpec = conn.branches[bi];
-          const stroke = bSpec.danger ? PALETTE.dangerArrow : bSpec.dashed ? PALETTE.arrowDashed : PALETTE.arrow;
-          const marker = bSpec.danger ? 'arrow-danger' : bSpec.dashed ? 'arrow-dashed' : 'arrow';
-          const dash = bSpec.dashed ? ' stroke-dasharray="6 4"' : '';
-          body.push(
-            `<path d="M${centerX} ${midBusY} H${tx.toFixed(1)} V${(cursorY + connectorH - 3).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="2"${dash} marker-end="url(#${marker})"/>`
-          );
-          if (bSpec.label) {
-            body.push(
-              `<rect x="${(tx - 68).toFixed(1)}" y="${(midBusY + 5).toFixed(1)}" width="136" height="19" rx="9.5" fill="#ffffff" stroke="${stroke}" stroke-width="1"/>`,
-              `<text x="${tx.toFixed(1)}" y="${(midBusY + 18.5).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="${PALETTE.ink}">${escapeXml(bSpec.label)}</text>`
-            );
-          }
-        }
-        cursorY += connectorH;
+        cursorY += connH;
       } else {
         const hasLabel = Boolean(conn.label);
-        const pillInfo = hasLabel
+        const pillProbe = hasLabel
           ? renderPillLabel({
-              cx: marginX + contentWidth / 2,
+              cx: centerX,
               cy: cursorY + 26,
               text: conn.label,
+              maxW: contentWidth - 16,
               dashed: Boolean(conn.dashed),
               danger: Boolean(conn.danger)
             })
           : null;
-        const connH = hasLabel ? Math.max(48, pillInfo.pillH + 22) : 28;
-        const cx = marginX + contentWidth / 2;
+        const connH = hasLabel ? Math.max(46, pillProbe.pillH + 20) : 26;
         const y1 = cursorY + (conn.bidirectional ? 6 : 2);
         const y2 = cursorY + connH - 4;
         const stroke = conn.dashed ? PALETTE.arrowDashed : PALETTE.arrow;
@@ -334,13 +386,14 @@ export function renderLayeredDiagram(spec) {
         const markerStart = conn.bidirectional ? ' marker-start="url(#arrow-rev)"' : '';
         const dash = conn.dashed ? ' stroke-dasharray="6 4"' : '';
         body.push(
-          `<path d="M${cx} ${y1} V${y2}" fill="none" stroke="${stroke}" stroke-width="2"${dash}${markerStart} marker-end="url(#${markerEnd})"/>`
+          `<path d="M${centerX.toFixed(1)} ${y1.toFixed(1)} V${y2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="2"${dash}${markerStart} marker-end="url(#${markerEnd})"/>`
         );
         if (hasLabel) {
           const centeredPill = renderPillLabel({
-            cx,
+            cx: centerX,
             cy: cursorY + connH / 2,
             text: conn.label,
+            maxW: contentWidth - 16,
             dashed: Boolean(conn.dashed),
             danger: Boolean(conn.danger)
           });
@@ -357,19 +410,21 @@ export function renderLayeredDiagram(spec) {
     const dst = bandBounds[toBand];
     if (src && dst) {
       const xEdge = marginX + contentWidth;
-      const railX = width - 28;
+      const railX = width - 19;
       const stroke = dashed ? PALETTE.arrowDashed : PALETTE.arrow;
       const marker = dashed ? 'arrow-dashed' : 'arrow';
       const dash = dashed ? ' stroke-dasharray="6 4"' : '';
       body.push(
-        `<path d="M${xEdge} ${src.midY.toFixed(1)} H${railX} V${dst.midY.toFixed(1)} H${xEdge + 4}" fill="none" stroke="${stroke}" stroke-width="2"${dash} marker-end="url(#${marker})"/>`
+        `<path d="M${xEdge.toFixed(1)} ${src.midY.toFixed(1)} H${railX} V${dst.midY.toFixed(1)} H${(xEdge + 4).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="2"${dash} marker-end="url(#${marker})"/>`
       );
       if (label) {
         const midRailY = (src.midY + dst.midY) / 2;
+        const spanH = Math.max(120, Math.abs(src.midY - dst.midY) - 24);
+        const pillLen = Math.min(spanH, Math.max(130, label.length * 7.2 + 24));
         body.push(
-          `<g transform="translate(${railX - 10}, ${midRailY.toFixed(1)}) rotate(-90)">`,
-          `<rect x="-115" y="-11" width="230" height="20" rx="10" fill="#ffffff" stroke="${stroke}" stroke-width="1"/>`,
-          `<text x="0" y="3" text-anchor="middle" font-size="11" font-weight="600" fill="${PALETTE.ink}">${escapeXml(label)}</text>`,
+          `<g transform="translate(${railX}, ${midRailY.toFixed(1)}) rotate(-90)">`,
+          `<rect x="${(-pillLen / 2).toFixed(1)}" y="-11" width="${pillLen.toFixed(1)}" height="22" rx="11" fill="#ffffff" stroke="${stroke}" stroke-width="1.1"/>`,
+          `<text x="0" y="4" text-anchor="middle" font-size="12" font-weight="600" fill="${PALETTE.ink}">${escapeXml(label)}</text>`,
           '</g>'
         );
       }
@@ -377,118 +432,122 @@ export function renderLayeredDiagram(spec) {
   }
 
   if (spec.notes && spec.notes.length > 0) {
-    cursorY += 14;
+    cursorY += 12;
     for (const note of spec.notes) {
-      const noteLines = wrapText(note.text, contentWidth - 28, 12.5);
-      const noteH = noteLines.length * 16.5 + 16;
+      const noteLines = wrapText(note.text, contentWidth - 24, 13);
+      const noteH = noteLines.length * 17.5 + 16;
       const nTheme = PALETTE.themes[note.theme ?? 'warn'] ?? PALETTE.themes.warn;
       body.push(
         `<rect x="${marginX}" y="${cursorY}" width="${contentWidth}" height="${noteH}" rx="9" fill="${nTheme.fill}" stroke="${nTheme.stroke}" stroke-width="1.3" stroke-dasharray="5 3"/>`
       );
-      let ny = cursorY + 20;
+      let ny = cursorY + 21;
       for (const line of noteLines) {
         body.push(
-          `<text x="${marginX + contentWidth / 2}" y="${ny}" text-anchor="middle" font-size="12.5" font-weight="600" fill="${nTheme.text}">${escapeXml(line)}</text>`
+          `<text x="${marginX + contentWidth / 2}" y="${ny.toFixed(1)}" text-anchor="middle" font-size="13" font-weight="600" fill="${nTheme.text}">${escapeXml(line)}</text>`
         );
-        ny += 16.5;
+        ny += 17.5;
       }
       cursorY += noteH + 10;
     }
   }
 
-  const totalHeight = Math.ceil(cursorY + (spec.footer ? 40 : 24));
   return wrapSvgDocument({
     width,
-    height: totalHeight,
+    bodyBottomY: cursorY,
     title: spec.title,
     desc: spec.desc,
     subtitle: spec.subtitle,
     bodyElements: body,
-    footer: spec.footer
+    footer: spec.footer,
+    meta
   });
 }
 
 export function renderGateCascadeDiagram(spec) {
-  const width = 900;
-  const marginX = 32;
-  const leftW = 430;
-  const gapX = 96;
-  const rightX = marginX + leftW + gapX;
-  const rightW = width - rightX - marginX;
+  const width = 516;
+  const marginX = 16;
+  const fullW = width - marginX * 2;
+  const spineX = marginX + 20;
+  const denyX = marginX + 42;
+  const denyW = fullW - 42;
+  const meta = measureHeaderAndFooter({
+    width,
+    title: spec.title,
+    subtitle: spec.subtitle,
+    footer: spec.footer
+  });
   const body = [];
-  let cursorY = spec.subtitle ? 74 : 56;
+  let cursorY = meta.headerHeight;
 
-  const entryM = measureCard(spec.entry, leftW);
+  const entryM = measureCard(spec.entry, fullW);
   body.push(
     ...renderCard({
       x: marginX,
       y: cursorY,
-      w: leftW,
+      w: fullW,
       h: entryM.height,
       titleLines: entryM.titleLines,
       detailLines: entryM.detailLines,
       themeName: spec.entry.theme ?? 'blue'
-    })
+    }),
+    `<path d="M${(marginX + fullW / 2).toFixed(1)} ${(cursorY + entryM.height + 2).toFixed(1)} V${(cursorY + entryM.height + 24).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
   );
-  const leftCenterX = marginX + leftW / 2;
-  body.push(
-    `<path d="M${leftCenterX} ${cursorY + entryM.height + 2} V${cursorY + entryM.height + 26}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
-  );
-  cursorY += entryM.height + 30;
+  cursorY += entryM.height + 28;
 
   for (const gate of spec.gates) {
-    const gateM = measureCard({ title: gate.check, detail: gate.detail, badge: gate.badge }, leftW);
-    const denyM = measureCard({ title: gate.denyCode, detail: gate.denyWhen }, rightW);
-    const rowH = Math.max(gateM.height, denyM.height);
-
+    const gateM = measureCard({ title: gate.check, detail: gate.detail, badge: gate.badge }, fullW);
     body.push(
       ...renderCard({
         x: marginX,
         y: cursorY,
-        w: leftW,
-        h: rowH,
+        w: fullW,
+        h: gateM.height,
         titleLines: gateM.titleLines,
         detailLines: gateM.detailLines,
         themeName: 'white',
         badge: gate.badge ?? 'GATE'
-      }),
+      })
+    );
+    const gateBottomY = cursorY + gateM.height;
+
+    const denyM = measureCard(
+      { title: gate.denyCode, detail: gate.denyWhen, badge: 'REJECT (FAIL-CLOSED)' },
+      denyW
+    );
+    const denyTopY = gateBottomY + 10;
+    const denyMidY = denyTopY + denyM.height / 2;
+
+    body.push(
+      `<path d="M${(denyX - 14).toFixed(1)} ${gateBottomY.toFixed(1)} V${denyMidY.toFixed(1)} H${(denyX - 3).toFixed(1)}" fill="none" stroke="${PALETTE.dangerArrow}" stroke-width="2" marker-end="url(#arrow-danger)"/>`,
       ...renderCard({
-        x: rightX,
-        y: cursorY,
-        w: rightW,
-        h: rowH,
+        x: denyX,
+        y: denyTopY,
+        w: denyW,
+        h: denyM.height,
         titleLines: denyM.titleLines,
         detailLines: denyM.detailLines,
         themeName: 'red',
-        badge: 'FAIL-CLOSED DENIAL'
+        badge: 'REJECT (FAIL-CLOSED)'
       })
     );
 
-    const midY = cursorY + rowH / 2;
+    const passEndY = denyTopY + denyM.height + 34;
+    const passPillW = Math.min(260, gate.passLabel.length * 7.6 + 22);
     body.push(
-      `<path d="M${marginX + leftW + 2} ${midY} H${rightX - 4}" fill="none" stroke="${PALETTE.dangerArrow}" stroke-width="2" marker-end="url(#arrow-danger)"/>`,
-      `<rect x="${marginX + leftW + 14}" y="${midY - 19}" width="68" height="17" rx="8.5" fill="#fbeaea" stroke="${PALETTE.dangerArrow}" stroke-width="1"/>`,
-      `<text x="${marginX + leftW + 48}" y="${midY - 7}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#6e1c17">Reject</text>`
+      `<path d="M${spineX} ${(gateBottomY + 2).toFixed(1)} V${(passEndY - 3).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2.2" marker-end="url(#arrow)"/>`,
+      `<rect x="${spineX + 10}" y="${(denyTopY + denyM.height + 7).toFixed(1)}" width="${passPillW.toFixed(1)}" height="21" rx="10.5" fill="#e2f1ea" stroke="#5c947c" stroke-width="1.1"/>`,
+      `<text x="${spineX + 21}" y="${(denyTopY + denyM.height + 21.5).toFixed(1)}" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">Pass: ${escapeXml(gate.passLabel)}</text>`
     );
 
-    const passY1 = cursorY + rowH + 2;
-    const passY2 = cursorY + rowH + 34;
-    body.push(
-      `<path d="M${leftCenterX} ${passY1} V${passY2}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`,
-      `<rect x="${leftCenterX + 10}" y="${passY1 + 6}" width="${Math.min(180, gate.passLabel.length * 6.8 + 18)}" height="18" rx="9" fill="#e2f1ea" stroke="#5c947c" stroke-width="1"/>`,
-      `<text x="${leftCenterX + 19}" y="${passY1 + 18.5}" font-size="11" font-weight="700" fill="${PALETTE.ink}">${escapeXml(gate.passLabel)}</text>`
-    );
-
-    cursorY += rowH + 38;
+    cursorY = passEndY;
   }
 
-  const outW = width - marginX * 2;
-  const outM = measureCard(spec.terminal, outW);
+  const outM = measureCard(spec.terminal, fullW);
   body.push(
     ...renderCard({
       x: marginX,
       y: cursorY,
-      w: outW,
+      w: fullW,
       h: outM.height,
       titleLines: outM.titleLines,
       detailLines: outM.detailLines,
@@ -497,82 +556,96 @@ export function renderGateCascadeDiagram(spec) {
   );
   cursorY += outM.height;
 
-  const totalHeight = Math.ceil(cursorY + (spec.footer ? 40 : 24));
   return wrapSvgDocument({
     width,
-    height: totalHeight,
+    bodyBottomY: cursorY,
     title: spec.title,
     desc: spec.desc,
     subtitle: spec.subtitle,
     bodyElements: body,
-    footer: spec.footer
+    footer: spec.footer,
+    meta
   });
 }
 
 export function renderStateMachineDiagram(spec) {
-  const width = 940;
-  const leftRailX = 48;
-  const spineX = 160;
-  const spineW = 430;
-  const haltX = 648;
-  const haltW = 260;
-  const body = [];
-  let cursorY = spec.subtitle ? 74 : 56;
+  const width = 540;
+  const spineX = 76;
+  const spineW = width - spineX - 16;
   const spineCenterX = spineX + spineW / 2;
+  const meta = measureHeaderAndFooter({
+    width,
+    title: spec.title,
+    subtitle: spec.subtitle,
+    footer: spec.footer
+  });
+  const body = [];
+  let cursorY = meta.headerHeight;
 
+  const startLines = wrapText(spec.startLabel, spineW - 36, 13);
+  body.push(`<circle cx="${spineX + 14}" cy="${cursorY + 12}" r="9" fill="${PALETTE.ink}"/>`);
+  let sty = cursorY + 16.5;
+  for (const sLine of startLines) {
+    body.push(
+      `<text x="${spineX + 32}" y="${sty.toFixed(1)}" font-size="13" font-weight="700" fill="${PALETTE.ink}">${escapeXml(sLine)}</text>`
+    );
+    sty += 17;
+  }
+  cursorY = Math.max(cursorY + 26, sty + 2);
   body.push(
-    `<circle cx="${spineCenterX}" cy="${cursorY + 12}" r="10" fill="${PALETTE.ink}"/>`,
-    `<text x="${spineCenterX + 20}" y="${cursorY + 16}" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">${escapeXml(spec.startLabel)}</text>`,
-    `<path d="M${spineCenterX} ${cursorY + 22} V${cursorY + 46}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
+    `<path d="M${spineCenterX.toFixed(1)} ${cursorY.toFixed(1)} V${(cursorY + 20).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
   );
-  cursorY += 50;
+  cursorY += 24;
 
   const stateCenters = new Map();
 
   for (let i = 0; i < spec.states.length; i++) {
     const st = spec.states[i];
-    const stM = measureCard({ title: st.name, detail: st.entry }, spineW);
-    const haltM = st.halt ? measureCard({ title: st.halt.target, detail: st.halt.when }, haltW) : null;
-    const rowH = Math.max(stM.height, haltM ? haltM.height : 0);
-
+    const stM = measureCard({ title: st.name, detail: st.entry, badge: `STATE ${i + 1}` }, spineW);
     body.push(
       ...renderCard({
         x: spineX,
         y: cursorY,
         w: spineW,
-        h: rowH,
+        h: stM.height,
         titleLines: stM.titleLines,
         detailLines: stM.detailLines,
         themeName: st.theme ?? 'white',
         badge: `STATE ${i + 1}`
       })
     );
-    const midY = cursorY + rowH / 2;
-    stateCenters.set(st.id, { y: midY, top: cursorY, bottom: cursorY + rowH });
+    stateCenters.set(st.id, { y: cursorY + stM.height / 2, top: cursorY, bottom: cursorY + stM.height });
+    let blockBottomY = cursorY + stM.height;
 
-    if (st.halt && haltM) {
+    if (st.halt) {
       const isKill = st.halt.target.includes('KillSwitch');
+      const haltW = spineW - 28;
+      const haltX = spineX + 28;
+      const haltLines = wrapText(`${st.halt.target}: ${st.halt.when}`, haltW - 22, 12.5);
+      const haltH = haltLines.length * 16.5 + 14;
+      const haltTopY = blockBottomY + 7;
+      const haltTheme = isKill ? PALETTE.themes.red : PALETTE.themes.warn;
       body.push(
-        `<path d="M${spineX + spineW + 2} ${midY} H${haltX - 4}" fill="none" stroke="${isKill ? PALETTE.dangerArrow : '#bf8a3d'}" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#${isKill ? 'arrow-danger' : 'arrow-dashed'})"/>`,
-        ...renderCard({
-          x: haltX,
-          y: cursorY,
-          w: haltW,
-          h: rowH,
-          titleLines: haltM.titleLines,
-          detailLines: haltM.detailLines,
-          themeName: isKill ? 'red' : 'warn'
-        })
+        `<path d="M${(spineX + 14).toFixed(1)} ${blockBottomY.toFixed(1)} V${(haltTopY + haltH / 2).toFixed(1)} H${(haltX - 3).toFixed(1)}" fill="none" stroke="${isKill ? PALETTE.dangerArrow : '#bf8a3d'}" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#${isKill ? 'arrow-danger' : 'arrow-dashed'})"/>`,
+        `<rect x="${haltX.toFixed(1)}" y="${haltTopY.toFixed(1)}" width="${haltW.toFixed(1)}" height="${haltH.toFixed(1)}" rx="8" fill="${haltTheme.fill}" stroke="${haltTheme.stroke}" stroke-width="1.3"/>`
       );
+      let hty = haltTopY + 18;
+      for (const hl of haltLines) {
+        body.push(
+          `<text x="${(haltX + haltW / 2).toFixed(1)}" y="${hty.toFixed(1)}" text-anchor="middle" font-size="12.5" font-weight="600" fill="${haltTheme.text}">${escapeXml(hl)}</text>`
+        );
+        hty += 16.5;
+      }
+      blockBottomY = haltTopY + haltH;
     }
 
     if (i < spec.states.length - 1) {
       body.push(
-        `<path d="M${spineCenterX} ${cursorY + rowH + 2} V${cursorY + rowH + 26}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
+        `<path d="M${spineCenterX.toFixed(1)} ${(blockBottomY + 2).toFixed(1)} V${(blockBottomY + 24).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
       );
-      cursorY += rowH + 30;
+      cursorY = blockBottomY + 28;
     } else {
-      cursorY += rowH;
+      cursorY = blockBottomY;
     }
   }
 
@@ -581,252 +654,282 @@ export function renderStateMachineDiagram(spec) {
     const fromPos = stateCenters.get(loop.from);
     const toPos = stateCenters.get(loop.to);
     if (fromPos && toPos) {
-      const railX = leftRailX + rIdx * 52;
+      const railX = 22 + rIdx * 28;
+      const midY = (fromPos.y + toPos.y) / 2;
+      const spanH = Math.max(120, Math.abs(fromPos.y - toPos.y) - 18);
+      const pillLen = Math.min(spanH, Math.max(140, loop.label.length * 7.2 + 20));
       body.push(
         `<path d="M${spineX - 2} ${fromPos.y.toFixed(1)} H${railX} V${(toPos.y + rIdx * 12).toFixed(1)} H${spineX - 4}" fill="none" stroke="${PALETTE.arrowDashed}" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-dashed)"/>`,
-        `<g transform="translate(${railX}, ${((fromPos.y + toPos.y) / 2).toFixed(1)}) rotate(-90)">`,
-        `<rect x="-94" y="-10" width="188" height="20" rx="10" fill="#ffffff" stroke="${PALETTE.arrowDashed}" stroke-width="1.1"/>`,
-        `<text x="0" y="3.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="${PALETTE.ink}">${escapeXml(loop.label)}</text>`,
+        `<g transform="translate(${railX}, ${midY.toFixed(1)}) rotate(-90)">`,
+        `<rect x="${(-pillLen / 2).toFixed(1)}" y="-10.5" width="${pillLen.toFixed(1)}" height="21" rx="10.5" fill="#ffffff" stroke="${PALETTE.arrowDashed}" stroke-width="1.1"/>`,
+        `<text x="0" y="4" text-anchor="middle" font-size="12" font-weight="600" fill="${PALETTE.ink}">${escapeXml(loop.label)}</text>`,
         '</g>'
       );
     }
   }
 
   body.push(
-    `<path d="M${spineCenterX} ${cursorY + 2} V${cursorY + 26}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`,
-    `<circle cx="${spineCenterX}" cy="${cursorY + 40}" r="12" fill="none" stroke="${PALETTE.ink}" stroke-width="2"/>`,
-    `<circle cx="${spineCenterX}" cy="${cursorY + 40}" r="6.5" fill="${PALETTE.ink}"/>`,
-    `<text x="${spineCenterX + 22}" y="${cursorY + 44}" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">${escapeXml(spec.endLabel)}</text>`
+    `<path d="M${spineCenterX.toFixed(1)} ${(cursorY + 2).toFixed(1)} V${(cursorY + 22).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
   );
-  cursorY += 58;
+  cursorY += 32;
+  const endLines = wrapText(spec.endLabel, spineW - 40, 13);
+  body.push(
+    `<circle cx="${spineX + 14}" cy="${cursorY + 4}" r="11" fill="none" stroke="${PALETTE.ink}" stroke-width="2"/>`,
+    `<circle cx="${spineX + 14}" cy="${cursorY + 4}" r="5.5" fill="${PALETTE.ink}"/>`
+  );
+  let ety = cursorY + 8.5;
+  for (const eLine of endLines) {
+    body.push(
+      `<text x="${spineX + 34}" y="${ety.toFixed(1)}" font-size="13" font-weight="700" fill="${PALETTE.ink}">${escapeXml(eLine)}</text>`
+    );
+    ety += 17;
+  }
+  cursorY = Math.max(cursorY + 18, ety + 4);
 
-  const totalHeight = Math.ceil(cursorY + (spec.footer ? 36 : 20));
   return wrapSvgDocument({
     width,
-    height: totalHeight,
+    bodyBottomY: cursorY,
     title: spec.title,
     desc: spec.desc,
     subtitle: spec.subtitle,
     bodyElements: body,
-    footer: spec.footer
+    footer: spec.footer,
+    meta
   });
 }
 
 export function renderSequenceDiagram(spec) {
-  const count = spec.participants.length;
-  const colSpacing = count <= 4 ? 210 : count === 5 ? 176 : count === 6 ? 162 : 152;
-  const marginX = 36;
-  const cardW = Math.min(168, colSpacing - 14);
-  const width = Math.max(900, marginX * 2 + (count - 1) * colSpacing + cardW);
-  const firstCenter = (width - (count - 1) * colSpacing) / 2;
-  const pIndex = new Map();
-  const pCenters = [];
-
-  const participantWrapped = spec.participants.map((p, idx) => {
-    const cx = firstCenter + idx * colSpacing;
-    pIndex.set(p.id, idx);
-    pCenters.push(cx);
-    const prefix = p.actor ? 'Actor: ' : '';
-    const lines = wrapText(`${prefix}${p.label}`, cardW - 18, 12.5);
-    return { ...p, cx, lines };
+  const width = 516;
+  const marginX = 16;
+  const contentWidth = width - marginX * 2;
+  const meta = measureHeaderAndFooter({
+    width,
+    title: spec.title,
+    subtitle: spec.subtitle,
+    footer: spec.footer
   });
+  const body = [];
+  let cursorY = meta.headerHeight;
 
-  const headerCardH = Math.max(50, Math.max(...participantWrapped.map((p) => p.lines.length)) * 16 + 18);
-  const headerTopY = spec.subtitle ? 74 : 56;
-  let cursorY = headerTopY + headerCardH + 22;
+  const participantLabels = new Map();
+  for (const p of spec.participants) {
+    participantLabels.set(p.id, p.label);
+  }
+
+  // Mobile-legible 2-column Participants Roster at top
+  const rosterPadX = 12;
+  const rosterInnerW = contentWidth - rosterPadX * 2;
+  const rosterCols = 2;
+  const rosterGapX = 10;
+  const rosterGapY = 8;
+  const rosterCardW = (rosterInnerW - rosterGapX) / rosterCols;
+  const rosterRows = [];
+  for (let i = 0; i < spec.participants.length; i += rosterCols) {
+    const slice = spec.participants.slice(i, i + rosterCols).map((p, idx) => {
+      const prefix = p.actor ? 'Actor: ' : '';
+      const lines = wrapText(`${i + idx + 1}. ${prefix}${p.label}`, rosterCardW - 18, 13);
+      const h = Math.max(40, lines.length * 17 + 14);
+      return { p, lines, h };
+    });
+    const rowH = Math.max(...slice.map((s) => s.h));
+    rosterRows.push({ slice, rowH });
+  }
+  const rosterHeaderH = 30;
+  const rosterBodyH =
+    rosterRows.reduce((acc, r) => acc + r.rowH, 0) + Math.max(0, rosterRows.length - 1) * rosterGapY;
+  const rosterTotalH = rosterHeaderH + 8 + rosterBodyH + 10;
+  body.push(
+    `<rect x="${marginX}" y="${cursorY}" width="${contentWidth}" height="${rosterTotalH}" rx="11" fill="#ffffff" fill-opacity="0.6" stroke="#9ab0c4" stroke-width="1.4"/>`,
+    `<rect x="${marginX}" y="${cursorY}" width="${contentWidth}" height="${rosterHeaderH}" rx="11" fill="#d0e0f5" stroke="#6e8eb0" stroke-width="1"/>`,
+    `<text x="${width / 2}" y="${cursorY + 20}" text-anchor="middle" font-size="13.5" font-weight="700" fill="${PALETTE.ink}">Sequence Participants (${spec.participants.length})</text>`
+  );
+  let rY = cursorY + rosterHeaderH + 8;
+  for (const row of rosterRows) {
+    const rowW = row.slice.length * rosterCardW + (row.slice.length - 1) * rosterGapX;
+    const startX = marginX + rosterPadX + (rosterInnerW - rowW) / 2;
+    for (let c = 0; c < row.slice.length; c++) {
+      const { p, lines } = row.slice[c];
+      const cx = startX + c * (rosterCardW + rosterGapX);
+      const pTheme = p.actor ? PALETTE.themes.amber : PALETTE.themes.blue;
+      body.push(
+        `<rect x="${cx.toFixed(1)}" y="${rY.toFixed(1)}" width="${rosterCardW.toFixed(1)}" height="${row.rowH}" rx="8" fill="${pTheme.fill}" stroke="${pTheme.stroke}" stroke-width="1.3"/>`
+      );
+      const tBlockH = lines.length * 17;
+      let ty = rY + (row.rowH - tBlockH) / 2 + 13;
+      for (const line of lines) {
+        body.push(
+          `<text x="${(cx + rosterCardW / 2).toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" font-size="13" font-weight="700" fill="${PALETTE.ink}">${escapeXml(line)}</text>`
+        );
+        ty += 17;
+      }
+    }
+    rY += row.rowH + rosterGapY;
+  }
+  cursorY += rosterTotalH + 14;
+
   let stepNum = 1;
   const stepElements = [];
-
-  const clampPillX = (idealCenterX, pillW) => {
-    const minCenter = 24 + pillW / 2;
-    const maxCenter = width - 24 - pillW / 2;
-    return Math.min(maxCenter, Math.max(minCenter, idealCenterX));
-  };
+  const spineBaseX = marginX + 18;
+  const stepsTopY = cursorY;
 
   const emitSteps = (steps, indentDepth = 0) => {
+    const stepLeftInset = indentDepth * 8;
+    const stepRightEdge = width - marginX - indentDepth * 8;
+    const numCx = spineBaseX + stepLeftInset;
+    const cardX = numCx + 22;
+    const cardW = stepRightEdge - cardX;
+
     for (const step of steps) {
       if (step.type === 'note') {
-        const indices = step.over.map((id) => pIndex.get(id) ?? 0);
-        const minX = Math.min(...indices.map((i) => pCenters[i]));
-        const maxX = Math.max(...indices.map((i) => pCenters[i]));
-        const rawW = Math.max(300, maxX - minX + cardW - 16);
-        const noteW = Math.min(width - 64, rawW);
-        const noteCx = clampPillX((minX + maxX) / 2, noteW);
-        const noteX = noteCx - noteW / 2;
-        const lines = wrapText(step.text, noteW - 28, 12);
-        const noteH = lines.length * 16 + 16;
+        const overNames = step.over.map((id) => participantLabels.get(id) ?? id).join(' <-> ');
+        const headerLines = wrapText(`Note (${overNames})`, cardW - 22, 12.5);
+        const bodyLines = wrapText(step.text, cardW - 22, 13);
+        const noteH = 12 + headerLines.length * 16.5 + 4 + bodyLines.length * 17.5 + 10;
         stepElements.push(
-          `<rect x="${noteX.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${noteW.toFixed(1)}" height="${noteH}" rx="8" fill="#fff4db" stroke="#c8963e" stroke-width="1.3"/>`
+          `<rect x="${cardX.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${cardW.toFixed(1)}" height="${noteH.toFixed(1)}" rx="9" fill="#fff4db" stroke="#c8963e" stroke-width="1.4"/>`
         );
         let ty = cursorY + 19;
-        for (const line of lines) {
+        for (const hl of headerLines) {
           stepElements.push(
-            `<text x="${noteCx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" font-size="12" font-weight="600" fill="#5b3a08">${escapeXml(line)}</text>`
+            `<text x="${(cardX + 12).toFixed(1)}" y="${ty.toFixed(1)}" font-size="12.5" font-weight="700" fill="#7a4b12">${escapeXml(hl)}</text>`
           );
-          ty += 16;
+          ty += 16.5;
         }
-        cursorY += noteH + 16;
+        ty += 3;
+        for (const bl of bodyLines) {
+          stepElements.push(
+            `<text x="${(cardX + 12).toFixed(1)}" y="${ty.toFixed(1)}" font-size="13" font-weight="500" fill="#5b3a08">${escapeXml(bl)}</text>`
+          );
+          ty += 17.5;
+        }
+        cursorY += noteH + 10;
       } else if (step.type === 'group') {
         const groupStartY = cursorY;
-        const inset = 20 + indentDepth * 10;
-        const gx = inset;
-        const gw = width - inset * 2;
+        const gx = marginX + indentDepth * 8;
+        const gw = width - marginX * 2 - indentDepth * 16;
         const kindTag = (step.kind ?? 'alt').toUpperCase();
-        cursorY += 34;
+        const firstHeader = `[${kindTag}] ${step.branches[0]?.label ?? step.label ?? ''}`.trim();
+        const gHeaderLines = wrapText(firstHeader, gw - 24, 13);
+        const gHeaderH = gHeaderLines.length * 17 + 10;
+        cursorY += gHeaderH + 8;
 
         const branchDividers = [];
         for (let b = 0; b < step.branches.length; b++) {
           const branch = step.branches[b];
           if (b > 0) {
-            const divY = cursorY;
-            branchDividers.push({ y: divY, label: branch.label ?? 'else' });
-            cursorY += 28;
+            const divLabel = `[${branch.label ?? 'else'}]`;
+            const divLines = wrapText(divLabel, gw - 24, 12.5);
+            const divH = divLines.length * 16.5 + 8;
+            branchDividers.push({ y: cursorY, lines: divLines, divH });
+            cursorY += divH + 6;
           }
           emitSteps(branch.steps, indentDepth + 1);
         }
 
-        const groupH = cursorY - groupStartY + 8;
-        const tabW = Math.max(46, kindTag.length * 9 + 18);
+        const groupH = cursorY - groupStartY + 4;
         const frameElements = [
-          `<rect x="${gx}" y="${groupStartY}" width="${gw}" height="${groupH}" rx="9" fill="#e8eff7" fill-opacity="0.38" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>`,
-          `<rect x="${gx}" y="${groupStartY}" width="${tabW}" height="23" rx="6" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.2"/>`,
-          `<text x="${gx + tabW / 2}" y="${groupStartY + 15.5}" text-anchor="middle" font-size="11" font-weight="700" fill="${PALETTE.ink}">${escapeXml(kindTag)}</text>`,
-          `<text x="${gx + tabW + 10}" y="${groupStartY + 16}" font-size="12" font-weight="700" fill="${PALETTE.ink}">${escapeXml(step.branches[0]?.label ?? step.label ?? '')}</text>`
+          `<rect x="${gx.toFixed(1)}" y="${groupStartY.toFixed(1)}" width="${gw.toFixed(1)}" height="${groupH.toFixed(1)}" rx="10" fill="#e8eff7" fill-opacity="0.4" stroke="#6c859e" stroke-width="1.5" stroke-dasharray="6 4"/>`,
+          `<rect x="${gx.toFixed(1)}" y="${groupStartY.toFixed(1)}" width="${gw.toFixed(1)}" height="${gHeaderH.toFixed(1)}" rx="10" fill="#d0e0f5" stroke="#6c859e" stroke-width="1.1"/>`
         ];
+        let ghy = groupStartY + 18;
+        for (const ghl of gHeaderLines) {
+          frameElements.push(
+            `<text x="${(gx + 12).toFixed(1)}" y="${ghy.toFixed(1)}" font-size="13" font-weight="700" fill="${PALETTE.ink}">${escapeXml(ghl)}</text>`
+          );
+          ghy += 17;
+        }
         for (const div of branchDividers) {
           frameElements.push(
-            `<path d="M${gx} ${div.y} H${gx + gw}" fill="none" stroke="#6c859e" stroke-width="1.3" stroke-dasharray="5 4"/>`,
-            `<rect x="${gx + 12}" y="${div.y + 4}" width="${Math.min(gw - 24, div.label.length * 7 + 22)}" height="19" rx="9.5" fill="#ffffff" stroke="#8fa3b8" stroke-width="1"/>`,
-            `<text x="${gx + 22}" y="${div.y + 17.5}" font-size="11.5" font-weight="700" fill="${PALETTE.ink}">[${escapeXml(div.label)}]</text>`
+            `<rect x="${(gx + 4).toFixed(1)}" y="${div.y.toFixed(1)}" width="${(gw - 8).toFixed(1)}" height="${div.divH.toFixed(1)}" rx="6" fill="#eef3f8" stroke="#6c859e" stroke-width="1" stroke-dasharray="4 3"/>`
           );
+          let dty = div.y + 16.5;
+          for (const dl of div.lines) {
+            frameElements.push(
+              `<text x="${(gx + 14).toFixed(1)}" y="${dty.toFixed(1)}" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">${escapeXml(dl)}</text>`
+            );
+            dty += 16.5;
+          }
         }
         stepElements.unshift(...frameElements);
-        cursorY += 18;
+        cursorY += 12;
       } else {
-        const fromIdx = pIndex.get(step.from) ?? 0;
-        const toIdx = pIndex.get(step.to) ?? 0;
-        const x1 = pCenters[fromIdx];
-        const x2 = pCenters[toIdx];
         const num = stepNum++;
-        const isSelf = fromIdx === toIdx;
+        const fromLabel = participantLabels.get(step.from) ?? step.from;
+        const toLabel = participantLabels.get(step.to) ?? step.to;
+        const isSelf = step.from === step.to;
         const isReply = step.style === 'dashed';
         const isRejected = step.style === 'cross';
-        const stroke = isRejected ? PALETTE.dangerArrow : isReply ? PALETTE.arrowDashed : PALETTE.arrow;
-        const dash = isReply || isRejected ? ' stroke-dasharray="6 4"' : '';
-        const marker = isRejected ? 'cross-danger' : isReply ? 'arrow-dashed' : 'arrow';
 
-        const maxLabelW = isSelf ? Math.min(430, width - 140) : Math.min(470, Math.max(250, Math.abs(x2 - x1) + 120));
-        const lines = wrapText(step.text, maxLabelW - 24, 12);
-        const longestChars = Math.max(...lines.map((l) => l.length), 6);
-        const pillW = Math.min(maxLabelW, Math.max(120, Math.ceil(longestChars * 6.7) + 26));
-        const pillH = lines.length * 15.5 + 10;
+        const routeArrow = isSelf ? '(self-check)' : isRejected ? '-x->' : isReply ? '-->' : '->';
+        const routeText = isSelf ? `${fromLabel} ${routeArrow}` : `${fromLabel} ${routeArrow} ${toLabel}`;
+        // Reserve right-hand 44px in header strip on self-messages for non-overlapping self-loop icon
+        const headerMaxW = isSelf ? cardW - 64 : cardW - 24;
+        const routeLines = wrapText(routeText, headerMaxW, 13);
+        const msgLines = wrapText(step.text, cardW - 24, 14);
+        const routeStripH = Math.max(isSelf ? 28 : 24, routeLines.length * 17 + 8);
+        const cardH = routeStripH + 6 + msgLines.length * 18.5 + 10;
+        const cardFill = isRejected ? '#fbeaea' : '#ffffff';
+        const cardHeaderFill = isRejected ? '#f5d5d5' : isReply ? '#eef3f8' : '#e4edf7';
+        const cardStroke = isRejected ? PALETTE.dangerArrow : isReply ? PALETTE.arrowDashed : '#8fa3b8';
+        const cardInk = isRejected ? '#6e1c17' : PALETTE.ink;
+
+        const badgeCy = cursorY + routeStripH / 2 + 2;
+        stepElements.push(
+          `<circle cx="${numCx.toFixed(1)}" cy="${badgeCy.toFixed(1)}" r="12" fill="${isRejected ? PALETTE.dangerArrow : PALETTE.ink}"/>`,
+          `<text x="${numCx.toFixed(1)}" y="${(badgeCy + 4.2).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">${num}</text>`,
+          `<rect x="${cardX.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="9" fill="${cardFill}" stroke="${cardStroke}" stroke-width="1.4"/>`,
+          `<rect x="${cardX.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${cardW.toFixed(1)}" height="${routeStripH.toFixed(1)}" rx="9" fill="${cardHeaderFill}" stroke="${cardStroke}" stroke-width="1"/>`
+        );
 
         if (isSelf) {
-          const loopDir = x1 > width - 220 ? -1 : 1;
-          const loopOutX = x1 + loopDir * 34;
-          const pillCenterIdeal = loopDir > 0 ? loopOutX + 10 + pillW / 2 : loopOutX - 10 - pillW / 2;
-          const pillCx = clampPillX(pillCenterIdeal, pillW);
-          const pillX = pillCx - pillW / 2;
-          const pillY = cursorY;
-          const loopTopY = cursorY + 6;
-          const loopBotY = cursorY + Math.max(24, pillH - 4);
+          const loopLeft = cardX + cardW - 38;
+          const loopRight = cardX + cardW - 14;
+          const loopTop = cursorY + 7;
+          const loopBot = cursorY + routeStripH - 6;
           stepElements.push(
-            `<path d="M${x1.toFixed(1)} ${loopTopY.toFixed(1)} H${loopOutX.toFixed(1)} V${loopBotY.toFixed(1)} H${(x1 + loopDir * 4).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="2"${dash} marker-end="url(#${marker})"/>`,
-            `<circle cx="${x1.toFixed(1)}" cy="${loopTopY.toFixed(1)}" r="9.5" fill="${PALETTE.ink}"/>`,
-            `<text x="${x1.toFixed(1)}" y="${(loopTopY + 3.8).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">${num}</text>`,
-            `<rect x="${pillX.toFixed(1)}" y="${pillY.toFixed(1)}" width="${pillW}" height="${pillH}" rx="8" fill="#ffffff" stroke="#cbd6e2" stroke-width="1.1"/>`
+            `<path d="M${loopLeft.toFixed(1)} ${loopTop.toFixed(1)} H${loopRight.toFixed(1)} V${loopBot.toFixed(1)} H${(loopLeft + 3).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="1.8" marker-end="url(#arrow)"/>`
           );
-          let ty = pillY + 15.5;
-          for (const line of lines) {
-            stepElements.push(
-              `<text x="${pillCx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" font-size="12" font-weight="500" fill="${PALETTE.ink}">${escapeXml(line)}</text>`
-            );
-            ty += 15.5;
-          }
-          cursorY += Math.max(pillH, 28) + 16;
-        } else {
-          const pillCx = clampPillX((x1 + x2) / 2, pillW);
-          const pillX = pillCx - pillW / 2;
-          const pillY = cursorY;
-          const arrowY = pillY + pillH + 8;
-          const dir = x2 > x1 ? 1 : -1;
-          const targetX = x2 - dir * 4;
-          stepElements.push(
-            `<rect x="${pillX.toFixed(1)}" y="${pillY.toFixed(1)}" width="${pillW}" height="${pillH}" rx="8" fill="${isRejected ? '#fbeaea' : '#ffffff'}" stroke="${isRejected ? PALETTE.dangerArrow : '#cbd6e2'}" stroke-width="1.1"/>`
-          );
-          let ty = pillY + 15.5;
-          for (const line of lines) {
-            stepElements.push(
-              `<text x="${pillCx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" font-size="12" font-weight="500" fill="${isRejected ? '#6e1c17' : PALETTE.ink}">${escapeXml(line)}</text>`
-            );
-            ty += 15.5;
-          }
-          stepElements.push(
-            `<path d="M${x1.toFixed(1)} ${arrowY.toFixed(1)} H${targetX.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="2"${dash} marker-end="url(#${marker})"/>`,
-            `<circle cx="${x1.toFixed(1)}" cy="${arrowY.toFixed(1)}" r="9.5" fill="${isRejected ? PALETTE.dangerArrow : PALETTE.ink}"/>`,
-            `<text x="${x1.toFixed(1)}" y="${(arrowY + 3.8).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">${num}</text>`
-          );
-          cursorY = arrowY + 18;
         }
+
+        let rty = cursorY + 17.5;
+        for (const rl of routeLines) {
+          stepElements.push(
+            `<text x="${(cardX + 12).toFixed(1)}" y="${rty.toFixed(1)}" font-size="13" font-weight="700" fill="${cardInk}">${escapeXml(rl)}</text>`
+          );
+          rty += 17;
+        }
+
+        let mty = cursorY + routeStripH + 18;
+        for (const ml of msgLines) {
+          stepElements.push(
+            `<text x="${(cardX + 12).toFixed(1)}" y="${mty.toFixed(1)}" font-size="14" font-weight="500" fill="${cardInk}">${escapeXml(ml)}</text>`
+          );
+          mty += 18.5;
+        }
+
+        cursorY += cardH + 10;
       }
     }
   };
 
   emitSteps(spec.steps);
 
-  const footerTopY = cursorY + 8;
-  const footerCardH = 44;
-  const body = [];
-
-  for (const p of participantWrapped) {
+  if (cursorY > stepsTopY + 24) {
     body.push(
-      `<path d="M${p.cx.toFixed(1)} ${(headerTopY + headerCardH).toFixed(1)} V${footerTopY.toFixed(1)}" fill="none" stroke="#9fb1c3" stroke-width="1.5" stroke-dasharray="5 4"/>`
+      `<path d="M${spineBaseX.toFixed(1)} ${(stepsTopY + 8).toFixed(1)} V${(cursorY - 14).toFixed(1)}" fill="none" stroke="#9fb1c3" stroke-width="2" stroke-dasharray="5 4"/>`
     );
   }
-
-  for (const p of participantWrapped) {
-    const px = p.cx - cardW / 2;
-    const pTheme = p.actor ? PALETTE.themes.amber : PALETTE.themes.blue;
-    body.push(
-      `<rect x="${px.toFixed(1)}" y="${headerTopY}" width="${cardW}" height="${headerCardH}" rx="9" fill="${pTheme.fill}" stroke="${pTheme.stroke}" stroke-width="1.5"/>`
-    );
-    const totalTextH = p.lines.length * 15.5;
-    let ty = headerTopY + (headerCardH - totalTextH) / 2 + 12.5;
-    for (const line of p.lines) {
-      body.push(
-        `<text x="${p.cx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${PALETTE.ink}">${escapeXml(line)}</text>`
-      );
-      ty += 15.5;
-    }
-
-    const footerLines = wrapText(p.label, cardW - 14, 11).slice(0, 2);
-    if (footerLines.length > 0) {
-      footerLines[footerLines.length - 1] = footerLines[footerLines.length - 1].replace(/\s*[/+&•:-]+$/, '');
-    }
-    body.push(
-      `<rect x="${px.toFixed(1)}" y="${footerTopY}" width="${cardW}" height="${footerCardH}" rx="8" fill="${pTheme.fill}" stroke="${pTheme.stroke}" stroke-width="1.2"/>`
-    );
-    const fTotalH = footerLines.length * 13.5;
-    let fty = footerTopY + (footerCardH - fTotalH) / 2 + 10.5;
-    for (const fline of footerLines) {
-      body.push(
-        `<text x="${p.cx.toFixed(1)}" y="${fty.toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="${PALETTE.ink}">${escapeXml(fline)}</text>`
-      );
-      fty += 13.5;
-    }
-  }
-
   body.push(...stepElements);
 
-  const totalHeight = Math.ceil(footerTopY + footerCardH + (spec.footer ? 38 : 22));
   return wrapSvgDocument({
     width,
-    height: totalHeight,
+    bodyBottomY: cursorY,
     title: spec.title,
     desc: spec.desc,
     subtitle: spec.subtitle,
     bodyElements: body,
-    footer: spec.footer
+    footer: spec.footer,
+    meta
   });
 }
 
@@ -2628,7 +2731,7 @@ export function validateRenderedSvg(svgContent, expectedId = 'diagram') {
   const [, wAttr, hAttr, vbW, vbH] = rootMatch;
   const width = Number(wAttr);
   const height = Number(hAttr);
-  if (width !== Number(vbW) || height !== Number(vbH) || width < 600 || width > 1300 || height < 200 || height > 2400) {
+  if (width !== Number(vbW) || height !== Number(vbH) || width < 360 || width > 560 || height < 180 || height > 3600) {
     return { valid: false, reason: `INVALID_SVG_DIMENSIONS:${expectedId}:${wAttr}x${hAttr}` };
   }
   if (!svgContent.includes('<title id="title">') || !svgContent.includes('<desc id="desc">')) {
@@ -2640,6 +2743,25 @@ export function validateRenderedSvg(svgContent, expectedId = 'diagram') {
   const withoutSvgXmlns = svgContent.replace('xmlns="http://www.w3.org/2000/svg"', '');
   if (/<script\b|<foreignObject\b|https?:\/\//i.test(withoutSvgXmlns)) {
     return { valid: false, reason: `UNSAFE_EXTERNAL_OR_SCRIPT_CONTENT:${expectedId}` };
+  }
+
+  // Enforce phone-viewport legibility: every <text font-size="N"> must scale to >= 8.0 CSS px on a 375px phone
+  const fontSizeRegex = /\bfont-size="(\d+(?:\.\d+)?)"/g;
+  let fontMatch;
+  let checkedFontCount = 0;
+  while ((fontMatch = fontSizeRegex.exec(svgContent)) !== null) {
+    checkedFontCount++;
+    const fontSize = Number(fontMatch[1]);
+    const effectivePhonePx = (fontSize * MIN_PHONE_VIEWPORT_PX) / width;
+    if (effectivePhonePx < MIN_EFFECTIVE_MOBILE_CSS_PX) {
+      return {
+        valid: false,
+        reason: `TEXT_TOO_SMALL_ON_MOBILE:${expectedId}:${effectivePhonePx.toFixed(2)}px`
+      };
+    }
+  }
+  if (checkedFontCount === 0) {
+    return { valid: false, reason: `MISSING_TEXT_ELEMENTS:${expectedId}` };
   }
 
   // Verify well-formed XML tag nesting and attribute entity escaping
@@ -2768,7 +2890,7 @@ export function verifyDocDiagramsAndMarkdown({ repoRoot = DEFAULT_REPO_ROOT } = 
   for (const relMd of markdownFiles) {
     const absMd = join(repoRoot, relMd);
     const content = readFileSync(absMd, 'utf8');
-    if (/^\s*```mermaid\b/m.test(content)) {
+    if (RAW_MERMAID_FENCE_RE.test(content)) {
       return { valid: false, reason: `RAW_MERMAID_FENCE_PRESENT:${relMd}` };
     }
     let m;
