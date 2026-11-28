@@ -193,8 +193,8 @@ test('planUnifiedWorkQueue bridges shadow-runtime tasks with planner.mjs lanes, 
     tasks: [
       {id: 2, priority: 1, state: 'approved', dependencies: [], paths: ['tools/engineering-factory/b.mjs']},
       {id: 3, priority: 2, state: 'approved', dependencies: [], paths: ['tools/engineering-coordinator/c.mjs']},
-      {id: 4, priority: 0, state: 'pending', dependencies: [], paths: ['docs/ROADMAP.md']},
-      {id: 5, priority: 0, state: 'accepted', dependencies: [], paths: ['docs/POLICY.md']}
+      {id: 4, priority: 0, state: 'pending', dependencies: [], paths: ['docs/roadmap.md']},
+      {id: 5, priority: 0, state: 'accepted', dependencies: [], paths: ['docs/policy.md']}
     ]
   };
 
@@ -424,7 +424,7 @@ test('prevents duplicate issue/PR+head claims, overlapping ownedPaths, reserved 
       lane: 'docs',
       pullNumber: 55,
       headSha: HEAD_B,
-      ownedPaths: ['docs/GH-AW-ORCHESTRATION.md']
+      ownedPaths: ['docs/gh-aw-orchestration.md']
     }),
     nowMs: 2500
   })).reason, 'CAPACITY_FULL');
@@ -1873,7 +1873,7 @@ test('simulateDurableCasLifecycle proves multi-worker CAS contention, stale work
           tasks: [
             {id: 101, priority: 1, state: 'approved', dependencies: [], paths: ['tools/engineering-factory/core.mjs']},
             {id: 102, priority: 2, state: 'approved', dependencies: [], paths: ['tools/engineering-coordinator/planner.mjs']},
-            {id: 103, priority: 0, state: 'approved', dependencies: [101], paths: ['docs/ROADMAP.md']}
+            {id: 103, priority: 0, state: 'approved', dependencies: [101], paths: ['docs/roadmap.md']}
           ]
         },
         policy: {
@@ -1977,7 +1977,7 @@ test('simulateDurableCasLifecycle proves multi-worker CAS contention, stale work
             candidate: makeIssueCandidate({
               issueNumber: 103,
               lane: 'docs',
-              ownedPaths: ['docs/ROADMAP.md'],
+              ownedPaths: ['docs/roadmap.md'],
               workerId: 'worker-w3',
               runId: 7003,
               leaseTtlMs: 5000,

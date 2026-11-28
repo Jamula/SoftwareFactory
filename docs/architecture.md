@@ -136,11 +136,11 @@ flowchart LR
 
 - **Pregel superstep specialist workflow (`SpecialistWorkflowEngine`)**: Executes `PlannerExecutor` → `CoderExecutor` → parallel `AddFanOutEdge` (`TestAndCoverageExecutor` + `SecurityAndReviewExecutor`) → `AddFanInBarrierEdge` (`GateAggregatorExecutor`) → bounded repair loop (`MaxRepairIterations <= 5`) or terminal `DecisionOutputExecutor`.
 - **Ownership & offline shadow guards (`WorkItemContract`, `PathOwnershipGuard`, `GitHubCopilotAgentAdapter`)**: Reject protected control-plane paths without human sign-off, out-of-lane paths, cross-repository mismatches, and non-offline `IChatClient` instances in shadow mode (`<CopilotSkipCliDownload>true</CopilotSkipCliDownload>`).
-- **Cryptographic JSON checkpointing & OTel (`IntegrityVerifiedJsonCheckpointStore`, `LocalOtlpBootstrap`)**: Implements atomic, SHA-256 integrity-verified `ICheckpointStore<JsonElement>` (`priorSuperstepsRepeated: 0` on resume) and emits W3C `traceparent`-correlated spans on `ActivitySource("Microsoft.Agents.AI.Workflows")` and `ActivitySource("SoftwareFactory.Agents")` to authenticated loopback OTLP. See [MAF inner orchestration](MAF-INNER-ORCHESTRATION.md).
+- **Cryptographic JSON checkpointing & OTel (`IntegrityVerifiedJsonCheckpointStore`, `LocalOtlpBootstrap`)**: Implements atomic, SHA-256 integrity-verified `ICheckpointStore<JsonElement>` (`priorSuperstepsRepeated: 0` on resume) and emits W3C `traceparent`-correlated spans on `ActivitySource("Microsoft.Agents.AI.Workflows")` and `ActivitySource("SoftwareFactory.Agents")` to authenticated loopback OTLP. See [MAF inner orchestration](maf-inner-orchestration.md).
 
 ## Workflows and effective `main` protection boundary
 
-SoftwareFactory maintains ten workflows (`11` files under `.github/workflows/`, documented in [Workflow guide](WORKFLOWS.md)):
+SoftwareFactory maintains ten workflows (`11` files under `.github/workflows/`, documented in [Workflow guide](workflows.md)):
 
 1. `factory-orchestrator.md` + `factory-orchestrator.lock.yml` (**Factory gh-aw outer orchestrator**): default-off (`vars.FACTORY_GHAW_ENABLED == 'true'`), SHA-256 hash-locked `github/gh-aw` (`v1.2.2`) outer orchestrator with `tools.work-queue`, `safe-outputs` (`staged: true`), and `contents: read` privilege separation across `workflow_dispatch`, 10-minute `schedule`, `issues`, `pull_request_target`, `workflow_run`, and `push` (`main`).
 2. `factory-automode-enqueue.yml` (**Factory automode Merge Queue gatekeeper**): privilege-separated (`evaluate` read-only → `apply-queue-actions` queue mutation, gated on `vars.FACTORY_KILL_SWITCH != 'true' && vars.FACTORY_AUTOMODE_ENABLED != 'false'`) zero-trust Squash Merge Queue gatekeeper powered by `automode-enqueuer.mjs` (`#8`, `#10`).
@@ -176,4 +176,4 @@ Every consumer pins an immutable 40-hex commit SHA, retains its own CI, permissi
 
 ![GitHub orchestration, durable coordinator state, conditional workers, protected integration and independently authorized repositories](images/github-orchestration-v2.svg)
 
-GitHub issues, PRs, rulesets, and supported GitHub-hosted runners/sandboxes orchestrate all work; no personal laptop or open chat is ever part of the operational path. See [local development](LOCAL-DEVELOPMENT.md) and [roadmap v2](ROADMAP.md).
+GitHub issues, PRs, rulesets, and supported GitHub-hosted runners/sandboxes orchestrate all work; no personal laptop or open chat is ever part of the operational path. See [local development](local-development.md) and [roadmap v2](roadmap.md).

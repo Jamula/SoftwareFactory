@@ -215,7 +215,7 @@ test('softwareFactoryCatalog and planChangeGraphFastFeedback cover all repositor
  assert.ok(configOutcome.tests.includes('tests/engineering-coordinator/project-config.test.mjs'));
 
  const docsOutcome = planChangeGraphFastFeedback(
-  makeEvidence(['docs/CHANGE-AWARE-VALIDATION.md', 'docs/CI-CONSOLIDATION.md', 'AGENTS.md', 'README.md']),
+  makeEvidence(['docs/change-aware-validation.md', 'docs/ci-consolidation.md', 'AGENTS.md', 'README.md']),
   sfExpected
  );
  assert.equal(docsOutcome.state, 'shadow-mapped');
@@ -274,7 +274,7 @@ test('softwareFactoryCatalog and planChangeGraphFastFeedback cover all repositor
  assert.equal(deletedOutcome.tests.includes(oldSuite), false);
 
  const deletedDocOutcome = planChangeGraphFastFeedback(
-  makeEvidence(['docs/OLD-NOTE.md'], {deletedPaths: ['docs/OLD-NOTE.md']}),
+  makeEvidence(['docs/old-note.md'], {deletedPaths: ['docs/old-note.md']}),
   sfExpected
  );
  assert.equal(deletedDocOutcome.state, 'shadow-mapped');
@@ -286,7 +286,7 @@ test('softwareFactoryCatalog and planChangeGraphFastFeedback cover all repositor
    testInventory: baseInventory.filter(item => item !== 'tests/engineering-factory/budget.test.mjs')
   }),
   makeEvidence([oldSuite], {deletedPaths: [oldSuite], testInventory: [...baseInventory]}),
-  makeEvidence(['docs/README.md'], {deletedPaths: ['not-in-paths.mjs']}),
+  makeEvidence(['docs/readme.md'], {deletedPaths: ['not-in-paths.mjs']}),
   makeEvidence(['.github/workflows/validate.yml'], {
    testInventory: baseInventory.filter(item => item !== 'tests/engineering-factory/locked-build-cache.test.mjs')
   })
@@ -317,7 +317,7 @@ test('softwareFactoryCatalog and planChangeGraphFastFeedback cover all repositor
   tooManyCoordinatorTests
  ]) {
   const blockedInventory = planChangeGraphFastFeedback(
-   makeEvidence(['docs/README.md'], {testInventory: badInventory}),
+   makeEvidence(['docs/readme.md'], {testInventory: badInventory}),
    sfExpected
   );
   assert.equal(blockedInventory.state, 'blocked');
@@ -325,37 +325,37 @@ test('softwareFactoryCatalog and planChangeGraphFastFeedback cover all repositor
   assertMandatoryFullGates(blockedInventory);
  }
 
- for (const badDeleted of [null, ['../escape'], ['docs/README.md', 'docs/README.md']]) {
-  const denied = planChangeGraphFastFeedback(makeEvidence(['docs/README.md'], {deletedPaths: badDeleted}), sfExpected);
+ for (const badDeleted of [null, ['../escape'], ['docs/readme.md', 'docs/readme.md']]) {
+  const denied = planChangeGraphFastFeedback(makeEvidence(['docs/readme.md'], {deletedPaths: badDeleted}), sfExpected);
   assert.equal(denied.state, 'blocked');
   assert.equal(denied.reason, 'CHANGES_UNKNOWN');
   assertMandatoryFullGates(denied);
  }
- const getterDeleted = makeEvidence(['docs/README.md']);
+ const getterDeleted = makeEvidence(['docs/readme.md']);
  Object.defineProperty(getterDeleted, 'deletedPaths', {enumerable: true, get() { throw Error('must not run'); }});
  assert.equal(planChangeGraphFastFeedback(getterDeleted, sfExpected).reason, 'CHANGES_UNKNOWN');
 
- for (const badPaths of [[], ['../escape'], ['docs/README.md', 'docs/README.md'], null]) {
+ for (const badPaths of [[], ['../escape'], ['docs/readme.md', 'docs/readme.md'], null]) {
   const denied = planChangeGraphFastFeedback(makeEvidence(badPaths), sfExpected);
   assert.equal(denied.state, 'blocked');
   assert.equal(denied.reason, 'CHANGES_UNKNOWN');
   assertMandatoryFullGates(denied);
  }
 
- const {testInventory: _omittedInventory, ...withoutInventory} = makeEvidence(['docs/README.md']);
+ const {testInventory: _omittedInventory, ...withoutInventory} = makeEvidence(['docs/readme.md']);
  for (const [badEvidence, badExpected] of [
   [null, sfExpected],
   [withoutInventory, sfExpected],
-  [makeEvidence(['docs/README.md'], {producer: 'fork-ci'}), sfExpected],
-  [makeEvidence(['docs/README.md'], {verified: false}), sfExpected],
-  [makeEvidence(['docs/README.md'], {complete: false}), sfExpected],
-  [makeEvidence(['docs/README.md'], {repository: 'other/repo'}), sfExpected],
-  [makeEvidence(['docs/README.md'], {base: head}), sfExpected],
-  [makeEvidence(['docs/README.md'], {head: revision}), sfExpected],
-  [makeEvidence(['docs/README.md']), null],
-  [makeEvidence(['docs/README.md']), {...sfExpected, repository: 'other/repo'}],
-  [makeEvidence(['docs/README.md']), {...sfExpected, revision: 'bad'}],
-  [makeEvidence(['docs/README.md']), {...sfExpected, head: 'bad'}]
+  [makeEvidence(['docs/readme.md'], {producer: 'fork-ci'}), sfExpected],
+  [makeEvidence(['docs/readme.md'], {verified: false}), sfExpected],
+  [makeEvidence(['docs/readme.md'], {complete: false}), sfExpected],
+  [makeEvidence(['docs/readme.md'], {repository: 'other/repo'}), sfExpected],
+  [makeEvidence(['docs/readme.md'], {base: head}), sfExpected],
+  [makeEvidence(['docs/readme.md'], {head: revision}), sfExpected],
+  [makeEvidence(['docs/readme.md']), null],
+  [makeEvidence(['docs/readme.md']), {...sfExpected, repository: 'other/repo'}],
+  [makeEvidence(['docs/readme.md']), {...sfExpected, revision: 'bad'}],
+  [makeEvidence(['docs/readme.md']), {...sfExpected, head: 'bad'}]
  ]) {
   const denied = planChangeGraphFastFeedback(badEvidence, badExpected);
   assert.equal(denied.state, 'blocked');

@@ -1120,7 +1120,7 @@ function makeHandoffInput(signal = 'test-failure', failureOverrides = {}, topOve
       complete: true,
       base: baseSha,
       head: headSha,
-      paths: ['docs/CI-CONSOLIDATION.md'],
+      paths: ['docs/ci-consolidation.md'],
       testInventory: defaultSoftwareFactoryTestInventory()
     },
     failureEvidence: {
@@ -1232,7 +1232,7 @@ test('buildMafBoundedRepairHandoff routes test, coverage, dependency, infra, per
       paths: [
         'tools/engineering-factory/ci-stage-benchmark.mjs',
         newSuite,
-        'docs/WORKSTATION-COMPATIBILITY.md'
+        'docs/workstation-compatibility.md'
       ],
       testInventory: [...defaultSoftwareFactoryTestInventory(), newSuite]
     }

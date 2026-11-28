@@ -127,23 +127,23 @@ SoftwareFactory is a lightweight, cloud-native, AI-first engineering framework�
 2. **`M04` — Consumer #2 `Jamula/FamilyTree` ([#36](https://github.com/Jamula/SoftwareFactory/issues/36), `M04.01 P1`)**: follows `M01` (`#10`), `#13`, and `#11` Spellbook acceptance under `>=95%` line / `>=90%` branch coverage and strict genealogy private-data isolation.
 3. **`M05` — Consumer #3 `FamilyHub` ([#12](https://github.com/Jamula/SoftwareFactory/issues/12), `M05.01 P1`)**: gated on `M01` (`#10`), `#13`, `#11` Spellbook, explicit migration-freeze clearance, formal exact-head `APPROVED` review, strict base freshness, and production isolation.
 
-New and existing repositories onboard from a single natural-language request (`<=5` mandatory settings, `<=5 min` read-only discovery plan, `<=15 min` disabled-at-rest 2-file Stage 1 shadow PR with `6` single-mutation shadow denials and `1`-commit independent rollback) before separately authorized Stage 2 unattended `@copilot` acceptance. See [consumer onboarding](docs/CONSUMER-ONBOARDING.md).
+New and existing repositories onboard from a single natural-language request (`<=5` mandatory settings, `<=5 min` read-only discovery plan, `<=15 min` disabled-at-rest 2-file Stage 1 shadow PR with `6` single-mutation shadow denials and `1`-commit independent rollback) before separately authorized Stage 2 unattended `@copilot` acceptance. See [consumer onboarding](docs/consumer-onboarding.md).
 
 ## Start here
 
 | I want to… | Read |
 | --- | --- |
-| Full documentation index across all guides | [Documentation index](docs/README.md) |
-| Run the Node `26.13.1` and `.NET 10.0.404` suites locally | [Quickstart](docs/QUICKSTART.md), [Contributing](CONTRIBUTING.md) |
-| Aspire `17.0.0` local development and OpenTelemetry | [Local development and observability](docs/LOCAL-DEVELOPMENT.md) |
-| Understand module boundaries and inner/outer orchestration | [Architecture](docs/ARCHITECTURE.md), [MAF inner orchestration](docs/MAF-INNER-ORCHESTRATION.md), [gh-aw orchestration](docs/GH-AW-ORCHESTRATION.md) |
-| Follow the issue-to-merge state machine | [Delivery lifecycle](docs/DELIVERY-LIFECYCLE.md), [Operations](docs/OPERATIONS.md) |
-| Onboard a consumer repository safely | [Consumer onboarding](docs/CONSUMER-ONBOARDING.md), [Consumer adoption contract](docs/CONSUMER-ADOPTION-CONTRACT.md) |
-| Inspect GitHub workflows, rulesets, and Merge Queue | [Workflow guide](docs/WORKFLOWS.md) |
-| Understand policy, provenance, and anti-rogue guardrails | [Policy guide](docs/POLICY.md), [Anti-rogue & Kaizen loop](docs/ANTI-ROGUE-AND-OPTIMISTIC-IMPROVEMENT.md) |
-| Report a security issue or review trust boundaries | [Security policy](SECURITY.md), [Threat model](docs/THREAT-MODEL.md) |
-| Engineering standards, retrospective rules, and SLOs | [Engineering standards](docs/ENGINEERING-STANDARDS.md), [Agent rules](AGENTS.md) |
-| Track milestone status (`M01`–`M05`) | [Roadmap v2](docs/ROADMAP.md) |
+| Full documentation index across all guides | [Documentation index](docs/readme.md) |
+| Run the Node `26.13.1` and `.NET 10.0.404` suites locally | [Quickstart](docs/quickstart.md), [Contributing](CONTRIBUTING.md) |
+| Aspire `17.0.0` local development and OpenTelemetry | [Local development and observability](docs/local-development.md) |
+| Understand module boundaries and inner/outer orchestration | [Architecture](docs/architecture.md), [MAF inner orchestration](docs/maf-inner-orchestration.md), [gh-aw orchestration](docs/gh-aw-orchestration.md) |
+| Follow the issue-to-merge state machine | [Delivery lifecycle](docs/delivery-lifecycle.md), [Operations](docs/operations.md) |
+| Onboard a consumer repository safely | [Consumer onboarding](docs/consumer-onboarding.md), [Consumer adoption contract](docs/consumer-adoption-contract.md) |
+| Inspect GitHub workflows, rulesets, and Merge Queue | [Workflow guide](docs/workflows.md) |
+| Understand policy, provenance, and anti-rogue guardrails | [Policy guide](docs/policy.md), [Anti-rogue & Kaizen loop](docs/anti-rogue-and-optimistic-improvement.md) |
+| Report a security issue or review trust boundaries | [Security policy](SECURITY.md), [Threat model](docs/threat-model.md) |
+| Engineering standards, retrospective rules, and SLOs | [Engineering standards](docs/engineering-standards.md), [Agent rules](AGENTS.md) |
+| Track milestone status (`M01`–`M05`) | [Roadmap v2](docs/roadmap.md) |
 
 ## Engineering expectations
 
@@ -155,7 +155,7 @@ New and existing repositories onboard from a single natural-language request (`<
 | Small PR turnaround | `p50 <= 10 minutes` creation to merge; `<= 2 minutes` merge to verified `main` |
 | Security bypass / duplicate dispatch / unapproved spend | `0` (`$0` overage hard-stops verified across AI Credits, Copilot Premium Requests, and Cloud Sandboxes/Actions per [#105](https://github.com/Jamula/SoftwareFactory/issues/105)) |
 
-See [Engineering standards](docs/ENGINEERING-STANDARDS.md) for mandatory merge gates versus velocity SLOs.
+See [Engineering standards](docs/engineering-standards.md) for mandatory merge gates versus velocity SLOs.
 
 ## Delivery milestones (`M01`–`M05`)
 
@@ -167,7 +167,7 @@ See [Engineering standards](docs/ENGINEERING-STANDARDS.md) for mandatory merge g
 | **`M04`** | **Consumer #2 — `Jamula/FamilyTree`** ([#36](https://github.com/Jamula/SoftwareFactory/issues/36), `M04.01 P1`): `>=95%` line / `>=90%` branch coverage, genealogy private-data isolation; gated on `M01` (`#10`), `#13`, and `#11` Spellbook. |
 | **`M05`** | **Consumer #3 — `FamilyHub`** ([#12](https://github.com/Jamula/SoftwareFactory/issues/12), `M05.01 P1`): hard migration-freeze gate, formal exact-head `APPROVED` review, strict base freshness, and production isolation. |
 
-See [roadmap v2](docs/ROADMAP.md) for complete entry/exit gates and historical milestone mapping. `M02` speed work does not block `M01` autonomy or consumer pilots.
+See [roadmap v2](docs/roadmap.md) for complete entry/exit gates and historical milestone mapping. `M02` speed work does not block `M01` autonomy or consumer pilots.
 
 ## Local validation
 
@@ -198,4 +198,4 @@ Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The initial eva
 
 ## Platform standards
 
-**Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET 10.0.404`) orchestrates both the Node `synthetic-shadow` resource and the `.NET 10` `maf-specialist-shadow` resource for optional local development and GitHub-hosted Linux/Windows CI runtime verification ([#17](https://github.com/Jamula/SoftwareFactory/issues/17) and [#118](https://github.com/Jamula/SoftwareFactory/issues/118), closed). **OpenTelemetry/OTLP** exports sanitized traces, metrics, and correlated structured logs over authenticated loopback only ([#9](https://github.com/Jamula/SoftwareFactory/issues/9), closed). No personal laptop or open chat is ever an operational dependency. See [local development](docs/LOCAL-DEVELOPMENT.md).
+**Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET 10.0.404`) orchestrates both the Node `synthetic-shadow` resource and the `.NET 10` `maf-specialist-shadow` resource for optional local development and GitHub-hosted Linux/Windows CI runtime verification ([#17](https://github.com/Jamula/SoftwareFactory/issues/17) and [#118](https://github.com/Jamula/SoftwareFactory/issues/118), closed). **OpenTelemetry/OTLP** exports sanitized traces, metrics, and correlated structured logs over authenticated loopback only ([#9](https://github.com/Jamula/SoftwareFactory/issues/9), closed). No personal laptop or open chat is ever an operational dependency. See [local development](docs/local-development.md).

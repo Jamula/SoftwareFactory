@@ -43,8 +43,8 @@ public static class PathOwnershipGuard
         ".github/workflows",
         "config",
         "SECURITY.md",
-        "docs/POLICY.md",
-        "docs/ENGINEERING-STANDARDS.md",
+        "docs/policy.md",
+        "docs/engineering-standards.md",
         "tools/engineering-factory/core.mjs",
         "tools/engineering-factory/protected-squash.mjs",
         "tools/engineering-factory/platform-merge-gates.mjs",
@@ -304,6 +304,11 @@ public static class PathOwnershipGuard
         return false;
     }
 
+    private static bool PathsOverlapIgnoreCase(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase)
+        || left.StartsWith(right + "/", StringComparison.OrdinalIgnoreCase)
+        || right.StartsWith(left + "/", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsProtectedControlPlanePath(string candidate)
     {
         if (candidate.EndsWith(".lock.yml", StringComparison.OrdinalIgnoreCase))
@@ -313,7 +318,7 @@ public static class PathOwnershipGuard
 
         foreach (string prefix in ProtectedPrefixes)
         {
-            if (PathsOverlap(candidate, prefix))
+            if (PathsOverlapIgnoreCase(candidate, prefix))
             {
                 return true;
             }

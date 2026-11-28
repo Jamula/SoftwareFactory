@@ -780,7 +780,7 @@ test('enforces checkpoint SHA-256 integrity, secret prohibition, bounded retries
     {headSha: 'f'.repeat(40)},
     {lane: 'other-lane'},
     {leaseGeneration: 1},
-    {ownedPaths: ['docs/SHADOW-DISPATCH-LEDGER.md']}
+    {ownedPaths: ['docs/shadow-dispatch-ledger.md']}
   ]) {
     const res = evaluateWorkerLadderAndQuotaHandoff(makeFixture({
       primaryProvider: makeExhaustedPrimaryProvider(),
@@ -807,14 +807,14 @@ test('enforces checkpoint SHA-256 integrity, secret prohibition, bounded retries
   const tooDeepJson = JSON.stringify({issue: 7, headSha: HEAD_SHA, a: {b: {c: {d: {e: {f: 1}}}}}});
   const protoJson = `{"__proto__":{"x":1},"issue":7,"headSha":"${HEAD_SHA}"}`;
   const issueOnlyLease = makeLease({
-    ownedPaths: ['src/feature/worker-task.mjs', 'docs/SHADOW-DISPATCH-LEDGER.md']
+    ownedPaths: ['src/feature/worker-task.mjs', 'docs/shadow-dispatch-ledger.md']
   });
   delete issueOnlyLease.pr;
   const arrayNestedJson = JSON.stringify(
     makeSerializedStateObject(issueOnlyLease, {items: [1, true, null, 'ok']})
   );
   const issueOnlyCp = makeCheckpoint(issueOnlyLease, {
-    ownedPaths: ['docs/SHADOW-DISPATCH-LEDGER.md', 'src/feature/worker-task.mjs'],
+    ownedPaths: ['docs/shadow-dispatch-ledger.md', 'src/feature/worker-task.mjs'],
     serializedState: arrayNestedJson,
     sha256: computeCheckpointSha256(arrayNestedJson)
   });
@@ -1393,9 +1393,9 @@ test('validates 4-part provider capabilities, peer leases, protected control-pla
 
   // Peer-to-peer conflict
   for (const secondPeer of [
-    {...activePeer, leaseId: 'peer-2', lane: 'lane-b', ownedPaths: ['docs/README.md']},
-    {...activePeer, leaseId: 'peer-2', issue: 102, lane: 'lane-b', ownedPaths: ['docs/README.md']},
-    {...activePeer, leaseId: 'peer-2', issue: 102, pr: 302, ownedPaths: ['docs/README.md']},
+    {...activePeer, leaseId: 'peer-2', lane: 'lane-b', ownedPaths: ['docs/readme.md']},
+    {...activePeer, leaseId: 'peer-2', issue: 102, lane: 'lane-b', ownedPaths: ['docs/readme.md']},
+    {...activePeer, leaseId: 'peer-2', issue: 102, pr: 302, ownedPaths: ['docs/readme.md']},
     {...activePeer, leaseId: 'peer-2', issue: 102, pr: 302, lane: 'lane-b', ownedPaths: ['tools/engineering-coordinator']}
   ]) {
     const res = evaluateWorkerLadderAndQuotaHandoff(makeFixture({

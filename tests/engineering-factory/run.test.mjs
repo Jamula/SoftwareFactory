@@ -425,7 +425,7 @@ test('unified subcommands, parameterized repositoryId, and bounded JSON input en
   config:validConfig,
   tasks:[
    {id:7,lane:'admission',state:'approved',priority:0,dependencies:[],paths:['tools/engineering-factory/cloud-agent-admission.mjs']},
-   {id:8,lane:'docs',state:'approved',priority:1,dependencies:[],paths:['docs/CLOUD-AGENT-ADMISSION.md']}
+   {id:8,lane:'docs',state:'approved',priority:1,dependencies:[],paths:['docs/cloud-agent-admission.md']}
   ]
  };
  const planOut=[],planReceiptOut=[],badPlanOut=[];

@@ -18,7 +18,7 @@ Do not open a public issue containing exploit details, credentials, private repo
 - Re-read authoritative head, base, review (including summary-only findings), check-producer, ruleset, thread, and verified non-estimated quota evidence before any action, backed by provider-level GitHub Billing `$0` overage hard-stops (`#105` across AI Credits, Copilot Premium Requests, and Cloud Sandboxes/Actions). Fail closed on uncertainty or changes; no fabricated checks or approvals.
 - No live dispatch, merge, consumer activation (`M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub), deployment, new credentials, or metered spend without separately verified scope and owner authorization. Each consumer owns an independent `1`-commit rollback and kill switch.
 
-For threat scenarios and validation requirements see [threat model](docs/THREAT-MODEL.md), [policy guide](docs/POLICY.md), [anti-rogue & Kaizen audit](docs/ANTI-ROGUE-AND-OPTIMISTIC-IMPROVEMENT.md), and [operations](docs/OPERATIONS.md).
+For threat scenarios and validation requirements see [threat model](docs/threat-model.md), [policy guide](docs/policy.md), [anti-rogue & Kaizen audit](docs/anti-rogue-and-optimistic-improvement.md), and [operations](docs/operations.md).
 
 ## Security trust-boundary and data flow diagram
 
@@ -55,8 +55,8 @@ flowchart LR
   CB -->|"All Gates + Independent Review Clear"| A3
 ```
 
-Velocity targets never override mandatory security gates. Refer to the [engineering standards](docs/ENGINEERING-STANDARDS.md) for independent exact-head review, coverage evidence, authorization, exceptions and rollout requirements. No synthetic replay result or administrative setting is authority to merge.
+Velocity targets never override mandatory security gates. Refer to the [engineering standards](docs/engineering-standards.md) for independent exact-head review, coverage evidence, authorization, exceptions and rollout requirements. No synthetic replay result or administrative setting is authority to merge.
 
 ## Local observability privacy
 
-Require local authenticated Aspire Dashboard and loopback-only OTLP by default; remote export needs separate authorization. Redact sensitive payloads and restrict metric labels to bounded values. Never export tokens, provider request bodies, issue/PR text or private data. Telemetry is diagnostic and cannot substitute for trustworthy review/check evidence. See [local development](docs/LOCAL-DEVELOPMENT.md).
+Require local authenticated Aspire Dashboard and loopback-only OTLP by default; remote export needs separate authorization. Redact sensitive payloads and restrict metric labels to bounded values. Never export tokens, provider request bodies, issue/PR text or private data. Telemetry is diagnostic and cannot substitute for trustworthy review/check evidence. See [local development](docs/local-development.md).

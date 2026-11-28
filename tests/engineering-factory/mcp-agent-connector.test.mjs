@@ -757,7 +757,7 @@ test('bin/softwarefactory-mcp.mjs subprocess serves newline-delimited JSON-RPC 2
     { jsonrpc: '2.0', id: 3, method: 'tools/list' },
     { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_repo_knowledge_map', arguments: { repositoryId: FACTORY_REPO_ID, nowMs: NOW_MS } } },
     { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'evaluate_gate_status', arguments: { mode: 'candidate', policy, snapshot } } },
-    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'get_bounded_work_item_context', arguments: { repositoryId: FACTORY_REPO_ID, issueNumber: 182, traceparent: VALID_TRACEPARENT, summary: 'Verify CLI stdio server', ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md'] } } },
+    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'get_bounded_work_item_context', arguments: { repositoryId: FACTORY_REPO_ID, issueNumber: 182, traceparent: VALID_TRACEPARENT, summary: 'Verify CLI stdio server', ownedPaths: ['docs/mcp-multi-agent-connector.md'] } } },
     { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'validate_provider_isolation', arguments: copilotConfig() } },
     { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'plan_disjoint_lanes', arguments: { repositoryId: CONSUMER_REPO_ID, tasks: [{ id: 1, lane: 'api', state: 'approved', priority: 1, dependencies: [], paths: ['src/api/x.mjs'] }] } } },
     { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'build_consumer_onboarding_plan', arguments: { repositoryId: CONSUMER_REPO_ID, discovery: { repository: 'Synthetic/Spellbook', repositoryId: CONSUMER_REPO_ID, pinnedFactorySha: 'afc3d223f287b029db32672908097efc67a259c9', stackProfile: 'baseline-95-90', discoveredRepository: { defaultBranch: 'main', mergeMethod: 'squash', checks: [{ name: 'build-test', appId: 12345 }], reviewers: ['synthetic-reviewer'], owners: [{ prefix: 'src/', owner: 'synthetic-owner' }], coverage: { line: 97, branch: 92 }, maxConcurrency: 1, existingFiles: [] } } } } },
@@ -2098,7 +2098,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
         ownedPaths: [
           'src/features/connector-client.mjs',
           'tests/engineering-factory/mcp-agent-connector.test.mjs',
-          'docs/MCP-MULTI-AGENT-CONNECTOR.md'
+          'docs/mcp-multi-agent-connector.md'
         ],
         additionalForbiddenPaths: ['apphost.cs']
       }
@@ -2138,7 +2138,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
           issueNumber: 136,
           traceparent: VALID_TRACEPARENT,
           summary: `Context with ${secretSample}`,
-          ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md']
+          ownedPaths: ['docs/mcp-multi-agent-connector.md']
         }
       }
     });
@@ -2162,7 +2162,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
           `Auth header bEaReR secretJwtValue and ${GHU}userSecret2 and ${GHR}refreshSecret3 and key ${SK_ANT}999`,
           'No secret in second note'
         ],
-        ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md'],
+        ownedPaths: ['docs/mcp-multi-agent-connector.md'],
         maxRepairIterations: 3,
         secretHandling: 'strip'
       }
@@ -2186,7 +2186,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
         secretHandling
       },
       {
-        ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md'],
+        ownedPaths: ['docs/mcp-multi-agent-connector.md'],
         additionalForbiddenPaths: [`config/${SK_ANT}SyntheticCanary987654321`],
         secretHandling
       }
@@ -2252,7 +2252,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
         issueNumber: 136,
         traceparent: 'bad',
         summary: 'Valid summary',
-        ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md']
+        ownedPaths: ['docs/mcp-multi-agent-connector.md']
       }
     }
   }).result.structuredContent.reason, 'INVALID_TRACEPARENT');
@@ -2268,7 +2268,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
         issueNumber: 136,
         traceparent: VALID_TRACEPARENT,
         summary: 'Valid summary',
-        ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md'],
+        ownedPaths: ['docs/mcp-multi-agent-connector.md'],
         maxRepairIterations: 6
       }
     }
@@ -2287,7 +2287,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
       issueNumber: 136,
       traceparent: VALID_TRACEPARENT,
       summary: 'Valid summary',
-      ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md'],
+      ownedPaths: ['docs/mcp-multi-agent-connector.md'],
       secretHandling: 'allow'
     },
     {
@@ -2295,7 +2295,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
       issueNumber: 136,
       traceparent: VALID_TRACEPARENT,
       summary: 'Valid summary',
-      ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md'],
+      ownedPaths: ['docs/mcp-multi-agent-connector.md'],
       notes: ['']
     },
     {
@@ -2303,7 +2303,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
       issueNumber: 136,
       traceparent: VALID_TRACEPARENT,
       summary: 'Valid summary',
-      ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md'],
+      ownedPaths: ['docs/mcp-multi-agent-connector.md'],
       additionalForbiddenPaths: ['/abs/path']
     }
   ]) {
@@ -2326,7 +2326,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
         issueNumber: 136,
         traceparent: VALID_TRACEPARENT,
         summary: 'Valid summary',
-        ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md']
+        ownedPaths: ['docs/mcp-multi-agent-connector.md']
       }
     }
   }, ctx).result.structuredContent.reason, 'UNAUTHORIZED_REPOSITORY');
@@ -2342,7 +2342,7 @@ test('tools/call get_bounded_work_item_context validates W3C traceparent, secret
         issueNumber: 136,
         traceparent: VALID_TRACEPARENT,
         summary: 'Valid summary',
-        ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md']
+        ownedPaths: ['docs/mcp-multi-agent-connector.md']
       }
     }
   }, { authorizedRepositories: [] }).result.structuredContent.reason, 'AUTHORIZATION_CONTEXT_INVALID');
@@ -2581,7 +2581,7 @@ test('processMcpFramedMessages processes bounded stdio JSON-RPC batches, omits n
           issueNumber: 136,
           traceparent: VALID_TRACEPARENT,
           summary: 'Line separator \u2028 and paragraph separator \u2029 must stay single-line',
-          ownedPaths: ['docs/MCP-MULTI-AGENT-CONNECTOR.md']
+          ownedPaths: ['docs/mcp-multi-agent-connector.md']
         }
       }
     }),

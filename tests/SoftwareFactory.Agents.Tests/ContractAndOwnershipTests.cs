@@ -234,6 +234,21 @@ public sealed class ContractAndOwnershipTests
         Assert.Equal(
             "PROTECTED_CONTROL_PLANE_PATH_REJECTED",
             PathOwnershipGuard.ValidateCandidatePaths(contract, contract.RepositoryId, [".github/aw/reconcile.lock.yml"]).ReasonCode);
+        Assert.Equal(
+            "PROTECTED_CONTROL_PLANE_PATH_REJECTED",
+            PathOwnershipGuard.ValidateCandidatePaths(contract, contract.RepositoryId, ["docs/policy.md"]).ReasonCode);
+        Assert.Equal(
+            "PROTECTED_CONTROL_PLANE_PATH_REJECTED",
+            PathOwnershipGuard.ValidateCandidatePaths(contract, contract.RepositoryId, ["docs/POLICY.md"]).ReasonCode);
+        Assert.Equal(
+            "PROTECTED_CONTROL_PLANE_PATH_REJECTED",
+            PathOwnershipGuard.ValidateCandidatePaths(contract, contract.RepositoryId, ["docs/engineering-standards.md"]).ReasonCode);
+        Assert.Equal(
+            "PROTECTED_CONTROL_PLANE_PATH_REJECTED",
+            PathOwnershipGuard.ValidateCandidatePaths(contract, contract.RepositoryId, ["docs/ENGINEERING-STANDARDS.md"]).ReasonCode);
+        Assert.Equal(
+            "PROTECTED_CONTROL_PLANE_PATH_REJECTED",
+            PathOwnershipGuard.ValidateCandidatePaths(contract, contract.RepositoryId, [".github"]).ReasonCode);
 
         // Even when a lane explicitly owns .github/workflows or config, control-plane edits stay blocked without human sign-off:
         WorkItemContract workflowsOwnedUnsigned = ValidFactoryContract(ownedPaths: [".github/workflows", "config"]);
@@ -279,7 +294,7 @@ public sealed class ContractAndOwnershipTests
 
         Assert.Equal(
             "OUT_OF_LANE_PATH_REJECTED",
-            PathOwnershipGuard.ValidateCandidatePaths(contract, contract.RepositoryId, ["docs/ROADMAP.md"]).ReasonCode);
+            PathOwnershipGuard.ValidateCandidatePaths(contract, contract.RepositoryId, ["docs/roadmap.md"]).ReasonCode);
 
         Assert.True(PathOwnershipGuard.PathsOverlap("src/a", "src/a"));
         Assert.True(PathOwnershipGuard.PathsOverlap("src/a/b", "src/a"));

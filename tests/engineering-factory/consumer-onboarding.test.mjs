@@ -2133,9 +2133,9 @@ test('evaluateConsumerOnboardingSuccess verifies M03->M04->M05 rollout order, gr
 
   const secretPattern = /(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._-]{16,})/;
   for (const relPath of [
-    '../../docs/CONSUMER-ONBOARDING.md',
-    '../../docs/CONSUMER-ADOPTION-CONTRACT.md',
-    '../../docs/WORKFLOWS.md',
+    '../../docs/consumer-onboarding.md',
+    '../../docs/consumer-adoption-contract.md',
+    '../../docs/workflows.md',
     '../../tools/engineering-factory/consumer-onboarding.mjs',
     '../../tests/engineering-factory/consumer-onboarding.test.mjs',
     '../../docs/evidence/m03-01-onboarding-success-contract.json'

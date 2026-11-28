@@ -200,6 +200,9 @@ test('path validation rejects traversal, NUL, backslashes, leading/trailing slas
 
   for (const p of [
     ...EXACT_PROTECTED_CONTROL_PLANE_PATHS,
+    'docs/POLICY.md',
+    'docs/ENGINEERING-STANDARDS.md',
+    'security.md',
     '.github/workflows/ci.yml',
     '.github/workflows/orchestrator.lock.yml',
     'workflows/agent.lock.yml',

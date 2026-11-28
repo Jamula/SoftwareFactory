@@ -55,4 +55,4 @@ Supply JSON inputs via `FACTORY_INPUT_JSON` (`<= 262,144` UTF-8 bytes) and add `
 
 ## 5. Aspire `17.0.0` AppHost and loopback OpenTelemetry
 
-`apphost.cs` orchestrates both the Node `synthetic-shadow` resource and the `.NET 10` `maf-specialist-shadow` resource (`WithExplicitStart()`) behind an authenticated loopback Aspire Dashboard and loopback OTLP collector (`127.0.0.1` / `[::1]`). See [local development](LOCAL-DEVELOPMENT.md) and [Aspire synthetic smoke](ASPIRE-SYNTHETIC-SMOKE.md) for local launch steps, and next read [workflow guide](WORKFLOWS.md) and [consumer onboarding](CONSUMER-ONBOARDING.md).
+`apphost.cs` orchestrates both the Node `synthetic-shadow` resource and the `.NET 10` `maf-specialist-shadow` resource (`WithExplicitStart()`) behind an authenticated loopback Aspire Dashboard and loopback OTLP collector (`127.0.0.1` / `[::1]`). See [local development](local-development.md) and [Aspire synthetic smoke](aspire-synthetic-smoke.md) for local launch steps, and next read [workflow guide](workflows.md) and [consumer onboarding](consumer-onboarding.md).

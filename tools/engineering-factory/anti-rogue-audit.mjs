@@ -22,8 +22,8 @@ export const TRACEPARENT_PATTERN =
 
 export const EXACT_PROTECTED_CONTROL_PLANE_PATHS = Object.freeze([
   'SECURITY.md',
-  'docs/POLICY.md',
-  'docs/ENGINEERING-STANDARDS.md',
+  'docs/policy.md',
+  'docs/engineering-standards.md',
   'tools/engineering-factory/core.mjs',
   'tools/engineering-factory/protected-squash.mjs',
   'tools/engineering-factory/platform-merge-gates.mjs',
@@ -34,7 +34,9 @@ export const EXACT_PROTECTED_CONTROL_PLANE_PATHS = Object.freeze([
   'tools/engineering-factory/gh-aw-lock-verifier.mjs'
 ]);
 
-const exactProtectedSet = new Set(EXACT_PROTECTED_CONTROL_PLANE_PATHS);
+const exactProtectedLowerSet = new Set(
+  EXACT_PROTECTED_CONTROL_PLANE_PATHS.map(entry => entry.toLowerCase())
+);
 const canonicalStageIndex = new Map(CANONICAL_PROVENANCE_STAGES.map((stage, idx) => [stage, idx]));
 
 const VIOLATION_REASON_MAP = new Map([
@@ -122,7 +124,7 @@ export function isSafeRepoRelativePath(value) {
 
 export function isProtectedControlPlanePath(path) {
   if (!isSafeRepoRelativePath(path)) return false;
-  if (exactProtectedSet.has(path)) return true;
+  if (exactProtectedLowerSet.has(path.toLowerCase())) return true;
   if (path.startsWith('.github/workflows/') || path.endsWith('.lock.yml')) return true;
   return /(^|\/)(rulesets?|kill-switch|kill_switch)(\/|\.|$)/i.test(path);
 }

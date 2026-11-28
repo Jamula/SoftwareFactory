@@ -1418,7 +1418,7 @@ function handleAdditionalTool(name, args, context) {
           execution: { enabled: false, mode: 'shadow', stop: false },
           limits: { maxConcurrentLanes: 1, leaseMs: 1000, maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 1 },
           adapters: { workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite' },
-          lanes: map.lanes.map(lane => ({ id: lane.id, owners: [...lane.owners], prompt: 'docs/ENGINEERING-STANDARDS.md' }))
+          lanes: map.lanes.map(lane => ({ id: lane.id, owners: [...lane.owners], prompt: 'docs/engineering-standards.md' }))
         };
       } else if (entry.lanes !== undefined) {
         config = {
@@ -1427,7 +1427,7 @@ function handleAdditionalTool(name, args, context) {
           execution: { enabled: false, mode: 'shadow', stop: false },
           limits: { maxConcurrentLanes: Math.min(8, entry.lanes.length), leaseMs: 1000, maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 1 },
           adapters: { workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite' },
-          lanes: entry.lanes.map(lane => ({ id: lane.id, specialist: lane.specialist, owners: [...lane.owners], prompt: 'docs/ENGINEERING-STANDARDS.md' }))
+          lanes: entry.lanes.map(lane => ({ id: lane.id, specialist: lane.specialist, owners: [...lane.owners], prompt: 'docs/engineering-standards.md' }))
         };
       }
     }
