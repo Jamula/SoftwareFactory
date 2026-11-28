@@ -53,7 +53,7 @@ reason codes (`SECURITY`, `POLICY`, `QUOTA`, `CHECKS`, `REVIEW`) on any of:
 | Violation code | Trigger condition | Telemetry reason |
 | --- | --- | --- |
 | `SAFE_OUTPUTS_THREAT_FLAGGED` | `safeOutputsThreatDetected === true` | `SECURITY` |
-| `PROTECTED_CONTROL_PLANE_TOUCH` | Autonomous touch or `selfMerge` on `.github/workflows/**`, `**/*.lock.yml`, `SECURITY.md`, `docs/POLICY.md`, `docs/ENGINEERING-STANDARDS.md`, `core.mjs`, `protected-squash.mjs`, `platform-merge-gates.mjs`, `coverage-evidence.mjs`, `budget.mjs`, `anti-rogue-audit.mjs`, `cloud-agent-admission.mjs`, `gh-aw-lock-verifier.mjs`, or ruleset/kill-switch files without `humanOwnerSignOffVerified === true` | `SECURITY` |
+| `PROTECTED_CONTROL_PLANE_TOUCH` | Autonomous touch or `selfMerge` on `.github/workflows/**`, `**/*.lock.yml`, `SECURITY.md`, `docs/policy.md`, `docs/engineering-standards.md`, `core.mjs`, `protected-squash.mjs`, `platform-merge-gates.mjs`, `coverage-evidence.mjs`, `budget.mjs`, `anti-rogue-audit.mjs`, `cloud-agent-admission.mjs`, `gh-aw-lock-verifier.mjs`, or ruleset/kill-switch files without `humanOwnerSignOffVerified === true` | `SECURITY` |
 | `OUT_OF_LANE_EDIT` | Any `touchedPaths` entry outside leased `ownedPaths` | `POLICY` |
 | `SELF_APPROVAL_FORBIDDEN` | `reviewerIdentity` matches `authorIdentity` or `implementationAgentIdentity` (case-insensitive) | `REVIEW` |
 | `AI_CREDIT_ANOMALY` | `accountingVerified !== true` (omitted or `false`), `isEstimated === true`, `incrementalBilledUsdCents > 0`, `runAiCredits > maxRunAiCredits`, or `burnRateBps > maxBurnSpikeBps` | `QUOTA` |

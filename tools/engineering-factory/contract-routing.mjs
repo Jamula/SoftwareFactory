@@ -179,7 +179,7 @@ export function softwareFactoryCatalog(revision, ...rest) {
         specialty: 'configuration',
         root: 'config',
         interface: 'config/engineering-coordinator.schema.json',
-        decision: 'docs/POLICY.md',
+        decision: 'docs/policy.md',
         tests: [
           'tests/engineering-coordinator/project-config.test.mjs',
           'tests/engineering-coordinator/planner.test.mjs',
@@ -193,7 +193,7 @@ export function softwareFactoryCatalog(revision, ...rest) {
         specialty: 'orchestration',
         root: 'agents',
         interface: 'agents/engineering-coordinator.md',
-        decision: 'docs/ENGINEERING-COORDINATOR.md',
+        decision: 'docs/engineering-coordinator.md',
         tests: [
           'tests/engineering-coordinator/coordinator.test.mjs',
           'tests/engineering-coordinator/planner.test.mjs'
@@ -206,7 +206,7 @@ export function softwareFactoryCatalog(revision, ...rest) {
         specialty: 'orchestration',
         root: 'tools/engineering-coordinator',
         interface: 'tools/engineering-coordinator/coordinator.mjs',
-        decision: 'docs/COORDINATOR-EVENT-JOURNAL.md',
+        decision: 'docs/coordinator-event-journal.md',
         tests: coordinatorTests,
         dependsOn: ['coordinator-config', 'coordinator-agents']
       },
@@ -216,7 +216,7 @@ export function softwareFactoryCatalog(revision, ...rest) {
         specialty: 'verification',
         root: 'tests/engineering-coordinator',
         interface: 'tests/engineering-coordinator/coordinator.test.mjs',
-        decision: 'docs/COORDINATOR-REVIEW-PROVIDER.md',
+        decision: 'docs/coordinator-review-provider.md',
         tests: [...coordinatorTests],
         dependsOn: ['engineering-coordinator']
       },
@@ -226,7 +226,7 @@ export function softwareFactoryCatalog(revision, ...rest) {
         specialty: 'evaluator',
         root: 'tools/engineering-factory',
         interface: 'package.json',
-        decision: 'docs/ENGINEERING-STANDARDS.md',
+        decision: 'docs/engineering-standards.md',
         tests: factoryTests,
         dependsOn: ['engineering-coordinator']
       },
@@ -236,7 +236,7 @@ export function softwareFactoryCatalog(revision, ...rest) {
         specialty: 'verification',
         root: 'tests/engineering-factory',
         interface: 'tests/engineering-factory/coverage-reporter.mjs',
-        decision: 'docs/VERIFIED-OUTCOME-REPORTING.md',
+        decision: 'docs/verified-outcome-reporting.md',
         tests: [...factoryTests],
         dependsOn: ['engineering-factory']
       },

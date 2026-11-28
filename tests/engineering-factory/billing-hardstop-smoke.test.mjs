@@ -245,7 +245,7 @@ test('verifies full Cloud Agent public receipt and minimal private/internal Clou
   });
   assert.equal(explicitFactoryOpts.verified, true);
 
-  const docUrl = new URL('../../docs/GITHUB-HOSTED-COPILOT-PILOT.md', import.meta.url);
+  const docUrl = new URL('../../docs/github-hosted-copilot-pilot.md', import.meta.url);
   const docMarkdown = readFileSync(fileURLToPath(docUrl), 'utf8');
   const jsonBlockMatch = /```json\n([\s\S]*?)\n```/.exec(docMarkdown);
   assert.notEqual(jsonBlockMatch, null);

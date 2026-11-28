@@ -1173,7 +1173,7 @@ test('enforces official GitHub Copilot Cloud Agent setup schema on .github/workf
 test('validates M01.08 live native Cloud Agent acceptance evidence and pilot documentation alignment', () => {
   const evidenceUrl = new URL('../../docs/evidence/m01-08-cloud-agent-acceptance.json', import.meta.url);
   const workflowUrl = new URL('../../.github/workflows/copilot-setup-steps.yml', import.meta.url);
-  const pilotDocUrl = new URL('../../docs/GITHUB-HOSTED-COPILOT-PILOT.md', import.meta.url);
+  const pilotDocUrl = new URL('../../docs/github-hosted-copilot-pilot.md', import.meta.url);
 
   const evidence = JSON.parse(readFileSync(evidenceUrl, 'utf8'));
   const workflowRaw = readFileSync(workflowUrl, 'utf8');

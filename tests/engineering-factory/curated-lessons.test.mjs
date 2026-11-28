@@ -35,7 +35,7 @@ function makeGuidance(overrides = {}) {
     repositoryId: SF_REPO_ID,
     revisionSha: HEAD_SHA,
     source: 'trusted-repo-doc',
-    sourcePath: 'docs/ENGINEERING-STANDARDS.md',
+    sourcePath: 'docs/engineering-standards.md',
     componentScope: ['engineering-factory'],
     guidanceText: 'Keep factory evaluators pure, deterministic, read-only, and enforce 98%/95% coverage gates.',
     ...overrides
@@ -72,7 +72,7 @@ function makeSelectionInput(overrides = {}) {
       makeGuidance(),
       makeGuidance({
         guidanceId: 'guide-docs-only',
-        sourcePath: 'docs/ROADMAP.md',
+        sourcePath: 'docs/roadmap.md',
         componentScope: 'repository-docs',
         guidanceText: 'Keep milestone acceptance checklists anchored to GitHub issues.'
       })
@@ -1290,7 +1290,7 @@ test('hardens hyphenated/underscored gate names, prefixed foreign GitHub referen
   assert.equal(
     selectScopedGuidanceAndLessons(makeSelectionInput({
       curatedLessons: [makeLesson({
-        guidanceText: 'Track [plain](https://github.com/Jamula/SoftwareFactory/issues/14), [PR #14](https://github.com/Jamula/SoftwareFactory/pull/14 "PR title"), [docs.md](<https://github.com/Jamula/SoftwareFactory/pull/14#1> \'Anchor\'), [guide](https://github.com/Jamula/SoftwareFactory/blob/main/docs/ROADMAP.md (Roadmap)), #14—https://github.com/Jamula/SoftwareFactory/issues/14, and see:Jamula/SoftwareFactory#14.'
+        guidanceText: 'Track [plain](https://github.com/Jamula/SoftwareFactory/issues/14), [PR #14](https://github.com/Jamula/SoftwareFactory/pull/14 "PR title"), [docs.md](<https://github.com/Jamula/SoftwareFactory/pull/14#1> \'Anchor\'), [guide](https://github.com/Jamula/SoftwareFactory/blob/main/docs/roadmap.md (Roadmap)), #14—https://github.com/Jamula/SoftwareFactory/issues/14, and see:Jamula/SoftwareFactory#14.'
       })]
     })).valid,
     true
@@ -1594,7 +1594,7 @@ function makeMeasuredInput(overrides = {}) {
       makeGuidance({
         guidanceId: 'g-docs',
         componentScope: ['repository-docs'],
-        sourcePath: 'docs/ROADMAP.md',
+        sourcePath: 'docs/roadmap.md',
         guidanceText: 'Keep partial acceptance non-closing across repository documentation.'
       })
     ],

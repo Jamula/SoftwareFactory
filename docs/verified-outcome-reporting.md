@@ -1,6 +1,6 @@
 # Reporting accepted outcomes and velocity scorecards
 
-The offline functions in `tools/engineering-factory/outcome-measurement.mjs` (`measureIssueOutcome`, `measureAcceptedCohort`, `buildVelocityScorecard`, `compareVelocityScorecards`) and `tools/engineering-factory/stage-aggregate.mjs` (`aggregateStage`, `compareStageWindows`, `aggregateGithubTiming`, `aggregateScorecardStages`) provide the reproducible read-only scorecard and aggregation contract for #18 (M02.02) and #9. [Historical GitHub proxies](HISTORICAL-GITHUB-PROXIES.md) remain strictly quarantined from autonomous outcome claims.
+The offline functions in `tools/engineering-factory/outcome-measurement.mjs` (`measureIssueOutcome`, `measureAcceptedCohort`, `buildVelocityScorecard`, `compareVelocityScorecards`) and `tools/engineering-factory/stage-aggregate.mjs` (`aggregateStage`, `compareStageWindows`, `aggregateGithubTiming`, `aggregateScorecardStages`) provide the reproducible read-only scorecard and aggregation contract for #18 (M02.02) and #9. [Historical GitHub proxies](historical-github-proxies.md) remain strictly quarantined from autonomous outcome claims.
 
 ## Cohort outcome verification (`measureAcceptedCohort`)
 

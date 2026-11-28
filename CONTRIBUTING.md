@@ -1,6 +1,6 @@
 # Contributing to SoftwareFactory
 
-Thank you for helping build a reusable, deterministic, fail-closed engineering factory. Read [AGENTS.md](AGENTS.md), [architecture](docs/ARCHITECTURE.md), [engineering standards](docs/ENGINEERING-STANDARDS.md), [security policy](SECURITY.md), and [roadmap v2](docs/ROADMAP.md) before starting.
+Thank you for helping build a reusable, deterministic, fail-closed engineering factory. Read [AGENTS.md](AGENTS.md), [architecture](docs/architecture.md), [engineering standards](docs/engineering-standards.md), [security policy](SECURITY.md), and [roadmap v2](docs/roadmap.md) before starting.
 
 ## Delivery workflow
 
@@ -115,4 +115,4 @@ Workflow, ruleset, policy, and privilege changes require explicit human owner si
 
 Update architecture, CLI flags, workflow tables, and consumer contracts alongside code changes, and verify doc-contract assertions via `npm run test:coverage` before pushing. Keep target capabilities clearly distinguished from evidenced live outcomes.
 
-Follow [local development and observability](docs/LOCAL-DEVELOPMENT.md): **Aspire `17.0.0` AppHost** (`apphost.cs`) and loopback-authenticated **OpenTelemetry/OTLP** are verified on GitHub-hosted Linux and Windows runners ([#17](https://github.com/Jamula/SoftwareFactory/issues/17), [#118](https://github.com/Jamula/SoftwareFactory/issues/118)), while headless Node and `.NET` test suites remain independently runnable without Docker or external collectors. GitHub is the orchestrator; a personal laptop or open chat is never a runtime dependency.
+Follow [local development and observability](docs/local-development.md): **Aspire `17.0.0` AppHost** (`apphost.cs`) and loopback-authenticated **OpenTelemetry/OTLP** are verified on GitHub-hosted Linux and Windows runners ([#17](https://github.com/Jamula/SoftwareFactory/issues/17), [#118](https://github.com/Jamula/SoftwareFactory/issues/118)), while headless Node and `.NET` test suites remain independently runnable without Docker or external collectors. GitHub is the orchestrator; a personal laptop or open chat is never a runtime dependency.

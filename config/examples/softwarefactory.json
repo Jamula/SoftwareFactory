@@ -90,9 +90,9 @@
           "config/engineering-coordinator.schema.json"
         ],
         "decisions": [
-          "docs/ENGINEERING-COORDINATOR.md",
-          "docs/COORDINATOR-EVENT-JOURNAL.md",
-          "docs/COORDINATOR-REVIEW-PROVIDER.md"
+          "docs/engineering-coordinator.md",
+          "docs/coordinator-event-journal.md",
+          "docs/coordinator-review-provider.md"
         ],
         "tests": [
           "tests/engineering-coordinator/project-config.test.mjs",
@@ -112,9 +112,9 @@
           "tools/engineering-factory/coverage-evidence.mjs"
         ],
         "decisions": [
-          "docs/ARCHITECTURE.md",
-          "docs/POLICY.md",
-          "docs/ENGINEERING-STANDARDS.md"
+          "docs/architecture.md",
+          "docs/policy.md",
+          "docs/engineering-standards.md"
         ],
         "tests": [
           "tests/engineering-factory/core.test.mjs",
@@ -135,9 +135,9 @@
           "src/SoftwareFactory.Agents/Workflows/SpecialistWorkflowEngine.cs"
         ],
         "decisions": [
-          "docs/MAF-INNER-ORCHESTRATION.md",
-          "docs/ROADMAP.md",
-          "docs/ENGINEERING-STANDARDS.md"
+          "docs/maf-inner-orchestration.md",
+          "docs/roadmap.md",
+          "docs/engineering-standards.md"
         ],
         "tests": [
           "tests/SoftwareFactory.Agents.Tests/ContractAndOwnershipTests.cs",
@@ -160,9 +160,9 @@
           ".github/workflows/shadow-reconcile.yml"
         ],
         "decisions": [
-          "docs/WORKFLOWS.md",
-          "docs/CI-CONSOLIDATION.md",
-          "docs/THREAT-MODEL.md"
+          "docs/workflows.md",
+          "docs/ci-consolidation.md",
+          "docs/threat-model.md"
         ],
         "tests": [
           "tests/engineering-factory/coverage-evidence.test.mjs",
@@ -181,9 +181,9 @@
           "tools/engineering-factory/aspire-smoke.mjs"
         ],
         "decisions": [
-          "docs/LOCAL-DEVELOPMENT.md",
-          "docs/ASPIRE-SYNTHETIC-SMOKE.md",
-          "docs/ASPIRE-TELEMETRY-ACCEPTANCE.md"
+          "docs/local-development.md",
+          "docs/aspire-synthetic-smoke.md",
+          "docs/aspire-telemetry-acceptance.md"
         ],
         "tests": [
           "tests/engineering-factory/aspire-telemetry-smoke.test.mjs",
@@ -201,8 +201,8 @@
           ".github/extensions/factory-board/board-ui.mjs"
         ],
         "decisions": [
-          "docs/FACTORY-BOARD-CANVAS.md",
-          "docs/ENGINEERING-STANDARDS.md"
+          "docs/factory-board-canvas.md",
+          "docs/engineering-standards.md"
         ],
         "tests": [
           "tests/engineering-factory/factory-board.test.mjs"
@@ -225,15 +225,15 @@
           ".gitignore"
         ],
         "interfaces": [
-          "docs/README.md",
-          "docs/CONSUMER-ADOPTION-CONTRACT.md",
-          "docs/ENGINEERING-METRIC-CONTRACT.md",
-          "docs/MAF-INNER-ORCHESTRATION.md"
+          "docs/readme.md",
+          "docs/consumer-adoption-contract.md",
+          "docs/engineering-metric-contract.md",
+          "docs/maf-inner-orchestration.md"
         ],
         "decisions": [
-          "docs/ROADMAP.md",
-          "docs/ENGINEERING-STANDARDS.md",
-          "docs/DELIVERY-LIFECYCLE.md"
+          "docs/roadmap.md",
+          "docs/engineering-standards.md",
+          "docs/delivery-lifecycle.md"
         ],
         "tests": [
           "tests/engineering-factory/profiles.test.mjs",
