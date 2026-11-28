@@ -233,11 +233,14 @@ function renderPillLabel({ cx, cy, text, maxW = 440, dashed = false, danger = fa
 }
 
 export function renderLayeredDiagram(spec) {
+  const hasLeftRail = Boolean(spec.leftRail);
   const hasFeedbackRail = Boolean(spec.feedbackRail);
-  const width = hasFeedbackRail ? 540 : 516;
+  const leftReserve = hasLeftRail ? 38 : 0;
+  const rightReserve = hasFeedbackRail ? 38 : 0;
+  const width = 516 + (hasLeftRail ? 20 : 0) + (hasFeedbackRail ? 20 : 0);
   const marginX = 16;
-  const railReserve = hasFeedbackRail ? 38 : 0;
-  const contentWidth = width - marginX * 2 - railReserve;
+  const bandLeftX = marginX + leftReserve;
+  const contentWidth = width - marginX * 2 - leftReserve - rightReserve;
   const meta = measureHeaderAndFooter({
     width,
     title: spec.title,
@@ -250,16 +253,20 @@ export function renderLayeredDiagram(spec) {
 
   for (let bIdx = 0; bIdx < spec.bands.length; bIdx++) {
     const band = spec.bands[bIdx];
+    const incomingBranches = bIdx > 0 ? spec.connectors?.[bIdx - 1]?.branches ?? null : null;
+    const hasIncomingBranches = Array.isArray(incomingBranches) && incomingBranches.length > 0;
     const isContainer = Boolean(band.title);
     const padX = isContainer ? 12 : 0;
-    const innerBandW = contentWidth - padX * 2;
+    const busIndent = hasIncomingBranches ? 30 : 0;
+    const innerBandW = contentWidth - padX * 2 - busIndent;
     const hasDenseItem = band.items.some(
       (it) => (it.title?.length ?? 0) + (it.detail?.length ?? 0) > 76
     );
-    const maxCols = hasDenseItem ? 1 : 2;
+    // Keep ordered 'lr' flows and multi-branch outcome targets in 1 column so no sequential or branched edge is ever dropped
+    const maxCols = band.rowFlow === 'lr' || hasIncomingBranches || hasDenseItem ? 1 : 2;
     const cols = Math.min(band.columns ?? maxCols, maxCols, band.items.length);
-    const gapX = band.rowFlow === 'lr' && cols > 1 ? 22 : 10;
-    const gapY = band.rowFlow === 'lr' && cols === 1 ? 22 : 10;
+    const gapX = 10;
+    const gapY = hasIncomingBranches ? 34 : band.rowFlow === 'lr' ? 22 : 10;
     const cardW = (innerBandW - gapX * (cols - 1)) / cols;
 
     const rows = [];
@@ -272,7 +279,8 @@ export function renderLayeredDiagram(spec) {
 
     const headerLines = isContainer ? wrapText(band.title, contentWidth - 24, 14) : [];
     const headerBarH = isContainer ? headerLines.length * 18 + 12 : 0;
-    const headerH = isContainer ? headerBarH + 10 : 0;
+    const topBranchLabelLead = hasIncomingBranches ? 26 : 0;
+    const headerH = (isContainer ? headerBarH + 10 : 0) + topBranchLabelLead;
     const padBottom = isContainer ? 12 : 0;
     const rowsTotalH = rows.reduce((acc, r) => acc + r.rowH, 0) + Math.max(0, rows.length - 1) * gapY;
     const bandH = headerH + rowsTotalH + padBottom;
@@ -281,24 +289,26 @@ export function renderLayeredDiagram(spec) {
     if (isContainer) {
       const bTheme = PALETTE.themes[band.theme ?? 'band'] ?? PALETTE.themes.band;
       body.push(
-        `<rect x="${marginX}" y="${bandStartY}" width="${contentWidth}" height="${bandH}" rx="12" fill="${bTheme.fill}" fill-opacity="0.48" stroke="${bTheme.stroke}" stroke-width="1.5"/>`,
-        `<rect x="${marginX}" y="${bandStartY}" width="${contentWidth}" height="${headerBarH}" rx="12" fill="${bTheme.header}" stroke="${bTheme.stroke}" stroke-width="1"/>`
+        `<rect x="${bandLeftX}" y="${bandStartY}" width="${contentWidth}" height="${bandH}" rx="12" fill="${bTheme.fill}" fill-opacity="0.48" stroke="${bTheme.stroke}" stroke-width="1.5"/>`,
+        `<rect x="${bandLeftX}" y="${bandStartY}" width="${contentWidth}" height="${headerBarH}" rx="12" fill="${bTheme.header}" stroke="${bTheme.stroke}" stroke-width="1"/>`
       );
       let hty = bandStartY + 19.5;
       for (const hLine of headerLines) {
         body.push(
-          `<text x="${marginX + contentWidth / 2}" y="${hty.toFixed(1)}" text-anchor="middle" font-size="14" font-weight="700" fill="${PALETTE.ink}">${escapeXml(hLine)}</text>`
+          `<text x="${bandLeftX + contentWidth / 2}" y="${hty.toFixed(1)}" text-anchor="middle" font-size="14" font-weight="700" fill="${PALETTE.ink}">${escapeXml(hLine)}</text>`
         );
         hty += 18;
       }
     }
 
+    const busX = bandLeftX + padX + 10;
+    const outcomeMidYs = [];
     let rowY = bandStartY + headerH;
     for (let rIdx = 0; rIdx < rows.length; rIdx++) {
       const row = rows[rIdx];
       const rowCount = row.measured.length;
       const rowTotalW = rowCount * cardW + (rowCount - 1) * gapX;
-      const startX = marginX + padX + (innerBandW - rowTotalW) / 2;
+      const startX = bandLeftX + padX + busIndent + (innerBandW - rowTotalW) / 2;
       for (let c = 0; c < rowCount; c++) {
         const { item, titleLines, detailLines } = row.measured[c];
         const cardX = startX + c * (cardW + gapX);
@@ -315,17 +325,29 @@ export function renderLayeredDiagram(spec) {
             dashed: Boolean(item.dashed)
           })
         );
-        if (band.rowFlow === 'lr' && c < rowCount - 1) {
-          const ax1 = cardX + cardW + 2;
-          const ax2 = cardX + cardW + gapX - 3;
-          const ay = rowY + row.rowH / 2;
+        if (hasIncomingBranches && c === 0) {
+          const bSpec = incomingBranches[Math.min(rIdx, incomingBranches.length - 1)] ?? {};
+          const midCardY = rowY + row.rowH / 2;
+          outcomeMidYs.push(midCardY);
+          const stroke = bSpec.danger ? PALETTE.dangerArrow : bSpec.dashed ? PALETTE.arrowDashed : PALETTE.arrow;
+          const marker = bSpec.danger ? 'arrow-danger' : bSpec.dashed ? 'arrow-dashed' : 'arrow';
+          const dash = bSpec.dashed ? ' stroke-dasharray="6 4"' : '';
           body.push(
-            `<path d="M${ax1.toFixed(1)} ${ay.toFixed(1)} H${ax2.toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
+            `<path d="M${busX.toFixed(1)} ${midCardY.toFixed(1)} H${(cardX - 3).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="2"${dash} marker-end="url(#${marker})"/>`
           );
+          if (bSpec.label) {
+            const condText = bSpec.danger ? `Reject: ${bSpec.label}` : `Route: ${bSpec.label}`;
+            const pillW = Math.min(cardW, Math.max(124, Math.ceil(condText.length * 7.2) + 22));
+            const pillY = rowY - 23;
+            body.push(
+              `<rect x="${cardX.toFixed(1)}" y="${pillY.toFixed(1)}" width="${pillW}" height="20" rx="10" fill="${bSpec.danger ? '#fbeaea' : '#ffffff'}" stroke="${stroke}" stroke-width="1.1"/>`,
+              `<text x="${(cardX + pillW / 2).toFixed(1)}" y="${(pillY + 14.2).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="${bSpec.danger ? '#6e1c17' : PALETTE.ink}">${escapeXml(condText)}</text>`
+            );
+          }
         }
       }
       if (band.rowFlow === 'lr' && cols === 1 && rIdx < rows.length - 1) {
-        const cx = marginX + contentWidth / 2;
+        const cx = bandLeftX + padX + busIndent + innerBandW / 2;
         body.push(
           `<path d="M${cx.toFixed(1)} ${(rowY + row.rowH + 2).toFixed(1)} V${(rowY + row.rowH + gapY - 3).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
         );
@@ -333,39 +355,25 @@ export function renderLayeredDiagram(spec) {
       rowY += row.rowH + gapY;
     }
 
+    if (hasIncomingBranches && outcomeMidYs.length > 0) {
+      const prevBottom = bandBounds[bIdx - 1].bottom;
+      const lastMidY = outcomeMidYs[outcomeMidYs.length - 1];
+      body.push(
+        `<path d="M${busX.toFixed(1)} ${(prevBottom + 1).toFixed(1)} V${lastMidY.toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2"/>`
+      );
+    }
+
     bandBounds.push({ top: bandStartY, bottom: bandStartY + bandH, midY: bandStartY + bandH / 2 });
     cursorY = bandStartY + bandH;
 
     if (bIdx < spec.bands.length - 1) {
       const conn = spec.connectors?.[bIdx] ?? {};
-      const centerX = marginX + contentWidth / 2;
+      const centerX = bandLeftX + contentWidth / 2;
       if (conn.none) {
         cursorY += 14;
       } else if (conn.branches && conn.branches.length > 0) {
-        const summaryText = conn.branches
-          .map((b) => `${b.danger ? 'Reject: ' : ''}${b.label ?? 'Route'}`)
-          .join(' • ');
-        const hasDanger = conn.branches.some((b) => b.danger);
-        const pillProbe = renderPillLabel({
-          cx: centerX,
-          cy: cursorY + 26,
-          text: summaryText,
-          maxW: contentWidth - 16,
-          danger: hasDanger
-        });
-        const connH = Math.max(48, pillProbe.pillH + 22);
-        const centeredPill = renderPillLabel({
-          cx: centerX,
-          cy: cursorY + connH / 2,
-          text: summaryText,
-          maxW: contentWidth - 16,
-          danger: hasDanger
-        });
-        body.push(
-          `<path d="M${centerX.toFixed(1)} ${(cursorY + 2).toFixed(1)} V${(cursorY + connH - 4).toFixed(1)}" fill="none" stroke="${hasDanger ? PALETTE.dangerArrow : PALETTE.arrow}" stroke-width="2" marker-end="url(#${hasDanger ? 'arrow-danger' : 'arrow'})"/>`,
-          ...centeredPill.elements
-        );
-        cursorY += connH;
+        // Individual condition-to-destination branches are drawn directly from busX into each outcome card in bIdx + 1
+        cursorY += 16;
       } else {
         const hasLabel = Boolean(conn.label);
         const pillProbe = hasLabel
@@ -404,12 +412,39 @@ export function renderLayeredDiagram(spec) {
     }
   }
 
+  if (hasLeftRail) {
+    const { fromBand, toBand, label, dashed = false } = spec.leftRail;
+    const src = bandBounds[fromBand];
+    const dst = bandBounds[toBand];
+    if (src && dst) {
+      const xEdge = bandLeftX;
+      const railX = 19;
+      const stroke = dashed ? PALETTE.arrowDashed : PALETTE.arrow;
+      const marker = dashed ? 'arrow-dashed' : 'arrow';
+      const dash = dashed ? ' stroke-dasharray="6 4"' : '';
+      body.push(
+        `<path d="M${(xEdge - 2).toFixed(1)} ${src.midY.toFixed(1)} H${railX} V${dst.midY.toFixed(1)} H${(xEdge - 4).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="2"${dash} marker-end="url(#${marker})"/>`
+      );
+      if (label) {
+        const midRailY = (src.midY + dst.midY) / 2;
+        const spanH = Math.max(120, Math.abs(src.midY - dst.midY) - 24);
+        const pillLen = Math.min(spanH, Math.max(130, label.length * 7.2 + 24));
+        body.push(
+          `<g transform="translate(${railX}, ${midRailY.toFixed(1)}) rotate(-90)">`,
+          `<rect x="${(-pillLen / 2).toFixed(1)}" y="-11" width="${pillLen.toFixed(1)}" height="22" rx="11" fill="#ffffff" stroke="${stroke}" stroke-width="1.1"/>`,
+          `<text x="0" y="4" text-anchor="middle" font-size="12" font-weight="600" fill="${PALETTE.ink}">${escapeXml(label)}</text>`,
+          '</g>'
+        );
+      }
+    }
+  }
+
   if (hasFeedbackRail) {
     const { fromBand, toBand, label, dashed = true } = spec.feedbackRail;
     const src = bandBounds[fromBand];
     const dst = bandBounds[toBand];
     if (src && dst) {
-      const xEdge = marginX + contentWidth;
+      const xEdge = bandLeftX + contentWidth;
       const railX = width - 19;
       const stroke = dashed ? PALETTE.arrowDashed : PALETTE.arrow;
       const marker = dashed ? 'arrow-dashed' : 'arrow';
@@ -438,12 +473,12 @@ export function renderLayeredDiagram(spec) {
       const noteH = noteLines.length * 17.5 + 16;
       const nTheme = PALETTE.themes[note.theme ?? 'warn'] ?? PALETTE.themes.warn;
       body.push(
-        `<rect x="${marginX}" y="${cursorY}" width="${contentWidth}" height="${noteH}" rx="9" fill="${nTheme.fill}" stroke="${nTheme.stroke}" stroke-width="1.3" stroke-dasharray="5 3"/>`
+        `<rect x="${bandLeftX}" y="${cursorY}" width="${contentWidth}" height="${noteH}" rx="9" fill="${nTheme.fill}" stroke="${nTheme.stroke}" stroke-width="1.3" stroke-dasharray="5 3"/>`
       );
       let ny = cursorY + 21;
       for (const line of noteLines) {
         body.push(
-          `<text x="${marginX + contentWidth / 2}" y="${ny.toFixed(1)}" text-anchor="middle" font-size="13" font-weight="600" fill="${nTheme.text}">${escapeXml(line)}</text>`
+          `<text x="${bandLeftX + contentWidth / 2}" y="${ny.toFixed(1)}" text-anchor="middle" font-size="13" font-weight="600" fill="${nTheme.text}">${escapeXml(line)}</text>`
         );
         ny += 17.5;
       }
@@ -598,6 +633,8 @@ export function renderStateMachineDiagram(spec) {
   cursorY += 24;
 
   const stateCenters = new Map();
+  const progX = spineX + 18;
+  const haltTapX = spineX + 34;
 
   for (let i = 0; i < spec.states.length; i++) {
     const st = spec.states[i];
@@ -614,19 +651,20 @@ export function renderStateMachineDiagram(spec) {
         badge: `STATE ${i + 1}`
       })
     );
-    stateCenters.set(st.id, { y: cursorY + stM.height / 2, top: cursorY, bottom: cursorY + stM.height });
-    let blockBottomY = cursorY + stM.height;
+    const stateBottomY = cursorY + stM.height;
+    stateCenters.set(st.id, { y: cursorY + stM.height / 2, top: cursorY, bottom: stateBottomY });
+    let blockBottomY = stateBottomY;
 
     if (st.halt) {
       const isKill = st.halt.target.includes('KillSwitch');
-      const haltW = spineW - 28;
-      const haltX = spineX + 28;
-      const haltLines = wrapText(`${st.halt.target}: ${st.halt.when}`, haltW - 22, 12.5);
+      const haltX = spineX + 52;
+      const haltW = spineW - 52;
+      const haltLines = wrapText(`${st.halt.target} (Terminal Halt): ${st.halt.when}`, haltW - 22, 12.5);
       const haltH = haltLines.length * 16.5 + 14;
-      const haltTopY = blockBottomY + 7;
+      const haltTopY = stateBottomY + 8;
       const haltTheme = isKill ? PALETTE.themes.red : PALETTE.themes.warn;
       body.push(
-        `<path d="M${(spineX + 14).toFixed(1)} ${blockBottomY.toFixed(1)} V${(haltTopY + haltH / 2).toFixed(1)} H${(haltX - 3).toFixed(1)}" fill="none" stroke="${isKill ? PALETTE.dangerArrow : '#bf8a3d'}" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#${isKill ? 'arrow-danger' : 'arrow-dashed'})"/>`,
+        `<path d="M${haltTapX.toFixed(1)} ${stateBottomY.toFixed(1)} V${(haltTopY + haltH / 2).toFixed(1)} H${(haltX - 3).toFixed(1)}" fill="none" stroke="${isKill ? PALETTE.dangerArrow : '#bf8a3d'}" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#${isKill ? 'arrow-danger' : 'arrow-dashed'})"/>`,
         `<rect x="${haltX.toFixed(1)}" y="${haltTopY.toFixed(1)}" width="${haltW.toFixed(1)}" height="${haltH.toFixed(1)}" rx="8" fill="${haltTheme.fill}" stroke="${haltTheme.stroke}" stroke-width="1.3"/>`
       );
       let hty = haltTopY + 18;
@@ -640,12 +678,22 @@ export function renderStateMachineDiagram(spec) {
     }
 
     if (i < spec.states.length - 1) {
+      const nextStateTopY = blockBottomY + 26;
+      const arrowX = st.halt ? progX : spineCenterX;
+      // Progression arrow leaves stateBottomY directly (bypassing any halt sink card) into nextStateTopY
       body.push(
-        `<path d="M${spineCenterX.toFixed(1)} ${(blockBottomY + 2).toFixed(1)} V${(blockBottomY + 24).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
+        `<path d="M${arrowX.toFixed(1)} ${(stateBottomY + 2).toFixed(1)} V${(nextStateTopY - 3).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
       );
-      cursorY = blockBottomY + 28;
+      cursorY = nextStateTopY;
     } else {
-      cursorY = blockBottomY;
+      const finalStateHasHalt = Boolean(st.halt);
+      const endArrowX = finalStateHasHalt ? progX : spineCenterX;
+      const endStartY = stateBottomY + 2;
+      const endTargetY = blockBottomY + 22;
+      body.push(
+        `<path d="M${endArrowX.toFixed(1)} ${endStartY.toFixed(1)} V${endTargetY.toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
+      );
+      cursorY = endTargetY + 10;
     }
   }
 
@@ -668,10 +716,6 @@ export function renderStateMachineDiagram(spec) {
     }
   }
 
-  body.push(
-    `<path d="M${spineCenterX.toFixed(1)} ${(cursorY + 2).toFixed(1)} V${(cursorY + 22).toFixed(1)}" fill="none" stroke="${PALETTE.arrow}" stroke-width="2" marker-end="url(#arrow)"/>`
-  );
-  cursorY += 32;
   const endLines = wrapText(spec.endLabel, spineW - 40, 13);
   body.push(
     `<circle cx="${spineX + 14}" cy="${cursorY + 4}" r="11" fill="none" stroke="${PALETTE.ink}" stroke-width="2"/>`,
@@ -1116,11 +1160,17 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
         }
       ],
       connectors: [
-        { label: 'Combined at normalization boundary (prose discarded)' },
-        { label: 'Metadata IDs, 40-hex SHAs & trusted policy facts only' },
+        { none: true },
+        { label: 'Trusted policy, locks & verified API facts' },
         { label: 'Normalized plain-JSON snapshots' },
         { label: 'Deterministic side-effect-free emission' }
-      ]
+      ],
+      leftRail: {
+        fromBand: 0,
+        toBand: 2,
+        label: 'Untrusted metadata IDs & SHAs only',
+        dashed: false
+      }
     }
   },
 
@@ -2044,17 +2094,8 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           columns: 3,
           items: [
             { title: 'factory-orchestrator (.md + .lock.yml)', detail: 'gh-aw v1.2.2 • safe-outputs staged: true • contents: read', theme: 'white' },
-            { title: 'factory-automode-enqueue.yml', detail: 'evaluate (read-only) -> apply-queue-actions (enqueue/dequeue)', theme: 'white' },
+            { title: 'factory-automode-enqueue.yml', detail: 'evaluate (read-only) -> apply-queue-actions (sole queue enqueue/dequeue mutator)', theme: 'teal', badge: 'QUEUE GATEKEEPER' },
             { title: 'shadow-reconcile.yml', detail: 'Default-off manual workflow_dispatch fallback (contents: read)', theme: 'white' }
-          ]
-        },
-        {
-          title: '3. Consumer Integration, Cloud Agent Setup & Dependency Provenance',
-          theme: 'purple',
-          columns: 2,
-          items: [
-            { title: 'reusable-replay-smoke.yml -> shadow-tests.yml', detail: 'Immutable 40-hex SHA workflow_call synthetic replay (persist-credentials: false)', theme: 'white' },
-            { title: 'copilot-setup-steps.yml + otel-sdk-lock-evidence.yml', detail: 'Pre-firewall Node 26.13.1 + .NET 10.0.404 setup for @copilot & @opentelemetry SRI audit', theme: 'white' }
           ]
         },
         {
@@ -2062,17 +2103,32 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           items: [
             {
               title: 'GitHub Native Squash Merge Queue (ALLGREEN • Default-Branch-Ruleset 28054442)',
-              detail: 'Requires build-test, upload-coverage-javascript, windows-aspire-runtime (appId 15368), CodeQL, >=98% coverage & 0 unresolved threads',
+              detail: 'Mutated solely via factory-automode-enqueue.yml (apply-queue-actions) • enforces build-test, upload-coverage-javascript, windows-aspire-runtime, CodeQL & >=98% coverage',
               theme: 'teal'
             }
+          ]
+        },
+        {
+          title: '3. Separate Non-Queue Workflows: Consumer Replay, @copilot Setup & SRI Provenance',
+          theme: 'purple',
+          columns: 2,
+          items: [
+            { title: 'reusable-replay-smoke.yml -> shadow-tests.yml', detail: 'Immutable 40-hex SHA workflow_call synthetic replay (persist-credentials: false; zero queue mutation)', theme: 'white' },
+            { title: 'copilot-setup-steps.yml + otel-sdk-lock-evidence.yml', detail: 'Pre-firewall Node 26.13.1 + .NET 10.0.404 setup for @copilot & @opentelemetry SRI audit (zero queue mutation)', theme: 'white' }
           ]
         }
       ],
       connectors: [
         { label: 'workflow_run completed signals trigger read-only evaluation' },
-        { label: 'Pinned 40-hex action & reusable workflow contracts' },
-        { label: 'Zero-trust enqueuePullRequest / dequeuePullRequest + required ruleset checks' }
-      ]
+        { label: 'factory-automode-enqueue.yml (apply-queue-actions): enqueuePullRequest / dequeuePullRequest' },
+        { none: true }
+      ],
+      leftRail: {
+        fromBand: 0,
+        toBand: 2,
+        label: 'Required ruleset checks & CodeQL',
+        dashed: false
+      }
     }
   },
 
@@ -2175,7 +2231,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
       ],
       connectors: [
         { label: 'Bind cache key to immutable runtime & lockfile hashes' },
-        { label: 'Separate fork-PR trust boundary (never granted platform gate green)', dashed: true }
+        { none: true }
       ]
     }
   },
@@ -2491,11 +2547,17 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
         }
       ],
       connectors: [
-        { label: '!IsBlocked advances to CoderExecutor (IsBlocked short-circuits to DecisionOutput)' },
+        { label: '!IsBlocked advances to CoderExecutor' },
         { label: 'AddFanOutEdge dispatches both verification specialists concurrently' },
         { label: 'AddFanInBarrierEdge synchronizes both specialist outcomes' },
         { label: 'Terminal pass or non-repairable block' }
       ],
+      leftRail: {
+        fromBand: 0,
+        toBand: 4,
+        label: 'IsBlocked -> DecisionOutput',
+        dashed: true
+      },
       feedbackRail: {
         fromBand: 3,
         toBand: 1,
@@ -2718,6 +2780,106 @@ export function renderDiagramEntry(entry) {
   }
 }
 
+const ALLOWED_SVG_ELEMENTS = new Set([
+  'svg',
+  'title',
+  'desc',
+  'defs',
+  'marker',
+  'path',
+  'g',
+  'rect',
+  'text',
+  'circle'
+]);
+const OPEN_OR_SELF_TAG_RE = /^<([a-z]+)((?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*="[^<>"]*")*)\s*(\/?)>/;
+const CLOSE_TAG_RE = /^<\/([a-z]+)>/;
+const VALID_ENTITY_RE = /^&(?:amp|lt|gt|quot|apos);/;
+
+function hasUnescapedEntity(segment) {
+  for (let i = 0; i < segment.length; i++) {
+    if (segment[i] === '&' && !VALID_ENTITY_RE.test(segment.slice(i))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function strictParseSupportedSvgXml(svgContent, expectedId) {
+  const stack = [];
+  let cursor = 0;
+  let sawRoot = false;
+
+  while (cursor < svgContent.length) {
+    if (stack.length === 0 && sawRoot) {
+      if (svgContent.slice(cursor).trim() !== '') {
+        return { valid: false, reason: `TRAILING_CONTENT_AFTER_ROOT:${expectedId}` };
+      }
+      break;
+    }
+
+    if (svgContent[cursor] === '<') {
+      const rest = svgContent.slice(cursor);
+      if (rest.startsWith('</')) {
+        const closeMatch = CLOSE_TAG_RE.exec(rest);
+        if (!closeMatch) {
+          return { valid: false, reason: `MALFORMED_XML_CLOSE_TAG:${expectedId}` };
+        }
+        const tagName = closeMatch[1];
+        const top = stack.pop();
+        if (top !== tagName) {
+          return { valid: false, reason: `MISMATCHED_CLOSING_TAG:${expectedId}:${top}!=${tagName}` };
+        }
+        cursor += closeMatch[0].length;
+        continue;
+      }
+
+      const openMatch = OPEN_OR_SELF_TAG_RE.exec(rest);
+      if (!openMatch) {
+        return { valid: false, reason: `MALFORMED_XML_TAG_OR_UNESCAPED_LT:${expectedId}` };
+      }
+      const [fullTag, tagName, attrChunk, selfClosing] = openMatch;
+      if (!ALLOWED_SVG_ELEMENTS.has(tagName)) {
+        return { valid: false, reason: `DISALLOWED_SVG_ELEMENT:${expectedId}:${tagName}` };
+      }
+      if (stack.length === 0) {
+        if (tagName !== 'svg') {
+          return { valid: false, reason: `INVALID_SVG_ROOT:${expectedId}` };
+        }
+        sawRoot = true;
+      }
+      if (hasUnescapedEntity(attrChunk)) {
+        return { valid: false, reason: `UNESCAPED_AMPERSAND:${expectedId}` };
+      }
+      if (selfClosing !== '/') {
+        stack.push(tagName);
+      }
+      cursor += fullTag.length;
+    } else {
+      if (stack.length === 0) {
+        return { valid: false, reason: `CONTENT_OUTSIDE_ROOT:${expectedId}` };
+      }
+      const nextLt = svgContent.indexOf('<', cursor);
+      if (nextLt === -1) {
+        return { valid: false, reason: `UNCLOSED_XML_TAGS:${expectedId}:${stack.join(',')}` };
+      }
+      const textChunk = svgContent.slice(cursor, nextLt);
+      if (textChunk.includes('>')) {
+        return { valid: false, reason: `UNESCAPED_GT_IN_TEXT:${expectedId}` };
+      }
+      if (hasUnescapedEntity(textChunk)) {
+        return { valid: false, reason: `UNESCAPED_AMPERSAND:${expectedId}` };
+      }
+      cursor = nextLt;
+    }
+  }
+
+  if (!sawRoot || stack.length !== 0) {
+    return { valid: false, reason: `UNCLOSED_XML_TAGS:${expectedId}:${stack.join(',')}` };
+  }
+  return { valid: true };
+}
+
 export function validateRenderedSvg(svgContent, expectedId = 'diagram') {
   if (typeof svgContent !== 'string' || svgContent.length === 0) {
     return { valid: false, reason: `EMPTY_SVG:${expectedId}` };
@@ -2731,7 +2893,7 @@ export function validateRenderedSvg(svgContent, expectedId = 'diagram') {
   const [, wAttr, hAttr, vbW, vbH] = rootMatch;
   const width = Number(wAttr);
   const height = Number(hAttr);
-  if (width !== Number(vbW) || height !== Number(vbH) || width < 360 || width > 560 || height < 180 || height > 3600) {
+  if (width !== Number(vbW) || height !== Number(vbH) || width < 360 || width > 564 || height < 180 || height > 3600) {
     return { valid: false, reason: `INVALID_SVG_DIMENSIONS:${expectedId}:${wAttr}x${hAttr}` };
   }
   if (!svgContent.includes('<title id="title">') || !svgContent.includes('<desc id="desc">')) {
@@ -2743,6 +2905,11 @@ export function validateRenderedSvg(svgContent, expectedId = 'diagram') {
   const withoutSvgXmlns = svgContent.replace('xmlns="http://www.w3.org/2000/svg"', '');
   if (/<script\b|<foreignObject\b|https?:\/\//i.test(withoutSvgXmlns)) {
     return { valid: false, reason: `UNSAFE_EXTERNAL_OR_SCRIPT_CONTENT:${expectedId}` };
+  }
+
+  const xmlResult = strictParseSupportedSvgXml(svgContent, expectedId);
+  if (!xmlResult.valid) {
+    return xmlResult;
   }
 
   // Enforce phone-viewport legibility: every <text font-size="N"> must scale to >= 8.0 CSS px on a 375px phone
@@ -2762,31 +2929,6 @@ export function validateRenderedSvg(svgContent, expectedId = 'diagram') {
   }
   if (checkedFontCount === 0) {
     return { valid: false, reason: `MISSING_TEXT_ELEMENTS:${expectedId}` };
-  }
-
-  // Verify well-formed XML tag nesting and attribute entity escaping
-  const strippedEntities = svgContent.replace(/&(?:amp|lt|gt|quot|apos);/g, '');
-  if (strippedEntities.includes('&')) {
-    return { valid: false, reason: `UNESCAPED_AMPERSAND:${expectedId}` };
-  }
-  const tagRegex = /<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*?(\/?)>/g;
-  const stack = [];
-  let match;
-  let consumedCheck = 0;
-  while ((match = tagRegex.exec(svgContent)) !== null) {
-    const [full, tagName, selfClosing] = match;
-    consumedCheck += full.length;
-    if (full.startsWith('</')) {
-      const top = stack.pop();
-      if (top !== tagName) {
-        return { valid: false, reason: `MISMATCHED_CLOSING_TAG:${expectedId}:${top}!=${tagName}` };
-      }
-    } else if (selfClosing !== '/') {
-      stack.push(tagName);
-    }
-  }
-  if (stack.length !== 0 || consumedCheck === 0) {
-    return { valid: false, reason: `UNCLOSED_XML_TAGS:${expectedId}:${stack.join(',')}` };
   }
 
   // Verify every <rect> stays horizontally and vertically inside the viewBox

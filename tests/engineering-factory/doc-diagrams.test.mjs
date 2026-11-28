@@ -18,7 +18,7 @@ test('verifies all 32 mobile-ready SVG diagrams match deterministic specs, scale
   assert.equal(DOC_DIAGRAM_SPECS.length, 32);
   const generated = generateAllDocDiagrams({ write: false });
   for (const item of generated) {
-    assert.ok(item.width <= 560, `${item.id} width ${item.width} exceeds mobile-first ceiling`);
+    assert.ok(item.width <= 564, `${item.id} width ${item.width} exceeds mobile-first ceiling`);
     const fontSizes = [...item.svg.matchAll(/\bfont-size="(\d+(?:\.\d+)?)"/g)].map((m) => Number(m[1]));
     assert.ok(fontSizes.length > 0);
     for (const fs of fontSizes) {
@@ -29,6 +29,38 @@ test('verifies all 32 mobile-ready SVG diagrams match deterministic specs, scale
       );
     }
   }
+
+  const extractPlainText = (svg) =>
+    [...svg.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g)].map((m) => m[1]).join(' ');
+
+  // Branching diagrams carry independent Route/Reject condition badges per destination outcome
+  const traceparentText = extractPlainText(
+    generated.find((g) => g.id === 'architecture-traceparent-provenance').svg
+  );
+  assert.match(traceparentText, /Route: Chain Intact &amp; Paths Valid/);
+  assert.match(traceparentText, /Reject: Rogue \/ Missing Link/);
+
+  const securityText = extractPlainText(generated.find((g) => g.id === 'security-trust-boundary').svg);
+  assert.match(securityText, /Reject: Violation \/ Unknown/);
+  assert.match(securityText, /Route: Verified Shadow/);
+  assert.match(securityText, /Route: All Gates \+ Review Clear/);
+
+  // readme-dataflow feeds normalization independently from 1A (left rail) and 1B without 1A->1B
+  const readmeDfText = extractPlainText(generated.find((g) => g.id === 'readme-dataflow').svg);
+  assert.match(readmeDfText, /Untrusted metadata IDs &amp; SHAs only/);
+  assert.doesNotMatch(readmeDfText, /Combined at normalization boundary/);
+
+  // workflows-privilege-separation connects Squash Merge Queue to factory-automode-enqueue.yml, not consumer replay
+  const workflowsText = extractPlainText(
+    generated.find((g) => g.id === 'workflows-privilege-separation').svg
+  );
+  assert.match(workflowsText, /factory-automode-enqueue\.yml \(apply-queue-actions\): enqueuePullRequest/);
+  assert.match(workflowsText, /Required ruleset checks &amp; CodeQL/);
+
+  // delivery-lifecycle-states marks Blocked/KillSwitchTripped as terminal halts and routes progression from state cards
+  const stateText = extractPlainText(generated.find((g) => g.id === 'delivery-lifecycle-states').svg);
+  assert.match(stateText, /Blocked \(Terminal Halt\)/);
+  assert.match(stateText, /KillSwitchTripped \(Terminal Halt\)/);
 
   // Self-message sequence diagrams keep step badge, header text, and self-loop glyph strictly non-overlapping
   for (const seqId of [
@@ -88,6 +120,18 @@ test('validateRenderedSvg enforces opaque light background, mobile font-size flo
 
   const withUnescapedAmp = validSample.replace('</desc>', ' A & B</desc>');
   assert.match(validateRenderedSvg(withUnescapedAmp, 'amp').reason, /^UNESCAPED_AMPERSAND:/);
+
+  const withUnescapedLt = validSample.replace('</desc>', ' A < B</desc>');
+  assert.match(validateRenderedSvg(withUnescapedLt, 'lt').reason, /^MALFORMED_XML_TAG_OR_UNESCAPED_LT:/);
+
+  const withUnescapedGt = validSample.replace('</desc>', ' A > B</desc>');
+  assert.match(validateRenderedSvg(withUnescapedGt, 'gt').reason, /^UNESCAPED_GT_IN_TEXT:/);
+
+  const withDisallowedElement = validSample.replace('</g>', '<iframe/></g>');
+  assert.match(validateRenderedSvg(withDisallowedElement, 'elem').reason, /^DISALLOWED_SVG_ELEMENT:/);
+
+  const withTrailingGarbage = `${validSample}trailing`;
+  assert.match(validateRenderedSvg(withTrailingGarbage, 'trail').reason, /^TRAILING_CONTENT_AFTER_ROOT:/);
 
   const withBrokenTag = validSample.replace('</desc>', '</title>');
   assert.match(validateRenderedSvg(withBrokenTag, 'tag').reason, /^MISMATCHED_CLOSING_TAG:/);
