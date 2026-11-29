@@ -2447,3 +2447,218 @@ export function evaluateMeasuredRepositoryExplorationCohort(input) {
     projectedSelectorSavings
   });
 }
+
+export const MIN_PROMOTED_LESSON_REPOSITORIES = 2;
+export const ALLOWED_FACTORY_OWNED_PATH_ROOTS = Object.freeze([
+  'tools',
+  'src',
+  'tests',
+  'docs',
+  'scripts',
+  'config',
+  'agents',
+  '.github'
+]);
+
+const DEIDENTIFIED_CONTEXT_REQUIRED_KEYS = [
+  'targetRepositoryId',
+  'targetRepositorySlug',
+  'expectedHeadSha',
+  'nowMs',
+  'consentedRepositoryIds'
+];
+const DEIDENTIFIED_CONTEXT_OPTIONAL_KEYS = ['policy'];
+const DEIDENTIFIED_LESSON_REQUIRED_KEYS = [
+  'patternId',
+  'targetRepositoryId',
+  'visibility',
+  'componentScope',
+  'guidanceText',
+  'supportingRepositoryIds',
+  'supportingVerifiedOutcomeCount',
+  'verifiedHeadSha',
+  'observedAtMs',
+  'maxFreshnessMs'
+];
+const DEIDENTIFIED_LESSON_OPTIONAL_KEYS = [
+  'specialistRoles',
+  'factoryPathPrefixes',
+  'proposedMinLineCoveragePct',
+  'proposedMinBranchCoveragePct'
+];
+
+const METADATA_SECRET_PATTERN = new RegExp(
+  'gh[pousr]_[A-Za-z0-9_]{16,}|' +
+  'github_pat_[A-Za-z0-9_]{16,}|' +
+  'glpat-[A-Za-z0-9_-]{12,}|' +
+  'sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|' +
+  'xox[baprs]-[A-Za-z0-9-]{10,}|' +
+  'AKIA[0-9A-Z]{16}|' +
+  'AIza[0-9A-Za-z_-]{20,}|' +
+  'eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}|' +
+  '-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|' +
+  'bearer\\s+[A-Za-z0-9._~+/=-]{8,}',
+  'i'
+);
+
+function blockedPromotion(reason) {
+  return Object.freeze({
+    valid: false,
+    promotable: false,
+    advisoryOnly: true,
+    shadow: true,
+    readOnly: true,
+    autoPolicyMutation: false,
+    requiresHumanApproval: true,
+    status: 'BLOCKED',
+    reason,
+    candidate: null
+  });
+}
+
+export function validateDeidentifiedFactoryLessonCandidate(candidate, context) {
+  if (!exactRecord(context, DEIDENTIFIED_CONTEXT_REQUIRED_KEYS, DEIDENTIFIED_CONTEXT_OPTIONAL_KEYS) ||
+      !positiveInt(context.targetRepositoryId) ||
+      !isRepositorySlug(context.targetRepositorySlug) ||
+      !isSha40(context.expectedHeadSha) ||
+      !nonnegInt(context.nowMs) ||
+      !validPositiveIntList(context.consentedRepositoryIds, 64, true)) {
+    return blockedPromotion('INVALID_PROMOTION_CONTEXT');
+  }
+  if (context.targetRepositoryId !== SOFTWARE_FACTORY_REPOSITORY_ID ||
+      context.targetRepositorySlug !== SOFTWARE_FACTORY_REPOSITORY_SLUG) {
+    return blockedPromotion('FACTORY_TARGET_REQUIRED');
+  }
+
+  const policy = resolveSelectionPolicy(context.policy, SOFTWARE_FACTORY_REPOSITORY_ID);
+  if (!policy.ok) return blockedPromotion(policy.reason);
+
+  if (!exactRecord(candidate, DEIDENTIFIED_LESSON_REQUIRED_KEYS, DEIDENTIFIED_LESSON_OPTIONAL_KEYS) ||
+      !isIdentifier(candidate.patternId) ||
+      !positiveInt(candidate.targetRepositoryId) ||
+      !nonnegInt(candidate.supportingVerifiedOutcomeCount) ||
+      !isSha40(candidate.verifiedHeadSha) ||
+      !nonnegInt(candidate.observedAtMs) ||
+      !positiveInt(candidate.maxFreshnessMs) ||
+      candidate.maxFreshnessMs > MAX_FRESHNESS_CEILING_MS ||
+      !validPositiveIntList(candidate.supportingRepositoryIds, 64, true)) {
+    return blockedPromotion('INVALID_DEIDENTIFIED_LESSON_SCHEMA');
+  }
+
+  const normalizedComponents = normalizeComponentScope(candidate.componentScope);
+  if (normalizedComponents === null) {
+    return blockedPromotion('INVALID_DEIDENTIFIED_LESSON_SCHEMA');
+  }
+  if (candidate.targetRepositoryId !== SOFTWARE_FACTORY_REPOSITORY_ID) {
+    return blockedPromotion('CROSS_REPO_ISOLATION_VIOLATION');
+  }
+  if (candidate.visibility !== 'factory-deidentified-advisory') {
+    return blockedPromotion('CROSS_REPO_PRIVATE_DATA_REJECTED');
+  }
+
+  let specialistRoles = null;
+  if (hasOwnEnumerableData(candidate, 'specialistRoles')) {
+    if (!validRoleSubset(candidate.specialistRoles)) {
+      return blockedPromotion('INVALID_DEIDENTIFIED_LESSON_SCHEMA');
+    }
+    specialistRoles = Object.freeze([...candidate.specialistRoles]);
+  }
+
+  let factoryPathPrefixes = null;
+  if (hasOwnEnumerableData(candidate, 'factoryPathPrefixes')) {
+    if (!validUniquePathList(candidate.factoryPathPrefixes, 32)) {
+      return blockedPromotion('INVALID_DEIDENTIFIED_LESSON_SCHEMA');
+    }
+    if (candidate.factoryPathPrefixes.some(
+      prefix => !ALLOWED_FACTORY_OWNED_PATH_ROOTS.some(root => matchesPrefix(root, prefix))
+    )) {
+      return blockedPromotion('CONSUMER_PATH_LEAK_REJECTED');
+    }
+    factoryPathPrefixes = Object.freeze([...candidate.factoryPathPrefixes]);
+  }
+
+  const thresholdCheck = validateProposedGateThresholds(
+    candidate,
+    policy,
+    'INVALID_DEIDENTIFIED_LESSON_SCHEMA'
+  );
+  if (!thresholdCheck.ok) return blockedPromotion(thresholdCheck.reason);
+
+  if (candidate.verifiedHeadSha !== context.expectedHeadSha) {
+    return blockedPromotion('UNVERIFIED_LESSON_HEAD_SHA');
+  }
+  if (candidate.observedAtMs > context.nowMs ||
+      context.nowMs - candidate.observedAtMs > candidate.maxFreshnessMs) {
+    return blockedPromotion('STALE_CURATED_LESSON');
+  }
+
+  const consentedSet = new Set(context.consentedRepositoryIds);
+  if (candidate.supportingRepositoryIds.some(repoId => !consentedSet.has(repoId))) {
+    return blockedPromotion('UNCONSENTED_REPOSITORY_EVIDENCE');
+  }
+
+  const contentCheck = inspectGuidanceContent(
+    candidate.guidanceText,
+    SOFTWARE_FACTORY_REPOSITORY_SLUG.toLowerCase(),
+    policy
+  );
+  if (!contentCheck.ok) return blockedPromotion(contentCheck.reason);
+
+  const retainedStrings = [
+    candidate.guidanceText,
+    candidate.patternId,
+    ...normalizedComponents,
+    ...(factoryPathPrefixes ?? [])
+  ];
+  if (retainedStrings.some(str => METADATA_SECRET_PATTERN.test(str))) {
+    return blockedPromotion('SECRET_OR_CREDENTIAL_DETECTED');
+  }
+
+  if (candidate.supportingRepositoryIds.length < MIN_PROMOTED_LESSON_REPOSITORIES ||
+      candidate.supportingVerifiedOutcomeCount < MIN_COMPARABLE_COHORT_UNITS) {
+    return Object.freeze({
+      valid: true,
+      promotable: false,
+      advisoryOnly: true,
+      shadow: true,
+      readOnly: true,
+      autoPolicyMutation: false,
+      requiresHumanApproval: true,
+      status: 'INSUFFICIENT_CROSS_CONSUMER_SUPPORT',
+      reason: 'COHORT_THRESHOLD_NOT_MET',
+      minimumRepositories: MIN_PROMOTED_LESSON_REPOSITORIES,
+      minimumVerifiedOutcomes: MIN_COMPARABLE_COHORT_UNITS,
+      candidate: null
+    });
+  }
+
+  return Object.freeze({
+    valid: true,
+    promotable: true,
+    advisoryOnly: true,
+    shadow: true,
+    readOnly: true,
+    autoPolicyMutation: false,
+    requiresHumanApproval: true,
+    status: 'ADVISORY_CANDIDATE_VALIDATED',
+    reason: 'DEIDENTIFIED_FACTORY_PATTERN_VERIFIED',
+    candidate: Object.freeze({
+      patternId: candidate.patternId,
+      targetRepositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
+      visibility: 'factory-deidentified-advisory',
+      componentScope: normalizedComponents,
+      specialistRoles,
+      factoryPathPrefixes,
+      guidanceText: candidate.guidanceText,
+      supportingRepositoryCount: candidate.supportingRepositoryIds.length,
+      supportingRepositoryIds: Object.freeze([...candidate.supportingRepositoryIds].sort((a, b) => a - b)),
+      supportingVerifiedOutcomeCount: candidate.supportingVerifiedOutcomeCount,
+      verifiedHeadSha: candidate.verifiedHeadSha,
+      observedAtMs: candidate.observedAtMs,
+      maxFreshnessMs: candidate.maxFreshnessMs,
+      ageMs: context.nowMs - candidate.observedAtMs,
+      textBytes: contentCheck.textBytes
+    })
+  });
+}
+

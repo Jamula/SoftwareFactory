@@ -1,0 +1,466 @@
+# Ownership, billing attribution & learning-loop contract:
+# - Consumer repositories maintain their own caller workflow, immutable 40-hex SHA pin, and policy JSON.
+# - Pinning Jamula/SoftwareFactory introduces a technical availability dependency on that pinned SHA; fails closed if unavailable.
+# - Workflow runs in the caller repository's Actions context (usage attributed to caller repo; billed account isolation
+#   and $0 overage are NEVER inferred without verified per-repo quota/overage evidence).
+# - Explicit telemetry sharing consent is separate from delivery activation; emits repo-local sanitized artifacts only
+#   (externalExportPerformed: false) until #205 verified cross-repo consent and ingestion land.
+name: Reusable decentralized KPI and learning-loop telemetry
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: Immutable 40-hex commit SHA of Jamula/SoftwareFactory to execute (fails closed if unavailable).
+        required: true
+        type: string
+      policy_path:
+        description: Repo-relative path to the caller repository policy JSON on its default branch.
+        required: false
+        default: '.github/softwarefactory-policy.json'
+        type: string
+      enabled:
+        description: Caller opt-in switch (false keeps installed workflow inert after validating policy schema).
+        required: false
+        default: false
+        type: boolean
+      window_days:
+        description: Lookback window in days (1-90) for sanitized KPI and stage-latency aggregation.
+        required: false
+        default: 7
+        type: number
+      share_with_software_factory:
+        description: Separate explicit consent flag for emitting a sanitized local v1 consumer learning receipt in caller Actions storage (never exports externally).
+        required: false
+        default: false
+        type: boolean
+      milestone_bucket:
+        description: Sanitized milestone bucket token (onboarding, m01..m05, or consumer-custom).
+        required: false
+        default: 'onboarding'
+        type: string
+      artifact_name:
+        description: Artifact name for the sanitized per-repo KPI and stage-latency receipt JSON.
+        required: false
+        default: 'softwarefactory-kpi-telemetry-receipt'
+        type: string
+    outputs:
+      status:
+        description: Telemetry execution status (DISABLED_BY_POLICY or KPI_RECEIPT_EMITTED).
+        value: ${{ jobs.emit-kpi-receipt.outputs.status }}
+      merged_pr_count:
+        description: Number of merged pull requests measured in the lookback window.
+        value: ${{ jobs.emit-kpi-receipt.outputs.merged_pr_count }}
+      pr_cycle_p50_ms:
+        description: Median PR creation-to-merge latency in milliseconds (or empty when sample is zero).
+        value: ${{ jobs.emit-kpi-receipt.outputs.pr_cycle_p50_ms }}
+      learning_loop_shared:
+        description: Always false while cross-repo transport and ingestion remain unactivated (#205).
+        value: ${{ jobs.emit-kpi-receipt.outputs.learning_loop_shared }}
+
+permissions:
+  contents: read
+
+jobs:
+  emit-kpi-receipt:
+    name: emit-kpi-receipt
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+    outputs:
+      status: ${{ steps.kpi.outputs.status }}
+      merged_pr_count: ${{ steps.kpi.outputs.merged_pr_count }}
+      pr_cycle_p50_ms: ${{ steps.kpi.outputs.pr_cycle_p50_ms }}
+      learning_loop_shared: ${{ steps.kpi.outputs.learning_loop_shared }}
+    steps:
+      - name: Verify immutable 40-hex factory_ref and safe input bounds
+        shell: bash
+        env:
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          WINDOW_DAYS: ${{ inputs.window_days }}
+          MILESTONE_BUCKET: ${{ inputs.milestone_bucket }}
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$POLICY_PATH" =~ ^[A-Za-z0-9_./-]{1,240}$ ]]
+          [[ "$POLICY_PATH" != /* && "$POLICY_PATH" != */ && "$POLICY_PATH" != *..* && "$POLICY_PATH" != *//* ]]
+          [[ "$WINDOW_DAYS" =~ ^([1-9]|[1-8][0-9]|90)$ ]]
+          [[ "$MILESTONE_BUCKET" =~ ^(onboarding|m01|m02|m03|m04|m05|consumer-custom)$ ]]
+          [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9_.-]{1,120}$ ]]
+
+      - name: Checkout pinned SoftwareFactory telemetry evaluators only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Jamula/SoftwareFactory
+          ref: ${{ inputs.factory_ref }}
+          path: softwarefactory
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+
+      - name: Compute sanitized per-repo KPI scorecard and stage-latency receipt
+        id: kpi
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          RUN_ID: ${{ github.run_id }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          CALLER_ENABLED: ${{ inputs.enabled }}
+          WINDOW_DAYS: ${{ inputs.window_days }}
+          SHARE_WITH_FACTORY: ${{ inputs.share_with_software_factory }}
+          MILESTONE_BUCKET: ${{ inputs.milestone_bucket }}
+          KILL_SWITCH: ${{ vars.FACTORY_KILL_SWITCH }}
+          RECEIPT_DIR: ${{ runner.temp }}/sf-kpi-telemetry
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v26.13.1"
+          test "$(git -C softwarefactory rev-parse HEAD)" = "$FACTORY_REF"
+          mkdir -p "$RECEIPT_DIR"
+          node --input-type=module <<'EOF'
+          import {execFileSync} from 'node:child_process';
+          import {randomBytes} from 'node:crypto';
+          import {appendFileSync, writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          import {
+            isSafeRepoRelativePath,
+            parseRepositoryGatePolicyJson
+          } from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
+          import {buildAiCreditAndAutonomyScorecard} from './softwarefactory/tools/engineering-factory/ai-credit-scorecard.mjs';
+          import {decomposeCandidateLatency} from './softwarefactory/tools/engineering-factory/stage-latency.mjs';
+          import {createExecutionReceipt} from './softwarefactory/tools/engineering-factory/telemetry.mjs';
+
+          function ghJson(args) {
+            return JSON.parse(execFileSync('gh', args, {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}));
+          }
+
+          const repoSlug = String(process.env.REPO_SLUG ?? '');
+          const repoId = Number.parseInt(String(process.env.REPO_ID ?? '0'), 10);
+          const runId = String(process.env.RUN_ID ?? '0').replace(/[^0-9]/g, '').slice(0, 20) || '0';
+          const factoryRef = String(process.env.FACTORY_REF ?? '');
+          const policyPath = String(process.env.POLICY_PATH ?? '');
+          const callerEnabled = String(process.env.CALLER_ENABLED ?? 'false') === 'true';
+          const windowDays = Number.parseInt(String(process.env.WINDOW_DAYS ?? '7'), 10);
+          const shareInput = String(process.env.SHARE_WITH_FACTORY ?? 'false') === 'true';
+          const milestoneBucket = String(process.env.MILESTONE_BUCKET ?? 'onboarding');
+          const killSwitchEnv = String(process.env.KILL_SWITCH ?? '').toLowerCase() === 'true';
+          const receiptPath = join(String(process.env.RECEIPT_DIR), 'kpi-telemetry-receipt.json');
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug) || !Number.isSafeInteger(repoId) || repoId <= 0 ||
+              !/^[0-9a-f]{40}$/.test(factoryRef) || !isSafeRepoRelativePath(policyPath) ||
+              !Number.isSafeInteger(windowDays) || windowDays < 1 || windowDays > 90 ||
+              !/^(onboarding|m01|m02|m03|m04|m05|consumer-custom)$/.test(milestoneBucket)) {
+            throw new Error('INVALID_KPI_TELEMETRY_INPUT');
+          }
+          const [owner, name] = repoSlug.split('/');
+
+          const repoMeta = ghJson([
+            'api', 'graphql',
+            '-f', 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){databaseId defaultBranchRef{name target{oid}}}}',
+            '-f', `owner=${owner}`,
+            '-f', `name=${name}`
+          ])?.data?.repository;
+          const defaultBranch = String(repoMeta?.defaultBranchRef?.name ?? '');
+          const defaultBranchOid = String(repoMeta?.defaultBranchRef?.target?.oid ?? '');
+          if (repoMeta?.databaseId !== repoId || !defaultBranch || !/^[0-9a-f]{40}$/.test(defaultBranchOid)) {
+            throw new Error('UNTRUSTED_CALLER_REPOSITORY_METADATA');
+          }
+
+          const encodedPolicyPath = policyPath.split('/').map(encodeURIComponent).join('/');
+          const contentRes = ghJson([
+            'api',
+            `repos/${owner}/${name}/contents/${encodedPolicyPath}?ref=${defaultBranchOid}`
+          ]);
+          if (contentRes?.type !== 'file' || contentRes?.encoding !== 'base64' || typeof contentRes?.content !== 'string') {
+            throw new Error('MISSING_DEFAULT_BRANCH_GATE_POLICY');
+          }
+          const rawPolicyJson = Buffer.from(contentRes.content.replaceAll('\n', ''), 'base64').toString('utf8');
+          const parsedPolicy = parseRepositoryGatePolicyJson(rawPolicyJson, {expectedRepositoryId: repoId});
+          if (!parsedPolicy.valid) {
+            throw new Error(`INVALID_GATE_POLICY:${parsedPolicy.reason}`);
+          }
+          const policy = parsedPolicy.policy;
+          if (policy.repository !== repoSlug || policy.repositoryId !== repoId || policy.baseBranch !== defaultBranch) {
+            throw new Error('POLICY_CALLER_SCOPE_MISMATCH');
+          }
+
+          const learningConsentGranted = shareInput && policy.telemetryLearning.enabled === true;
+          const telemetryActive = policy.telemetry.enabled === true || learningConsentGranted;
+          if (!callerEnabled || killSwitchEnv || policy.effectivelyDisabled || !telemetryActive) {
+            const disabledReceipt = {
+              schemaVersion: 1,
+              shadow: true,
+              readOnly: true,
+              liveMutation: false,
+              localArtifactOnly: true,
+              externalExportPerformed: false,
+              status: 'DISABLED_BY_POLICY',
+              repositoryId: policy.repositoryId,
+              windowDays,
+              billingAccountingStatus: 'unverified',
+              incrementalBilledUsdCents: null,
+              learningLoopConsentStatus: policy.telemetryLearningConsentStatus,
+              learningLoopShared: false
+            };
+            writeFileSync(receiptPath, `${JSON.stringify(disabledReceipt, null, 2)}\n`, 'utf8');
+            appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              'status=DISABLED_BY_POLICY\nmerged_pr_count=0\npr_cycle_p50_ms=\nlearning_loop_shared=false\nretention_days=1\n'
+            );
+            process.exit(0);
+          }
+
+          const nowMs = Date.now();
+          const fromMs = nowMs - windowDays * 86_400_000;
+          const cohort = `rolling-${windowDays}d`;
+
+          const MERGED_PRS_PAGE_QUERY = `
+            query($owner: String!, $name: String!, $base: String!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: [MERGED], baseRefName: $base, first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number
+                    createdAt
+                    mergedAt
+                    updatedAt
+                    mergeCommit { oid }
+                  }
+                }
+              }
+            }
+          `;
+          const CLOSED_ISSUES_PAGE_QUERY = `
+            query($owner: String!, $name: String!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                issues(states: [CLOSED], first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number
+                    createdAt
+                    closedAt
+                    updatedAt
+                  }
+                }
+              }
+            }
+          `;
+
+          const mergedPrNodes = [];
+          let prCursor = null;
+          for (let page = 0; page < 10; page++) {
+            const qArgs = [
+              'api', 'graphql',
+              '-f', `query=${MERGED_PRS_PAGE_QUERY}`,
+              '-f', `owner=${owner}`,
+              '-f', `name=${name}`,
+              '-f', `base=${policy.baseBranch}`
+            ];
+            if (prCursor !== null) qArgs.push('-f', `cursor=${prCursor}`);
+            const conn = ghJson(qArgs)?.data?.repository?.pullRequests;
+            const nodes = Array.isArray(conn?.nodes) ? conn.nodes.filter(Boolean) : null;
+            if (nodes === null) throw new Error('TELEMETRY_PR_QUERY_INCOMPLETE');
+            mergedPrNodes.push(...nodes);
+            const oldestUpdatedMs = nodes.length > 0 ? Date.parse(String(nodes[nodes.length - 1]?.updatedAt ?? '')) : -1;
+            const windowExhausted = nodes.length === 0 || (Number.isFinite(oldestUpdatedMs) && oldestUpdatedMs < fromMs);
+            if (!conn?.pageInfo?.hasNextPage || windowExhausted) break;
+            if (page === 9) throw new Error('TELEMETRY_PR_WINDOW_TRUNCATED');
+            prCursor = conn.pageInfo.endCursor;
+          }
+
+          const closedIssueNodes = [];
+          let issueCursor = null;
+          for (let page = 0; page < 10; page++) {
+            const qArgs = [
+              'api', 'graphql',
+              '-f', `query=${CLOSED_ISSUES_PAGE_QUERY}`,
+              '-f', `owner=${owner}`,
+              '-f', `name=${name}`
+            ];
+            if (issueCursor !== null) qArgs.push('-f', `cursor=${issueCursor}`);
+            const conn = ghJson(qArgs)?.data?.repository?.issues;
+            const nodes = Array.isArray(conn?.nodes) ? conn.nodes.filter(Boolean) : null;
+            if (nodes === null) throw new Error('TELEMETRY_ISSUE_QUERY_INCOMPLETE');
+            closedIssueNodes.push(...nodes);
+            const oldestUpdatedMs = nodes.length > 0 ? Date.parse(String(nodes[nodes.length - 1]?.updatedAt ?? '')) : -1;
+            const windowExhausted = nodes.length === 0 || (Number.isFinite(oldestUpdatedMs) && oldestUpdatedMs < fromMs);
+            if (!conn?.pageInfo?.hasNextPage || windowExhausted) break;
+            if (page === 9) throw new Error('TELEMETRY_ISSUE_WINDOW_TRUNCATED');
+            issueCursor = conn.pageInfo.endCursor;
+          }
+
+          const proxyRecords = [];
+          const stageLatencies = [];
+          for (const pr of mergedPrNodes) {
+            const createdMs = Date.parse(String(pr?.createdAt ?? ''));
+            const mergedMs = Date.parse(String(pr?.mergedAt ?? ''));
+            const mergeOid = String(pr?.mergeCommit?.oid ?? '');
+            if (!Number.isFinite(createdMs) || !Number.isFinite(mergedMs) || mergedMs < createdMs || mergedMs < fromMs || mergedMs >= nowMs) {
+              continue;
+            }
+            proxyRecords.push({
+              id: `pr-${Number(pr.number)}`,
+              repositoryId: policy.repositoryId,
+              cohort,
+              sourceKind: 'historical-proxy',
+              observedMs: mergedMs,
+              metric: 'pr-created-to-merge',
+              durationMs: mergedMs - createdMs
+            });
+            if (/^[0-9a-f]{40}$/.test(mergeOid)) {
+              stageLatencies.push(decomposeCandidateLatency({
+                source: 'github-hosted',
+                head: mergeOid,
+                observedHead: mergeOid,
+                ready: createdMs,
+                ciDone: mergedMs,
+                reviewDone: mergedMs,
+                eligible: mergedMs,
+                enrolled: mergedMs,
+                merged: mergedMs,
+                mainVerified: mergedMs
+              }));
+            }
+          }
+
+          for (const issue of closedIssueNodes) {
+            const createdMs = Date.parse(String(issue?.createdAt ?? ''));
+            const closedMs = Date.parse(String(issue?.closedAt ?? ''));
+            if (!Number.isFinite(createdMs) || !Number.isFinite(closedMs) || closedMs < createdMs || closedMs < fromMs || closedMs >= nowMs) {
+              continue;
+            }
+            proxyRecords.push({
+              id: `issue-${Number(issue.number)}`,
+              repositoryId: policy.repositoryId,
+              cohort,
+              sourceKind: 'historical-proxy',
+              observedMs: closedMs,
+              metric: 'issue-created-to-close',
+              durationMs: closedMs - createdMs
+            });
+          }
+
+          const scorecard = buildAiCreditAndAutonomyScorecard({
+            repositoryId: policy.repositoryId,
+            authorizedRepositoryIds: [policy.repositoryId],
+            cohort,
+            sourceKind: 'historical-proxy',
+            fromMs,
+            toMs: nowMs,
+            observedMs: nowMs,
+            nowMs,
+            maxAgeMs: 86_400_000,
+            records: proxyRecords
+          });
+          if (!scorecard.valid) {
+            throw new Error(`SCORECARD_FAILED:${scorecard.reason}`);
+          }
+
+          const mergedCount = scorecard.historicalProxySummary.prCreatedToMerge.sampleCount;
+          const p50Ms = scorecard.historicalProxySummary.prCreatedToMerge.p50;
+          const traceId = randomBytes(16).toString('hex');
+          const spanId = randomBytes(8).toString('hex');
+          const receiptId = `rcpt-${policy.repositoryId}-${runId}`.slice(0, 64);
+          const executionReceipt = createExecutionReceipt({
+            source: 'github-hosted',
+            repositoryId: policy.repositoryId,
+            receiptId,
+            observedMs: nowMs,
+            stage: 'reconcile',
+            outcome: 'eligible',
+            reason: 'NONE',
+            correlation: {traceId, spanId}
+          });
+
+          // Matches #205 CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1 exact plain-object envelope when
+          // repository-scoped telemetryLearning consent is explicitly enabled; remains in caller Actions storage only.
+          const consumerLearningReceipt = learningConsentGranted
+            ? {
+                schemaVersion: 1,
+                receiptId,
+                repositoryId: policy.repositoryId,
+                evidenceClass: 'historical-github-proxy',
+                milestoneBucket,
+                observedAtMs: nowMs,
+                consentBinding: {
+                  consentVersion: policy.telemetryLearning.consentVersion,
+                  policyCommitSha: defaultBranchOid,
+                  defaultBranchRef: policy.baseBranch
+                },
+                provenance: {
+                  runnerEnvironment: 'github-hosted',
+                  callerRepositoryId: policy.repositoryId,
+                  calledWorkflowRepoId: 1471342715,
+                  calledWorkflowId: 'reusable-kpi-telemetry',
+                  pinnedWorkflowSha: factoryRef,
+                  headCommitSha: defaultBranchOid,
+                  exactHeadVerified: true,
+                  traceparent: `00-${traceId}-${spanId}-01`
+                },
+                billingAttribution: {
+                  actionsCompute: {
+                    attributionScope: 'repository',
+                    billedEntityScope: 'caller-owner-account'
+                  },
+                  artifactStorage: {
+                    attributionScope: 'repository',
+                    billedEntityScope: 'caller-owner-account-pooled'
+                  },
+                  cloudSandbox: {
+                    attributionScope: 'unverified',
+                    sandboxSeconds: null
+                  },
+                  aiCredits: {
+                    attributionScope: 'unverified',
+                    aiCreditsUsed: null,
+                    incrementalBilledUsdCents: null
+                  },
+                  accountHardStopStatus: 'unknown'
+                },
+                executionReceipt,
+                gateSummary: null
+              }
+            : {
+                schemaVersion: 1,
+                shadow: true,
+                readOnly: true,
+                liveMutation: false,
+                localArtifactOnly: true,
+                externalExportPerformed: false,
+                status: 'KPI_RECEIPT_EMITTED',
+                repositoryId: policy.repositoryId,
+                policyCommitSha: defaultBranchOid,
+                windowDays,
+                stageLatencySampleCount: stageLatencies.length,
+                historicalProxySummary: scorecard.historicalProxySummary,
+                billingAccountingStatus: 'unverified',
+                incrementalBilledUsdCents: null,
+                learningLoopConsentStatus: policy.telemetryLearningConsentStatus,
+                learningLoopShared: false
+              };
+
+          writeFileSync(receiptPath, `${JSON.stringify(consumerLearningReceipt, null, 2)}\n`, 'utf8');
+          appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `status=KPI_RECEIPT_EMITTED\nmerged_pr_count=${mergedCount}\npr_cycle_p50_ms=${p50Ms ?? ''}\nlearning_loop_shared=false\nretention_days=${policy.telemetryLearning.retentionDays}\n`
+          );
+          EOF
+
+      - name: Upload sanitized KPI telemetry receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/sf-kpi-telemetry/kpi-telemetry-receipt.json
+          if-no-files-found: error
+          retention-days: ${{ steps.kpi.outputs.retention_days }}

@@ -8,29 +8,44 @@ import { promisify } from "node:util";
 import {
   CANONICAL_MILESTONES,
   DEFAULT_INTERVAL_SECONDS,
+  DEFAULT_PR_TIMEFRAME,
   DEFAULT_REPO,
+  MIN_FORECAST_VELOCITY_SAMPLES,
+  PR_TIMEFRAMES,
+  UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
   buildFactoryBoardSnapshot,
   buildStaticBoardPagesBundle,
   buildUnavailableSnapshot,
   combineRestChecksAndStatus,
+  computeMilestoneEta,
   createBoardPoller,
   createSseClientRegistry,
   createStaticPagesHost,
   extractMilestoneStep,
+  extractPriority,
   extractReferencedIssueNumbers,
   fetchFactoryBoardSnapshot,
   fetchViaGhGraphql,
   fetchViaPublicRest,
+  filterMergedPullsByTimeframe,
   formatBoardStatus,
+  formatBoardTitleForRepo,
+  formatPacificTime,
   inferIssueMilestoneId,
   inferPullMilestoneId,
   initFactoryBoardClient,
+  isIssueActivelyWorked,
+  isMergedTimeframeIncomplete,
+  isMilestoneCompleted,
   normalizeCheckRollup,
   normalizeMergeQueue,
   normalizeReviewStatus,
   parseRateLimitHeaders,
   parseRepoSlug,
   readBoundedJson,
+  resolveMilestoneIdFromTitle,
+  sortMilestoneIssues,
+  sortMilestones,
   summarizeSnapshot,
   validateIntervalSeconds,
 } from "../../tools/engineering-factory/factory-board.mjs";
@@ -84,9 +99,14 @@ test("parseRepoSlug and validateIntervalSeconds enforce strict boundaries", () =
 
   assert.equal(formatBoardStatus(20, false), "Auto-refreshing (20s)");
   assert.equal(formatBoardStatus(45, true), "Paused");
+  assert.equal(formatBoardTitleForRepo(DEFAULT_REPO), "SoftwareFactory Live Board");
+  assert.equal(formatBoardTitleForRepo("Jamula/Spellbook"), "Spellbook Live Board");
+  assert.equal(formatBoardTitleForRepo("Jamula/Spellbook", "Custom Board"), "Custom Board");
+  assert.equal(DEFAULT_PR_TIMEFRAME, "7d");
+  assert.deepEqual(PR_TIMEFRAMES, ["7d", "30d", "90d", "all"]);
 });
 
-test("extractMilestoneStep and milestone inference handle active, historical, label, title, and issue-linked cases", () => {
+test("extractMilestoneStep, resolveMilestoneIdFromTitle, extractPriority, and milestone inference handle canonical, named, and consumer conventions", () => {
   assert.deepEqual(extractMilestoneStep(""), { milestoneId: null, stepId: null });
   assert.deepEqual(extractMilestoneStep(null), { milestoneId: null, stepId: null });
   assert.deepEqual(extractMilestoneStep("Unrelated chore"), { milestoneId: null, stepId: null });
@@ -102,6 +122,21 @@ test("extractMilestoneStep and milestone inference handle active, historical, la
     milestoneId: "M05",
     stepId: null,
   });
+
+  assert.equal(resolveMilestoneIdFromTitle(null), null);
+  assert.equal(resolveMilestoneIdFromTitle("   ---   "), null);
+  assert.equal(resolveMilestoneIdFromTitle("Historical v1 M03"), null);
+  assert.equal(resolveMilestoneIdFromTitle("Repo Onboarding"), "repo-onboarding");
+  assert.equal(resolveMilestoneIdFromTitle("SoftwareFactory Improvements"), "softwarefactory-improvements");
+  assert.equal(resolveMilestoneIdFromTitle("Phase1"), "phase1");
+  assert.equal(resolveMilestoneIdFromTitle("Phase 2 - WebKit"), "phase-2-webkit");
+
+  assert.equal(extractPriority(["enhancement", "priority:P4", "priority:P0"], "chore"), "P0");
+  assert.equal(extractPriority(["priority:P4"], "chore"), "P4");
+  assert.equal(extractPriority(["priority/p2"], "chore"), "P2");
+  assert.equal(extractPriority([null, "bug"], "[Phase1 priority:p1] WebKit fix"), "P1");
+  assert.equal(extractPriority([], "Plain chore"), null);
+  assert.equal(MIN_FORECAST_VELOCITY_SAMPLES, 5);
 
   assert.equal(
     inferIssueMilestoneId({
@@ -121,15 +156,24 @@ test("extractMilestoneStep and milestone inference handle active, historical, la
   );
   assert.equal(
     inferIssueMilestoneId({
-      milestoneTitle: "Custom non-roadmap milestone",
+      milestoneTitle: "Repo Onboarding",
+      labels: ["enhancement", "M03"],
+      title: "[M03.02 P0] Apply SoftwareFactory to Spellbook",
+    }),
+    "repo-onboarding",
+  );
+  assert.equal(
+    inferIssueMilestoneId({
+      milestoneTitle: null,
       labels: ["enhancement"],
-      title: "[M04.01 P1] Apply SoftwareFactory to Spellbook",
+      title: "[M04.01 P1] Apply SoftwareFactory to FamilyTree",
     }),
     "M04",
   );
 
   const issueMap = new Map([
     [18, "M02"],
+    [11, "repo-onboarding"],
     [105, "M01"],
   ]);
   assert.equal(
@@ -150,6 +194,18 @@ test("extractMilestoneStep and milestone inference handle active, historical, la
     ),
     "M02",
   );
+  // Linked issue in consolidated "Repo Onboarding" wins over legacy M03 title prefix when PR has no milestone
+  assert.equal(
+    inferPullMilestoneId(
+      {
+        milestoneTitle: null,
+        title: "M03.02: Onboard Spellbook (#11)",
+        linkedIssueNumbers: [11],
+      },
+      issueMap,
+    ),
+    "repo-onboarding",
+  );
   // Historical milestone skips legacy v1 title code ("M02.05") and returns null when unlinked
   assert.equal(
     inferPullMilestoneId(
@@ -165,7 +221,18 @@ test("extractMilestoneStep and milestone inference handle active, historical, la
   assert.equal(
     inferPullMilestoneId(
       {
-        milestoneTitle: "Unmapped milestone",
+        milestoneTitle: "SoftwareFactory Improvements",
+        title: "feat(dashboard): layout (#999)",
+        linkedIssueNumbers: [999],
+      },
+      issueMap,
+    ),
+    "softwarefactory-improvements",
+  );
+  assert.equal(
+    inferPullMilestoneId(
+      {
+        milestoneTitle: null,
         title: "chore: cleanup (#999)",
         linkedIssueNumbers: [999],
       },
@@ -458,8 +525,9 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
       { number: 1, title: "M01 - Reusable factory foundation", state: "CLOSED" },
       { number: 2, title: "M01 - Autonomous SoftwareFactory", state: "OPEN" },
       { number: 3, title: "Historical v1 M03 (consolidated into M01 #2)", state: "CLOSED" },
-      { number: "bad", title: "M02 - Fast SoftwareFactory", state: "OPEN" },
-      { number: 99, title: "Unmapped milestone", state: "OPEN" },
+      { number: "bad", title: "M02 - Fast SoftwareFactory", state: "CLOSED", closedAt: "2026-11-26T23:30:00Z" },
+      { number: 7, title: "Repo Onboarding", state: "OPEN", dueOn: "2026-12-05T18:00:00Z" },
+      { number: 11, title: "SoftwareFactory Improvements", state: "OPEN" },
     ],
     issues: [
       { number: 0, title: "Invalid zero" },
@@ -482,9 +550,24 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
       {
         number: 18,
         title: "[M02.02 P1] Engineering speed scorecard",
-        state: "OPEN",
+        state: "CLOSED",
         labels: "not-an-array",
         milestoneTitle: "M02 - Fast SoftwareFactory",
+      },
+      {
+        number: 11,
+        title: "[M03.02 P0] Apply SoftwareFactory to Spellbook",
+        state: "OPEN",
+        labels: ["M03", "P0"],
+        milestoneTitle: null,
+      },
+      {
+        number: 201,
+        title: "feat(dashboard): Live Board layout",
+        state: "OPEN",
+        assignees: ["cyrusjamula"],
+        labels: ["enhancement", "P1", "M02"],
+        milestoneTitle: "SoftwareFactory Improvements",
       },
       {
         number: 76,
@@ -501,6 +584,7 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
         title: "[M01.03] Shadow event orchestration (#5)",
         isDraft: false,
         url: "https://github.com/Jamula/SoftwareFactory/pull/132",
+        createdAt: "2026-11-27T00:05:00Z",
         updatedAt: "2026-11-27T00:10:00Z",
         headRefName: "u/dev/event-orch",
         headSha: "a".repeat(40),
@@ -517,7 +601,7 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
       },
       {
         number: 128,
-        title: "Add scorecard (#18) after Jamula/Spellbook#1",
+        title: "Prepare onboarding contract (#11) after Jamula/Spellbook#1",
         isDraft: true,
         reviewDecision: "",
         mergeStateStatus: "",
@@ -549,13 +633,30 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
       {
         number: 125,
         title: "M02.04: Add throughput checkpoint (#18)",
+        createdAt: "2026-11-26T22:50:00Z",
         mergedAt: "2026-11-26T23:00:00Z",
         headRefName: "u/dev/m02",
         closingIssuesReferences: [{ number: 18, repo: "Jamula/SoftwareFactory" }],
       },
       {
+        number: 124,
+        title: "M01: Step A",
+        mergedAt: "2026-11-26T18:00:00Z",
+      },
+      {
+        number: 123,
+        title: "M01: Step B",
+        mergedAt: "2026-11-26T12:00:00Z",
+      },
+      {
+        number: 122,
+        title: "M01: Step C",
+        mergedAt: "2026-11-26T01:00:00Z",
+      },
+      {
         number: 121,
         title: "Misc docs tweak",
+        mergedAt: "2026-11-24T13:00:00Z",
         url: "https://github.com/Jamula/SoftwareFactory/pull/121",
       },
     ],
@@ -569,7 +670,11 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
 
   assert.equal(snap.ok, true);
   assert.equal(snap.readOnly, true);
-  assert.equal(snap.milestones.length, CANONICAL_MILESTONES.length);
+  // Renders the 4 live consolidated milestones directly without empty missing M03–M05 placeholders
+  assert.equal(snap.milestones.length, 4);
+  // Active milestones sort above 100% completed M02
+  assert.equal(snap.milestones[0].id, "M01");
+  assert.equal(snap.milestones.at(-1).id, "M02");
 
   const m01 = snap.milestones.find((m) => m.id === "M01");
   assert.equal(m01.number, 2);
@@ -581,18 +686,49 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   assert.equal(m01.ciPassingPulls, 1);
   assert.equal(m01.ciFailingPulls, 1);
   assert.equal(m01.queuedPulls, 1);
-  const issue5 = m01.issues.find((i) => i.number === 5);
-  assert.deepEqual(issue5.linkedPullNumbers, [132]);
+  assert.equal(m01.eta.status, "uncalibrated-proxy");
+  assert.equal(m01.eta.calibrated, false);
+  assert.equal(m01.eta.reliable, false);
+  assert.equal(m01.eta.verifiedAcceptance, false);
+  assert.deepEqual(m01.eta.unsupportedAssumptions, UNCALIBRATED_PROXY_ETA_ASSUMPTIONS);
+  assert.match(
+    m01.eta.label,
+    /^Unverified proxy ETA: ~.* PT \(uncalibrated 2\.0 PRs\/d ≠ issue closure\)$/,
+  );
+  // Working open issue (#5) sorts before closed issue (#1) inside milestone drawer
+  assert.deepEqual(m01.issues.map((i) => i.number), [5, 1]);
+  assert.deepEqual(m01.issues[0].linkedPullNumbers, [132]);
+  assert.equal(snap.openPulls[0].createdAt, "2026-11-27T00:05:00Z");
+
+  const repoOnboarding = snap.milestones.find((m) => m.id === "repo-onboarding");
+  assert.equal(repoOnboarding.number, 7);
+  assert.equal(repoOnboarding.openIssues, 1);
+  assert.equal(repoOnboarding.activePulls, 1);
+  assert.equal(repoOnboarding.ciPendingPulls, 1);
+  assert.equal(repoOnboarding.eta.status, "target-due");
+  assert.equal(repoOnboarding.eta.calibrated, false);
+  assert.match(repoOnboarding.eta.label, /ETA: Dec 5, 2026 PT \(owner dueOn target · uncalibrated\)/);
+
+  const sfImprovements = snap.milestones.find((m) => m.id === "softwarefactory-improvements");
+  assert.equal(sfImprovements.number, 11);
+  assert.equal(sfImprovements.openIssues, 1);
+  assert.deepEqual(sfImprovements.issues[0].assignees, ["cyrusjamula"]);
+  // Cumulative open issues across ordered milestones prevent concurrent 100%-capacity double-counting
+  assert.ok(Date.parse(sfImprovements.eta.iso) > Date.parse(m01.eta.iso));
 
   const m02 = snap.milestones.find((m) => m.id === "M02");
   assert.equal(m02.number, null);
-  assert.equal(m02.state, "open");
-  assert.equal(m02.activePulls, 1);
-  assert.equal(m02.ciPendingPulls, 1);
-  // Missing placeholder milestones (M03–M05) report state "missing" and do not count as open
-  const m03 = snap.milestones.find((m) => m.id === "M03");
-  assert.equal(m03.state, "missing");
-  assert.equal(snap.totals.milestonesOpen, 2);
+  assert.equal(m02.state, "closed");
+  assert.equal(m02.completionPercent, 100);
+  assert.equal(m02.eta.status, "closed-unverified");
+  assert.equal(m02.eta.verifiedAcceptance, false);
+  assert.match(
+    m02.eta.label,
+    /^Completed \(issues closed Nov 26, 2026, .* PT · unverified acceptance\)$/,
+  );
+  assert.equal(snap.totals.milestonesOpen, 3);
+  assert.equal(snap.mergedPulls[0].createdAt, "2026-11-26T22:50:00Z");
+  assert.deepEqual(snap.mergedPulls[0].linkedIssueNumbers, [18]);
 
   assert.equal(snap.unassignedIssues.length, 1);
   assert.equal(snap.unassignedIssues[0].number, 76);
@@ -601,12 +737,14 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   assert.equal(snap.totals.ciUnknownPulls, 1);
   assert.equal(snap.totals.approvedPulls, 1);
   assert.equal(snap.totals.queuedPulls, 1);
-  assert.equal(snap.totals.mergedRecentPulls, 2);
+  assert.equal(snap.totals.mergedRecentPulls, 5);
 
   const summary = summarizeSnapshot(snap, { intervalSeconds: 20, paused: false });
   assert.equal(summary.intervalSeconds, 20);
   assert.equal(summary.paused, false);
-  assert.equal(summary.milestones.length, 5);
+  assert.equal(summary.milestones.length, 4);
+  assert.equal(summary.milestones[0].eta.status, "uncalibrated-proxy");
+  assert.equal(summary.milestones[0].eta.calibrated, false);
 
   const stale = buildUnavailableSnapshot({
     repo: DEFAULT_REPO,
@@ -659,6 +797,298 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
     generatedAt: "2026-11-27T01:06:00Z",
   });
   assert.equal(emptyInputSnap.totals.issuesTotal, 0);
+  assert.equal(emptyInputSnap.milestones.length, CANONICAL_MILESTONES.length);
+  assert.equal(emptyInputSnap.milestones[0].state, "missing");
+  assert.equal(emptyInputSnap.milestones[0].eta.label, "ETA: TBD");
+
+  // Consumer repo (e.g. Jamula/Spellbook) uses its own Phase1–Phase4 milestones & priority:P0/P1/P2 labels without SoftwareFactory placeholders
+  const spellbookSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [
+        { number: 1, title: "Phase1", state: "CLOSED" },
+        { number: 2, title: "Phase2", state: "OPEN" },
+        { number: 3, title: "Phase3", state: "OPEN" },
+        { number: 4, title: "Phase 4 - Polish", state: "OPEN" },
+      ],
+      issues: [
+        {
+          number: 1,
+          title: "Initial setup",
+          state: "CLOSED",
+          closedAt: "2026-11-20T18:00:00Z",
+          updatedAt: "2026-12-30T18:00:00Z",
+          labels: ["priority:P1"],
+          milestoneTitle: "Phase1",
+        },
+        {
+          number: 2,
+          title: "Idle P2 item",
+          state: "OPEN",
+          labels: ["priority:P2"],
+          milestoneTitle: "Phase2",
+        },
+        {
+          number: 3,
+          title: "Working in-progress item",
+          state: "OPEN",
+          labels: ["priority:P1", "in-progress"],
+          milestoneTitle: "Phase2",
+        },
+        {
+          number: 4,
+          title: "Phase 4: WebKit gesture fix",
+          state: "OPEN",
+          labels: ["priority:P0"],
+          milestoneTitle: null,
+        },
+        {
+          number: 6,
+          title: "Label-matched Phase2 item",
+          state: "OPEN",
+          labels: ["Phase2", "priority:P2"],
+          milestoneTitle: null,
+        },
+        {
+          number: 7,
+          title: "Phase 9: Uncreated future phase",
+          state: "OPEN",
+          labels: [],
+          milestoneTitle: null,
+        },
+        {
+          number: 5,
+          title: "Track M03 consumer readiness note",
+          state: "OPEN",
+          labels: [],
+          milestoneTitle: null,
+        },
+      ],
+      openPulls: [
+        {
+          number: 21,
+          title: "Phase3: Add iOS harness (ignore Jamula/SoftwareFactory#11)",
+          headRefName: "feat/ios",
+          mergeQueueEntry: null,
+        },
+      ],
+      mergedPulls: [
+        {
+          number: 15,
+          title: "Phase1: Ship core",
+          mergedAt: "2026-11-26T20:00:00Z",
+        },
+      ],
+    },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-27T01:00:00Z" },
+  );
+  assert.deepEqual(
+    spellbookSnap.milestones.map((m) => m.id),
+    ["phase3", "phase2", "phase-4-polish", "phase1"],
+  );
+  // Zero fabricated SoftwareFactory M01–M05 cards; issue #5 stays unassigned rather than creating M03
+  assert.equal(spellbookSnap.milestones.some((m) => m.id.startsWith("M0")), false);
+  assert.deepEqual(spellbookSnap.unassignedIssues.map((i) => i.number), [5, 7]);
+  // Phase2 drawer puts working issue (#3) above idle open P2 issues (#2, #6)
+  const phase2 = spellbookSnap.milestones.find((m) => m.id === "phase2");
+  assert.deepEqual(phase2.issues.map((i) => i.number), [3, 2, 6]);
+  assert.equal(phase2.issues[0].priority, "P1");
+  // Insufficient velocity (<5 merges in 7d) fails closed to uncalibrated ETA: TBD
+  assert.equal(phase2.eta.label, "ETA: TBD (uncalibrated — insufficient history)");
+  assert.equal(phase2.eta.calibrated, false);
+  // Phase1 completed without milestone.closedAt uses authoritative issue closedAt (never later updatedAt edits or PR mergedAt)
+  const phase1 = spellbookSnap.milestones.find((m) => m.id === "phase1");
+  assert.equal(phase1.completionPercent, 100);
+  assert.match(
+    phase1.eta.label,
+    /^Completed \(issues closed Nov 20, 2026, .* PT · unverified acceptance\)$/,
+  );
+
+  // When milestone.closedAt and issue.closedAt are absent, omit date rather than fabricating from updatedAt/mergedAt
+  assert.equal(
+    computeMilestoneEta(
+      {
+        id: "open-all-closed",
+        state: "open",
+        openIssues: 0,
+        totalIssues: 1,
+        activePulls: 0,
+        completionPercent: 100,
+        issues: [{ number: 1, state: "CLOSED", closedAt: null, updatedAt: "2026-12-01T00:00:00Z" }],
+      },
+      { mergedPulls: [{ number: 10, milestoneId: "open-all-closed", mergedAt: "2026-12-02T00:00:00Z" }] },
+    ).label,
+    "Completed (issues closed · unverified acceptance)",
+  );
+
+  // Distinct numbered milestones with colliding ASCII slugs ("Release 1.0" #1 vs "Release 1-0" #2) and non-ASCII titles (#8) stay separate
+  const collisionSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [
+        { number: 1, title: "Release 1.0", state: "OPEN" },
+        { number: 2, title: "Release 1-0", state: "OPEN" },
+        { number: 8, title: "🎉", state: "OPEN" },
+      ],
+      issues: [
+        { number: 1, title: "For 1.0", state: "CLOSED", closedAt: "2026-11-25T00:00:00Z", milestoneNumber: 1, milestoneTitle: "Release 1.0" },
+        { number: 2, title: "For 1-0", state: "OPEN", milestoneNumber: 2, milestoneTitle: "Release 1-0" },
+        { number: 3, title: "For emoji milestone", state: "OPEN", milestoneNumber: 8, milestoneTitle: "🎉" },
+      ],
+      openPulls: [
+        { number: 10, title: "PR for 1-0", milestoneNumber: 2, milestoneTitle: "Release 1-0" },
+      ],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-27T01:00:00Z" },
+  );
+  assert.equal(collisionSnap.milestones.length, 3);
+  const rel1 = collisionSnap.milestones.find((m) => m.number === 1);
+  const rel2 = collisionSnap.milestones.find((m) => m.number === 2);
+  const emojiMs = collisionSnap.milestones.find((m) => m.number === 8);
+  assert.notEqual(rel1.id, rel2.id);
+  assert.equal(rel1.completionPercent, 100);
+  assert.equal(rel2.completionPercent, 0);
+  assert.equal(rel2.activePulls, 1);
+  assert.equal(emojiMs.id, "ms-8");
+  assert.equal(emojiMs.openIssues, 1);
+
+  // Incomplete 7d merged-PR history withholds velocity projection and tracks timeframe completeness accurately
+  const truncatedMergedSnap = buildFactoryBoardSnapshot(
+    {
+      mergedPullsTruncated: true,
+      mergedHistoryBoundaryAt: "2026-11-25T00:00:00Z",
+      milestones: [{ number: 2, title: "Phase2", state: "OPEN" }],
+      issues: [{ number: 1, title: "Open task", state: "OPEN", milestoneNumber: 2, milestoneTitle: "Phase2" }],
+      openPulls: [],
+      mergedPulls: [
+        { number: 1, title: "M1", mergedAt: "2026-11-26T20:00:00Z" },
+        { number: 2, title: "M2", mergedAt: "2026-11-26T18:00:00Z" },
+        { number: 3, title: "M3", mergedAt: "2026-11-26T12:00:00Z" },
+        { number: 4, title: "M4", mergedAt: "2026-11-25T12:00:00Z" },
+        { number: 5, title: "M5", mergedAt: "2026-11-25T01:00:00Z" },
+      ],
+    },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-27T01:00:00Z" },
+  );
+  assert.equal(isMergedTimeframeIncomplete(truncatedMergedSnap, "7d"), true);
+  assert.equal(
+    truncatedMergedSnap.milestones[0].eta.label,
+    "ETA: TBD (incomplete 7d merge history — uncalibrated)",
+  );
+  // Boundary older than 7d/30d means 7d and 30d are complete while 90d and all remain incomplete
+  const deepBoundarySnap = {
+    mergedPullsTruncated: true,
+    mergedHistoryBoundaryAt: "2026-09-25T00:00:00Z",
+    generatedAt: "2026-11-27T01:00:00Z",
+  };
+  assert.equal(isMergedTimeframeIncomplete(deepBoundarySnap, "7d"), false);
+  assert.equal(isMergedTimeframeIncomplete(deepBoundarySnap, "30d"), false);
+  assert.equal(isMergedTimeframeIncomplete(deepBoundarySnap, "90d"), true);
+  assert.equal(isMergedTimeframeIncomplete(deepBoundarySnap, "all"), true);
+  assert.equal(
+    isMilestoneCompleted({
+      state: "closed",
+      openIssues: 0,
+      totalIssues: 1,
+      activePulls: 0,
+      completionPercent: null,
+    }),
+    false,
+  );
+
+  // Consumer repo with 0 configured GitHub milestones still preserves numbered non-ASCII milestone referenced directly on an issue
+  const inlineNumberedSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [],
+      issues: [{ number: 1, title: "Emoji ref", state: "OPEN", milestoneNumber: 9, milestoneTitle: "✨" }],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-27T01:00:00Z" },
+  );
+  assert.equal(inlineNumberedSnap.milestones[0].id, "ms-9");
+  assert.equal(
+    isMergedTimeframeIncomplete({ mergedPullsTruncated: true, mergedHistoryBoundaryAt: null, generatedAt: "2026-11-27T01:00:00Z" }, "7d"),
+    true,
+  );
+
+  // Consumer repo with 0 configured GitHub milestones emits 0 milestone placeholders
+  const milestoneLessConsumer = buildFactoryBoardSnapshot(
+    {
+      milestones: [],
+      issues: [{ number: 1, title: "Standalone bug", state: "OPEN", labels: ["priority:P0"] }],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/Spellbook", source: "github-rest", generatedAt: "2026-11-27T01:00:00Z" },
+  );
+  assert.deepEqual(milestoneLessConsumer.milestones, []);
+  assert.equal(milestoneLessConsumer.unassignedIssues.length, 1);
+  assert.equal(milestoneLessConsumer.unassignedIssues[0].priority, "P0");
+
+  // Direct unit checks on PT formatting, ETA edge cases, sorting, and timeframe filtering
+  assert.equal(formatPacificTime(null), null);
+  assert.equal(formatPacificTime("invalid-iso"), null);
+  assert.match(formatPacificTime("2026-07-15T21:30:00Z"), /Jul 15, 2026, 2:30 PM PT/);
+  assert.equal(isIssueActivelyWorked(null), false);
+  assert.equal(isIssueActivelyWorked({ state: "CLOSED", assignees: ["a"] }), false);
+  assert.equal(
+    computeMilestoneEta(
+      { id: "x", state: "closed", openIssues: 0, totalIssues: 0, activePulls: 0, completionPercent: 0, issues: [] },
+    ).label,
+    "Completed (issues closed · unverified acceptance)",
+  );
+  assert.equal(
+    computeMilestoneEta(
+      { id: "x", state: "open", openIssues: 2, totalIssues: 2, activePulls: 0, completionPercent: 0, issues: [] },
+      { generatedAt: "not-a-date", mergedPulls: [] },
+    ).label,
+    "ETA: TBD (uncalibrated — insufficient history)",
+  );
+  assert.equal(
+    isMilestoneCompleted({ state: "open", openIssues: 0, totalIssues: 2, activePulls: 1 }),
+    false,
+  );
+  const sampleMerged = [
+    { number: 1, mergedAt: "2026-11-26T00:00:00Z" },
+    { number: 2, mergedAt: "2026-11-10T00:00:00Z" },
+    { number: 3, mergedAt: "2026-09-15T00:00:00Z" },
+    { number: 4, mergedAt: null },
+  ];
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(sampleMerged, "7d", "2026-11-27T00:00:00Z").map((p) => p.number),
+    [1],
+  );
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(sampleMerged, "30d", "2026-11-27T00:00:00Z").map((p) => p.number),
+    [1, 2],
+  );
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(sampleMerged, "90d", "2026-11-27T00:00:00Z").map((p) => p.number),
+    [1, 2, 3],
+  );
+  assert.equal(filterMergedPullsByTimeframe(sampleMerged, "all", "2026-11-27T00:00:00Z").length, 4);
+  assert.deepEqual(filterMergedPullsByTimeframe(null, "7d"), []);
+  assert.equal(
+    Array.isArray(filterMergedPullsByTimeframe([{ number: 9, mergedAt: new Date().toISOString() }], "7d", "bad")),
+    true,
+  );
+  const sortedIssuesSample = sortMilestoneIssues([
+    { number: 3, state: "CLOSED", priority: "P0", labels: [], assignees: [], linkedPullNumbers: [] },
+    { number: 2, state: "OPEN", priority: "P2", labels: [], assignees: [], linkedPullNumbers: [] },
+    { number: 4, state: "OPEN", priority: "P1", labels: [], assignees: [], linkedPullNumbers: [] },
+    { number: 5, state: "OPEN", priority: "P1", labels: ["in-progress"], assignees: [], linkedPullNumbers: [] },
+    { number: 1, state: "OPEN", priority: "P2", labels: [], assignees: [], linkedPullNumbers: [99] },
+  ]);
+  assert.deepEqual(sortedIssuesSample.map((i) => i.number), [1, 5, 4, 2, 3]);
+  const sortedMsSample = sortMilestones([
+    { id: "phase2", number: null, state: "closed", openIssues: 0, closedIssues: 1, totalIssues: 1, activePulls: 0, issues: [] },
+    { id: "M01", number: 10, state: "closed", openIssues: 0, closedIssues: 1, totalIssues: 1, activePulls: 0, issues: [] },
+    { id: "phase1", number: null, state: "closed", openIssues: 0, closedIssues: 1, totalIssues: 1, activePulls: 0, issues: [] },
+    { id: "M02", number: 11, state: "closed", openIssues: 0, closedIssues: 1, totalIssues: 1, activePulls: 0, issues: [] },
+    { id: "zeta", number: 1, state: "closed", openIssues: 0, closedIssues: 1, totalIssues: 1, activePulls: 0, issues: [] },
+    { id: "alpha", number: 2, state: "closed", openIssues: 0, closedIssues: 1, totalIssues: 1, activePulls: 0, issues: [] },
+  ]);
+  assert.deepEqual(sortedMsSample.map((m) => m.id), ["M01", "M02", "zeta", "alpha", "phase1", "phase2"]);
 });
 
 test("readBoundedJson enforces HTTP status, body presence, byte limits, and valid JSON", async () => {
@@ -1666,6 +2096,8 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
   assert.match(html, /--true-color-blue/);
   assert.match(html, /--true-color-red/);
   assert.match(html, /Board &lt;&quot;Test&quot;&gt;/);
+  assert.match(html, /minmax\(min\(100%, 320px\), 1fr\)/);
+  assert.match(html, /id="updated-text" role="status" aria-live="polite"/);
 
   let ticks = 0;
   const fakeFetchSnapshot = async ({ repo }) => {
@@ -2252,11 +2684,17 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
       "milestones-grid",
       "open-prs-wrap",
       "merged-prs-wrap",
+      "merged-prs-drawer",
+      "merged-prs-summary",
       "refresh-now",
       "pr-filters",
     ].map((id) => [id, makeEl()]),
   );
   elements.set("interval-select", makeEl("select"));
+  const tfSelectNode = makeEl("select");
+  tfSelectNode.value = "7d";
+  tfSelectNode.options = [{ value: "7d" }, { value: "30d" }, { value: "90d" }, { value: "all" }];
+  elements.set("pr-timeframe-select", tfSelectNode);
 
   const filterBtns = ["all", "queue", "fail", "pending", "pass"].map((f) => {
     const b = makeEl("button");
@@ -2415,6 +2853,17 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("error-banner").textContent, /Partial bounded inventory/);
   assert.match(elements.get("kpi-grid").innerHTML, /Closed Issues \(Proxy\)/);
   assert.match(elements.get("kpi-grid").innerHTML, /≥ 2 closed/);
+  assert.match(elements.get("kpi-grid").innerHTML, /Milestone completion unknown \(partial inventory\)/);
+  assert.match(elements.get("kpi-grid").innerHTML, /Merged PRs · This week \(7d\)/);
+  // Milestone drawers AND merged PR drawer start collapsed by default!
+  assert.equal(client.state.openDrawers.size, 0);
+  assert.equal(client.state.mergedPrsOpen, false);
+  assert.equal(elements.get("merged-prs-drawer").open, false);
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (2)",
+  );
+  assert.doesNotMatch(elements.get("milestones-grid").innerHTML, /data-ms="M01" open/);
   // Unassigned / truncated-label issues are rendered in a dedicated card/drawer with LABELS TRUNCATED pill
   assert.match(elements.get("milestones-grid").innerHTML, /Unassigned \/ Unclassified Issues/);
   assert.match(elements.get("milestones-grid").innerHTML, /LABELS TRUNCATED/);
@@ -2423,12 +2872,147 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("milestones-grid").innerHTML, /role="progressbar" aria-label="M01 - Autonomous SoftwareFactory closed issue activity proxy" aria-valuetext="Unknown \(partial inventory\)"/);
   assert.doesNotMatch(elements.get("milestones-grid").innerHTML, /aria-valuenow=/);
 
-  // Toggle milestone drawer closed & open
+  // Toggle milestone drawer open & closed and verify manual state persists across refreshes
   const drawers = elements.get("milestones-grid").querySelectorAll("details.issue-drawer");
+  drawers[0].triggerToggle(true);
+  assert.equal(client.state.openDrawers.has("M01"), true);
   drawers[0].triggerToggle(false);
   assert.equal(client.state.openDrawers.has("M01"), false);
   drawers[0].triggerToggle(true);
   assert.equal(client.state.openDrawers.has("M01"), true);
+
+  // Toggle merged PR drawer open and verify state persists across SSE refresh
+  elements.get("merged-prs-drawer").open = true;
+  await elements.get("merged-prs-drawer").trigger("toggle");
+  assert.equal(client.state.mergedPrsOpen, true);
+
+  // Exercise PR timeframe selector (7d default -> 30d -> 90d -> all) without affecting Milestones
+  const timeframeSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [
+        { number: 2, title: "M01 - Active", state: "OPEN" },
+        { number: 6, title: "M02 - Done", state: "CLOSED", closedAt: "2026-11-26T18:00:00Z" },
+      ],
+      issues: [
+        { number: 5, title: "[M01] Working", state: "OPEN", assignees: ["copilot"], labels: ["M01"] },
+        { number: 1, title: "[M02] Done", state: "CLOSED", labels: ["M02"] },
+      ],
+      openPulls: [],
+      mergedPulls: [
+        { number: 201, title: "This week PR", mergedAt: "2026-11-26T12:00:00Z", headRefName: "u/7d" },
+        { number: 150, title: "Last month PR", mergedAt: "2026-11-05T12:00:00Z", headRefName: "u/30d" },
+        { number: 110, title: "Quarter PR", mergedAt: "2026-09-20T12:00:00Z", headRefName: "u/90d" },
+        { number: 80, title: "Historical PR", mergedAt: "2026-05-01T12:00:00Z", headRefName: "u/all" },
+      ],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2026-11-27T12:00:00Z" },
+  );
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: timeframeSnap,
+    }),
+  });
+  assert.equal(elements.get("merged-prs-drawer").open, true);
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (1)",
+  );
+  assert.match(elements.get("milestones-grid").innerHTML, /100% complete/);
+  assert.match(elements.get("milestones-grid").innerHTML, /0% complete/);
+  assert.match(elements.get("milestones-grid").innerHTML, /IN PROGRESS/);
+  assert.match(elements.get("milestones-grid").innerHTML, /@copilot/);
+
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "30d" } });
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (2)",
+  );
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "90d" } });
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (3)",
+  );
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "all" } });
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (4)",
+  );
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "7d" } });
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (1)",
+  );
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "invalid" } });
+  assert.equal(client.state.prTimeframe, "7d");
+  assert.deepEqual(client.filterMergedByTimeframe([{ mergedAt: null }], "7d", null), []);
+
+  // Consumer repo with 0 milestones and 0 issues renders empty-state without SoftwareFactory placeholders
+  const emptyConsumerSnap = buildFactoryBoardSnapshot(
+    { milestones: [], issues: [], openPulls: [], mergedPulls: [] },
+    { repo: "Jamula/Spellbook", source: "github-rest", generatedAt: "2026-11-27T12:01:00Z" },
+  );
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: "Jamula/Spellbook", intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: emptyConsumerSnap,
+    }),
+  });
+  assert.match(elements.get("kpi-grid").innerHTML, /No milestones configured/);
+  assert.match(elements.get("milestones-grid").innerHTML, /No milestones or issues found for this repository/);
+
+  // Capped/incomplete merged PR history displays sampled indicator and non-definitive empty message
+  const cappedMergedUiSnap = buildFactoryBoardSnapshot(
+    {
+      mergedPullsTruncated: true,
+      mergedHistoryBoundaryAt: "2026-11-27T11:00:00Z",
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/Spellbook", source: "github-rest", generatedAt: "2026-11-27T12:02:00Z" },
+  );
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: "Jamula/Spellbook", intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: cappedMergedUiSnap,
+    }),
+  });
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (≥ 0 sampled)",
+  );
+  assert.match(elements.get("kpi-grid").innerHTML, /Sampled merged PRs · This week \(7d\) \(capped\)/);
+  assert.match(
+    elements.get("merged-prs-wrap").innerHTML,
+    /Merged pull request history is capped before covering this week \(7d\); count unknown\./,
+  );
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "30d" } });
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "90d" } });
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "all" } });
+  const cappedMissingBoundarySnap = buildFactoryBoardSnapshot(
+    {
+      mergedPullsTruncated: true,
+      mergedHistoryBoundaryAt: null,
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [{ number: 1, title: "Sampled PR", mergedAt: "2026-11-27T10:00:00Z" }],
+    },
+    { repo: "Jamula/Spellbook", source: "github-rest", generatedAt: "2026-11-27T12:03:00Z" },
+  );
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "7d" } });
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: "Jamula/Spellbook", intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: cappedMissingBoundarySnap,
+    }),
+  });
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (≥ 1 sampled)",
+  );
 
   // Exercise all PR filter tabs + aria-pressed state + non-button click ignore
   assert.equal(filterBtns[0].getAttribute("aria-pressed"), "true");
@@ -2813,6 +3397,9 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           return new Response(
             JSON.stringify([
               { number: 2, title: "M01 - Autonomous SoftwareFactory", state: "open" },
+              { number: 6, title: "M02 - Fast SoftwareFactory", state: "closed", closed_at: "2026-11-28T05:00:00Z" },
+              { number: 7, title: "Repo Onboarding", state: "open", due_on: "2026-12-10T18:00:00Z" },
+              { number: 11, title: "SoftwareFactory Improvements", state: "open" },
               { number: 1, title: "Historical v1 M03", state: "closed" },
             ]),
             { status: 200 },
@@ -2832,8 +3419,9 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           }
           return new Response(
             JSON.stringify([
-              { number: 10, title: "Autonomy gate", state: "open", milestone: { title: "Historical v1 M03" }, labels: [{ name: "P0" }, { name: "M01" }], html_url: "https://github.com/Jamula/SoftwareFactory/issues/10", updated_at: "2026-11-28T00:00:00Z" },
+              { number: 10, title: "Autonomy gate", state: "open", milestone: { title: "Historical v1 M03" }, assignees: [{ login: "copilot" }], labels: [{ name: "priority:P0" }, { name: "M01" }], html_url: "https://github.com/Jamula/SoftwareFactory/issues/10", updated_at: "2026-11-28T00:00:00Z" },
               { number: 4, title: "[M01.01] Quality", state: "closed", milestone: { title: "M01" }, labels: ["P0"], html_url: "https://github.com/Jamula/SoftwareFactory/issues/4", updated_at: "2026-11-28T00:00:00Z" },
+              { number: 11, title: "[M03.02 P0] Spellbook pilot", state: "open", milestone: { title: "Repo Onboarding" }, labels: [{ name: "M03" }], html_url: "https://github.com/Jamula/SoftwareFactory/issues/11", updated_at: "2026-11-28T00:00:00Z" },
               { number: 99, title: "Misc note", state: "closed", labels: [], html_url: "https://github.com/Jamula/SoftwareFactory/issues/99", updated_at: "2026-11-28T00:00:00Z" },
               { number: 180, title: "PR item", state: "open", pull_request: {}, labels: [] },
             ]),
@@ -2849,7 +3437,7 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         if (String(url).includes("state=open")) {
           return new Response(
             JSON.stringify([
-              { number: 184, title: "Enable gatekeeper (#10)", state: "open", draft: false, auto_merge: true, head: { ref: "u/dev/a", sha: "sha-pass" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/184", updated_at: "2026-11-28T00:00:00Z" },
+              { number: 184, title: "Enable gatekeeper (#10) after Jamula/Spellbook#4", state: "open", draft: false, auto_merge: true, head: { ref: "u/dev/a", sha: "sha-pass" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/184", updated_at: "2026-11-28T00:00:00Z" },
               { number: 185, title: "M01: Failing check", state: "open", draft: false, auto_merge: false, head: { ref: "u/dev/f", sha: "sha-fail" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/185", updated_at: "2026-11-28T00:00:00Z" },
               { number: 186, title: "M01: Pending check", state: "open", draft: true, auto_merge: false, head: { ref: "u/dev/p", sha: "sha-empty" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/186", updated_at: "2026-11-28T00:00:00Z" },
               { number: 187, title: "Unlinked no-sha", state: "open", draft: false, auto_merge: false, head: { ref: "u/dev/c" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/187", updated_at: "2026-11-28T00:00:00Z" },
@@ -2859,10 +3447,14 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         }
         return new Response(
           JSON.stringify([
-            { number: 179, title: "M02.03: Lessons", state: "closed", merged_at: "2026-11-28T00:00:00Z", milestone: { title: "M02" }, head: { ref: "u/dev/b" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/179" },
+            { number: 179, title: "M02.03: Lessons", state: "closed", created_at: "2026-11-27T23:50:00Z", merged_at: "2026-11-28T00:00:00Z", milestone: { title: "M02" }, head: { ref: "u/dev/b" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/179" },
             { number: 181, title: "Closed unmerged", state: "closed", merged_at: null, head: { ref: "u/dev/d" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/181" },
           ]),
-          { status: 200 },
+          {
+            status: 200,
+            // Closed PR history > 100 must NOT poison milestone/issue completeness (`partial`)
+            headers: { Link: '<https://api.github.com/repos/Jamula/SoftwareFactory/pulls?state=closed&page=2>; rel="next"' },
+          },
         );
       },
     };
@@ -2879,7 +3471,7 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(stJson.config.intervalSeconds, 30);
     assert.equal((await host.fetch("/unknown")).status, 404);
 
-    // Live REST refresh + coalescing + schema parity + milestone precedence + check-runs
+    // Live REST refresh + coalescing + schema parity + milestone consolidation + check-runs
     fetchMode = "rest-ok";
     const [refRes, coalescedRes] = await Promise.all([
       host.fetch("/api/refresh"),
@@ -2889,32 +3481,116 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     const refJson = await refRes.json();
     assert.equal(refJson.snapshot.source, "github-rest");
     assert.equal(refJson.snapshot.partial, false);
-    assert.equal(refJson.snapshot.totals.issuesOpen, 1);
+    assert.equal(refJson.snapshot.totals.issuesOpen, 2);
     assert.equal(refJson.snapshot.totals.issuesClosed, 2);
-    assert.equal(refJson.snapshot.totals.issuesTotal, 3);
-    assert.equal(refJson.snapshot.totals.milestonesOpen, 1);
+    assert.equal(refJson.snapshot.totals.issuesTotal, 4);
+    assert.equal(refJson.snapshot.totals.milestonesOpen, 3);
     assert.equal(refJson.snapshot.totals.draftPulls, 1);
     assert.equal(refJson.snapshot.totals.ciPassingPulls, 1);
     assert.equal(refJson.snapshot.totals.ciFailingPulls, 1);
     assert.equal(refJson.snapshot.totals.ciPendingPulls, 1);
     assert.equal(refJson.snapshot.totals.ciUnknownPulls, 1);
     assert.equal(refJson.snapshot.openPulls.length, 4);
+    assert.deepEqual(refJson.snapshot.openPulls[0].linkedIssueNumbers, [10]);
     assert.equal(refJson.snapshot.mergedPulls.length, 1);
     assert.equal(Array.isArray(refJson.snapshot.unassignedIssues), true);
     assert.equal(refJson.snapshot.unassignedIssues.length, 1);
-    // Issue #10 had Historical v1 M03 milestone + M01 label -> classified under M01!
+    // Live named milestones render directly without missing M03–M05 placeholders; closed M02 sinks to bottom
+    assert.equal(refJson.snapshot.milestones.length, 4);
+    assert.equal(refJson.snapshot.milestones[0].id, "M01");
     assert.equal(refJson.snapshot.milestones[0].openIssues, 1);
     assert.equal(refJson.snapshot.milestones[0].activePulls, 3);
-    assert.equal(refJson.snapshot.milestones[2].state, "missing");
-    assert.match(refJson.snapshot.milestones[2].title, /M03 - FamilyTree/);
-    assert.match(refJson.snapshot.milestones[3].title, /M04 - Spellbook/);
+    assert.equal(refJson.snapshot.milestones[0].issues[0].priority, "P0");
+    assert.deepEqual(refJson.snapshot.milestones[0].issues[0].linkedPullNumbers, [184]);
+    assert.equal(refJson.snapshot.milestones.find((m) => m.id === "repo-onboarding").eta.status, "target-due");
+    assert.equal(refJson.snapshot.milestones.at(-1).id, "M02");
+    assert.equal(refJson.snapshot.milestones.at(-1).eta.status, "closed-unverified");
 
     fetchMode = "rest-paged";
     const pagedRes = await host.fetch("/api/refresh");
     const pagedJson = await pagedRes.json();
     assert.equal(pagedJson.snapshot.partial, true);
-    assert.equal(pagedJson.snapshot.totals.issuesTotal, 4);
+    assert.equal(pagedJson.snapshot.totals.issuesTotal, 5);
     assert.equal(pagedJson.snapshot.totals.completionPercent, null);
+
+    // Consumer static bundle (Jamula/Spellbook) uses Spellbook Live Board title, Phase1–Phase2 milestones, and rejects invalid repo slugs
+    const consumerDir = mkdtempSync(join(tmpdir(), "sf-spellbook-pages-"));
+    try {
+      const spellbookBundle = buildStaticBoardPagesBundle({
+        outputDir: consumerDir,
+        repo: "Jamula/Spellbook",
+        intervalSeconds: 45,
+      });
+      assert.equal(spellbookBundle.repo, "Jamula/Spellbook");
+      const consumerHtml = readFileSync(join(consumerDir, "index.html"), "utf8");
+      assert.match(consumerHtml, /<title>Spellbook Live Board<\/title>/);
+      assert.match(consumerHtml, /data-repo="Jamula\/Spellbook"/);
+      // Verify generated client.mjs is syntactically valid and self-contained without missing globals
+      await execFileAsync(process.execPath, ["--check", join(consumerDir, "client.mjs")]);
+
+      const spellbookHost = createStaticPagesHost(
+        {
+          document: { body: { getAttribute: (k) => (k === "data-repo" ? "Jamula/Spellbook" : "") } },
+          Date: { now: () => Date.parse("2026-11-28T12:00:00Z") },
+          fetch: async (url) => {
+            if (url === "./snapshot.json") return new Response("missing", { status: 404 });
+            if (String(url).includes("/milestones")) {
+              return new Response(
+                JSON.stringify([
+                  { number: 1, title: "Phase1", state: "closed" },
+                  { number: 2, title: "Phase2", state: "open" },
+                ]),
+                { status: 200 },
+              );
+            }
+            if (String(url).includes("/issues")) {
+              return new Response(
+                JSON.stringify([
+                  { number: 1, title: "Done item", state: "closed", milestone: { title: "Phase1" }, labels: ["priority:P1"], html_url: "https://github.com/Jamula/Spellbook/issues/1", updated_at: "2026-11-27T10:00:00Z" },
+                  { number: 2, title: "Phase2: Active WebKit gate", state: "open", labels: [{ name: "priority:P0" }, { name: "agent-working" }], html_url: "https://github.com/Jamula/Spellbook/issues/2", updated_at: "2026-11-28T10:00:00Z" },
+                  { number: 3, title: "Mention M03 without milestone", state: "open", labels: [], html_url: "https://github.com/Jamula/Spellbook/issues/3", updated_at: "2026-11-28T11:00:00Z" },
+                ]),
+                { status: 200 },
+              );
+            }
+            if (String(url).includes("state=open")) return new Response("[]", { status: 200 });
+            return new Response(
+              JSON.stringify([
+                { number: 10, title: "Phase1: Init", merged_at: "2026-11-26T12:00:00Z", head: { ref: "main" }, html_url: "https://github.com/Jamula/Spellbook/pull/10" },
+                { number: 11, title: "Phase1: Core", merged_at: "2026-11-26T18:00:00Z", head: { ref: "main" }, html_url: "https://github.com/Jamula/Spellbook/pull/11" },
+                { number: 12, title: "Phase1: UI", merged_at: "2026-11-27T02:00:00Z", head: { ref: "main" }, html_url: "https://github.com/Jamula/Spellbook/pull/12" },
+                { number: 13, title: "Phase2: Step A", merged_at: "2026-11-27T12:00:00Z", head: { ref: "main" }, html_url: "https://github.com/Jamula/Spellbook/pull/13" },
+                { number: 14, title: "Phase2: Step B", merged_at: "2026-11-28T06:00:00Z", head: { ref: "main" }, html_url: "https://github.com/Jamula/Spellbook/pull/14" },
+              ]),
+              { status: 200 },
+            );
+          },
+        },
+        { defaultIntervalSeconds: 45 },
+      );
+      const sbState = await (await spellbookHost.fetch("/api/state")).json();
+      assert.deepEqual(
+        sbState.snapshot.milestones.map((m) => m.id),
+        ["phase2", "phase1"],
+      );
+      assert.equal(sbState.snapshot.milestones[0].issues[0].priority, "P0");
+      assert.equal(sbState.snapshot.milestones[0].eta.status, "uncalibrated-proxy");
+      assert.equal(sbState.snapshot.milestones[0].eta.calibrated, false);
+      assert.equal(sbState.snapshot.milestones[0].eta.reliable, false);
+      assert.deepEqual(sbState.snapshot.unassignedIssues.map((i) => i.number), [3]);
+      spellbookHost.stop();
+
+      const badRepoHost = createStaticPagesHost({
+        document: { body: { getAttribute: (k) => (k === "data-repo" ? "bad slug" : "") } },
+        fetch: async () => new Response("missing", { status: 404 }),
+      });
+      const badRepoState = await (await badRepoHost.fetch("/api/state")).json();
+      assert.equal(badRepoState.snapshot.ok, false);
+      assert.equal(badRepoState.snapshot.error.code, "INVALID_REPO_SLUG");
+      badRepoHost.stop();
+    } finally {
+      rmSync(consumerDir, { recursive: true, force: true });
+    }
 
     await scheduledCb();
     await host.fetch("/api/control", { body: JSON.stringify({ intervalSeconds: 45, paused: true }) });

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { connect as netConnect } from 'node:net';
 import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
 import {
@@ -8,22 +11,32 @@ import {
 } from '../../tools/engineering-factory/contract-routing.mjs';
 import { buildReadOnlyOnboardingPlan, evaluateConsumerOnboardingSuccess } from '../../tools/engineering-factory/consumer-onboarding.mjs';
 import {
+  ALLOWED_MCP_BIND_HOSTS,
+  ALLOWED_MCP_LOOPBACK_HOSTNAMES,
   CONNECTOR_PROTOCOL_VERSION,
   CONNECTOR_ROLES,
   CROSS_MODEL_MODES,
+  DEFAULT_MCP_HTTP_HOST,
+  DEFAULT_MCP_HTTP_PORT,
   FORBIDDEN_CONTROL_PLANE_PATHS,
   MAX_MCP_FRAMED_LINES,
   MAX_MCP_REQUEST_BYTES,
   MCP_CONNECTOR_TOOLS,
+  MCP_HEALTHZ_PATH,
+  MCP_HTTP_ENDPOINT_PATH,
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_NAME,
   PROVIDER_ADAPTERS,
+  SUPPORTED_MCP_TRANSPORTS,
   SUPPORTED_PROVIDER_FAMILIES,
   createCopilotOnlyRollbackState,
+  createMcpHttpServer,
   evaluateCrossModelReviewEligibility,
   handleMcpConnectorRequest,
+  handleMcpFetchRequest,
   isValidTraceparent,
   processMcpFramedMessages,
+  runMcpCli,
   runMcpStdioCli,
   startMcpStdioServer,
   validateMcpConnectorEnrollment,
@@ -3261,3 +3274,844 @@ test('evaluateCrossModelReviewEligibility enforces cross-model independence, pro
     assert.equal(res.reason, 'INVALID_CROSS_MODEL_INPUT');
   }
 });
+
+const wrapContentLength = objOrStr => {
+  const text = typeof objOrStr === 'string' ? objOrStr : JSON.stringify(objOrStr);
+  return `Content-Length: ${Buffer.byteLength(text, 'utf8')}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n${text}`;
+};
+
+const parseContentLengthResponses = raw => {
+  const buf = Buffer.from(raw, 'utf8');
+  const out = [];
+  let idx = 0;
+  while (idx < buf.length) {
+    const delim = buf.indexOf('\r\n\r\n', idx);
+    assert.ok(delim > idx, 'expected Content-Length header delimiter');
+    const header = buf.subarray(idx, delim).toString('latin1');
+    const m = /^Content-Length: (\d+)$/.exec(header);
+    assert.ok(m, `unexpected response header: ${header}`);
+    const len = Number(m[1]);
+    const start = delim + 4;
+    const jsonText = buf.subarray(start, start + len).toString('utf8');
+    out.push(JSON.parse(jsonText));
+    idx = start + len;
+  }
+  return out;
+};
+
+test('startMcpStdioServer supports Content-Length header framing, chunk splits, and fails closed on corrupt headers', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const chunks = [];
+  output.on('data', c => chunks.push(c));
+  const server = startMcpStdioServer({ input, output, context: authorizedContext() });
+
+  const initFrame = wrapContentLength({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: MCP_PROTOCOL_VERSION } });
+  const notifyFrame = wrapContentLength({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const utf8Summary = 'Résumé naïve café — multi-byte UTF-8 length check';
+  const workItemFrame = wrapContentLength({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: {
+      name: 'get_bounded_work_item_context',
+      arguments: {
+        repositoryId: FACTORY_REPO_ID,
+        issueNumber: 197,
+        traceparent: VALID_TRACEPARENT,
+        summary: utf8Summary,
+        ownedPaths: ['docs/mcp-multi-agent-connector.md']
+      }
+    }
+  });
+  const emptyLenFrame = 'content-length: 0\r\n\r\n';
+  const combined = Buffer.from(`${initFrame}${notifyFrame}${workItemFrame}${emptyLenFrame}`, 'utf8');
+  input.write(combined.subarray(0, 7));
+  input.write(combined.subarray(7, 25));
+  input.write(combined.subarray(25, 110));
+  input.end(combined.subarray(110));
+  await server;
+
+  const responses = parseContentLengthResponses(Buffer.concat(chunks).toString('utf8'));
+  assert.deepEqual(responses.map(r => r.id), [1, 2, null]);
+  assert.equal(responses[0].result.protocolVersion, MCP_PROTOCOL_VERSION);
+  assert.equal(responses[1].result.isError, false);
+  assert.equal(responses[1].result.structuredContent.summary, utf8Summary);
+  assert.equal(responses[2].error.code, -32700);
+  assert.equal(responses[2].error.data.reason, 'EMPTY_PAYLOAD');
+
+  for (const [badWire, expectedCode, expectedReason, expectContentLength] of [
+    [`Content-Length: ${MAX_MCP_REQUEST_BYTES + 1}\r\n\r\n{}`, -32600, 'PAYLOAD_TOO_LARGE', true],
+    ['Content-Length: 10\r\nContent-Length: 10\r\n\r\n{}', -32700, 'MALFORMED_JSON', true],
+    ['Content-Length: 10\r\nX-Unknown: 1\r\n\r\n{}', -32700, 'MALFORMED_JSON', true],
+    ['Content-Length: abc\r\n\r\n{}', -32700, 'MALFORMED_JSON', true],
+    ['Content-Length: 2\r\nbad-header-line\r\n\r\n{}', -32700, 'MALFORMED_JSON', true],
+    [`Content-Length: 2\r\nContent-Type: ${'a'.repeat(300)}`, -32700, 'MALFORMED_JSON', true],
+    ['Content-Length: 10\r\n', -32700, 'MALFORMED_JSON', true],
+    ['Content-Length: 20\r\n\r\n{"short":1}', -32700, 'MALFORMED_JSON', true],
+    ['Content-', -32700, 'MALFORMED_JSON', false]
+  ]) {
+    const errIn = new PassThrough();
+    const errOut = new PassThrough();
+    let raw = '';
+    errOut.on('data', d => { raw += d.toString('utf8'); });
+    const p = startMcpStdioServer({ input: errIn, output: errOut, context: authorizedContext() });
+    errIn.end(badWire);
+    await p;
+    const parsed = expectContentLength ? parseContentLengthResponses(raw)[0] : JSON.parse(raw.trim());
+    assert.equal(parsed.error.code, expectedCode);
+    assert.equal(parsed.error.data.reason, expectedReason);
+  }
+});
+
+test('handleMcpFetchRequest enforces MCP 2025-06-18 Streamable HTTP, loopback-only host/origin, and repo-scoped isolation', async () => {
+  assert.equal(MCP_HTTP_ENDPOINT_PATH, '/mcp');
+  assert.equal(MCP_HEALTHZ_PATH, '/healthz');
+  assert.equal(DEFAULT_MCP_HTTP_HOST, '127.0.0.1');
+  assert.equal(DEFAULT_MCP_HTTP_PORT, 3847);
+  assert.deepEqual(ALLOWED_MCP_BIND_HOSTS, ['127.0.0.1', '::1']);
+  assert.deepEqual(ALLOWED_MCP_LOOPBACK_HOSTNAMES, ['127.0.0.1', '[::1]', 'localhost']);
+  assert.deepEqual(SUPPORTED_MCP_TRANSPORTS, ['stdio', 'http']);
+
+  const nonReq = await handleMcpFetchRequest({});
+  assert.equal(nonReq.status, 400);
+  assert.equal((await nonReq.json()).reason, 'INVALID_FETCH_REQUEST');
+
+  for (const badOptions of [
+    null,
+    [],
+    { unknownOption: true },
+    { observe: 'not-fn' },
+    { boardRateLimits: {} }
+  ]) {
+    const res = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/healthz'), badOptions);
+    assert.equal(res.status, 500);
+    assert.equal((await res.json()).reason, 'INVALID_HTTP_SERVER_CONFIG');
+  }
+
+  for (const nonLoopbackOptions of [
+    { allowedHosts: [] },
+    { allowedHosts: ['0.0.0.0:3847'] },
+    { allowedHosts: ['example.com'] },
+    { allowedHosts: ['127.0.0.1:70000'] },
+    { allowedOrigins: [] },
+    { allowedOrigins: ['https://evil.example'] },
+    { allowedOrigins: ['null'] },
+    { allowedOrigins: ['http://127.0.0.1:70000'] }
+  ]) {
+    const res = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/healthz'), nonLoopbackOptions);
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).reason, 'NON_LOOPBACK_CONFIGURATION_FORBIDDEN');
+  }
+
+  for (const badCtx of [
+    { context: null },
+    { context: { authorizedRepositories: [] } }
+  ]) {
+    const res = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/healthz'), badCtx);
+    assert.equal(res.status, 500);
+    assert.equal((await res.json()).reason, 'INVALID_CONNECTOR_CONTEXT');
+  }
+
+  const healthRes = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/healthz'));
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.headers.get('cache-control'), 'no-store');
+  assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(healthRes.headers.get('mcp-protocol-version'), MCP_PROTOCOL_VERSION);
+  const healthJson = await healthRes.json();
+  assert.deepEqual(healthJson, {
+    status: 'ok',
+    shadow: true,
+    readOnly: true,
+    transport: 'streamable-http',
+    serverName: MCP_SERVER_NAME,
+    version: CONNECTOR_PROTOCOL_VERSION,
+    mcpProtocolVersion: MCP_PROTOCOL_VERSION,
+    loopbackOnly: true,
+    remoteHostingAccepted: false,
+    externalMergeAuthorityOnly: true,
+    allowDirectMergeOrPolicyWrite: false
+  });
+
+  const healthPost = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/healthz', { method: 'POST' }));
+  assert.equal(healthPost.status, 405);
+  assert.equal(healthPost.headers.get('allow'), 'GET');
+
+  // Default HTTP context enforces Jamula/SoftwareFactory-only enrollment across ALL tools (never trusting repo names)
+  const postMcp = (body, headers = {}, options = {}) => handleMcpFetchRequest(
+    new Request('http://127.0.0.1:3847/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+        ...headers
+      },
+      body: typeof body === 'string' ? body : JSON.stringify(body)
+    }),
+    options
+  );
+
+  const initHttp = await postMcp({
+    jsonrpc: '2.0',
+    id: 'http-init',
+    method: 'initialize',
+    params: { protocolVersion: MCP_PROTOCOL_VERSION }
+  });
+  assert.equal(initHttp.status, 200);
+  assert.equal(initHttp.headers.get('mcp-protocol-version'), MCP_PROTOCOL_VERSION);
+  assert.equal((await initHttp.json()).result.serverInfo.name, MCP_SERVER_NAME);
+
+  const notifyHttp = await postMcp({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  assert.equal(notifyHttp.status, 202);
+  assert.equal(await notifyHttp.text(), '');
+
+  // Verify default HTTP server rejects unenrolled consumer repo across work-item, gate, onboarding, lessons, and board tools
+  const { policy, snapshot } = buildProtectedSquashFixtures();
+  const unenrolledWorkItem = await postMcp({
+    jsonrpc: '2.0',
+    id: 'unauth-wi',
+    method: 'tools/call',
+    params: {
+      name: 'get_bounded_work_item_context',
+      arguments: {
+        repositoryId: CONSUMER_REPO_ID,
+        issueNumber: 11,
+        traceparent: VALID_TRACEPARENT,
+        summary: 'Attempt unenrolled consumer access',
+        ownedPaths: ['src/api/x.mjs']
+      }
+    }
+  });
+  assert.equal(unenrolledWorkItem.status, 200);
+  assert.equal((await unenrolledWorkItem.json()).result.structuredContent.reason, 'UNAUTHORIZED_REPOSITORY');
+
+  const unenrolledGate = await postMcp({
+    jsonrpc: '2.0',
+    id: 'unauth-gate',
+    method: 'tools/call',
+    params: {
+      name: 'evaluate_gate_status',
+      arguments: {
+        mode: 'candidate',
+        policy: { ...policy, repository: 'Jamula/Spellbook' },
+        snapshot: { ...snapshot, repository: 'Jamula/Spellbook' }
+      }
+    }
+  });
+  assert.equal((await unenrolledGate.json()).result.structuredContent.reason, 'UNAUTHORIZED_REPOSITORY');
+
+  // With enrolled target repository + injected read-only boardTransport, verify target-repo board & cross-repo rejection
+  const observedStages = [];
+  const enrolledOpts = {
+    context: {
+      ...authorizedContext(),
+      boardTransport: {
+        request: async url => {
+          assert.match(url, /^https:\/\/api\.github\.com\/repos\/Synthetic\/Spellbook\//);
+          return new Response('[]');
+        }
+      }
+    },
+    allowedHosts: ['127.0.0.1:3847'],
+    allowedOrigins: ['http://127.0.0.1:5173', 'http://localhost', 'https://[::1]'],
+    observe: async (stage, work) => {
+      const telemetry = await work();
+      observedStages.push({ stage, ...telemetry });
+      return telemetry;
+    }
+  };
+  const spellbookBoard = await postMcp(
+    {
+      jsonrpc: '2.0',
+      id: 'sb-board',
+      method: 'tools/call',
+      params: {
+        name: 'get_factory_board_snapshot',
+        arguments: { repositoryId: CONSUMER_REPO_ID, repository: 'Synthetic/Spellbook' }
+      }
+    },
+    { origin: 'http://localhost:80' },
+    enrolledOpts
+  );
+  assert.equal(spellbookBoard.status, 200);
+  const sbBoardBody = await spellbookBoard.json();
+  assert.equal(sbBoardBody.result.isError, false);
+  assert.equal(sbBoardBody.result.structuredContent.repo, 'Synthetic/Spellbook');
+
+  const crossRepoNameSpoof = await postMcp(
+    {
+      jsonrpc: '2.0',
+      id: 'sb-spoof',
+      method: 'tools/call',
+      params: {
+        name: 'get_factory_board_snapshot',
+        arguments: { repositoryId: CONSUMER_REPO_ID, repository: 'Jamula/SoftwareFactory' }
+      }
+    },
+    { origin: 'https://[::1]:443' },
+    enrolledOpts
+  );
+  assert.equal((await crossRepoNameSpoof.json()).result.structuredContent.reason, 'INVALID_BOARD_ARGUMENTS');
+
+  const stoppedHttp = await postMcp(
+    { jsonrpc: '2.0', id: 'stop-1', method: 'tools/call', params: { name: 'get_repo_knowledge_map' } },
+    { origin: 'http://127.0.0.1:5173' },
+    { ...enrolledOpts, context: { ...authorizedContext(), killSwitch: true } }
+  );
+  assert.equal(stoppedHttp.status, 200);
+  assert.equal((await stoppedHttp.json()).result.structuredContent.reason, 'CONNECTOR_STOPPED');
+  assert.ok(observedStages.some(s => s.stage === 'evaluate' && s.outcome === 'blocked' && s.reason === 'POLICY'));
+});
+
+test('handleMcpFetchRequest fails closed on DNS rebinding, credentials, unsupported methods/headers, and >64 KiB streams', async () => {
+  const secretBearer = `Bearer ${GHP}SyntheticHttpCanary987654`;
+  for (const [req, expectedStatus, expectedReason] of [
+    [new Request('https://evil.example/mcp', { method: 'POST' }), 403, 'NON_LOOPBACK_HOST_FORBIDDEN'],
+    [new Request('http://0.0.0.0:3847/mcp', { method: 'POST' }), 403, 'NON_LOOPBACK_HOST_FORBIDDEN'],
+    [new Request('http://192.168.1.25:3847/mcp', { method: 'POST' }), 403, 'NON_LOOPBACK_HOST_FORBIDDEN'],
+    [new Request('http://127.0.0.1.evil.test/mcp', { method: 'POST' }), 403, 'NON_LOOPBACK_HOST_FORBIDDEN'],
+    [new Request('ftp://127.0.0.1/mcp'), 403, 'NON_LOOPBACK_HOST_FORBIDDEN'],
+    [new Request('http://127.0.0.1:3847/mcp', { headers: { host: 'evil.example' } }), 403, 'NON_LOOPBACK_HOST_FORBIDDEN'],
+    [new Request('http://127.0.0.1:3847/mcp#frag'), 403, 'NON_LOOPBACK_HOST_FORBIDDEN'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { authorization: secretBearer } }), 403, 'CREDENTIAL_HEADER_FORBIDDEN'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { 'proxy-authorization': secretBearer } }), 403, 'CREDENTIAL_HEADER_FORBIDDEN'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } }), 403, 'CROSS_SITE_REQUEST_FORBIDDEN'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { origin: 'https://evil.example' } }), 403, 'FORBIDDEN_ORIGIN'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { origin: 'null' } }), 403, 'FORBIDDEN_ORIGIN'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { origin: 'http://127.0.0.1:3847/subpath' } }), 403, 'FORBIDDEN_ORIGIN'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { 'mcp-protocol-version': '2024-11-05' } }), 400, 'UNSUPPORTED_MCP_PROTOCOL_VERSION'],
+    [new Request('http://127.0.0.1:3847/mcp?token=1', { method: 'POST' }), 400, 'QUERY_PARAMETERS_FORBIDDEN'],
+    [new Request('http://127.0.0.1:3847/other'), 404, 'UNKNOWN_MCP_ENDPOINT'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { 'mcp-session-id': 'sess-123' } }), 404, 'SESSION_NOT_FOUND'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'GET' }), 405, 'METHOD_NOT_ALLOWED'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'DELETE' }), 405, 'METHOD_NOT_ALLOWED'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { accept: 'text/event-stream', 'content-type': 'application/json' }, body: '{}' }), 406, 'NOT_ACCEPTABLE'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { accept: 'application/json;q=0', 'content-type': 'application/json' }, body: '{}' }), 406, 'NOT_ACCEPTABLE'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { accept: 'application/json;q=invalid', 'content-type': 'application/json' }, body: '{}' }), 406, 'NOT_ACCEPTABLE'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' }), 415, 'UNSUPPORTED_CONTENT_TYPE'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST', headers: { 'content-type': 'application/json; charset=latin1' }, body: '{}' }), 415, 'UNSUPPORTED_CONTENT_TYPE'],
+    [new Request('http://127.0.0.1:3847/mcp', { method: 'POST' }), 415, 'UNSUPPORTED_CONTENT_TYPE']
+  ]) {
+    const observed = [];
+    const res = await handleMcpFetchRequest(req, {
+      observe: async (stage, work) => {
+        const t = await work();
+        observed.push({ stage, ...t });
+        return t;
+      }
+    });
+    assert.equal(res.status, expectedStatus);
+    const text = await res.text();
+    assert.equal(text.includes('SyntheticHttpCanary987654'), false);
+    assert.equal(JSON.parse(text).reason, expectedReason);
+    if (expectedStatus === 405) assert.equal(res.headers.get('allow'), 'POST');
+    assert.equal(observed.length, 1);
+  }
+
+  // Wildcard / quality Accept variants succeed
+  const wildcardAccept = await handleMcpFetchRequest(new Request('http://[::1]:3847/mcp', {
+    method: 'POST',
+    headers: {
+      accept: 'text/html;q=0.1, application/*;q=0.8',
+      'content-type': 'application/json; charset="UTF-8"'
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
+  }));
+  assert.equal(wildcardAccept.status, 200);
+
+  // Empty body, invalid UTF-8, malformed JSON, array batch, and streaming >64 KiB abort
+  const emptyPost = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' }
+  }));
+  assert.equal(emptyPost.status, 400);
+  assert.equal((await emptyPost.json()).error.data.reason, 'EMPTY_PAYLOAD');
+
+  const badUtf8Post = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: new Uint8Array([0xff, 0xfe])
+  }));
+  assert.equal(badUtf8Post.status, 400);
+  assert.equal((await badUtf8Post.json()).error.data.reason, 'MALFORMED_JSON');
+
+  const batchArrayPost = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '[{"jsonrpc":"2.0","id":1,"method":"ping"}]'
+  }));
+  assert.equal(batchArrayPost.status, 400);
+  assert.equal((await batchArrayPost.json()).error.code, -32600);
+
+  let extraChunkPulled = false;
+  let streamCancelled = false;
+  let chunkIndex = 0;
+  const oversizedStream = new ReadableStream({
+    pull(controller) {
+      chunkIndex += 1;
+      if (chunkIndex <= 3) {
+        controller.enqueue(new Uint8Array(25_000).fill(97));
+      } else {
+        extraChunkPulled = true;
+        controller.close();
+      }
+    },
+    cancel() {
+      streamCancelled = true;
+    }
+  });
+  const stream413 = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: oversizedStream,
+    duplex: 'half'
+  }));
+  assert.equal(stream413.status, 413);
+  assert.equal(streamCancelled, true);
+  assert.equal(extraChunkPulled, false);
+  assert.equal((await stream413.json()).error.data.reason, 'PAYLOAD_TOO_LARGE');
+
+  const brokenStream = new ReadableStream({
+    pull() { throw new Error('STREAM_READ_FAILED'); }
+  });
+  const brokenRes = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: brokenStream,
+    duplex: 'half'
+  }));
+  assert.equal(brokenRes.status, 400);
+  assert.equal((await brokenRes.json()).error.data.reason, 'MALFORMED_JSON');
+});
+
+test('createMcpHttpServer and runMcpCli bind exclusively to loopback, enforce raw HTTP guards, and verify .vscode/mcp.json', async () => {
+  for (const [badServerCfg, errPattern] of [
+    [null, /INVALID_HTTP_SERVER_CONFIG/],
+    [{ unknown: 1 }, /INVALID_HTTP_SERVER_CONFIG/],
+    [{ headersTimeoutMs: 0 }, /INVALID_HTTP_SERVER_CONFIG/],
+    [{ requestTimeoutMs: 70_000 }, /INVALID_HTTP_SERVER_CONFIG/],
+    [{ observe: 123 }, /INVALID_HTTP_SERVER_CONFIG/],
+    [{ startOtelSdk: 123 }, /INVALID_HTTP_SERVER_CONFIG/],
+    [{ host: '0.0.0.0' }, /NON_LOOPBACK_BIND_FORBIDDEN/],
+    [{ host: '::' }, /NON_LOOPBACK_BIND_FORBIDDEN/],
+    [{ host: 'localhost' }, /NON_LOOPBACK_BIND_FORBIDDEN/],
+    [{ host: '192.168.1.5' }, /NON_LOOPBACK_BIND_FORBIDDEN/],
+    [{ allowedHosts: ['evil.example'] }, /NON_LOOPBACK_BIND_FORBIDDEN/],
+    [{ allowedOrigins: ['https://evil.example'] }, /NON_LOOPBACK_BIND_FORBIDDEN/],
+    [{ port: -1 }, /INVALID_HTTP_PORT/],
+    [{ port: 70_000 }, /INVALID_HTTP_PORT/],
+    [{ port: '3847' }, /INVALID_HTTP_PORT/],
+    [{ context: { authorizedRepositories: [] } }, /INVALID_CONNECTOR_CONTEXT/],
+    [{ env: null }, /LOCAL_OTLP_CONFIGURATION_REQUIRED/],
+    [{ env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://evil.example:4318' } }, /LOCAL_OTLP_CONFIGURATION_REQUIRED/]
+  ]) {
+    assert.throws(() => createMcpHttpServer(badServerCfg), errPattern);
+  }
+
+  let otelStarted = 0;
+  let otelObserved = 0;
+  let otelShutDown = 0;
+  const validOtlpEnv = {
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
+    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
+    OTEL_EXPORTER_OTLP_HEADERS: 'x-otlp-api-key=LoopbackTestKey123'
+  };
+  const handle = createMcpHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    context: authorizedContext(),
+    env: validOtlpEnv,
+    startOtelSdk: async () => {
+      otelStarted += 1;
+      return {
+        observe: async (_stage, work) => {
+          otelObserved += 1;
+          return work();
+        },
+        shutdown: async () => { otelShutDown += 1; }
+      };
+    }
+  });
+  assert.equal(handle.getOrigin(), null);
+  assert.equal(handle.getMcpUrl(), null);
+
+  const info = await handle.start();
+  try {
+    assert.equal(info.host, '127.0.0.1');
+    assert.equal(info.loopbackOnly, true);
+    assert.equal(info.remoteHostingAccepted, false);
+    assert.equal(handle.getOrigin(), info.origin);
+    assert.equal(handle.getMcpUrl(), info.mcpUrl);
+    assert.equal(otelStarted, 1);
+
+    // Port collision triggers listen error and shuts down initialized OTLP SDK cleanly
+    let collisionShutdown = 0;
+    const colliding = createMcpHttpServer({
+      host: '127.0.0.1',
+      port: info.port,
+      env: validOtlpEnv,
+      startOtelSdk: async () => ({
+        observe: (_s, w) => w(),
+        shutdown: async () => { collisionShutdown += 1; }
+      })
+    });
+    await assert.rejects(colliding.start());
+    assert.equal(collisionShutdown, 1);
+
+    const nullSdkServer = createMcpHttpServer({
+      host: '[::1]',
+      port: 0,
+      env: validOtlpEnv,
+      startOtelSdk: async () => null
+    });
+    assert.equal(nullSdkServer.host, '::1');
+    await assert.rejects(nullSdkServer.start(), /LOCAL_OTLP_CONFIGURATION_REQUIRED/);
+
+    // Live MCP client flow over loopback HTTP
+    const hRes = await fetch(info.healthzUrl);
+    assert.equal(hRes.status, 200);
+    assert.equal((await hRes.json()).remoteHostingAccepted, false);
+
+    const listRes = await fetch(info.mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'mcp-protocol-version': MCP_PROTOCOL_VERSION },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list' })
+    });
+    assert.equal(listRes.status, 200);
+    assert.equal((await listRes.json()).result.tools.length, 8);
+
+    // Raw HTTP socket checks: DNS-rebinding Host, duplicate Host header, bad Content-Length, and >64 KiB stream
+    const rawHttpExchange = rawWire => new Promise((resolve, reject) => {
+      const sock = netConnect(info.port, '127.0.0.1', () => sock.write(rawWire));
+      let data = '';
+      sock.on('data', d => { data += d.toString('utf8'); });
+      sock.on('end', () => resolve(data));
+      sock.on('error', reject);
+    });
+
+    const rebindRaw = await rawHttpExchange(
+      'POST /mcp HTTP/1.1\r\nHost: attacker.invalid\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}'
+    );
+    assert.match(rebindRaw, /^HTTP\/1\.1 403 /);
+    assert.match(rebindRaw, /NON_LOOPBACK_HOST_FORBIDDEN/);
+
+    const dupHostRaw = await rawHttpExchange(
+      `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${info.port}\r\nHost: 127.0.0.1:${info.port}\r\nConnection: close\r\n\r\n`
+    );
+    assert.match(dupHostRaw, /^HTTP\/1\.1 400 /);
+    assert.match(dupHostRaw, /DUPLICATE_SECURITY_HEADER/);
+
+    const badClHeaderRes = await new Promise((resolve, reject) => {
+      const sock = netConnect(info.port, '127.0.0.1', () => {
+        sock.write(
+          `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${info.port}\r\nContent-Type: application/json\r\nContent-Length: 70000\r\nConnection: close\r\n\r\n`
+        );
+      });
+      let out = '';
+      sock.on('data', d => { out += d.toString('utf8'); });
+      sock.on('close', () => resolve(out));
+      sock.on('error', reject);
+    });
+    assert.match(badClHeaderRes, /^HTTP\/1\.1 413 /);
+    assert.match(badClHeaderRes, /PAYLOAD_TOO_LARGE/);
+
+    const chunkedOversizeRes = await new Promise((resolve, reject) => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port: info.port,
+        path: '/mcp',
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' }
+      }, res => {
+        let body = '';
+        res.on('data', d => { body += d.toString('utf8'); });
+        res.on('end', () => resolve({ statusCode: res.statusCode, body }));
+      });
+      req.on('error', reject);
+      req.write('a'.repeat(40_000));
+      req.write('b'.repeat(30_000));
+      req.end();
+    });
+    assert.equal(chunkedOversizeRes.statusCode, 413);
+    assert.equal(JSON.parse(chunkedOversizeRes.body).error.data.reason, 'PAYLOAD_TOO_LARGE');
+    assert.ok(otelObserved >= 4);
+  } finally {
+    await handle.stop();
+  }
+  assert.equal(otelShutDown, 1);
+  assert.equal(handle.getOrigin(), null);
+
+  // CLI dual-transport execution and fail-closed flag validation
+  let stderrLog = '';
+  const makeStderr = () => {
+    stderrLog = '';
+    return new Writable({ write(c, _e, cb) { stderrLog += c.toString(); cb(); } });
+  };
+
+  const stdioIn = new PassThrough();
+  const stdioOut = new PassThrough();
+  let stdioOutText = '';
+  stdioOut.on('data', d => { stdioOutText += d.toString(); });
+  stdioIn.end('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+  assert.equal(await runMcpCli({
+    input: stdioIn, output: stdioOut, stderr: makeStderr(), env: {}, argv: ['--transport', 'stdio']
+  }), 0);
+  assert.equal(JSON.parse(stdioOutText.trim()).id, 1);
+
+  const ac = new AbortController();
+  let cliInfo = null;
+  const httpCliPromise = runMcpCli({
+    stderr: makeStderr(),
+    env: {},
+    argv: ['--transport=http', '--host=127.0.0.1', '--port=0'],
+    signal: ac.signal,
+    onHttpListening: listening => { cliInfo = listening; }
+  });
+  while (cliInfo === null) await new Promise(r => setTimeout(r, 5));
+  const cliHealth = await fetch(cliInfo.healthzUrl);
+  assert.equal(cliHealth.status, 200);
+  ac.abort();
+  assert.equal(await httpCliPromise, 0);
+  assert.equal(JSON.parse(stderrLog.trim()).event, 'mcp-http-listening');
+
+  // Pre-aborted signal stops cleanly
+  const preAborted = new AbortController();
+  preAborted.abort();
+  assert.equal(await runMcpCli({
+    stderr: makeStderr(), env: {}, argv: ['--transport', 'http', '--host', '127.0.0.1', '--port', '0'], signal: preAborted.signal
+  }), 0);
+
+  for (const [badCli, expectedExitMsg] of [
+    [{ env: null, argv: [] }, 'Invalid MCP repository enrollment.\n'],
+    [{ env: {}, argv: null }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: [123] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--unknown'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'ws'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'http', '--transport=http'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport=http', '--transport', 'http'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'http', '--host', '127.0.0.1', '--host=127.0.0.1'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'http', '--host=127.0.0.1', '--host', '127.0.0.1'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'http', '--port', '0', '--port=0'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'http', '--port=0', '--port', '0'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'stdio', '--port', '3847'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'http', '--host', '0.0.0.0'] }, 'Non-loopback MCP HTTP bind forbidden.\n'],
+    [{ env: { SOFTWAREFACTORY_MCP_HTTP_HOST: 'localhost' }, argv: ['--transport', 'http'] }, 'Non-loopback MCP HTTP bind forbidden.\n'],
+    [{ env: { SOFTWAREFACTORY_MCP_HTTP_PORT: 'bad' }, argv: ['--transport', 'http'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: {}, argv: ['--transport', 'http', '--port', '70000'] }, 'Invalid MCP CLI arguments.\n'],
+    [{ env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://evil.example:4318' }, argv: ['--transport', 'http', '--port', '0'] }, 'Invalid local OTLP configuration.\n']
+  ]) {
+    assert.equal(await runMcpCli({ stderr: makeStderr(), ...badCli }), 1);
+    assert.equal(stderrLog, expectedExitMsg);
+  }
+
+  // Subprocess SIGTERM shutdown verification on bin/softwarefactory-mcp.mjs --transport http
+  if (process.platform !== 'win32') {
+    const sub = spawn(process.execPath, ['bin/softwarefactory-mcp.mjs', '--transport', 'http', '--host', '127.0.0.1', '--port', '0'], {
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let subOut = '';
+    let subErr = '';
+    sub.stdout.on('data', d => { subOut += d.toString(); });
+    const listeningEvent = await new Promise((resolve, reject) => {
+      sub.once('error', reject);
+      sub.stderr.on('data', d => {
+        subErr += d.toString();
+        const nl = subErr.indexOf('\n');
+        if (nl >= 0) resolve(JSON.parse(subErr.slice(0, nl)));
+      });
+    });
+    const subHealth = await fetch(listeningEvent.healthzUrl);
+    assert.equal(subHealth.status, 200);
+    const subExited = new Promise((resolve, reject) => {
+      sub.once('error', reject);
+      sub.once('close', resolve);
+    });
+    sub.kill('SIGTERM');
+    assert.equal(await subExited, 0);
+    assert.equal(subOut, '');
+  }
+
+  // Validate .vscode/mcp.json dual stdio + loopback HTTP entries without secrets
+  const vscodeMcp = JSON.parse(readFileSync(new URL('../../.vscode/mcp.json', import.meta.url), 'utf8'));
+  assert.deepEqual(vscodeMcp, {
+    servers: {
+      softwarefactory: {
+        type: 'stdio',
+        command: 'node',
+        args: ['bin/softwarefactory-mcp.mjs', '--transport', 'stdio']
+      },
+      'softwarefactory-http': {
+        type: 'http',
+        url: 'http://127.0.0.1:3847/mcp'
+      }
+    }
+  });
+});
+
+test('review regressions: Content-Type-first framing, serialized board cooldowns, observer isolation, and default-port canonicalization', async () => {
+  // 1. Content-Type before Content-Length across 3-byte chunk splits emits only Content-Length responses
+  const reversedPayload = JSON.stringify({ jsonrpc: '2.0', id: 'rev-1', method: 'ping' });
+  const reversedWire = Buffer.from(
+    `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(reversedPayload, 'utf8')}\r\n\r\n${reversedPayload}`,
+    'utf8'
+  );
+  const revIn = new PassThrough();
+  const revOut = new PassThrough();
+  const revChunks = [];
+  revOut.on('data', d => revChunks.push(d));
+  const revServer = startMcpStdioServer({ input: revIn, output: revOut, context: authorizedContext() });
+  for (let offset = 0; offset < reversedWire.length; offset += 3) {
+    revIn.write(reversedWire.subarray(offset, Math.min(reversedWire.length, offset + 3)));
+  }
+  revIn.end();
+  await revServer;
+  const revResponses = parseContentLengthResponses(Buffer.concat(revChunks).toString('utf8'));
+  assert.equal(revResponses.length, 1);
+  assert.deepEqual(revResponses[0], { jsonrpc: '2.0', id: 'rev-1', result: {} });
+
+  // 2. Concurrent HTTP board reads serialize per repository so a 429 Retry-After cooldown is never overwritten
+  let upstreamCalls = 0;
+  let releaseFirst429;
+  const first429Gate = new Promise(resolve => { releaseFirst429 = resolve; });
+  const sharedLimits = new Map();
+  const concurrentBoardContext = {
+    ...authorizedContext(),
+    boardTransport: {
+      request: async () => {
+        upstreamCalls += 1;
+        if (upstreamCalls === 1) {
+          await first429Gate;
+          return new Response('rate limited', { status: 429, headers: { 'retry-after': '60' } });
+        }
+        return new Response('[]', { status: 200 });
+      }
+    }
+  };
+  const makeBoardFetchReq = id => new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'get_factory_board_snapshot', arguments: { repositoryId: FACTORY_REPO_ID } }
+    })
+  });
+  const call1 = handleMcpFetchRequest(makeBoardFetchReq(1), {
+    context: concurrentBoardContext,
+    boardRateLimits: sharedLimits
+  });
+  const call2 = handleMcpFetchRequest(makeBoardFetchReq(2), {
+    context: concurrentBoardContext,
+    boardRateLimits: sharedLimits
+  });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(upstreamCalls, 1);
+  releaseFirst429();
+  const [res1, res2] = await Promise.all([call1, call2]);
+  assert.equal((await res1.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal((await res2.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal(upstreamCalls, 1);
+  assert.ok(sharedLimits.get(FACTORY_REPO_ID).blockedUntilMs > Date.now());
+
+  const res3 = await handleMcpFetchRequest(makeBoardFetchReq(3), {
+    context: concurrentBoardContext,
+    boardRateLimits: sharedLimits
+  });
+  assert.equal((await res3.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal(upstreamCalls, 1);
+
+  // Repeated Fetch calls with an injected boardTransport and no explicit boardRateLimits still share cooldown state
+  let implicitMapCalls = 0;
+  const implicitTransport = {
+    request: async () => {
+      implicitMapCalls += 1;
+      return new Response('rate limited', { status: 429, headers: { 'retry-after': '60' } });
+    }
+  };
+  const implicitCtx = { ...authorizedContext(), boardTransport: implicitTransport };
+  const imp1 = await handleMcpFetchRequest(makeBoardFetchReq('imp-1'), { context: implicitCtx });
+  const imp2 = await handleMcpFetchRequest(makeBoardFetchReq('imp-2'), { context: implicitCtx });
+  assert.equal((await imp1.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal((await imp2.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal(implicitMapCalls, 1);
+
+  // 3. Rejecting or double-invoking observer never drops HTTP responses, duplicates tool execution, or crashes node:http
+  let boardEvalCount = 0;
+  const countTransportCtx = {
+    ...authorizedContext(),
+    boardTransport: {
+      request: async () => {
+        boardEvalCount += 1;
+        return new Response('[]');
+      }
+    }
+  };
+  const preThrowRes = await handleMcpFetchRequest(makeBoardFetchReq('obs-pre'), {
+    context: countTransportCtx,
+    observe: () => { throw new Error('OBSERVER_SYNC_PRE_THROW'); }
+  });
+  assert.equal(preThrowRes.status, 200);
+  assert.equal((await preThrowRes.json()).result.isError, false);
+
+  const callsBeforeDup = boardEvalCount;
+  const postRejectRes = await handleMcpFetchRequest(makeBoardFetchReq('obs-post'), {
+    context: countTransportCtx,
+    observe: async (_stage, work) => {
+      await work();
+      await work();
+      throw new Error('OBSERVER_POST_WORK_REJECT');
+    }
+  });
+  assert.equal(postRejectRes.status, 200);
+  assert.equal((await postRejectRes.json()).result.isError, false);
+  assert.equal(boardEvalCount, callsBeforeDup * 2);
+
+  // Live node:http server survives observer rejection and canonicalizes Host: 127.0.0.1:80
+  const resilientServer = createMcpHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    allowedHosts: ['127.0.0.1:80'],
+    observe: async (_stage, work) => {
+      await work();
+      throw new Error('LIVE_HTTP_OBSERVER_REJECTED');
+    }
+  });
+  const srvInfo = await resilientServer.start();
+  try {
+    const port80Raw = await new Promise((resolve, reject) => {
+      const sock = netConnect(srvInfo.port, '127.0.0.1', () => {
+        sock.write('GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:80\r\nConnection: close\r\n\r\n');
+      });
+      let out = '';
+      sock.on('data', d => { out += d.toString('utf8'); });
+      sock.on('end', () => resolve(out));
+      sock.on('error', reject);
+    });
+    assert.match(port80Raw, /^HTTP\/1\.1 200 /);
+    assert.match(port80Raw, /"status":"ok"/);
+  } finally {
+    await resilientServer.stop();
+  }
+
+  // 4. Fetch default-port canonicalization across HTTP (:80) and HTTPS (:443), rejecting cross-scheme port mismatch
+  for (const [url, hostHeader, allowedHosts, expectedStatus] of [
+    ['http://127.0.0.1/healthz', '127.0.0.1:80', ['127.0.0.1:80'], 200],
+    ['http://127.0.0.1:80/healthz', '127.0.0.1', ['127.0.0.1:80'], 200],
+    ['http://127.0.0.1:80/healthz', '127.0.0.1:80', ['127.0.0.1'], 200],
+    ['https://127.0.0.1/healthz', '127.0.0.1:443', ['127.0.0.1:443'], 200],
+    ['https://127.0.0.1:443/healthz', '127.0.0.1', ['127.0.0.1:443'], 200],
+    ['https://[::1]:443/healthz', '[::1]:443', ['[::1]'], 200],
+    ['https://127.0.0.1/healthz', '127.0.0.1:80', ['127.0.0.1:80'], 403],
+    ['https://127.0.0.1/healthz', '127.0.0.1:443', ['127.0.0.1:80'], 403]
+  ]) {
+    const res = await handleMcpFetchRequest(
+      new Request(url, { headers: { host: hostHeader } }),
+      { allowedHosts }
+    );
+    assert.equal(res.status, expectedStatus, `${url} with Host: ${hostHeader}`);
+  }
+});
+
+

@@ -8,4 +8,7 @@ builder.AddNodeApp("synthetic-shadow", "./tools/engineering-factory", "aspire-te
 builder.AddDotnetProject("maf-specialist-shadow", "./src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj")
     .WithArgs("--smoke")
     .WithExplicitStart();
+builder.AddNodeApp("softwarefactory-mcp-http", ".", "./bin/softwarefactory-mcp.mjs")
+    .WithArgs("--transport", "http")
+    .WithExplicitStart();
 builder.Build().Run();

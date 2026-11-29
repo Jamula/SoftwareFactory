@@ -1,23 +1,56 @@
-# MCP Server and Multi-Agent Isolation Connector (`M02.06` / `#136`)
+# MCP Server and Multi-Agent Isolation Connector (`M01.10` / `#197`, `M02.06` / `#136`, `#182`)
 
-This document defines SoftwareFactory's versioned, read-only, deterministic **MCP Server and Multi-Agent Connector** (`tools/engineering-factory/mcp-agent-connector.mjs`, `CONNECTOR_PROTOCOL_VERSION = "1.0.0"`, `MCP_PROTOCOL_VERSION = "2025-06-18"`).
+This document defines SoftwareFactory's versioned, read-only, deterministic **MCP Server and Multi-Agent Connector** (`tools/engineering-factory/mcp-agent-connector.mjs`, `CONNECTOR_PROTOCOL_VERSION = "1.0.0"`, `MCP_PROTOCOL_VERSION = "2025-06-18"`), supporting both **client-hosted `stdio`** and **loopback server-hosted Streamable HTTP (`2025-06-18`)**.
 
-> **Scope and activation status:** Shadow/read-only contract only (`M02.06`, P2, [#136](https://github.com/Jamula/SoftwareFactory/issues/136)). Merging this module does not enable live external provider credentials, metered API spending, autonomous merge rights, or external telemetry export. GitHub (`github/gh-aw` + Copilot Cloud Agent/Automations + GitHub Native Squash Merge Queue) remains the primary outer orchestrator and execution baseline.
+> **Scope and activation status:** Shadow/read-only contract only (`M01.10` [#197](https://github.com/Jamula/SoftwareFactory/issues/197), `M02.06` [#136](https://github.com/Jamula/SoftwareFactory/issues/136)). Merging this module does not enable live external provider credentials, metered API spending, external/remote edge hosting, autonomous merge rights, or external telemetry export. HTTP binds exclusively to numeric loopback (`127.0.0.1` / `::1`); remote edge hosting, credential provisioning, owner `"go"` shadow-to-active promotion, and cross-repo federated telemetry export remain separately gated (`remoteHostingAccepted: false`).
 
 ---
 
-## Running the stdio server
+## Running the MCP server (`stdio` and loopback `Streamable HTTP`)
 
-From the repository root, run `node bin/softwarefactory-mcp.mjs` or `npm run mcp`.
-The executable is also registered as `softwarefactory-mcp` in `package.json`.
-The process exchanges one JSON-RPC message per line on stdin and stdout; stdout
-is reserved for protocol messages. Use `node` directly (or `npm run --silent mcp`)
-for protocol clients, since npm's normal script banner can pollute stdout.
+### 1. Client-hosted `stdio` (default)
+
+From the repository root, run `node bin/softwarefactory-mcp.mjs` (equivalent to `node bin/softwarefactory-mcp.mjs --transport stdio`) or `npm run --silent mcp`.
+The executable is registered as `softwarefactory-mcp` in `package.json`.
+`stdio` supports both newline-delimited JSON-RPC `2.0` messages (`<json>\n`) and `Content-Length: <bytes>\r\n\r\n<json>` header-framed JSON-RPC `2.0` messages on `stdin`/`stdout`; `stdout` is strictly reserved for protocol frames and diagnostics route only to `stderr`.
 No additional npm runtime dependency is needed.
-The workspace registration in `.vscode/mcp.json` starts the same server in VS Code.
+
+### 2. Loopback server-hosted Streamable HTTP (`2025-06-18`)
+
+To run the local Streamable HTTP server bound exclusively to numeric loopback (`127.0.0.1` default, or `::1`):
+
+```bash
+node bin/softwarefactory-mcp.mjs --transport http --host 127.0.0.1 --port 3847
+```
+
+Under **Aspire `17.0.0`** (`apphost.cs`), the explicit-start `softwarefactory-mcp-http` resource (`builder.AddNodeApp("softwarefactory-mcp-http", ".", "./bin/softwarefactory-mcp.mjs").WithArgs("--transport", "http").WithExplicitStart()`) exports sanitized low-cardinality `factory.evaluate` telemetry over authenticated loopback OTLP (`local-otel-sdk.mjs`) when started explicitly without affecting default `synthetic-shadow` smoke runs.
+
+Programmatic exports in `tools/engineering-factory/mcp-agent-connector.mjs`:
+- `createMcpHttpServer({ host, port, context, allowedHosts, allowedOrigins, observe, env })`: Node `node:http` server enforcing numeric loopback bind (`127.0.0.1` or `::1`; non-loopback binds throw `NON_LOOPBACK_BIND_FORBIDDEN`), DNS-rebinding `Host`/`Origin` allowlists, `64 KiB` (`413`) streaming payload ceiling, and clean socket + OTLP shutdown.
+- `handleMcpFetchRequest(request, options)`: Stateless Web-Standard `Request` → `Response` handler (`POST /mcp`, stateless `405` on `GET /mcp` and `DELETE /mcp`, and read-only `GET /healthz`).
+
+### 3. Client configuration (`.vscode/mcp.json` and Copilot CLI)
+
+`.vscode/mcp.json` registers both client-hosted `stdio` (`softwarefactory`) and loopback Streamable HTTP (`softwarefactory-http`):
+
+```json
+{
+  "servers": {
+    "softwarefactory": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["bin/softwarefactory-mcp.mjs", "--transport", "stdio"]
+    },
+    "softwarefactory-http": {
+      "type": "http",
+      "url": "http://127.0.0.1:3847/mcp"
+    }
+  }
+}
+```
 
 For Copilot CLI, add an entry to `~/.copilot/mcp-config.json`, replacing the
-path with the absolute path to this checkout:
+path with the absolute path to this checkout (or pointing to `http://127.0.0.1:3847/mcp` when the local HTTP server is running):
 
 ```json
 {
@@ -25,36 +58,20 @@ path with the absolute path to this checkout:
     "softwarefactory": {
       "type": "stdio",
       "command": "node",
-      "args": ["/path/to/SoftwareFactory/bin/softwarefactory-mcp.mjs"],
+      "args": ["/path/to/SoftwareFactory/bin/softwarefactory-mcp.mjs", "--transport", "stdio"],
       "tools": ["*"]
     }
   }
 }
 ```
 
-Other MCP stdio clients, including Copilot App, Copilot Coding Agent, Claude
-Code, Codex, and .NET `IChatClient` MCP integrations, can launch the same
-command using their respective client configuration. Client and provider
-authorization, entitlement, and budget checks remain separate.
+Other MCP clients, including Copilot App, Copilot Coding Agent, Claude
+Code, Codex, and .NET `IChatClient` MCP integrations, can connect over local `stdio` or loopback `http://127.0.0.1:3847/mcp`. External/remote edge hosting for cloud consumers without a local endpoint remains incomplete pending separate owner hosting and auth approval.
 
-The CLI enrolls only `Jamula/SoftwareFactory` (repository ID `1471342715`);
-this is a read-only context, not permission to dispatch, merge, or access
-consumer repositories. To use consumer tools, a trusted operator may set
-`SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` in the server process environment
-to a JSON array of authorized repository entries. This replaces the default
-list, so include the factory entry if it is also needed. Each consumer entry
-must carry its repository ID and name and any stricter coverage floors and
-trusted lane configuration applicable to it. Invalid enrollment prevents the
-server from starting; MCP requests cannot enroll repositories. Do not put
-credentials in enrollment metadata.
-For nonempty lane plans, the operator must also supply `trustedFiles` on the
-enrollment entry: an inventory of exact, trusted repository file paths, not
-directories or glob patterns. Task and active-reservation paths must match the
-inventory exactly; missing inventory fails closed. The server validates path
-syntax and protected-path exclusions but does not inspect the filesystem to
-verify that an inventory entry is a file.
+### 4. Repository-scoped enrollment & onboarding lifecycle boundaries
 
-For example, a launcher can supply synthetic entries like:
+Both `stdio` and `http` enroll only `Jamula/SoftwareFactory` (repository ID `1471342715`) by default; repository names alone never authorize access (`UNAUTHORIZED_REPOSITORY`, `CROSS_REPO_ACCESS_DENIED`, `REPOSITORY_IDENTITY_MISMATCH`). To evaluate an enrolled target repository (for example, during repo-scoped onboarding), a trusted local operator sets `SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` in the server process environment to a JSON array of authorized repository entries. This replaces the default list, so include the factory entry if it is also needed. Invalid enrollment prevents the server from starting; MCP requests cannot self-enroll repositories, and credentials are rejected in enrollment metadata (`SECRET_MATERIAL_REJECTED`).
+For nonempty lane plans, the operator must also supply `trustedFiles` on the enrollment entry: an inventory of exact, trusted repository file paths, not directories or glob patterns.
 
 ```json
 [
@@ -63,9 +80,10 @@ For example, a launcher can supply synthetic entries like:
 ]
 ```
 
-Knowledge-map requests still require a revision and a freshness timestamp.
-Results are advisory and do not replace trusted evidence, independent review,
-or consumer-specific gates.
+Current read-only lifecycle boundaries (intentionally fail-closed):
+- **Owner `"go"` promotion remains outside MCP:** `build_consumer_onboarding_plan` produces Stage 0/1 shadow plans (`mode: "disabled"`, `killSwitch: true`, `autoActivate: false`, `allowDirectMergeOrPolicyWrite: false`). No MCP tool activates autonomous dispatch or mutates repository policy; human owner approval on GitHub is required.
+- **Per-repo board reads require explicit read-only transport injection:** `get_factory_board_snapshot` (the canonical board/status tool) binds strictly to the enrolled `repositoryId` and defaults to `BOARD_TRANSPORT_REQUIRED` (`0` live network calls in the default CLI).
+- **No cross-repo telemetry export over MCP:** `select_scoped_guidance_and_lessons` isolates guidance and lessons per `repositoryId` (`CROSS_REPO_DATA_REJECTED` on cross-repo content), and OTLP export is restricted to authenticated local loopback (`telemetryExportAllowed: false`). Cross-repo sanitized KPI/Kaizen receipt ingestion is tracked separately outside this read-only connector.
 
 ---
 
@@ -90,7 +108,12 @@ or consumer-specific gates.
 - Accepts either a dense plain array of single-line JSON strings or a `\n` / `\r\n`-delimited stream chunk, enforcing `MAX_MCP_FRAMED_LINES = 100` (`FRAMED_BATCH_LIMIT_EXCEEDED` above `100` lines), rejecting empty batches (`EMPTY_FRAMED_BATCH`) and embedded `\r` / `\n` frame-injection characters (`EMBEDDED_NEWLINE_IN_FRAME`), and validating `context` fail-closed (`INVALID_CONNECTOR_CONTEXT`).
 - Enforces `MAX_MCP_REQUEST_BYTES = 65,536` UTF-8 bytes per line (`-32600` `PAYLOAD_TOO_LARGE` without parsing oversized frames), omits responses for JSON-RPC notifications, and escapes `\u2028` / `\u2029` so every entry in `responses` (and `framedOutput`) is guaranteed newline-free.
 
-`startMcpStdioServer({ input, output, env, context })` streams newline-delimited JSON-RPC `2.0` frames over `input` / `output` (defaulting to `process.stdin` / `process.stdout`), enforces `MAX_MCP_REQUEST_BYTES` and fatal UTF-8 decoding before parsing, preserves request ordering under backpressure, awaits write completion callbacks and observes stream errors/closure across the server lifetime, omits notification responses, and keeps `output` strictly reserved for JSON-RPC frames. `runMcpStdioCli({ input, output, stderr, env })` backs `bin/softwarefactory-mcp.mjs` with bounded enrollment validation and `stderr`-only diagnostics.
+`startMcpStdioServer({ input, output, env, context })` streams both newline-delimited JSON-RPC `2.0` frames and `Content-Length: <bytes>\r\n\r\n<json>` header-framed messages over `input` / `output` (defaulting to `process.stdin` / `process.stdout`), enforces `MAX_MCP_REQUEST_BYTES` and fatal UTF-8 decoding before parsing, preserves request ordering under backpressure, awaits write completion callbacks and observes stream errors/closure across the server lifetime, omits notification responses, and keeps `output` strictly reserved for JSON-RPC frames. `runMcpCli({ input, output, stderr, env, argv })` and `runMcpStdioCli({ input, output, stderr, env })` back `bin/softwarefactory-mcp.mjs` with bounded enrollment validation and `stderr`-only diagnostics.
+
+`handleMcpFetchRequest(request, options)` and `createMcpHttpServer(options)` implement stateless **MCP Streamable HTTP (`2025-06-18`)** bound strictly to numeric loopback (`127.0.0.1` / `::1`):
+- `POST /mcp`: Enforces loopback `Host` + `Origin` allowlists (`403` `NON_LOOPBACK_HOST_FORBIDDEN` / `FORBIDDEN_ORIGIN` / `CROSS_SITE_REQUEST_FORBIDDEN`), rejects `Authorization` and `Proxy-Authorization` headers (`403` `CREDENTIAL_HEADER_FORBIDDEN`), validates `MCP-Protocol-Version: 2025-06-18` (`400`), `Accept` (`406`), `Content-Type: application/json` (`415`), and streaming `64 KiB` body bounds (`413` `PAYLOAD_TOO_LARGE`), returns `202 Accepted` with empty body on JSON-RPC notifications, `400` on malformed JSON / invalid JSON-RPC envelopes, `404` `SESSION_NOT_FOUND` on stateful `Mcp-Session-Id` headers, and `200 OK` `application/json` on valid JSON-RPC requests.
+- `GET /mcp` & `DELETE /mcp`: Return `405 Method Not Allowed` (`Allow: POST`) per stateless MCP `2025-06-18` specification.
+- `GET /healthz`: Returns sanitized read-only status (`loopbackOnly: true`, `remoteHostingAccepted: false`, `allowDirectMergeOrPolicyWrite: false`).
 
 | Method | Purpose | Response Contract |
 | --- | --- | --- |

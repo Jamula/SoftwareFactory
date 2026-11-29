@@ -26,6 +26,12 @@ export const ONBOARDING_SCENARIO_KINDS = Object.freeze([
   'customer-one-adoption'
 ]);
 
+export const SPEND_ATTRIBUTION_SCOPES = Object.freeze([
+  'repository',
+  'account',
+  'unverified'
+]);
+
 export const CUSTOMER_ONE_USABILITY_SLOS = Object.freeze({
   initialPlanMaxMs: 300_000,
   basicIntegrationMaxMs: 900_000,
@@ -112,7 +118,7 @@ const INPUT_REQUIRED_KEYS = [
   'observations'
 ];
 
-const INPUT_OPTIONAL_KEYS = ['filters', 'baseline'];
+const INPUT_OPTIONAL_KEYS = ['filters', 'baseline', 'allowConsumerMilestones'];
 
 const USABILITY_OBS_REQUIRED_KEYS = [
   'id',
@@ -202,14 +208,42 @@ const METRIC_ENTRY_KEYS = [
 const evidenceClassSet = new Set(CUSTOMER_ONE_EVIDENCE_CLASSES);
 const milestoneSet = new Set(PORTFOLIO_MILESTONES);
 const scenarioKindSet = new Set(ONBOARDING_SCENARIO_KINDS);
+const spendAttributionScopeSet = new Set(SPEND_ATTRIBUTION_SCOPES);
 
 const positiveInt = n => Number.isSafeInteger(n) && n > 0;
 const nonnegInt = n => Number.isSafeInteger(n) && n >= 0;
+const BUCKET_SECRET_PATTERN = new RegExp(
+  'gh[pousr]_[A-Za-z0-9_]{16,}|' +
+  'github_pat_[A-Za-z0-9_]{16,}|' +
+  'glpat-[A-Za-z0-9_-]{12,}|' +
+  'sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|' +
+  'xox[baprs]-[A-Za-z0-9-]{10,}|' +
+  'AKIA[0-9A-Z]{16}|' +
+  'AIza[0-9A-Za-z_-]{20,}|' +
+  'eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}',
+  'i'
+);
 const validObservationId = s => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(s);
 const validLane = s => typeof s === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(s);
-const validCohortKey = s => typeof s === 'string' &&
-  /^[1-9][0-9]*:M0[1-5]:[a-z0-9][a-z0-9._-]{0,63}:(blank-repository|existing-repository|customer-one-adoption|unspecified|historical-proxy)$/.test(s);
+const validConsumerMilestoneBucket = s =>
+  typeof s === 'string' &&
+  /^[a-z0-9][a-z0-9._-]{0,31}$/.test(s) &&
+  !BUCKET_SECRET_PATTERN.test(s);
+const isMilestoneAllowed = (s, allowConsumer) =>
+  milestoneSet.has(s) || (allowConsumer && validConsumerMilestoneBucket(s));
+const validCohortKey = s =>
+  typeof s === 'string' &&
+  /^[1-9][0-9]*:(?:M0[1-5]|[a-z0-9][a-z0-9._-]{0,31}):[a-z0-9][a-z0-9._-]{0,63}:(blank-repository|existing-repository|customer-one-adoption|unspecified|historical-proxy)$/.test(s) &&
+  !BUCKET_SECRET_PATTERN.test(s.split(':')[1]);
 const hasDuplicates = arr => new Set(arr).size !== arr.length;
+
+function sortMilestones(values) {
+  const unique = [...new Set(values)];
+  return [
+    ...PORTFOLIO_MILESTONES.filter(m => unique.includes(m)),
+    ...unique.filter(m => !milestoneSet.has(m)).sort()
+  ];
+}
 
 function formatObservationCohortKey(row, evidenceClass) {
   const scenario = evidenceClass === 'historical-proxy'
@@ -281,12 +315,15 @@ function invalidResult(reason) {
   });
 }
 
-function resolveFilters(rawFilters, authorizedSet, sortedAuthorizedIds) {
+const MAX_CONSUMER_FILTER_MILESTONES = 64;
+
+function resolveFilters(rawFilters, authorizedSet, sortedAuthorizedIds, allowConsumerMilestones) {
+  const defaultMilestones = allowConsumerMilestones ? null : [...PORTFOLIO_MILESTONES];
   if (rawFilters === undefined) {
     return {
       ok: true,
       repositoryIds: sortedAuthorizedIds,
-      milestones: [...PORTFOLIO_MILESTONES],
+      milestones: defaultMilestones,
       lanes: null
     };
   }
@@ -307,14 +344,15 @@ function resolveFilters(rawFilters, authorizedSet, sortedAuthorizedIds) {
     repositoryIds = [...rawRepos].sort((a, b) => a - b);
   }
 
-  let milestones = [...PORTFOLIO_MILESTONES];
+  let milestones = defaultMilestones;
   if (hasOwnEnumerableData(rawFilters, 'milestones') && rawFilters.milestones !== undefined) {
     const rawMs = rawFilters.milestones;
-    if (!denseDataArray(rawMs, 5) || rawMs.length === 0 ||
-        !rawMs.every(m => milestoneSet.has(m)) || hasDuplicates(rawMs)) {
+    const maxMilestones = allowConsumerMilestones ? MAX_CONSUMER_FILTER_MILESTONES : 5;
+    if (!denseDataArray(rawMs, maxMilestones) || rawMs.length === 0 ||
+        !rawMs.every(m => isMilestoneAllowed(m, allowConsumerMilestones)) || hasDuplicates(rawMs)) {
       return {ok: false, reason: 'INVALID_FILTERS'};
     }
-    milestones = PORTFOLIO_MILESTONES.filter(m => rawMs.includes(m));
+    milestones = sortMilestones(rawMs);
   }
 
   let lanes = null;
@@ -331,7 +369,10 @@ function resolveFilters(rawFilters, authorizedSet, sortedAuthorizedIds) {
 }
 
 function validUsabilityMetrics(metrics) {
-  if (!exactRecord(metrics, CUSTOMER_ONE_METRIC_KEYS, ['explicitCredentialEntryCount'])) {
+  if (!exactRecord(metrics, CUSTOMER_ONE_METRIC_KEYS, [
+    'explicitCredentialEntryCount',
+    'spendAttributionScope'
+  ])) {
     return false;
   }
   for (const key of CUSTOMER_ONE_METRIC_KEYS) {
@@ -343,6 +384,14 @@ function validUsabilityMetrics(metrics) {
       !nonnegInt(metrics.explicitCredentialEntryCount)) {
     return false;
   }
+  if (hasOwnEnumerableData(metrics, 'spendAttributionScope') &&
+      metrics.spendAttributionScope !== undefined) {
+    if (!spendAttributionScopeSet.has(metrics.spendAttributionScope)) return false;
+    if (metrics.spendAttributionScope !== 'repository' &&
+        metrics.attributableSpendUsdCents !== null) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -351,7 +400,7 @@ function validProxyMetrics(proxyMetrics) {
     PROXY_METRIC_KEYS.every(key => proxyMetrics[key] === null || nonnegInt(proxyMetrics[key]));
 }
 
-function validateObservation(row, input, authorizedSet) {
+function validateObservation(row, input, authorizedSet, allowConsumerMilestones) {
   if (!isPlainObject(row) || !hasOwnEnumerableData(row, 'evidenceClass')) {
     return {ok: false, reason: 'INVALID_OBSERVATION'};
   }
@@ -386,7 +435,7 @@ function validateObservation(row, input, authorizedSet) {
   if (!validObservationId(row.id) ||
       !positiveInt(row.repositoryId) ||
       !nonnegInt(row.observedAtMs) ||
-      !milestoneSet.has(row.milestone) ||
+      !isMilestoneAllowed(row.milestone, allowConsumerMilestones) ||
       !validLane(row.lane)) {
     return {ok: false, reason: 'INVALID_OBSERVATION'};
   }
@@ -768,7 +817,8 @@ function validBaselineFreshnessAndPortfolio(s) {
     s.dataCompletenessPct <= 100;
 }
 
-function validBaselineSnapshot(s) {
+function validBaselineSnapshot(s, allowConsumerMilestones) {
+  const maxMilestones = allowConsumerMilestones ? MAX_CONSUMER_FILTER_MILESTONES : 5;
   if (!exactRecord(s, SNAPSHOT_KEYS) || s.valid !== true ||
       typeof s.sourceComplete !== 'boolean' ||
       !nonnegInt(s.observationCount) ||
@@ -777,7 +827,9 @@ function validBaselineSnapshot(s) {
       !nonnegInt(s.window.nowMs) || s.window.nowMs < s.window.toMs || !positiveInt(s.window.maxAgeMs) ||
       !exactRecord(s.filters, ['repositoryIds', 'milestones', 'lanes']) ||
       !denseDataArray(s.filters.repositoryIds, 32) ||
-      !denseDataArray(s.filters.milestones, 5) ||
+      !denseDataArray(s.filters.milestones, maxMilestones) ||
+      s.filters.milestones.length === 0 ||
+      !s.filters.milestones.every(m => isMilestoneAllowed(m, allowConsumerMilestones)) ||
       (s.filters.lanes !== null && !denseDataArray(s.filters.lanes, 64)) ||
       !validBaselineFreshnessAndPortfolio(s)) {
     return false;
@@ -792,7 +844,7 @@ function validBaselineSnapshot(s) {
   return isPlainObject(s.usability);
 }
 
-function evaluateBaselineComparison(baseline, candidate) {
+function evaluateBaselineComparison(baseline, candidate, allowConsumerMilestones) {
   if (baseline === undefined || baseline === null) {
     return {ok: true, comparison: null};
   }
@@ -807,7 +859,7 @@ function evaluateBaselineComparison(baseline, candidate) {
         : 'INVALID_BASELINE'
     };
   }
-  if (!validBaselineSnapshot(baseline)) {
+  if (!validBaselineSnapshot(baseline, allowConsumerMilestones)) {
     return {ok: false, reason: 'INVALID_BASELINE'};
   }
 
@@ -901,6 +953,13 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
   if (!exactRecord(input, INPUT_REQUIRED_KEYS, INPUT_OPTIONAL_KEYS)) {
     return invalidResult('INVALID_INPUT');
   }
+  const hasAllowConsumerMs = hasOwnEnumerableData(input, 'allowConsumerMilestones') &&
+    input.allowConsumerMilestones !== undefined;
+  if (hasAllowConsumerMs && typeof input.allowConsumerMilestones !== 'boolean') {
+    return invalidResult('INVALID_INPUT');
+  }
+  const allowConsumerMilestones = hasAllowConsumerMs ? input.allowConsumerMilestones : false;
+
   if (!denseDataArray(input.authorizedRepositoryIds, 32) ||
       input.authorizedRepositoryIds.length === 0 ||
       !input.authorizedRepositoryIds.every(positiveInt) ||
@@ -921,13 +980,20 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
 
   const authorizedSet = new Set(input.authorizedRepositoryIds);
   const sortedAuthorizedIds = [...input.authorizedRepositoryIds].sort((a, b) => a - b);
-  const filtersResult = resolveFilters(input.filters, authorizedSet, sortedAuthorizedIds);
+  const filtersResult = resolveFilters(
+    input.filters,
+    authorizedSet,
+    sortedAuthorizedIds,
+    allowConsumerMilestones
+  );
   if (!filtersResult.ok) {
     return invalidResult(filtersResult.reason);
   }
 
   const repoFilterSet = new Set(filtersResult.repositoryIds);
-  const milestoneFilterSet = new Set(filtersResult.milestones);
+  const milestoneFilterSet = filtersResult.milestones === null
+    ? null
+    : new Set(filtersResult.milestones);
   const laneFilterSet = filtersResult.lanes === null ? null : new Set(filtersResult.lanes);
 
   const seenIds = new Set();
@@ -936,7 +1002,7 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
   let filteredOutCount = 0;
 
   for (const row of input.observations) {
-    const check = validateObservation(row, input, authorizedSet);
+    const check = validateObservation(row, input, authorizedSet, allowConsumerMilestones);
     if (!check.ok) return invalidResult(check.reason);
     if (seenIds.has(row.id)) return invalidResult('DUPLICATE_OBSERVATION_ID');
     seenIds.add(row.id);
@@ -946,7 +1012,7 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
       continue;
     }
     if (!repoFilterSet.has(row.repositoryId) ||
-        !milestoneFilterSet.has(row.milestone) ||
+        (milestoneFilterSet !== null && !milestoneFilterSet.has(row.milestone)) ||
         (laneFilterSet !== null && !laneFilterSet.has(row.lane))) {
       filteredOutCount++;
       continue;
@@ -967,8 +1033,15 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
 
   const overallSlice = evaluateScopeSlice(matchingRows, {...sliceOptions, includeDetail: true});
 
+  const effectiveMilestones = filtersResult.milestones !== null
+    ? filtersResult.milestones
+    : sortMilestones([...PORTFOLIO_MILESTONES, ...matchingRows.map(row => row.milestone)]);
+  if (effectiveMilestones.length > MAX_CONSUMER_FILTER_MILESTONES) {
+    return invalidResult('MILESTONE_CARDINALITY_EXCEEDED');
+  }
+
   const rowsByRepo = new Map(filtersResult.repositoryIds.map(id => [id, []]));
-  const rowsByMilestone = new Map(filtersResult.milestones.map(ms => [ms, []]));
+  const rowsByMilestone = new Map(effectiveMilestones.map(ms => [ms, []]));
   const rowsByLane = new Map(
     filtersResult.lanes === null ? [] : filtersResult.lanes.map(lane => [lane, []])
   );
@@ -997,7 +1070,7 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
     };
   });
 
-  const byMilestone = filtersResult.milestones.map(milestone => ({
+  const byMilestone = effectiveMilestones.map(milestone => ({
     milestone,
     ...evaluateScopeSlice(rowsByMilestone.get(milestone), {...sliceOptions, includeDetail: false})
   }));
@@ -1048,7 +1121,7 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
     },
     filters: {
       repositoryIds: filtersResult.repositoryIds,
-      milestones: filtersResult.milestones,
+      milestones: effectiveMilestones,
       lanes: filtersResult.lanes
     },
     sourceComplete: input.sourceComplete,
@@ -1077,7 +1150,11 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
     baselineComparison: null
   };
 
-  const baselineResult = evaluateBaselineComparison(input.baseline, scorecard);
+  const baselineResult = evaluateBaselineComparison(
+    input.baseline,
+    scorecard,
+    allowConsumerMilestones
+  );
   if (!baselineResult.ok) {
     return invalidResult(baselineResult.reason);
   }
