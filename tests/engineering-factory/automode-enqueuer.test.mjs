@@ -162,6 +162,15 @@ test('exports frozen protected control-plane prefixes and enforces kill-switch, 
     'tools/engineering-factory/anti-rogue-audit.mjs',
     'tools/engineering-factory/cloud-agent-admission.mjs',
     'tools/engineering-factory/gh-aw-lock-verifier.mjs',
+    '.github/softwarefactory-policy.json',
+    '.github/github-app.yml',
+    'CODEOWNERS',
+    '.github/CODEOWNERS',
+    'docs/CODEOWNERS',
+    'tools/engineering-factory/review-history.mjs',
+    'tools/engineering-factory/pull-signals.mjs',
+    'tools/engineering-factory/no-python-guard.mjs',
+    'tests/engineering-factory/coverage-reporter.mjs',
     'tools/engineering-factory/review-batch.mjs',
     'tools/engineering-factory/automode-enqueuer.mjs',
     'tools/engineering-factory/main-health-audit.mjs'
@@ -370,6 +379,9 @@ test('enforces anti-rogue protected control-plane circuit breaker across all pre
   for (const extraProtected of [
     'Docs/Engineering-Standards.md',
     'security.md',
+    '.github/SoftwareFactory-Policy.json',
+    '.GitHub/CODEOWNERS',
+    'codeowners',
     '.github/aw/dispatcher.lock.yml',
     '.github/aw/dispatcher.LOCK.YML',
     'ops/rulesets/main.json',
@@ -379,6 +391,12 @@ test('enforces anti-rogue protected control-plane circuit breaker across all pre
     assert.equal(blocked.enqueue.length, 0);
     assert.equal(blocked.decisions[0].reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
   }
+
+  // Kaizen-only governed paths outside all-PR control-plane scope remain eligible on exact-head clear Copilot review
+  const nonControlPlaneModule = evaluateAutomodePullRequests(
+    makeInput([makeEligiblePr({files: ['tools/engineering-factory/consumer-onboarding.mjs']})])
+  );
+  assert.equal(nonControlPlaneModule.enqueue.length, 1);
 
   // Case-folded path & bot login regex even when authorIsBot is false
   for (const botLogin of [
@@ -1410,17 +1428,30 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       reason: 'INDEPENDENT_REVIEW_REQUIRED'
     });
 
-    // 3. Write job rejects human-authored (Cloud Agent / worktree) PR touching protected path without independent human APPROVED
-    const humanProtectedReplay = runApplyReplay(
-      {author: {__typename: 'User', login: 'cyrusjamula'}},
-      ['.github/workflows/factory-automode-enqueue.yml']
-    );
-    assert.equal(humanProtectedReplay.enqueueCalls.length, 0);
-    assert.deepEqual(JSON.parse(humanProtectedReplay.stdout), {
-      action: 'SKIP',
-      number: 180,
-      reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
-    });
+    // 3. Write job rejects human-authored (Cloud Agent / worktree) PR touching protected paths without independent human APPROVED
+    for (const protectedFile of [
+      '.github/workflows/factory-automode-enqueue.yml',
+      '.github/softwarefactory-policy.json',
+      '.github/github-app.yml',
+      'CODEOWNERS',
+      '.github/CODEOWNERS',
+      'docs/CODEOWNERS',
+      'tools/engineering-factory/review-history.mjs',
+      'tools/engineering-factory/pull-signals.mjs',
+      'tools/engineering-factory/no-python-guard.mjs',
+      'tests/engineering-factory/coverage-reporter.mjs'
+    ]) {
+      const humanProtectedReplay = runApplyReplay(
+        {author: {__typename: 'User', login: 'cyrusjamula'}},
+        [protectedFile]
+      );
+      assert.equal(humanProtectedReplay.enqueueCalls.length, 0);
+      assert.deepEqual(JSON.parse(humanProtectedReplay.stdout), {
+        action: 'SKIP',
+        number: 180,
+        reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+      });
+    }
 
     // 4. Write job admits protected-path PR when an independent non-bot human APPROVED exact headRefOid
     const approvedProtectedReplay = runApplyReplay(
