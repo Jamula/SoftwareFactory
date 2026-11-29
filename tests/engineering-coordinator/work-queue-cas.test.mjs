@@ -3916,8 +3916,51 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     nowMs: 20_000
   }).reason, 'INVALID_TASKS');
 
-  // 6. claimAutonomousIssueLease & claimWorkQueueLease universal mode: DUPLICATE_ISSUE_CLAIM, PATH_CONFLICT, cross-harness denial, and same-harness CAS reclamation
+  // 6. claimAutonomousIssueLease & claimWorkQueueLease universal mode: DUPLICATE_ISSUE_CLAIM, PATH_CONFLICT, getter safety, cross-harness denial, and same-harness CAS reclamation
   assert.equal((await claimAutonomousIssueLease(null)).reason, 'INVALID_CLAIM_OPTIONS');
+  let getterInvocations = 0;
+  const throwingConfigOpts = {
+    refStore: spellbookStore,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/a.ts'],
+      workerId: 'w',
+      runId: 2999,
+      leaseTtlMs: 60_000
+    },
+    nowMs: 20_000
+  };
+  Object.defineProperty(throwingConfigOpts, 'config', {
+    enumerable: true,
+    get() {
+      getterInvocations++;
+      throw new Error('config getter must never run');
+    }
+  });
+  const proxyCandidateOpts = {
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: new Proxy({}, {
+      get() {
+        getterInvocations++;
+        throw new Error('candidate proxy must never run');
+      }
+    }),
+    nowMs: 20_000
+  };
+  assert.equal((await claimAutonomousIssueLease(throwingConfigOpts)).reason, 'INVALID_CLAIM_OPTIONS');
+  assert.equal((await claimAutonomousIssueLease(proxyCandidateOpts)).reason, 'INVALID_CANDIDATE');
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: makePrCandidate({repository: spellbookRepo, repositoryId: spellbookRepoId, lane: 'src', ownedPaths: ['src/a.ts']}),
+    nowMs: 20_000
+  })).reason, 'INVALID_CLAIM_OPTIONS');
+  assert.equal(getterInvocations, 0);
   assert.equal((await claimAutonomousIssueLease({
     refStore: spellbookStore,
     config: spellbookConfig,

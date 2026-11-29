@@ -48,6 +48,7 @@ const issueOptionKeys = [
   'onboardingConsent',
   'enforceUniversalClaim'
 ];
+const issueOptionKeySet = new Set(issueOptionKeys);
 const claimLabelSet = new Set(ACTIVE_ISSUE_CLAIM_LABELS);
 const validLogin = value => typeof value === 'string' && !value.includes('..') &&
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(?:\[bot\])?$/.test(value);
@@ -102,7 +103,7 @@ function extractActiveClaimLabels(rawLabels) {
   return matched;
 }
 
-export async function readIssueIdentity(number, request = fetch, scope = {}) {
+async function readIssueIdentityCore(number, request, scope, requireExplicitOwnership) {
   const resolved = resolveTrustedScope(scope);
   if (!resolved) return blocked('TRUST_UNKNOWN');
   if (!positive(number)) return blocked('INVALID_ISSUE');
@@ -113,39 +114,65 @@ export async function readIssueIdentity(number, request = fetch, scope = {}) {
       Object.hasOwn(issue, 'pull_request') || !['open', 'closed'].includes(issue.state)) {
     return blocked('IDENTITY_UNKNOWN');
   }
+  const hasAssignees = Object.hasOwn(issue, 'assignees');
+  const hasLabels = Object.hasOwn(issue, 'labels');
+  if (requireExplicitOwnership && (!hasAssignees || !hasLabels)) {
+    return blocked('IDENTITY_UNKNOWN');
+  }
   let assignees = [];
-  if (Object.hasOwn(issue, 'assignees')) {
+  if (hasAssignees) {
     const parsedAssignees = extractAssignees(readOwn(issue, 'assignees'));
     if (parsedAssignees === null) return blocked('IDENTITY_UNKNOWN');
     assignees = parsedAssignees;
   }
   let claimLabels = [];
-  if (Object.hasOwn(issue, 'labels')) {
+  if (hasLabels) {
     const parsedLabels = extractActiveClaimLabels(readOwn(issue, 'labels'));
     if (parsedLabels === null) return blocked('IDENTITY_UNKNOWN');
     claimLabels = parsedLabels;
   }
   const identity = {...blocked('IDENTITY_ONLY'), number, state: issue.state};
-  if (assignees.length > 0) identity.assignees = Object.freeze(assignees);
-  if (claimLabels.length > 0) identity.claimLabels = Object.freeze(claimLabels);
+  if (requireExplicitOwnership || assignees.length > 0) identity.assignees = Object.freeze(assignees);
+  if (requireExplicitOwnership || claimLabels.length > 0) identity.claimLabels = Object.freeze(claimLabels);
   return identity;
 }
 
+export async function readIssueIdentity(number, request = fetch, scope = {}) {
+  return readIssueIdentityCore(number, request, scope, false);
+}
+
+export async function readAutonomousIssueIdentity(number, request = fetch, scope = {}) {
+  return readIssueIdentityCore(number, request, scope, true);
+}
+
 export async function reconcileAutonomousIssueTrigger(env, options = {}) {
-  if (!ownOptional(options, issueOptionKeys)) {
+  if (options === null || typeof options !== 'object' || types.isProxy(options) ||
+      Array.isArray(options) ||
+      (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null) ||
+      !Reflect.ownKeys(options).every(key => {
+        const desc = Object.getOwnPropertyDescriptor(options, key);
+        return typeof key === 'string' && issueOptionKeySet.has(key) &&
+          desc !== undefined && desc.enumerable === true && Object.hasOwn(desc, 'value');
+      })) {
     return blockedTrigger('TRUST_UNKNOWN');
   }
-  return reconcileIssueTrigger(env, {...options, enforceUniversalClaim: true});
+  return reconcileIssueTriggerCore(env, options, true);
 }
 
 export async function reconcileIssueTrigger(env, options = {}) {
+  return reconcileIssueTriggerCore(env, options, false);
+}
+
+async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
   if (!ownOptional(options, issueOptionKeys) || !ownOptional(env, ['GITHUB_EVENT_NAME'])) {
     return blockedTrigger('TRUST_UNKNOWN');
   }
-  const enforceUniversalClaim = readOwn(options, 'enforceUniversalClaim', false);
-  if (typeof enforceUniversalClaim !== 'boolean') {
+  const rawEnforce = readOwn(options, 'enforceUniversalClaim');
+  if ((rawEnforce !== undefined && typeof rawEnforce !== 'boolean') ||
+      (forceAutonomous && rawEnforce === false)) {
     return blockedTrigger('TRUST_UNKNOWN');
   }
+  const enforceUniversalClaim = forceAutonomous || rawEnforce === true;
   const resolved = resolveTrustedScope(options);
   if (!resolved) return blockedTrigger('TRUST_UNKNOWN');
   const manual = readOwn(env, 'GITHUB_EVENT_NAME') === 'workflow_dispatch';
@@ -203,10 +230,10 @@ export async function reconcileIssueTrigger(env, options = {}) {
   try {
     current = await (readIdentity
       ? readIdentity(number)
-      : readIssueIdentity(number, request, {
+      : readIssueIdentityCore(number, request, {
         repository: resolved.repository, repositoryId,
         branch: resolved.branch, workflowPath: resolved.workflowPath
-      }));
+      }, enforceUniversalClaim));
     if (resolvedLinkedPrs === undefined && typeof readLinkedPullRequests === 'function') {
       resolvedLinkedPrs = await readLinkedPullRequests(number);
     }
@@ -229,8 +256,12 @@ export async function reconcileIssueTrigger(env, options = {}) {
   }
 
   const rawAssignees = readOwn(current, 'assignees');
-  const assignees = rawAssignees === undefined ? [] : extractAssignees(rawAssignees);
   const rawClaimLabels = readOwn(current, 'claimLabels');
+  if (enforceUniversalClaim && current.state === 'open' &&
+      (rawAssignees === undefined || rawClaimLabels === undefined)) {
+    return blockedTrigger('IDENTITY_UNKNOWN');
+  }
+  const assignees = rawAssignees === undefined ? [] : extractAssignees(rawAssignees);
   const claimLabels = rawClaimLabels === undefined ? [] : extractActiveClaimLabels(rawClaimLabels);
   if (assignees === null || claimLabels === null ||
       (rawClaimLabels !== undefined && claimLabels.length !== rawClaimLabels.length)) {

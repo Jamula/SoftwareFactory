@@ -706,16 +706,18 @@ function evaluateCandidateAndPool(
  * GitHub Copilot Cloud Agent, Cloud Automations, and @microsoft/copilot-sdk v2.0.3.
  */
 export function evaluateAutonomousCloudAgentAdmission(input) {
-  if (!plainObject(input, TOP_LEVEL_KEYS)) {
-    return deny('EVIDENCE_UNKNOWN', 'ADMISSION_INPUT_INVALID');
-  }
-  return evaluateCloudAgentAdmission({...input, enforceUniversalClaim: true});
+  return evaluateCloudAgentAdmissionCore(input, true);
 }
 
 export function evaluateCloudAgentAdmission(input) {
+  return evaluateCloudAgentAdmissionCore(input, false);
+}
+
+function evaluateCloudAgentAdmissionCore(input, forceAutonomous) {
   if (!plainObject(input, TOP_LEVEL_KEYS) || !Object.hasOwn(input, 'stop') ||
       typeof input.stop !== 'boolean' ||
-      (Object.hasOwn(input, 'enforceUniversalClaim') && typeof input.enforceUniversalClaim !== 'boolean')) {
+      (Object.hasOwn(input, 'enforceUniversalClaim') && typeof input.enforceUniversalClaim !== 'boolean') ||
+      (forceAutonomous && input.enforceUniversalClaim === false)) {
     return deny('EVIDENCE_UNKNOWN', 'ADMISSION_INPUT_INVALID');
   }
   if (input.stop) {
@@ -744,7 +746,7 @@ export function evaluateCloudAgentAdmission(input) {
   const modelDenial = evaluateModelCapability(input.model);
   if (modelDenial) return modelDenial;
 
-  const requireUniversalBundle = input.enforceUniversalClaim === true;
+  const requireUniversalBundle = forceAutonomous || input.enforceUniversalClaim === true;
 
   const billingCheck = evaluateBillingAndCredits(
     input.billingEntitlement,

@@ -9,6 +9,7 @@ import {
   PRIMARY_ISSUE_CLAIM_LABEL,
   buildIssueClaimStampPayload,
   evaluateUniversalIssueClaim,
+  readAutonomousIssueIdentity,
   readIssueIdentity,
   reconcileAutonomousIssueTrigger,
   reconcileIssueTrigger
@@ -328,8 +329,32 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   candidateGeneration: 2
  }), 'PATH_CONFLICT');
 
- // reconcileAutonomousIssueTrigger requires onboardingConsent, linked-PR inventory, and active CAS leases
+ // reconcileAutonomousIssueTrigger requires explicit assignees + claimLabels ownership evidence, onboardingConsent, linked-PR inventory, and active CAS leases
+ const explicitEmptyIdentity = {...identity, assignees: [], claimLabels: []};
+ const strictFetchMissingOwnership = await readAutonomousIssueIdentity(42, async () => new Response(JSON.stringify(issue)));
+ assert.equal(strictFetchMissingOwnership.reason, 'IDENTITY_UNKNOWN');
+ const strictFetchEmptyOwnership = await readAutonomousIssueIdentity(42, async () => new Response(JSON.stringify({
+  ...issue,
+  assignees: [],
+  labels: [{name: 'enhancement'}]
+ })));
+ assert.deepEqual(strictFetchEmptyOwnership, {
+  shadow: true,
+  evidenceComplete: false,
+  reason: 'IDENTITY_ONLY',
+  number: 42,
+  state: 'open',
+  assignees: [],
+  claimLabels: []
+ });
+
  deny(await reconcileAutonomousIssueTrigger(spellbookEnv, null), 'TRUST_UNKNOWN');
+ const extraGetterOpts = {scope: spellbookScope};
+ Object.defineProperty(extraGetterOpts, 'extraTrap', {
+  enumerable: true,
+  get() { throw new Error('unlisted getter must never run'); }
+ });
+ deny(await reconcileAutonomousIssueTrigger(spellbookEnv, extraGetterOpts), 'TRUST_UNKNOWN');
  deny(await reconcileIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
   enforceUniversalClaim: 'yes'
@@ -339,23 +364,41 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   clock: () => 500,
   readIdentity: countingIdentity
  }), 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+ // Incomplete identity omitting assignees/claimLabels fails closed in strict mode
  deny(await reconcileAutonomousIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
   clock: () => 500,
   readIdentity: async () => identity,
+  onboardingConsent: validSpellbookConsent,
+  readLinkedPullRequests: async () => [],
+  readActiveLeases: async () => [],
+  candidateLane: 'src',
+  candidatePaths: ['src/main.ts'],
+  candidateGeneration: 1
+ }), 'IDENTITY_UNKNOWN');
+ deny(await reconcileAutonomousIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => explicitEmptyIdentity,
   onboardingConsent: validSpellbookConsent
  }), 'LINKED_PR_INVENTORY_REQUIRED');
  deny(await reconcileAutonomousIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
   clock: () => 500,
-  readIdentity: async () => identity,
+  readIdentity: async () => explicitEmptyIdentity,
   onboardingConsent: validSpellbookConsent,
   readLinkedPullRequests: async () => []
  }), 'ACTIVE_LEASES_REQUIRED');
  const autonomousMatched = await reconcileAutonomousIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
   clock: () => 500,
-  readIdentity: async () => identity,
+  request: async () => new Response(JSON.stringify({
+   number: 42,
+   state: 'open',
+   repository_url: 'https://api.github.com/repos/Jamula/Spellbook',
+   assignees: [],
+   labels: [{name: 'P0'}]
+  })),
   onboardingConsent: validSpellbookConsent,
   readLinkedPullRequests: async () => [],
   readActiveLeases: async () => [],

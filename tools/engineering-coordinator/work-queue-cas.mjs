@@ -1160,21 +1160,21 @@ async function executeCasTransition(refStore, maxCasAttempts, transformState) {
 }
 
 export async function claimAutonomousIssueLease(options) {
-  if (options === null || typeof options !== 'object' || types.isProxy(options) ||
-      Array.isArray(options) || Object.getPrototypeOf(options) !== Object.prototype ||
-      !isOwnEnumerableData(options, 'candidate') || options.candidate?.targetType !== 'issue') {
-    return denyMutation('INVALID_CLAIM_OPTIONS');
-  }
-  return claimWorkQueueLease({...options, enforceUniversalClaim: true});
+  return claimWorkQueueLeaseCore(options, true);
 }
 
 export async function claimWorkQueueLease(options) {
+  return claimWorkQueueLeaseCore(options, false);
+}
+
+async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
   if (!isPlainRecord(
     options,
     ['refStore', 'config', 'candidate', 'nowMs'],
     ['stop', 'force', 'maxCasAttempts', 'githubIssue', 'harness', 'agentLogin', 'expiredBotLease', 'onboardingConsent', 'enforceUniversalClaim']
   ) ||
-      (options.enforceUniversalClaim !== undefined && typeof options.enforceUniversalClaim !== 'boolean')) {
+      (options.enforceUniversalClaim !== undefined && typeof options.enforceUniversalClaim !== 'boolean') ||
+      (forceAutonomousIssue && options.enforceUniversalClaim === false)) {
     return denyMutation('INVALID_CLAIM_OPTIONS');
   }
   if (options.force === true) return denyMutation('FORCE_UPDATE_FORBIDDEN');
@@ -1198,14 +1198,18 @@ export async function claimWorkQueueLease(options) {
 
   const checked = validateCandidate(options.candidate, options.config, options.nowMs);
   if (!checked.ok) return denyMutation(checked.reason);
+  if (forceAutonomousIssue && options.candidate.targetType !== 'issue') {
+    return denyMutation('INVALID_CLAIM_OPTIONS');
+  }
 
-  const strictIssueClaim = options.enforceUniversalClaim === true ||
+  const enforceUniversal = forceAutonomousIssue || options.enforceUniversalClaim === true;
+  const strictIssueClaim = enforceUniversal ||
     options.onboardingConsent !== undefined ||
     options.githubIssue !== undefined ||
     options.expiredBotLease !== undefined;
 
   if (strictIssueClaim && options.candidate.targetType === 'issue') {
-    if (options.enforceUniversalClaim === true || options.onboardingConsent !== undefined) {
+    if (enforceUniversal || options.onboardingConsent !== undefined) {
       const consentCheck = validateOnboardingConsent(
         options.onboardingConsent,
         options.config.project.repository,
