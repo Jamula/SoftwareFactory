@@ -355,11 +355,21 @@ jobs:
               reviewCursor = rConn?.pageInfo?.endCursor ?? null;
             }
             let reviewsComplete = !reviewsHasNext && reviewNodes.length <= 200;
+            const VALID_REVIEW_STATES = new Set(['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED', 'PENDING']);
+            const VALID_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,79}$/;
+            const VALID_SHA_RE = /^[0-9a-f]{40}$/;
             const reviews = [];
             for (const rv of reviewNodes.slice(0, 200)) {
               const login = rv?.author?.login;
               const dbId = rv?.databaseId;
-              if (typeof login !== 'string' || login.length === 0 || !Number.isSafeInteger(dbId) || dbId <= 0) {
+              const state = String(rv?.state ?? '');
+              const commitOid = rv?.commit === null || rv?.commit === undefined ? null : rv?.commit?.oid;
+              const rawBody = rv?.body === null || rv?.body === undefined ? '' : rv?.body;
+              if (typeof login !== 'string' || !VALID_LOGIN_RE.test(login) ||
+                  !Number.isSafeInteger(dbId) || dbId <= 0 ||
+                  !VALID_REVIEW_STATES.has(state) ||
+                  (commitOid !== null && (typeof commitOid !== 'string' || !VALID_SHA_RE.test(commitOid))) ||
+                  typeof rawBody !== 'string' || rawBody.length > 65536 || rawBody.includes('\u0000')) {
                 reviewsComplete = false;
                 continue;
               }
@@ -367,9 +377,9 @@ jobs:
                 id: dbId,
                 reviewerLogin: login,
                 reviewerIsBot: rv?.author?.__typename !== 'User',
-                state: String(rv.state ?? 'COMMENTED'),
-                commitOid: typeof rv?.commit?.oid === 'string' ? rv.commit.oid : null,
-                body: String(rv.body ?? '').replaceAll('\u0000', '').slice(0, 65536)
+                state,
+                commitOid,
+                body: rawBody
               });
             }
 
@@ -439,8 +449,11 @@ jobs:
                 ? lastCommit.statusCheckRollup.state
                 : null;
 
+            const rawAuthorLogin = typeof pr?.author?.login === 'string' ? pr.author.login : '';
+            const hasValidAuthor = VALID_LOGIN_RE.test(rawAuthorLogin);
+
             pullRequests.push({
-              id: String(pr.id ?? ''),
+              id: hasValidAuthor ? String(pr.id ?? '') : 'INVALID_AUTHOR_IDENTITY',
               number: prNum,
               state: String(pr.state ?? ''),
               isDraft: Boolean(pr.isDraft),
@@ -454,9 +467,7 @@ jobs:
                 : {id: String(pr.mergeQueueEntry.id ?? '')},
               mergeable: String(pr.mergeable ?? 'UNKNOWN'),
               mergeStateStatus: String(pr.mergeStateStatus ?? 'UNKNOWN'),
-              authorLogin: typeof pr?.author?.login === 'string' && pr.author.login.length > 0
-                ? pr.author.login
-                : 'unknown-actor',
+              authorLogin: hasValidAuthor ? rawAuthorLogin : 'invalid-author',
               authorIsBot: pr?.author?.__typename !== 'User',
               changedFilesComplete,
               files: allFiles.slice(0, 500),
@@ -648,6 +659,11 @@ jobs:
               return isBot === true && /^copilot-pull-request-reviewer(?:\[bot\])?$/i.test(login);
             }
 
+            function normalizeActorLogin(login, isBot) {
+              const lower = login.toLowerCase();
+              return isBot && lower.endsWith("[bot]") ? lower.slice(0, -5) : lower;
+            }
+
             function isClearCopilotSummary(reviewId, body) {
               if (!Number.isSafeInteger(reviewId) || reviewId <= 0 || typeof body !== "string" || body.length === 0 || body.length > 65536 || body.includes("\u0000")) {
                 return false;
@@ -806,8 +822,8 @@ jobs:
 
                 const authorLogin = typeof pr.author?.login === "string" ? pr.author.login : "";
                 if (!LOGIN_RE.test(authorLogin)) return {ok: false, reason: "INVALID_AUTHOR"};
-                const authorLower = authorLogin.toLowerCase();
                 const authorIsBot = pr.author?.__typename !== "User" || BOT_LOGIN_RE.test(authorLogin);
+                const authorKey = normalizeActorLogin(authorLogin, authorIsBot);
 
                 const fileSet = new Set();
                 let changedFilesComplete = true;
@@ -873,13 +889,13 @@ jobs:
                   const login = rv?.author?.login;
                   const dbId = rv?.databaseId;
                   const state = String(rv?.state || "");
-                  const commitOid = typeof rv?.commit?.oid === "string" ? rv.commit.oid : null;
+                  const commitOid = rv?.commit === null || rv?.commit === undefined ? null : rv?.commit?.oid;
                   const rawBody = rv?.body === null || rv?.body === undefined ? "" : rv.body;
                   if (!LOGIN_RE.test(String(login || "")) ||
                       !Number.isSafeInteger(dbId) ||
                       dbId <= 0 ||
                       !REVIEW_STATES.has(state) ||
-                      (commitOid !== null && !SHA_RE.test(commitOid)) ||
+                      (commitOid !== null && (typeof commitOid !== "string" || !SHA_RE.test(commitOid))) ||
                       typeof rawBody !== "string" ||
                       rawBody.length > 65536 ||
                       rawBody.includes("\u0000")) {
@@ -887,17 +903,20 @@ jobs:
                   }
                   const revIsBotFlag = rv?.author?.__typename !== "User";
                   if (state === "PENDING") hasPendingReview = true;
-                  const revLower = login.toLowerCase();
-                  const independent = revLower !== authorLower;
                   const revIsBot = revIsBotFlag || BOT_LOGIN_RE.test(login);
+                  const revKey = normalizeActorLogin(login, revIsBot);
+                  const independent = revKey !== authorKey;
                   if (DECISION_REVIEW_STATES.has(state)) {
-                    latestStateByReviewer.set(revLower, {state, commitOid, independent, revIsBot});
+                    latestStateByReviewer.set(revKey, {state, commitOid, independent, revIsBot});
                   }
-                  if (independent && (state === "APPROVED" || state === "COMMENTED") &&
-                      isCopilotReviewer(login, revIsBotFlag)) {
-                    latestCopilotReview = {id: dbId, body: rawBody};
-                    if (commitOid === item.expectedHeadOid) {
-                      latestCopilotExact = {id: dbId, body: rawBody};
+                  if (independent && isCopilotReviewer(login, revIsBotFlag)) {
+                    if (state === "APPROVED" || state === "COMMENTED") {
+                      latestCopilotReview = {id: dbId, body: rawBody};
+                      if (commitOid === item.expectedHeadOid) {
+                        latestCopilotExact = {id: dbId, body: rawBody};
+                      }
+                    } else {
+                      latestCopilotExact = null;
                     }
                   }
                 }
@@ -914,7 +933,7 @@ jobs:
                   }
                 }
 
-                if (touchesProtected && authorIsBot && !humanApprovedExactHead) {
+                if (touchesProtected && !humanApprovedExactHead) {
                   return {ok: false, reason: "PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL"};
                 }
                 if (hasPendingReview || hasChangesRequested) {
@@ -959,13 +978,12 @@ jobs:
                 if (latestCopilotExact !== null && !isClearCopilotSummary(latestCopilotExact.id, latestCopilotExact.body)) {
                   return {ok: false, reason: "COPILOT_SUMMARY_NOT_CLEAR"};
                 }
-                const copilotCarryForwardClear =
-                  latestCopilotExact !== null ||
-                  (latestCopilotReview !== null && isClearCopilotSummary(latestCopilotReview.id, latestCopilotReview.body));
-                if (!humanApprovedExactHead && !copilotCarryForwardClear) {
+                if (!humanApprovedExactHead && latestCopilotExact === null) {
                   return {
                     ok: false,
-                    reason: latestCopilotReview !== null ? "COPILOT_SUMMARY_NOT_CLEAR" : "INDEPENDENT_REVIEW_REQUIRED"
+                    reason: latestCopilotReview !== null && !isClearCopilotSummary(latestCopilotReview.id, latestCopilotReview.body)
+                      ? "COPILOT_SUMMARY_NOT_CLEAR"
+                      : "INDEPENDENT_REVIEW_REQUIRED"
                   };
                 }
 
