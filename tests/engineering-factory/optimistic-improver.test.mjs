@@ -3,19 +3,30 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildAiCreditAndAutonomyScorecard} from '../../tools/engineering-factory/ai-credit-scorecard.mjs';
 import {
+  ALLOWED_TELEMETRY_CONSENT_CATEGORIES,
+  BILLING_ATTRIBUTION_SCOPES,
+  CONSUMER_RECEIPT_EVIDENCE_CLASSES,
+  CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION,
+  CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION,
   GOVERNED_CONTRACT_DOMAINS,
   KAIZEN_COHORT_SOURCES,
   KAIZEN_EVIDENCE_MODES,
   KNOWN_ROLLBACK_REASONS,
+  MILESTONE_FORECAST_STATES,
   MIN_COHORT_ACCEPTED_OUTCOMES,
+  MIN_CROSS_CONSUMER_REPOSITORIES,
   PROPOSAL_SCOPES,
   REQUIRED_GATE_PIPELINE,
+  aggregateCrossConsumerFactoryLearning,
   buildAutomaticRevertCandidateSpec,
   evaluateKaizenCohortReadout,
   proposeOptimisticImprovements,
   queryCausalAuditTrail,
-  verifyCohortImprovementOrRollback
+  verifyAndQuarantineConsumerReceipts,
+  verifyCohortImprovementOrRollback,
+  verifyConsumerTelemetryConsent
 } from '../../tools/engineering-factory/optimistic-improver.mjs';
+import {createExecutionReceipt} from '../../tools/engineering-factory/telemetry.mjs';
 
 const SF_REPO_ID = 1471342715;
 const FAMILYTREE_REPO_ID = 3333333333;
@@ -3498,5 +3509,1147 @@ test('docs/evidence/m02-07-kaizen-audit-cohort.json deterministically verifies P
     assert.deepEqual(standardRevertSpec[key], expectedVal, `standardRevertSpec.${key}`);
   }
 });
+
+test('verifies default-off revocable consent, quarantines untrusted/unattributed receipts, and aggregates cross-consumer learning fail-closed', () => {
+  assert.equal(CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION, 1);
+  assert.equal(CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION, 1);
+  assert.equal(MIN_CROSS_CONSUMER_REPOSITORIES, 2);
+  assert.deepEqual(BILLING_ATTRIBUTION_SCOPES, ['repository', 'account', 'unverified']);
+  assert.deepEqual(CONSUMER_RECEIPT_EVIDENCE_CLASSES, [
+    'verified-autonomous-outcome',
+    'synthetic-fixture',
+    'historical-github-proxy'
+  ]);
+  assert.equal(ALLOWED_TELEMETRY_CONSENT_CATEGORIES.includes('milestone-eta-drift'), true);
+  assert.deepEqual(MILESTONE_FORECAST_STATES, [
+    'accepted-complete',
+    'open',
+    'overdue',
+    'cancelled',
+    'issue-closed-unaccepted',
+    'missing-evidence'
+  ]);
+
+  const SPELLBOOK_ID = 200011;
+  const FAMILYTREE_ID = 200036;
+  const FAMILYHUB_ID = 200012;
+  const WORKFLOW_SHA = '1'.repeat(40);
+  const POLICY_SHA_A = 'a'.repeat(40);
+  const POLICY_SHA_B = 'b'.repeat(40);
+  const HEAD_SHA = 'c'.repeat(40);
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const NOW = 1_800_000_000_000;
+
+  const makeConsent = (overrides = {}) => ({
+    schemaVersion: 1,
+    enabled: true,
+    consentVersion: 1,
+    scope: 'sanitized-stage-and-gate-receipts',
+    targetFactoryRepository: 'Jamula/SoftwareFactory',
+    targetFactoryRepositoryId: SF_REPO_ID,
+    retentionDays: 30,
+    allowedCategories: [
+      'stage-latency',
+      'gate-outcomes',
+      'coverage-counts',
+      'rework-counts',
+      'onboarding-usability',
+      'milestone-eta-drift'
+    ],
+    ...overrides
+  });
+  const makeContext = (overrides = {}) => ({
+    repositoryId: SPELLBOOK_ID,
+    repositorySlug: 'example/spellbook',
+    defaultBranch: 'main',
+    policyCommitSha: POLICY_SHA_A,
+    policySource: 'trusted-default-branch',
+    ...overrides
+  });
+
+  // Default-off, separate from "go" autonomous delivery, 1-commit revocation, and untrusted source rejection
+  assert.equal(verifyConsumerTelemetryConsent(undefined, makeContext()).reason, 'CONSENT_DEFAULT_OFF');
+  assert.equal(
+    verifyConsumerTelemetryConsent(null, makeContext({autonomousDeliveryAuthorized: true})).reason,
+    'SEPARATE_TELEMETRY_CONSENT_REQUIRED'
+  );
+  assert.equal(
+    verifyConsumerTelemetryConsent(
+      makeConsent({enabled: false}),
+      makeContext({autonomousDeliveryAuthorized: true})
+    ).reason,
+    'SEPARATE_TELEMETRY_CONSENT_REQUIRED'
+  );
+  assert.equal(
+    verifyConsumerTelemetryConsent(makeConsent({enabled: false}), makeContext()).reason,
+    'CONSENT_DEFAULT_OFF'
+  );
+  assert.equal(
+    verifyConsumerTelemetryConsent(makeConsent({revoked: true}), makeContext()).reason,
+    'CONSENT_REVOKED'
+  );
+  assert.equal(
+    verifyConsumerTelemetryConsent(makeConsent(), makeContext({policySource: 'pull-request-head'})).reason,
+    'UNTRUSTED_CONSENT_SOURCE'
+  );
+  for (const badCtx of [
+    null,
+    makeContext({repositorySlug: 'bad slug'}),
+    makeContext({repositorySlug: 'example/repo.git'}),
+    makeContext({defaultBranch: 'bad..branch'}),
+    makeContext({repositoryId: SF_REPO_ID, repositorySlug: 'example/not-factory'}),
+    makeContext({autonomousDeliveryAuthorized: 'yes'})
+  ]) {
+    assert.equal(verifyConsumerTelemetryConsent(makeConsent(), badCtx).reason, 'INVALID_CONSENT_CONTEXT');
+  }
+  for (const badConsent of [
+    makeConsent({retentionDays: 91}),
+    makeConsent({allowedCategories: []}),
+    makeConsent({allowedCategories: ['unknown-cat']}),
+    makeConsent({targetFactoryRepositoryId: 999}),
+    makeConsent({revoked: 'yes'})
+  ]) {
+    assert.equal(verifyConsumerTelemetryConsent(badConsent, makeContext()).reason, 'INVALID_CONSENT_CONTRACT');
+  }
+  const verifiedConsent = verifyConsumerTelemetryConsent(makeConsent(), makeContext());
+  assert.equal(verifiedConsent.consented, true);
+  assert.equal(verifiedConsent.liveExport, false);
+  assert.equal(verifiedConsent.liveActivation, false);
+
+  const makeSpanId = idx => Number(idx).toString(16).padStart(16, '0');
+  const makeTraceparent = idx => `00-${TRACE_ID}-${makeSpanId(idx)}-01`;
+
+  const makeExecReceipt = (repoId, idx, extra = {}) =>
+    createExecutionReceipt({
+      source: 'github-hosted',
+      repositoryId: repoId,
+      receiptId: `rcpt-${repoId}-${idx}`,
+      observedMs: NOW - 5_000,
+      stage: 'acceptance',
+      outcome: 'eligible',
+      reason: 'NONE',
+      durationMs: 10_000,
+      stages: {
+        ci: 90_000,
+        'merge-shadow': 140_000,
+        acceptance: 10_000
+      },
+      quota: {verified: false},
+      cost: {verified: false},
+      humanTouches: {verified: true, count: 0},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(idx)},
+      ...extra
+    });
+
+  const makeConsumerReceipt = (repoId, idx, policySha, overrides = {}) => ({
+    schemaVersion: 1,
+    receiptId: `rcpt-${repoId}-${idx}`,
+    repositoryId: repoId,
+    evidenceClass: 'verified-autonomous-outcome',
+    milestoneBucket: 'onboarding',
+    observedAtMs: NOW - 5_000,
+    consentBinding: {
+      consentVersion: 1,
+      policyCommitSha: policySha,
+      defaultBranchRef: 'main'
+    },
+    provenance: {
+      runnerEnvironment: 'github-hosted',
+      callerRepositoryId: repoId,
+      calledWorkflowRepoId: SF_REPO_ID,
+      calledWorkflowId: 'reusable-kpi-telemetry',
+      pinnedWorkflowSha: WORKFLOW_SHA,
+      headCommitSha: HEAD_SHA,
+      exactHeadVerified: true,
+      traceparent: makeTraceparent(idx)
+    },
+    billingAttribution: {
+      actionsCompute: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account'},
+      artifactStorage: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account-pooled'},
+      cloudSandbox: {attributionScope: 'account', sandboxSeconds: null},
+      aiCredits: {attributionScope: 'account', aiCreditsUsed: null, incrementalBilledUsdCents: null},
+      accountHardStopStatus: 'verified-enforced'
+    },
+    executionReceipt: makeExecReceipt(repoId, idx),
+    gateSummary: {
+      headCommitSha: HEAD_SHA,
+      coveredLines: 980,
+      totalLines: 1000,
+      coveredBranches: 920,
+      totalBranches: 1000,
+      minLinePct: 97,
+      minBranchPct: 90,
+      requiredChecksPassed: true,
+      exactHeadApprovedReview: true,
+      securityClear: true,
+      gateBypasses: 0,
+      candidateRounds: 2,
+      reworkRounds: 1
+    },
+    ...overrides
+  });
+
+  // Invalid top-level ingestion inputs, coverage floors, and duplicate/untrusted consumer registry entries
+  assert.equal(verifyAndQuarantineConsumerReceipts(null).reason, 'INVALID_INGESTION_INPUT');
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      nowMs: NOW,
+      maxAgeMs: 60_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [{bad: true}],
+      receipts: []
+    }).reason,
+    'INVALID_CONSUMER_ENTRY'
+  );
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      nowMs: NOW,
+      maxAgeMs: 60_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [{...makeContext({policySource: 'fork-branch'}), requiredCoverage: {minLinePct: 97, minBranchPct: 90}}],
+      receipts: []
+    }).reason,
+    'UNTRUSTED_CONSENT_SOURCE'
+  );
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      nowMs: NOW,
+      maxAgeMs: 60_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [{...makeContext(), requiredCoverage: {minLinePct: 94, minBranchPct: 90}}],
+      receipts: []
+    }).reason,
+    'INVALID_CONSUMER_COVERAGE_POLICY'
+  );
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      nowMs: NOW,
+      maxAgeMs: 60_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [
+        {...makeContext(), requiredCoverage: {minLinePct: 97, minBranchPct: 90}},
+        {...makeContext(), requiredCoverage: {minLinePct: 97, minBranchPct: 90}}
+      ],
+      receipts: []
+    }).reason,
+    'DUPLICATE_CONSUMER_REGISTRATION'
+  );
+
+  // Quarantine classification across privacy, consent, provenance, billing, gate, forecast, synthetic, and proxy classes
+  const runtimePat = ['github', '_pat_', 'Z'.repeat(24)].join('');
+  const runtimeSlack = ['xox', 'b-', '1'.repeat(12)].join('');
+  const runtimeGoogle = ['AI', 'za', 'B'.repeat(24)].join('');
+  const runtimeGitlab = ['gl', 'pat-', 'C'.repeat(16)].join('');
+  const getterReceipt = makeConsumerReceipt(SPELLBOOK_ID, 90, POLICY_SHA_A);
+  Object.defineProperty(getterReceipt, 'observedAtMs', {
+    enumerable: true,
+    get() {
+      return NOW - 5_000;
+    }
+  });
+
+  const DRIFT_ONLY_REPO_ID = 200099;
+  const consumers = [
+    {
+      ...makeContext({repositoryId: SPELLBOOK_ID, repositorySlug: 'example/spellbook', policyCommitSha: POLICY_SHA_A}),
+      requiredCoverage: {minLinePct: 97, minBranchPct: 90},
+      telemetryLearning: makeConsent({
+        allowedCategories: ['stage-latency', 'gate-outcomes', 'coverage-counts', 'rework-counts']
+      })
+    },
+    {
+      ...makeContext({repositoryId: FAMILYTREE_ID, repositorySlug: 'example/family-tree', policyCommitSha: POLICY_SHA_B}),
+      requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+      telemetryLearning: makeConsent({revoked: true})
+    },
+    {
+      ...makeContext({repositoryId: FAMILYHUB_ID, repositorySlug: 'example/family-hub', policyCommitSha: POLICY_SHA_B}),
+      requiredCoverage: {minLinePct: 100, minBranchPct: 100},
+      autonomousDeliveryAuthorized: true
+    },
+    {
+      ...makeContext({repositoryId: DRIFT_ONLY_REPO_ID, repositorySlug: 'example/drift-only', policyCommitSha: POLICY_SHA_A}),
+      requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+      telemetryLearning: makeConsent({
+        allowedCategories: ['milestone-eta-drift']
+      })
+    }
+  ];
+
+  const syntheticExec = makeExecReceipt(SPELLBOOK_ID, 70, {source: 'synthetic'});
+  // Same ID/span as validVerified (idx 1) in synthetic-fixture class must NOT suppress verified ingestion
+  const sameIdSyntheticReceipt = makeConsumerReceipt(SPELLBOOK_ID, 1, POLICY_SHA_A, {
+    evidenceClass: 'synthetic-fixture',
+    provenance: {
+      ...makeConsumerReceipt(SPELLBOOK_ID, 1, POLICY_SHA_A).provenance,
+      runnerEnvironment: 'synthetic'
+    },
+    executionReceipt: makeExecReceipt(SPELLBOOK_ID, 1, {source: 'synthetic'})
+  });
+  const proxyReceipt = makeConsumerReceipt(SPELLBOOK_ID, 71, POLICY_SHA_A, {
+    evidenceClass: 'historical-github-proxy',
+    gateSummary: null
+  });
+  const syntheticReceipt = makeConsumerReceipt(SPELLBOOK_ID, 70, POLICY_SHA_A, {
+    evidenceClass: 'synthetic-fixture',
+    provenance: {
+      ...makeConsumerReceipt(SPELLBOOK_ID, 70, POLICY_SHA_A).provenance,
+      runnerEnvironment: 'synthetic'
+    },
+    executionReceipt: syntheticExec
+  });
+  const validVerified = makeConsumerReceipt(SPELLBOOK_ID, 1, POLICY_SHA_A);
+
+  const quarantineRun = verifyAndQuarantineConsumerReceipts({
+    nowMs: NOW,
+    maxAgeMs: 600_000,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers,
+    receipts: [
+      sameIdSyntheticReceipt,
+      validVerified,
+      validVerified,
+      {...validVerified, receiptId: 'rewrapped-exec-id'},
+      syntheticReceipt,
+      proxyReceipt,
+      new Proxy(validVerified, {}),
+      getterReceipt,
+      123,
+      {...validVerified, receiptId: 'ui-leak', title: 'Secret issue title'},
+      {...validVerified, receiptId: 'array-ui-leak', extraList: [{url: 'https://example.test'}]},
+      {...validVerified, receiptId: runtimePat},
+      {...validVerified, receiptId: `id_${runtimeSlack}`},
+      {...validVerified, receiptId: `id_${runtimeGoogle}`},
+      {...validVerified, receiptId: `id_${runtimeGitlab}`},
+      {...validVerified, receiptId: 'secret-leak', milestoneBucket: runtimePat},
+      {...validVerified, receiptId: 'bad-schema', schemaVersion: 2},
+      makeConsumerReceipt(999999, 2, POLICY_SHA_A),
+      makeConsumerReceipt(FAMILYTREE_ID, 3, POLICY_SHA_B),
+      makeConsumerReceipt(FAMILYHUB_ID, 4, POLICY_SHA_B),
+      makeConsumerReceipt(SPELLBOOK_ID, 5, POLICY_SHA_B),
+      makeConsumerReceipt(SPELLBOOK_ID, 6, POLICY_SHA_A, {observedAtMs: NOW + 100}),
+      makeConsumerReceipt(SPELLBOOK_ID, 7, POLICY_SHA_A, {
+        provenance: {...validVerified.provenance, runnerEnvironment: 'self-hosted'}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 8, POLICY_SHA_A, {
+        provenance: {...validVerified.provenance, traceparent: 'bad-trace'}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 9, POLICY_SHA_A, {
+        provenance: {...validVerified.provenance, callerRepositoryId: FAMILYTREE_ID}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 10, POLICY_SHA_A, {
+        provenance: {...validVerified.provenance, pinnedWorkflowSha: '2'.repeat(40)}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 11, POLICY_SHA_A, {
+        billingAttribution: {bad: true}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 12, POLICY_SHA_A, {
+        billingAttribution: {
+          ...validVerified.billingAttribution,
+          accountHardStopStatus: 'invalid'
+        }
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 13, POLICY_SHA_A, {
+        billingAttribution: {
+          ...validVerified.billingAttribution,
+          aiCredits: {attributionScope: 'account', aiCreditsUsed: 0, incrementalBilledUsdCents: 0}
+        }
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 14, POLICY_SHA_A, {
+        billingAttribution: {
+          ...validVerified.billingAttribution,
+          cloudSandbox: {attributionScope: 'unverified', sandboxSeconds: 0}
+        }
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 15, POLICY_SHA_A, {
+        billingAttribution: {
+          ...validVerified.billingAttribution,
+          aiCredits: {attributionScope: 'repository', aiCreditsUsed: 10, incrementalBilledUsdCents: 5}
+        }
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 16, POLICY_SHA_A, {
+        executionReceipt: {...validVerified.executionReceipt, observedMs: NOW - 9_999}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 17, POLICY_SHA_A, {
+        provenance: {...makeConsumerReceipt(SPELLBOOK_ID, 17, POLICY_SHA_A).provenance, exactHeadVerified: false}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 18, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, headCommitSha: 'e'.repeat(40)}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 19, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, minLinePct: 80}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 190, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, minLinePct: 95, coveredLines: 960}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 20, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, coveredLines: 10, totalLines: null}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 21, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, securityClear: 'yes'}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 22, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, gateBypasses: -1}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 23, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, candidateRounds: 2, reworkRounds: 5}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 24, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, gateBypasses: 1}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 25, POLICY_SHA_A, {
+        forecastDriftSummary: {
+          velocitySampleCount: 5,
+          milestoneState: 'accepted-complete',
+          scopeChanged: false,
+          baselineForecastDriftMs: 0,
+          revisedForecastDriftMs: 0,
+          ownerTargetDriftMs: 0
+        }
+      }),
+      // Partial consent enforcement on DRIFT_ONLY_REPO_ID (consented only to milestone-eta-drift)
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 401, POLICY_SHA_A),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 402, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 402, {
+          durationMs: null,
+          stages: {acceptance: null}
+        }),
+        gateSummary: null
+      }),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 403, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 403, {
+          outcome: 'unknown',
+          reason: 'NONE',
+          durationMs: null,
+          stages: {acceptance: null}
+        }),
+        gateSummary: {
+          headCommitSha: HEAD_SHA,
+          coveredLines: 960,
+          totalLines: 1000,
+          coveredBranches: 910,
+          totalBranches: 1000,
+          minLinePct: 95,
+          minBranchPct: 90,
+          requiredChecksPassed: null,
+          exactHeadApprovedReview: null,
+          securityClear: null,
+          gateBypasses: null,
+          candidateRounds: null,
+          reworkRounds: null
+        }
+      }),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 404, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 404, {
+          outcome: 'unknown',
+          reason: 'NONE',
+          durationMs: null,
+          stages: {acceptance: null}
+        }),
+        gateSummary: {
+          headCommitSha: HEAD_SHA,
+          coveredLines: null,
+          totalLines: null,
+          coveredBranches: null,
+          totalBranches: null,
+          minLinePct: 95,
+          minBranchPct: 90,
+          requiredChecksPassed: null,
+          exactHeadApprovedReview: null,
+          securityClear: null,
+          gateBypasses: null,
+          candidateRounds: 2,
+          reworkRounds: 1
+        }
+      }),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 405, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 405, {
+          outcome: 'unknown',
+          reason: 'NONE',
+          durationMs: null,
+          stages: {acceptance: null}
+        }),
+        gateSummary: null,
+        forecastDriftSummary: {
+          velocitySampleCount: 1,
+          milestoneState: 'accepted-complete',
+          scopeChanged: false,
+          baselineForecastDriftMs: -30_000,
+          revisedForecastDriftMs: -15_000,
+          ownerTargetDriftMs: -10_000
+        }
+      })
+    ]
+  });
+
+  assert.equal(quarantineRun.valid, true);
+  assert.equal(quarantineRun.liveExport, false);
+  assert.equal(quarantineRun.transportStatus, 'OFFLINE_SYNTHETIC_ONLY');
+  assert.equal(quarantineRun.acceptedVerified.length, 2);
+  assert.equal(quarantineRun.quarantinedSynthetic.length, 2);
+  assert.equal(quarantineRun.quarantinedHistoricalProxy.length, 1);
+  // Ensure secret-like receiptId is scrubbed to null in quarantinedRejected
+  assert.equal(
+    quarantineRun.quarantinedRejected.some(r => r.receiptId === runtimePat),
+    false
+  );
+  assert.equal(
+    quarantineRun.quarantinedRejected
+      .filter(r => r.quarantineReason === 'PRIVACY_BOUNDARY_VIOLATION')
+      .every(r => r.receiptId === null),
+    true
+  );
+  const rejectedReasons = new Set(quarantineRun.quarantinedRejected.map(r => r.quarantineReason));
+  for (const code of [
+    'DUPLICATE_RECEIPT_ID',
+    'DUPLICATE_EXECUTION_RECEIPT',
+    'MALFORMED_RECEIPT',
+    'PRIVACY_BOUNDARY_VIOLATION',
+    'INVALID_RECEIPT_SCHEMA',
+    'UNAUTHORIZED_REPOSITORY',
+    'CONSENT_REVOKED',
+    'SEPARATE_TELEMETRY_CONSENT_REQUIRED',
+    'CONSENT_COMMIT_MISMATCH',
+    'STALE_OR_FUTURE_RECEIPT',
+    'UNTRUSTED_PROVENANCE',
+    'PROVENANCE_IDENTITY_MISMATCH',
+    'UNTRUSTED_WORKFLOW_PIN',
+    'INVALID_BILLING_ATTRIBUTION',
+    'UNVERIFIED_ZERO_OR_ATTRIBUTION_FORBIDDEN',
+    'INCREMENTAL_SPEND_NONZERO',
+    'INVALID_EXECUTION_RECEIPT',
+    'SOURCE_PROVENANCE_MISMATCH',
+    'INVALID_GATE_SUMMARY',
+    'CONSUMER_COVERAGE_GATE_WEAKENED',
+    'GATE_BYPASS_DETECTED',
+    'CATEGORY_NOT_CONSENTED'
+  ]) {
+    assert.equal(rejectedReasons.has(code), true, `missing quarantine reason ${code}`);
+  }
+
+  // Forecast drift validation when milestone-eta-drift IS consented + cross-consumer aggregation
+  const factoryLanes = [
+    {
+      laneId: 'sf-velocity-ci',
+      repositoryId: SF_REPO_ID,
+      scope: 'factory-velocity',
+      ownedPaths: ['tools/engineering-factory/stage-latency.mjs']
+    },
+    {
+      laneId: 'sf-velocity-governed',
+      repositoryId: SF_REPO_ID,
+      scope: 'factory-velocity',
+      contractDomain: 'workflow',
+      ownedPaths: ['.github/workflows/shadow-tests.yml']
+    },
+    {
+      laneId: 'sf-knowledge-lane',
+      repositoryId: SF_REPO_ID,
+      scope: 'knowledge-map',
+      ownedPaths: ['docs/curated-lessons-memory.md']
+    }
+  ];
+
+  // Guardrails on cross-consumer lanes & inputs
+  assert.equal(aggregateCrossConsumerFactoryLearning(null).reason, 'INVALID_CROSS_CONSUMER_INPUT');
+  assert.equal(
+    aggregateCrossConsumerFactoryLearning({
+      ingestionInput: {nowMs: NOW, maxAgeMs: 60_000, trustedWorkflowShas: [WORKFLOW_SHA], consumers, receipts: []},
+      factoryKnowledgeLanes: factoryLanes,
+      minConsentedRepositories: 1
+    }).reason,
+    'INVALID_CROSS_CONSUMER_INPUT'
+  );
+  assert.equal(
+    aggregateCrossConsumerFactoryLearning({
+      ingestionInput: {nowMs: NOW, maxAgeMs: 60_000, trustedWorkflowShas: [WORKFLOW_SHA], consumers, receipts: []},
+      factoryKnowledgeLanes: [{laneId: '', repositoryId: SF_REPO_ID, scope: 'factory-velocity', ownedPaths: ['docs']}]
+    }).reason,
+    'INVALID_KNOWLEDGE_LANE'
+  );
+  assert.equal(
+    aggregateCrossConsumerFactoryLearning({
+      ingestionInput: {nowMs: NOW, maxAgeMs: 60_000, trustedWorkflowShas: [WORKFLOW_SHA], consumers, receipts: []},
+      factoryKnowledgeLanes: [{...factoryLanes[0], contractDomain: 'bogus'}]
+    }).reason,
+    'INVALID_KNOWLEDGE_LANE'
+  );
+  assert.equal(
+    aggregateCrossConsumerFactoryLearning({
+      ingestionInput: {nowMs: NOW, maxAgeMs: 60_000, trustedWorkflowShas: [WORKFLOW_SHA], consumers, receipts: []},
+      factoryKnowledgeLanes: [factoryLanes[0], factoryLanes[0]]
+    }).reason,
+    'DUPLICATE_KNOWLEDGE_LANE'
+  );
+  assert.equal(
+    aggregateCrossConsumerFactoryLearning({
+      ingestionInput: {nowMs: NOW, maxAgeMs: 60_000, trustedWorkflowShas: [WORKFLOW_SHA], consumers, receipts: []},
+      factoryKnowledgeLanes: [
+        {
+          laneId: 'consumer-lane',
+          repositoryId: SPELLBOOK_ID,
+          scope: 'enrolled-product',
+          ownedPaths: ['src/app.ts']
+        }
+      ]
+    }).reason,
+    'CROSS_REPO_POLICY_MUTATION_FORBIDDEN'
+  );
+  assert.equal(
+    aggregateCrossConsumerFactoryLearning({
+      ingestionInput: {bad: true},
+      factoryKnowledgeLanes: factoryLanes
+    }).reason,
+    'INVALID_INGESTION_INPUT'
+  );
+
+  // Insufficient cohort when only 1 active consented repo has outcomes (even if >=5 outcomes in that single repo)
+  const singleRepoIngestion = {
+    nowMs: NOW,
+    maxAgeMs: 600_000,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [
+      {
+        ...makeContext({repositoryId: SPELLBOOK_ID, repositorySlug: 'example/spellbook', policyCommitSha: POLICY_SHA_A}),
+        requiredCoverage: {minLinePct: 97, minBranchPct: 90},
+        telemetryLearning: makeConsent()
+      },
+      {
+        ...makeContext({repositoryId: FAMILYTREE_ID, repositorySlug: 'example/family-tree', policyCommitSha: POLICY_SHA_B}),
+        requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+        telemetryLearning: makeConsent()
+      }
+    ],
+    receipts: [1, 2, 3, 4, 5].map(n => makeConsumerReceipt(SPELLBOOK_ID, n, POLICY_SHA_A))
+  };
+  const heldCohort = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: singleRepoIngestion,
+    factoryKnowledgeLanes: factoryLanes
+  });
+  assert.equal(heldCohort.valid, true);
+  assert.equal(heldCohort.status, 'INSUFFICIENT_CROSS_CONSUMER_COHORT');
+  assert.equal(heldCohort.proposals.length, 0);
+
+  // Two consented repos with >=5 verified outcomes:
+  // Repo 1 uses account-pooled AI credits (kept null); Repo 2 uses verified repository-attributed AI credits (0 spend).
+  // Early (<5) arithmetic forecast-drift observations are preserved (never suppressed), non-accepted states must stay null,
+  // and even >=5 comparable observations report 'exploratory-sample-uncalibrated' (calibratedAccuracyEstablished: false).
+  const repo1AcceptedReceipts = [1, 2, 3].map(n =>
+    makeConsumerReceipt(SPELLBOOK_ID, n, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: n,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
+        baselineForecastDriftMs: 8_000_000,
+        revisedForecastDriftMs: 5_000_000,
+        ownerTargetDriftMs: 4_000_000
+      }
+    })
+  );
+  const repo2Receipts = [1, 2, 3].map(n =>
+    makeConsumerReceipt(FAMILYTREE_ID, n, POLICY_SHA_B, {
+      billingAttribution: {
+        actionsCompute: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account'},
+        artifactStorage: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account-pooled'},
+        cloudSandbox: {attributionScope: 'repository', sandboxSeconds: 120},
+        aiCredits: {attributionScope: 'repository', aiCreditsUsed: 15, incrementalBilledUsdCents: 0},
+        accountHardStopStatus: 'verified-enforced'
+      },
+      forecastDriftSummary: {
+        velocitySampleCount: n - 1,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
+        baselineForecastDriftMs: -7_200_000,
+        revisedForecastDriftMs: -4_500_000,
+        ownerTargetDriftMs: -3_600_000
+      }
+    })
+  );
+  const blockedGateReceipts = [101, 102].map(n =>
+    makeConsumerReceipt(SPELLBOOK_ID, n, POLICY_SHA_A, {
+      executionReceipt: makeExecReceipt(SPELLBOOK_ID, n, {stage: 'review', outcome: 'blocked', reason: 'REVIEW'}),
+      gateSummary: {
+        ...validVerified.gateSummary,
+        coveredLines: null,
+        totalLines: null,
+        coveredBranches: null,
+        totalBranches: null,
+        candidateRounds: null,
+        reworkRounds: null
+      },
+      forecastDriftSummary: {
+        velocitySampleCount: 2,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
+        baselineForecastDriftMs: 8_000_000,
+        revisedForecastDriftMs: 5_000_000,
+        ownerTargetDriftMs: null
+      }
+    })
+  );
+  const blockedRepo2Receipts = [201, 202].map(n =>
+    makeConsumerReceipt(FAMILYTREE_ID, n, POLICY_SHA_B, {
+      billingAttribution: repo2Receipts[0].billingAttribution,
+      executionReceipt: makeExecReceipt(FAMILYTREE_ID, n, {
+        stage: 'ci',
+        durationMs: 90_000,
+        outcome: 'blocked',
+        reason: 'CHECKS'
+      }),
+      gateSummary: {
+        ...validVerified.gateSummary,
+        coveredLines: 900,
+        minLinePct: 95
+      },
+      forecastDriftSummary: {
+        velocitySampleCount: 1,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
+        baselineForecastDriftMs: -7_200_000,
+        revisedForecastDriftMs: -4_500_000,
+        ownerTargetDriftMs: -3_600_000
+      }
+    })
+  );
+  const nonAcceptedAndChangedScopeReceipts = [
+    makeConsumerReceipt(SPELLBOOK_ID, 250, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: 1,
+        milestoneState: 'overdue',
+        scopeChanged: false,
+        baselineForecastDriftMs: null,
+        revisedForecastDriftMs: null,
+        ownerTargetDriftMs: null
+      }
+    }),
+    makeConsumerReceipt(FAMILYTREE_ID, 251, POLICY_SHA_B, {
+      billingAttribution: repo2Receipts[0].billingAttribution,
+      forecastDriftSummary: {
+        velocitySampleCount: 1,
+        milestoneState: 'accepted-complete',
+        scopeChanged: true,
+        baselineForecastDriftMs: 90_000_000,
+        revisedForecastDriftMs: 90_000_000,
+        ownerTargetDriftMs: 90_000_000
+      }
+    })
+  ];
+  const badForecastReceipts = [
+    makeConsumerReceipt(SPELLBOOK_ID, 301, POLICY_SHA_A, {
+      forecastDriftSummary: {velocitySampleCount: -1}
+    }),
+    makeConsumerReceipt(SPELLBOOK_ID, 302, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: 1,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
+        baselineForecastDriftMs: 1.5,
+        revisedForecastDriftMs: null,
+        ownerTargetDriftMs: null
+      }
+    }),
+    makeConsumerReceipt(SPELLBOOK_ID, 303, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: 1,
+        milestoneState: 'bogus-state',
+        scopeChanged: false,
+        baselineForecastDriftMs: null,
+        revisedForecastDriftMs: null,
+        ownerTargetDriftMs: null
+      }
+    }),
+    makeConsumerReceipt(SPELLBOOK_ID, 304, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: 2,
+        milestoneState: 'issue-closed-unaccepted',
+        scopeChanged: false,
+        baselineForecastDriftMs: 1_000,
+        revisedForecastDriftMs: null,
+        ownerTargetDriftMs: null
+      }
+    }),
+    // Omitted milestoneState / scopeChanged rejected fail-closed
+    makeConsumerReceipt(SPELLBOOK_ID, 305, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: 2,
+        baselineForecastDriftMs: 1_000,
+        revisedForecastDriftMs: 1_000,
+        ownerTargetDriftMs: 1_000
+      }
+    })
+  ];
+
+  const multiRepoResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...repo1AcceptedReceipts,
+        ...repo2Receipts,
+        ...blockedGateReceipts,
+        ...blockedRepo2Receipts,
+        ...nonAcceptedAndChangedScopeReceipts,
+        ...badForecastReceipts
+      ]
+    },
+    factoryKnowledgeLanes: factoryLanes,
+    maxProposals: 2
+  });
+
+  assert.equal(multiRepoResult.valid, true);
+  assert.equal(multiRepoResult.status, 'ADVISORY_PROPOSALS_GENERATED');
+  assert.equal(multiRepoResult.advisoryOnly, true);
+  assert.equal(multiRepoResult.directMainMutation, false);
+  assert.equal(multiRepoResult.autoPolicyMutation, false);
+  assert.equal(multiRepoResult.consumerPolicyMutation, false);
+  assert.equal(multiRepoResult.liveExport, false);
+  assert.equal(multiRepoResult.crossConsumerSignals.length, 5);
+  assert.equal(multiRepoResult.proposals.length, 2);
+  assert.equal(multiRepoResult.deferredByOverlap.some(d => d.reason === 'PROPOSAL_BUDGET_REACHED'), true);
+  assert.equal(multiRepoResult.deferredByOverlap.some(d => d.reason === 'NON_OVERLAPPING_LANE_CONFLICT'), true);
+  assert.equal(multiRepoResult.proposals.every(p => p.repositoryId === SF_REPO_ID), true);
+  assert.equal(
+    multiRepoResult.proposals.find(p => p.laneId === 'sf-velocity-ci').targetHypothesis.targetValue,
+    74_999
+  );
+  assert.equal(
+    multiRepoResult.proposals.find(p => p.laneId === 'sf-velocity-governed').targetHypothesis.targetValue,
+    120_000
+  );
+  assert.equal(
+    multiRepoResult.proposals.find(p => p.laneId === 'sf-velocity-governed').requiresHumanApproval,
+    true
+  );
+
+  // Per-repo billing & forecast-drift isolation:
+  // - Early <5 velocitySampleCount observations are preserved (5 comparable observations in each repo + 1 overdue in Spellbook + 1 changed-scope in FamilyTree).
+  // - Even with >=5 comparable observations, calibratedAccuracyEstablished remains false ('exploratory-sample-uncalibrated').
+  const sbSummary = multiRepoResult.perRepository.find(r => r.repositoryId === SPELLBOOK_ID);
+  const ftSummary = multiRepoResult.perRepository.find(r => r.repositoryId === FAMILYTREE_ID);
+  assert.deepEqual(sbSummary.billingIsolation, {
+    repoAttributedAiCreditsTotal: null,
+    repoAttributedSpendUsdCents: null,
+    accountOrUnattributedReceiptCount: 6
+  });
+  assert.deepEqual(ftSummary.billingIsolation, {
+    repoAttributedAiCreditsTotal: 90,
+    repoAttributedSpendUsdCents: 0,
+    accountOrUnattributedReceiptCount: 0
+  });
+  assert.deepEqual(sbSummary.forecastDrift, {
+    acceptedObservationCount: 5,
+    comparableUnchangedScopeCount: 5,
+    scopeChangedObservationCount: 0,
+    nonAcceptedObservationCount: 1,
+    signedBaselineDriftP50Ms: 8_000_000,
+    signedRevisedDriftP50Ms: 5_000_000,
+    signedOwnerTargetVarianceP50Ms: 4_000_000,
+    absComparableRevisedDriftP50Ms: 5_000_000,
+    calibrationStatus: 'exploratory-sample-uncalibrated',
+    calibratedAccuracyEstablished: false
+  });
+  assert.deepEqual(ftSummary.forecastDrift, {
+    acceptedObservationCount: 6,
+    comparableUnchangedScopeCount: 5,
+    scopeChangedObservationCount: 1,
+    nonAcceptedObservationCount: 0,
+    signedBaselineDriftP50Ms: -7_200_000,
+    signedRevisedDriftP50Ms: -4_500_000,
+    signedOwnerTargetVarianceP50Ms: -3_600_000,
+    absComparableRevisedDriftP50Ms: 4_500_000,
+    calibrationStatus: 'exploratory-sample-uncalibrated',
+    calibratedAccuracyEstablished: false
+  });
+  assert.equal(ftSummary.coverageStatus, 'failed');
+
+  // Verify early 1-observation forecast drift is preserved in perRepository ('insufficient-sample-uncalibrated') without suppression
+  const earlyObsCheck = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        makeConsumerReceipt(SPELLBOOK_ID, 1, POLICY_SHA_A, {
+          forecastDriftSummary: {
+            velocitySampleCount: 0,
+            milestoneState: 'accepted-complete',
+            scopeChanged: false,
+            baselineForecastDriftMs: -120_000,
+            revisedForecastDriftMs: -120_000,
+            ownerTargetDriftMs: -60_000
+          }
+        })
+      ]
+    },
+    factoryKnowledgeLanes: factoryLanes
+  });
+  const earlySb = earlyObsCheck.perRepository.find(r => r.repositoryId === SPELLBOOK_ID);
+  assert.equal(earlySb.forecastDrift.acceptedObservationCount, 1);
+  assert.equal(earlySb.forecastDrift.signedBaselineDriftP50Ms, -120_000);
+  assert.equal(earlySb.forecastDrift.signedOwnerTargetVarianceP50Ms, -60_000);
+  assert.equal(earlySb.forecastDrift.calibrationStatus, 'insufficient-sample-uncalibrated');
+  assert.equal(earlySb.forecastDrift.calibratedAccuracyEstablished, false);
+
+  // verify-main health receipts alone do NOT count as accepted outcomes
+  const verifyMainExec = (repoId, idx) =>
+    createExecutionReceipt({
+      source: 'github-hosted',
+      repositoryId: repoId,
+      receiptId: `vmain-${repoId}-${idx}`,
+      observedMs: NOW - 5_000,
+      stage: 'verify-main',
+      outcome: 'eligible',
+      reason: 'NONE',
+      durationMs: 5_000,
+      stages: {ci: 30_000, 'merge-shadow': 40_000, 'verify-main': 5_000},
+      quota: {verified: true, includedOnly: true, available: true},
+      cost: {verified: true, currency: 'USD', amountMicros: 0},
+      humanTouches: {verified: true, count: 0},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(500 + idx)}
+    });
+  const verifyMainOnlyResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...[1, 2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 500 + n, POLICY_SHA_A, {
+            executionReceipt: verifyMainExec(SPELLBOOK_ID, n),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 500 + n, POLICY_SHA_B, {
+            executionReceipt: verifyMainExec(FAMILYTREE_ID, n),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: factoryLanes
+  });
+  assert.equal(verifyMainOnlyResult.status, 'INSUFFICIENT_CROSS_CONSUMER_COHORT');
+  assert.equal(verifyMainOnlyResult.observedAcceptedOutcomes, 0);
+
+  // Detected cross-consumer bottleneck (including exact 75,000 ms strictLessInitial CI boundary) without a matching scope lane reports BOTTLENECKS_UNMAPPED_TO_LANES
+  const unmappedExec = (repoId, idx) =>
+    createExecutionReceipt({
+      source: 'github-hosted',
+      repositoryId: repoId,
+      receiptId: `unmapped-${repoId}-${idx}`,
+      observedMs: NOW - 5_000,
+      stage: 'acceptance',
+      outcome: 'eligible',
+      reason: 'NONE',
+      durationMs: 5_000,
+      stages: {ci: 75_000, 'merge-shadow': 40_000, acceptance: 5_000},
+      quota: {verified: true, includedOnly: true, available: true},
+      cost: {verified: true, currency: 'USD', amountMicros: 0},
+      humanTouches: {verified: true, count: 0},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(600 + idx)}
+    });
+  const unmappedResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...[1, 2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 600 + n, POLICY_SHA_A, {
+            executionReceipt: unmappedExec(SPELLBOOK_ID, n),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 600 + n, POLICY_SHA_B, {
+            executionReceipt: unmappedExec(FAMILYTREE_ID, n),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(unmappedResult.status, 'BOTTLENECKS_UNMAPPED_TO_LANES');
+  assert.equal(unmappedResult.reason, 'NO_MATCHING_FACTORY_LANE');
+  assert.equal(unmappedResult.proposals.length, 0);
+  assert.deepEqual(unmappedResult.unmappedSignals, [
+    {
+      signalId: 'cross-consumer-ci-stage-latency',
+      suggestedScope: 'factory-velocity',
+      reason: 'NO_MATCHING_FACTORY_LANE'
+    }
+  ]);
+
+  // Healthy multi-repo cohort within all SLOs produces NO_CROSS_CONSUMER_BOTTLENECKS (and single-repo skew is ignored)
+  const healthyExec = (repoId, idx, slowCiOnlyInOneRepo) =>
+    createExecutionReceipt({
+      source: 'github-hosted',
+      repositoryId: repoId,
+      receiptId: `healthy-${repoId}-${idx}`,
+      observedMs: NOW - 5_000,
+      stage: 'acceptance',
+      outcome: 'eligible',
+      reason: 'NONE',
+      durationMs: 5_000,
+      stages: {
+        ci: slowCiOnlyInOneRepo ? 95_000 : 74_999,
+        'merge-shadow': 40_000,
+        acceptance: 5_000
+      },
+      quota: {verified: true, includedOnly: true, available: true},
+      cost: {verified: true, currency: 'USD', amountMicros: 0},
+      humanTouches: {verified: true, count: 0},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(700 + idx)}
+    });
+  const healthyResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [
+        ...singleRepoIngestion.consumers,
+        {
+          ...makeContext({repositoryId: DRIFT_ONLY_REPO_ID, repositorySlug: 'example/drift-only', policyCommitSha: POLICY_SHA_A}),
+          requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+          telemetryLearning: makeConsent()
+        }
+      ],
+      receipts: [
+        ...[1, 2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 700 + n, POLICY_SHA_A, {
+            executionReceipt: healthyExec(SPELLBOOK_ID, n, true),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 700 + n, POLICY_SHA_B, {
+            executionReceipt: healthyExec(FAMILYTREE_ID, n, false),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(healthyResult.valid, true);
+  assert.equal(healthyResult.status, 'NO_CROSS_CONSUMER_BOTTLENECKS');
+  assert.equal(healthyResult.reason, 'ALL_SLOS_WITHIN_TARGET');
+  assert.equal(healthyResult.proposals.length, 0);
+  assert.equal(healthyResult.unmappedSignals.length, 0);
+  assert.equal(
+    healthyResult.perRepository
+      .filter(r => r.verifiedReceiptCount > 0)
+      .every(r => r.coverageStatus === 'passed'),
+    true
+  );
+
+  // Accepted cohort with unmeasured CI/merge durations or rework reports INSUFFICIENT_MEASURED_SLO_EVIDENCE (never ALL_SLOS_WITHIN_TARGET)
+  const unmeasuredSloExec = (repoId, idx) =>
+    createExecutionReceipt({
+      source: 'github-hosted',
+      repositoryId: repoId,
+      receiptId: `unmeas-${repoId}-${idx}`,
+      observedMs: NOW - 5_000,
+      stage: 'acceptance',
+      outcome: 'eligible',
+      reason: 'NONE',
+      durationMs: null,
+      stages: {acceptance: null},
+      quota: {verified: false},
+      cost: {verified: false},
+      humanTouches: {verified: false},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(800 + idx)}
+    });
+  const unmeasuredSloResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...[1, 2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 800 + n, POLICY_SHA_A, {
+            executionReceipt: unmeasuredSloExec(SPELLBOOK_ID, n),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: null, reworkRounds: null}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 800 + n, POLICY_SHA_B, {
+            executionReceipt: unmeasuredSloExec(FAMILYTREE_ID, n),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: null, reworkRounds: null}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(unmeasuredSloResult.valid, true);
+  assert.equal(unmeasuredSloResult.status, 'INSUFFICIENT_MEASURED_SLO_EVIDENCE');
+  assert.equal(unmeasuredSloResult.reason, 'NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS');
+
+  // Partial receipt measurements (1 measured receipt + 2 unmeasured stage receipts in same repo) also prevent healthy ALL_SLOS_WITHIN_TARGET claims
+  const partialSloResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        makeConsumerReceipt(SPELLBOOK_ID, 901, POLICY_SHA_A, {
+          executionReceipt: healthyExec(SPELLBOOK_ID, 201, false),
+          gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+        }),
+        ...[2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 900 + n, POLICY_SHA_A, {
+            executionReceipt: unmeasuredSloExec(SPELLBOOK_ID, 100 + n),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 900 + n, POLICY_SHA_B, {
+            executionReceipt: healthyExec(FAMILYTREE_ID, 200 + n, false),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(partialSloResult.status, 'INSUFFICIENT_MEASURED_SLO_EVIDENCE');
+  assert.equal(partialSloResult.reason, 'NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS');
+
+  // .NET Coverlet / SDK / contract lanes require human approval
+  const dotnetGovernedResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...repo1AcceptedReceipts,
+        ...repo2Receipts
+      ]
+    },
+    factoryKnowledgeLanes: [
+      {
+        laneId: 'sf-dotnet-coverlet',
+        repositoryId: SF_REPO_ID,
+        scope: 'factory-velocity',
+        ownedPaths: ['tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj']
+      }
+    ],
+    maxProposals: 1
+  });
+  assert.equal(dotnetGovernedResult.proposals.length, 1);
+  assert.equal(dotnetGovernedResult.proposals[0].requiresHumanApproval, true);
+});
+
 
 

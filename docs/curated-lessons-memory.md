@@ -51,6 +51,34 @@ Every guidance entry and curated lesson `guidanceText` (`<= 512` UTF-16 code uni
   - **Observed PR rework & review reductions:** `reworkIterationsRateBps` reduced **`52,000 -> 12,000` bps** (`-40,000` bps / `-76.92%`, `26 -> 6` post-initial commits), `repeatedContextLoadsP50` reduced **`5 -> 1`** (`-80.00%`), `explorationStepsP50` (`uniqueReviewedCommits + reviewComments`) reduced **`19 -> 5`** (`-73.68%`), and separate `interactionTurnMetrics` reduced **`22.6 -> 6.6` turns/PR** at `$0` incremental billed spend.
   - **Exact-HEAD CI coverage & fail-closed live adoption status:** Modified-component coverage improved **`99.89%` lines / `98.76%` branches -> `99.97%` lines / `99.67%` branches** and pooled overall branch coverage improved **`99.06% -> 99.12%`**, while pooled overall line coverage across Wave 3->Wave 5 base expansion shifted **`99.9438% -> 99.9312%`** (inherited from Wave 4 `PR #168`'s `41,787 / 41,816` `ec438f5` base; Wave 5 exceeded `#168`'s `99.93065%` handoff base). Consequently, `evaluateMeasuredRepositoryExplorationCohort` records `status: "REJECTED_REGRESSION"` (`rejectionReasons: ["COVERAGE_REGRESSED"]`, `unverifiedTelemetryReasons: ["UNVERIFIED_CONTEXT_LOADING_TELEMETRY", "UNVERIFIED_AI_CREDIT_ACCOUNTING"]`, `adoptionApproved: false`, `issue14ReadoutClosureAuthorized: true`), withholding live policy adoption while completing `#14`'s readout deliverable.
 
+## De-Identified Cross-Consumer Factory Pattern Validation (`#205`)
+
+Raw consumer lessons validated by `validateCuratedLesson` remain strictly locked to
+`visibility: "same-repo"` (`CROSS_REPO_PRIVATE_DATA_REJECTED`) so consumer issue/PR numbers,
+commit SHAs, repo-local paths, and prose never cross repository boundaries. For cumulative
+SoftwareFactory learning ([#205](https://github.com/Jamula/SoftwareFactory/issues/205)),
+`validateDeidentifiedFactoryLessonCandidate(candidate, context)` validates de-identified,
+human-reviewed advisory pattern candidates targeting **only** `Jamula/SoftwareFactory`
+(`1471342715`):
+
+- **Schema & consumer-identifier exclusion:** Rejects `sourceNumber`, `sourceCommitSha`, and
+  any non-`1471342715` `targetRepositoryId`, requires `visibility: "factory-deidentified-advisory"`,
+  restricts optional `factoryPathPrefixes` to `ALLOWED_FACTORY_OWNED_PATH_ROOTS`
+  (`tools`, `src`, `tests`, `docs`, `scripts`, `config`, `agents`, `.github`; rejecting
+  consumer path prefixes as `CONSUMER_PATH_LEAK_REJECTED`), scans retained metadata tokens
+  (`patternId`, `componentScope`, and `factoryPathPrefixes`) with substring-based credential
+  detection (catching underscore- or prefix-embedded tokens as `SECRET_OR_CREDENTIAL_DETECTED`)
+  alongside `guidanceText`, and applies the full `inspectGuidanceContent` prompt-injection,
+  foreign GitHub slug/URL/`#issue`, and `98%/95%` policy-weakening guards.
+- **Consent & cohort thresholds:** Every ID in `supportingRepositoryIds` must belong to
+  `context.consentedRepositoryIds` (`UNCONSENTED_REPOSITORY_EVIDENCE` when unconsented or
+  revoked). Candidates supported by `< 2` consented repositories
+  (`MIN_PROMOTED_LESSON_REPOSITORIES = 2`) or `< 5` verified outcomes
+  (`MIN_COMPARABLE_COHORT_UNITS = 5`) return `promotable: false`
+  (`status: "INSUFFICIENT_CROSS_CONSUMER_SUPPORT"`, `reason: "COHORT_THRESHOLD_NOT_MET"`).
+  Validated candidates remain strictly advisory (`advisoryOnly: true`,
+  `autoPolicyMutation: false`, `requiresHumanApproval: true`).
+
 ## Verification
 
 ```bash

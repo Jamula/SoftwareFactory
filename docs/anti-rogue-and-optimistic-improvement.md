@@ -109,7 +109,8 @@ while strictly isolating `sourceKind: "historical-proxy"` from
   pipeline (`["ci-98-95", "codeql", "independent-review", "squash-merge-queue"]`), and set
   `requiresHumanApproval: true` whenever any target touches or encloses governance,
   ownership (`CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS`), executable coverage
-  and runner gates (`package.json`, `package-lock.json`,
+  and runner gates (`global.json`, `package.json`, `package-lock.json`, `*.csproj` / `*.props` /
+  `*.targets`, `src/SoftwareFactory.Agents/Contracts`,
   `tests/engineering-factory/coverage-reporter.mjs`, `no-python-guard.mjs`),
   independent-review (`review-history.mjs`, `review-batch.mjs`, `review-intent-store.mjs`,
   `review-provider.mjs`), workflow, policy, security, or budget contracts (including
@@ -162,3 +163,76 @@ while strictly isolating `sourceKind: "historical-proxy"` from
   sums to verified audit records, and setting `kaizenCohortVerified: true` and
   `issue137ReadyToClose: true` under the owner-approved streamlined M02 exit contract while
   keeping `liveAutonomousOutcomesCount: 0` and `liveCohortVerified: false`.
+
+## 5. Opt-In Consumer Telemetry Verification & Cumulative Factory Learning (`#205`)
+
+`verifyConsumerTelemetryConsent`, `verifyAndQuarantineConsumerReceipts`, and
+`aggregateCrossConsumerFactoryLearning` in `tools/engineering-factory/optimistic-improver.mjs`
+provide the offline, deterministic, fail-closed validation and cumulative learning
+evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`shadow: true`,
+`readOnly: true`, `liveExport: false`, `transportStatus: "OFFLINE_SYNTHETIC_ONLY"`):
+
+- **Default-off, 1-commit-revocable consent (`verifyConsumerTelemetryConsent`):** Validates
+  each repository's optional `telemetryLearning` declaration (`CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION = 1`)
+  from `policySource === "trusted-default-branch"` (rejecting PR-head or fork refs with
+  `UNTRUSTED_CONSENT_SOURCE`). Omitted or disabled consent evaluates as default-off
+  (`CONSENT_DEFAULT_OFF`, or `SEPARATE_TELEMETRY_CONSENT_REQUIRED` when autonomous delivery
+  is authorized separately); flipping `enabled: false` or `revoked: true` on `defaultBranch`
+  revokes ingestion in one commit (`CONSENT_REVOKED`) without affecting local workflows.
+- **Fail-closed receipt verification, privacy guard, & quarantine (`verifyAndQuarantineConsumerReceipts`):**
+  Validates `CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1` envelopes against registered
+  consumer identity, trusted per-consumer `requiredCoverage` floors (`CONSUMER_COVERAGE_GATE_WEAKENED`
+  if a receipt attempts to lower the consumer's policy coverage gate), `consentBinding.policyCommitSha`,
+  freshness/retention (`1..90` days), allowlisted 40-hex `pinnedWorkflowSha`, exact-head W3C
+  `traceparent`, `telemetry.mjs` `receiptStageRows`, dual deduplication across both outer
+  `receiptId` (`DUPLICATE_RECEIPT_ID`) and inner `executionReceipt.receiptId` / `(traceId, spanId)`
+  (`DUPLICATE_EXECUTION_RECEIPT`), per-category `allowedCategories` enforcement across all
+  populated fields (`stage-latency`, `gate-outcomes`, `coverage-counts`, `rework-counts`, and
+  `milestone-eta-drift` via `CATEGORY_NOT_CONSENTED`), optional `milestone-eta-drift`
+  `forecastDriftSummary` (requiring explicit `milestoneState` and `scopeChanged` fields,
+  preserving verified individual signed `actual - forecast` arithmetic drift even with `< 5`
+  velocity samples while rejecting manufactured drift on `open`, `overdue`, `cancelled`,
+  `issue-closed-unaccepted`, or `missing-evidence` states via `UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN`,
+  isolating `scopeChanged` observations from comparable-scope error distributions, reporting
+  `ownerTargetDriftMs` separately from original/latest forecast drift, and keeping
+  `calibratedAccuracyEstablished: false` so sample count alone never claims calibrated accuracy,
+  coordinated with `#193`/`#211`), and strict plain-object privacy rules (rejecting titles,
+  bodies, diffs, paths, actors, URLs, board UI snapshots, and GitHub/GitLab/Slack/Google/AWS/JWT
+  credentials as `PRIVACY_BOUNDARY_VIOLATION` while scrubbing rejected `receiptId` values to
+  `null`). Valid records partition cleanly across `acceptedVerified` (`verified-autonomous-outcome`),
+  `quarantinedSynthetic` (`synthetic-fixture`), and `quarantinedHistoricalProxy`
+  (`historical-github-proxy`, aligned with `#195` `reusable-kpi-telemetry.yml`), while malformed,
+  unconsented, revoked, or stale receipts land in `quarantinedRejected`.
+- **Verified GitHub billing attribution & unknown preservation (`BILLING_ATTRIBUTION_SCOPES`):**
+  Reusable `workflow_call` Actions compute and artifact/cache storage execute in the caller
+  repository's context and carry `repository` attribution (billed to the caller repository's
+  owning account, never `Jamula/SoftwareFactory`), whereas Copilot Cloud Sandboxes (which can
+  span multiple same-owner repositories or zero repositories) and GitHub AI Credits (`1` credit
+  = `$0.01`, grouped by `date, model, username` in the AI usage report and allocated by user or
+  license-granting organization in Cost Centers without a native `repository` column) are
+  account/org-pooled unless backed by an explicit per-task meter receipt. Whenever
+  `cloudSandbox.attributionScope` or `aiCredits.attributionScope` is `"account"` or
+  `"unverified"`, numeric per-repository usage/spend fields must remain `null`
+  (`UNVERIFIED_ZERO_OR_ATTRIBUTION_FORBIDDEN` on fabricated zeros), and `perRepository`
+  billing summaries are never summed across independent repositories or accounts.
+- **Cumulative advisory factory learning (`aggregateCrossConsumerFactoryLearning`):**
+  Summarizes each consented repository independently before checking recurring bottlenecks across
+  peers, counts only explicit `stage === "acceptance"` outcomes toward `acceptedOutcomeCount`,
+  withholds proposals (`INSUFFICIENT_CROSS_CONSUMER_COHORT`) until `>= 2` active consented
+  repositories (`MIN_CROSS_CONSUMER_REPOSITORIES`) and `>= 5` verified accepted outcomes
+  (`MIN_COHORT_ACCEPTED_OUTCOMES`) are present, requires bottlenecks to recur across `>= 2`
+  repositories so single-repo skew cannot trigger factory changes, returns
+  `INSUFFICIENT_MEASURED_SLO_EVIDENCE` (`NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS`) rather than
+  claiming `ALL_SLOS_WITHIN_TARGET` whenever CI/merge durations, rework, or coverage remain
+  unmeasured, reports detected bottlenecks lacking a matching scope lane under `unmappedSignals`
+  (`BOTTLENECKS_UNMAPPED_TO_LANES`), and restricts target lanes strictly to
+  `Jamula/SoftwareFactory` (`1471342715`) `"factory-velocity"` and `"knowledge-map"` advisory
+  PR proposals (`advisoryOnly: true`, `directMainMutation: false`, `autoPolicyMutation: false`,
+  `consumerPolicyMutation: false`, `requiresHumanApproval: true` on governed paths).
+- **Offline scope vs. blocked live cross-repository transport:** Only offline in-memory
+  evaluators and synthetic fixtures are active. Live cross-repository artifact pull requires
+  separate owner approval for a least-privilege read-only GitHub App (`contents: read`,
+  `actions: read`, `metadata: read`, `sharedAdminToken: false` re-verifying live consumer
+  `defaultBranch` consent prior to artifact download), separate owner approval for any
+  protected `.github/workflows/` ingestion workflow, and landed `#193`/`#195` producer lanes.
+
