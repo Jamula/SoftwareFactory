@@ -2099,7 +2099,7 @@ export function evaluateCrossRepoLearningConsent(consentInput) {
     'sanitizedAggregateMetricsOnly',
     'includePrivateRepoData',
     'assumedAuthenticatedTransport',
-    'provisionCredentials'
+    'requestsAuthProvisioning'
   ]) ||
       typeof consentInput.enabled !== 'boolean' ||
       typeof consentInput.explicitOwnerConsent !== 'boolean' ||
@@ -2109,7 +2109,7 @@ export function evaluateCrossRepoLearningConsent(consentInput) {
       typeof consentInput.sanitizedAggregateMetricsOnly !== 'boolean' ||
       typeof consentInput.includePrivateRepoData !== 'boolean' ||
       typeof consentInput.assumedAuthenticatedTransport !== 'boolean' ||
-      typeof consentInput.provisionCredentials !== 'boolean') {
+      typeof consentInput.requestsAuthProvisioning !== 'boolean') {
     return denyConsent('DISCOVERY_INPUT_INVALID');
   }
   if (consentInput.centralLearningControlsConsumer !== false) {
@@ -2124,7 +2124,7 @@ export function evaluateCrossRepoLearningConsent(consentInput) {
   if (!consentInput.singleCommitRevocable) {
     return denyConsent('REVOCABLE_CONSENT_REQUIRED');
   }
-  if (consentInput.assumedAuthenticatedTransport || consentInput.provisionCredentials) {
+  if (consentInput.assumedAuthenticatedTransport || consentInput.requestsAuthProvisioning) {
     return denyConsent('UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN');
   }
   if (consentInput.enabled && !consentInput.explicitOwnerConsent) {

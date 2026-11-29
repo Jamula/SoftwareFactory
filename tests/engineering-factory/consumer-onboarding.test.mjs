@@ -32,6 +32,7 @@ import {
   verifyIndependentRollback,
   verifyWorkflowPin
 } from '../../tools/engineering-factory/consumer-onboarding.mjs';
+import { handleMcpConnectorRequest } from '../../tools/engineering-factory/mcp-agent-connector.mjs';
 
 const examples = JSON.parse(await readFile(new URL('../../tools/engineering-factory/example-policies.json', import.meta.url)));
 const shadowWorkflowSource = await readFile(new URL('../../.github/workflows/shadow-tests.yml', import.meta.url), 'utf8');
@@ -3188,7 +3189,7 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
     sanitizedAggregateMetricsOnly: true,
     includePrivateRepoData: false,
     assumedAuthenticatedTransport: false,
-    provisionCredentials: false
+    requestsAuthProvisioning: false
   };
 
   const consentCheck = evaluateCrossRepoLearningConsent(validDefaultOffConsent);
@@ -3206,7 +3207,7 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
     [{ consentSeparateFromDeliveryGo: false }, 'CONSENT_SEPARATE_FROM_GO_REQUIRED'],
     [{ singleCommitRevocable: false }, 'REVOCABLE_CONSENT_REQUIRED'],
     [{ assumedAuthenticatedTransport: true }, 'UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN'],
-    [{ provisionCredentials: true }, 'UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN'],
+    [{ requestsAuthProvisioning: true }, 'UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN'],
     [{ enabled: true, explicitOwnerConsent: false }, 'TELEMETRY_CONSENT_REQUIRED'],
     [{ enabled: true, explicitOwnerConsent: true }, 'CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE']
   ]) {
@@ -3243,6 +3244,46 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
   assert.equal(withLifecycle.telemetryConsent.exportEnabled, false);
   assert.equal(withLifecycle.backlogPlan.planApprovalReady, true);
   assert.equal(Object.keys(withLifecycle.policy).length, 13);
+
+  // End-to-end MCP build_consumer_onboarding_plan wrapper accepts default-off telemetryOptIn, optInComponents, and backlogDiscovery without triggering secret-key filters
+  const mcpOutcome = handleMcpConnectorRequest(
+    {
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'tools/call',
+      params: {
+        name: 'build_consumer_onboarding_plan',
+        arguments: {
+          repositoryId: 900202,
+          discovery: {
+            ...baseDiscovery,
+            optInComponents: ['copilot-setup-steps'],
+            includeDependabot: true,
+            telemetryOptIn: validDefaultOffConsent,
+            backlogDiscovery: {
+              inventoryComplete: true,
+              milestones: [{ number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 1, closedIssues: 0 }],
+              issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] }],
+              userAgreedPriorityIssueNumbers: [17]
+            }
+          }
+        }
+      }
+    },
+    {
+      authorizedRepositories: [
+        {
+          repositoryId: 900202,
+          repository: 'example/spellbook',
+          defaultBranch: 'main',
+          coverage: { line: 97, branch: 90 }
+        }
+      ]
+    }
+  );
+  assert.equal(mcpOutcome.result.isError, false);
+  assert.equal(mcpOutcome.result.structuredContent.plan.valid, true);
+  assert.equal(mcpOutcome.result.structuredContent.plan.telemetryConsent.reason, 'TELEMETRY_CONSENT_DEFAULT_OFF_VERIFIED');
 
   const blockedTelemetryPlan = buildReadOnlyOnboardingPlan({
     ...baseDiscovery,
