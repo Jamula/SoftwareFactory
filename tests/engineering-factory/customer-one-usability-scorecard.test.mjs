@@ -1206,8 +1206,9 @@ test('supports opt-in consumer milestone buckets and enforces spendAttributionSc
     `${SPELLBOOK_REPO_ID}:onboarding:onboarding:unspecified`
   );
 
-  // Reject uppercase/prose consumer milestones and consumer-milestone baseline when allowConsumerMilestones=false
-  for (const badMs of ['M06', 'Sprint 1', 'owner/repo', '']) {
+  // Reject uppercase/prose/credential-like consumer milestones and consumer-milestone baseline when allowConsumerMilestones=false
+  const secretBucket = ['s', 'k-', 'a'.repeat(24)].join('');
+  for (const badMs of ['M06', 'Sprint 1', 'owner/repo', '', secretBucket, `ms_${['gl', 'pat-', 'b'.repeat(16)].join('')}`]) {
     assert.equal(
       evaluateCustomerOneUsabilityAndPortfolio(
         makeInput([makeObservation(1, {milestone: badMs})], {allowConsumerMilestones: true})

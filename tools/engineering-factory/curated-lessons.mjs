@@ -2605,6 +2605,7 @@ export function validateDeidentifiedFactoryLessonCandidate(candidate, context) {
   if (!contentCheck.ok) return blockedPromotion(contentCheck.reason);
 
   const retainedStrings = [
+    candidate.guidanceText,
     candidate.patternId,
     ...normalizedComponents,
     ...(factoryPathPrefixes ?? [])

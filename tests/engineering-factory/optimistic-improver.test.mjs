@@ -3777,6 +3777,15 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   ];
 
   const syntheticExec = makeExecReceipt(SPELLBOOK_ID, 70, {source: 'synthetic'});
+  // Same ID/span as validVerified (idx 1) in synthetic-fixture class must NOT suppress verified ingestion
+  const sameIdSyntheticReceipt = makeConsumerReceipt(SPELLBOOK_ID, 1, POLICY_SHA_A, {
+    evidenceClass: 'synthetic-fixture',
+    provenance: {
+      ...makeConsumerReceipt(SPELLBOOK_ID, 1, POLICY_SHA_A).provenance,
+      runnerEnvironment: 'synthetic'
+    },
+    executionReceipt: makeExecReceipt(SPELLBOOK_ID, 1, {source: 'synthetic'})
+  });
   const proxyReceipt = makeConsumerReceipt(SPELLBOOK_ID, 71, POLICY_SHA_A, {
     evidenceClass: 'historical-github-proxy',
     gateSummary: null
@@ -3797,6 +3806,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     trustedWorkflowShas: [WORKFLOW_SHA],
     consumers,
     receipts: [
+      sameIdSyntheticReceipt,
       validVerified,
       validVerified,
       {...validVerified, receiptId: 'rewrapped-exec-id'},
@@ -3976,7 +3986,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(quarantineRun.liveExport, false);
   assert.equal(quarantineRun.transportStatus, 'OFFLINE_SYNTHETIC_ONLY');
   assert.equal(quarantineRun.acceptedVerified.length, 2);
-  assert.equal(quarantineRun.quarantinedSynthetic.length, 1);
+  assert.equal(quarantineRun.quarantinedSynthetic.length, 2);
   assert.equal(quarantineRun.quarantinedHistoricalProxy.length, 1);
   // Ensure secret-like receiptId is scrubbed to null in quarantinedRejected
   assert.equal(
@@ -4418,7 +4428,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(verifyMainOnlyResult.status, 'INSUFFICIENT_CROSS_CONSUMER_COHORT');
   assert.equal(verifyMainOnlyResult.observedAcceptedOutcomes, 0);
 
-  // Detected cross-consumer bottleneck without a matching scope lane reports BOTTLENECKS_UNMAPPED_TO_LANES
+  // Detected cross-consumer bottleneck (including exact 75,000 ms strictLessInitial CI boundary) without a matching scope lane reports BOTTLENECKS_UNMAPPED_TO_LANES
   const unmappedExec = (repoId, idx) =>
     createExecutionReceipt({
       source: 'github-hosted',
@@ -4429,7 +4439,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       outcome: 'eligible',
       reason: 'NONE',
       durationMs: 5_000,
-      stages: {ci: 95_000, 'merge-shadow': 40_000, acceptance: 5_000},
+      stages: {ci: 75_000, 'merge-shadow': 40_000, acceptance: 5_000},
       quota: {verified: true, includedOnly: true, available: true},
       cost: {verified: true, currency: 'USD', amountMicros: 0},
       humanTouches: {verified: true, count: 0},

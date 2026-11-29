@@ -212,13 +212,29 @@ const spendAttributionScopeSet = new Set(SPEND_ATTRIBUTION_SCOPES);
 
 const positiveInt = n => Number.isSafeInteger(n) && n > 0;
 const nonnegInt = n => Number.isSafeInteger(n) && n >= 0;
+const BUCKET_SECRET_PATTERN = new RegExp(
+  'gh[pousr]_[A-Za-z0-9_]{16,}|' +
+  'github_pat_[A-Za-z0-9_]{16,}|' +
+  'glpat-[A-Za-z0-9_-]{12,}|' +
+  'sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|' +
+  'xox[baprs]-[A-Za-z0-9-]{10,}|' +
+  'AKIA[0-9A-Z]{16}|' +
+  'AIza[0-9A-Za-z_-]{20,}|' +
+  'eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}',
+  'i'
+);
 const validObservationId = s => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(s);
 const validLane = s => typeof s === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(s);
-const validConsumerMilestoneBucket = s => typeof s === 'string' && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(s);
+const validConsumerMilestoneBucket = s =>
+  typeof s === 'string' &&
+  /^[a-z0-9][a-z0-9._-]{0,31}$/.test(s) &&
+  !BUCKET_SECRET_PATTERN.test(s);
 const isMilestoneAllowed = (s, allowConsumer) =>
   milestoneSet.has(s) || (allowConsumer && validConsumerMilestoneBucket(s));
-const validCohortKey = s => typeof s === 'string' &&
-  /^[1-9][0-9]*:(?:M0[1-5]|[a-z0-9][a-z0-9._-]{0,31}):[a-z0-9][a-z0-9._-]{0,63}:(blank-repository|existing-repository|customer-one-adoption|unspecified|historical-proxy)$/.test(s);
+const validCohortKey = s =>
+  typeof s === 'string' &&
+  /^[1-9][0-9]*:(?:M0[1-5]|[a-z0-9][a-z0-9._-]{0,31}):[a-z0-9][a-z0-9._-]{0,63}:(blank-repository|existing-repository|customer-one-adoption|unspecified|historical-proxy)$/.test(s) &&
+  !BUCKET_SECRET_PATTERN.test(s.split(':')[1]);
 const hasDuplicates = arr => new Set(arr).size !== arr.length;
 
 function sortMilestones(values) {

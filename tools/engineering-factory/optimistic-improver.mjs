@@ -2607,13 +2607,13 @@ export function verifyAndQuarantineConsumerReceipts(input) {
       continue;
     }
 
-    const dedupKey = `${raw.repositoryId}:${raw.receiptId}`;
+    const dedupKey = `${raw.evidenceClass}:${raw.repositoryId}:${raw.receiptId}`;
     if (seenReceiptKeys.has(dedupKey)) {
       rejectReceipt(raw, 'DUPLICATE_RECEIPT_ID');
       continue;
     }
-    const execDedupKey = `${raw.repositoryId}:${raw.executionReceipt.receiptId}`;
-    const spanDedupKey = `${raw.repositoryId}:${tp.traceId}:${tp.spanId}`;
+    const execDedupKey = `${raw.evidenceClass}:${raw.repositoryId}:${raw.executionReceipt.receiptId}`;
+    const spanDedupKey = `${raw.evidenceClass}:${raw.repositoryId}:${tp.traceId}:${tp.spanId}`;
     if (seenExecutionReceiptKeys.has(execDedupKey) || seenSpanKeys.has(spanDedupKey)) {
       rejectReceipt(raw, 'DUPLICATE_EXECUTION_RECEIPT');
       continue;
@@ -2942,7 +2942,7 @@ export function aggregateCrossConsumerFactoryLearning(input) {
       metric: 'ciEvent->lastRequiredCheck:p50Ms',
       thresholdValue: ciThresholdMs,
       priorityBase: 720,
-      extract: s => (s.ciP50Ms !== null && s.ciP50Ms > ciThresholdMs ? s.ciP50Ms : null)
+      extract: s => (s.ciP50Ms !== null && s.ciP50Ms >= ciThresholdMs ? s.ciP50Ms : null)
     },
     {
       signalId: 'cross-consumer-merge-stage-latency',
