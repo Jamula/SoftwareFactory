@@ -4590,6 +4590,94 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     true
   );
 
+  // Independently exercise single blocked-gate fallback (blockedGateCount === 1) and <5-sample forecast-drift (>1h) fallback
+  const singleGateBlockExec = createExecutionReceipt({
+    source: 'github-hosted',
+    repositoryId: SPELLBOOK_ID,
+    receiptId: 'single-gate-block-717',
+    observedMs: NOW - 5_000,
+    stage: 'review',
+    outcome: 'blocked',
+    reason: 'REVIEW',
+    durationMs: 5_000,
+    stages: {ci: 30_000, 'merge-shadow': 40_000, review: 5_000},
+    quota: {verified: true, includedOnly: true, available: true},
+    cost: {verified: true, currency: 'USD', amountMicros: 0},
+    humanTouches: {verified: true, count: 0},
+    correlation: {traceId: TRACE_ID, spanId: makeSpanId(717)}
+  });
+  const singleBlockedGateResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...[11, 12, 13].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 700 + n, POLICY_SHA_A, {
+            executionReceipt: healthyExec(SPELLBOOK_ID, n, false),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        makeConsumerReceipt(SPELLBOOK_ID, 717, POLICY_SHA_A, {
+          executionReceipt: singleGateBlockExec,
+          gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+        }),
+        ...[14, 15, 16].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 700 + n, POLICY_SHA_B, {
+            executionReceipt: healthyExec(FAMILYTREE_ID, n, false),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(singleBlockedGateResult.status, 'NO_CROSS_CONSUMER_BOTTLENECKS');
+  assert.equal(singleBlockedGateResult.reason, 'NO_RECURRING_CROSS_CONSUMER_BOTTLENECKS');
+  assert.equal(singleBlockedGateResult.crossConsumerSignals.length, 0);
+  assert.equal(singleBlockedGateResult.proposals.length, 0);
+
+  const subCohortDriftBreachResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...[11, 12, 13].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 700 + n, POLICY_SHA_A, {
+            executionReceipt: healthyExec(SPELLBOOK_ID, n, false),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0},
+            ...(n === 11
+              ? {
+                  forecastDriftSummary: {
+                    velocitySampleCount: 1,
+                    milestoneState: 'accepted-complete',
+                    scopeChanged: false,
+                    baselineForecastDriftMs: 5_000_000,
+                    revisedForecastDriftMs: 5_000_000,
+                    ownerTargetDriftMs: 4_000_000
+                  }
+                }
+              : {})
+          })
+        ),
+        ...[14, 15, 16].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 700 + n, POLICY_SHA_B, {
+            executionReceipt: healthyExec(FAMILYTREE_ID, n, false),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(subCohortDriftBreachResult.status, 'NO_CROSS_CONSUMER_BOTTLENECKS');
+  assert.equal(subCohortDriftBreachResult.reason, 'NO_RECURRING_CROSS_CONSUMER_BOTTLENECKS');
+  assert.equal(subCohortDriftBreachResult.crossConsumerSignals.length, 0);
+  assert.equal(subCohortDriftBreachResult.proposals.length, 0);
+
   // Accepted cohort with unmeasured CI/merge durations or rework reports INSUFFICIENT_MEASURED_SLO_EVIDENCE (never ALL_SLOS_WITHIN_TARGET)
   const unmeasuredSloExec = (repoId, idx) =>
     createExecutionReceipt({
