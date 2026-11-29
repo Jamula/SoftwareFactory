@@ -3914,7 +3914,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
           stage: 'queue',
           outcome: 'unknown',
           reason: 'NONE',
-          durationMs: 120_000,
+          durationMs: null,
           stages: {queue: 120_000}
         }),
         gateSummary: null
