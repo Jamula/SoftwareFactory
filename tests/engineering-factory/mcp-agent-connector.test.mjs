@@ -4214,6 +4214,44 @@ test('review regressions: Content-Type-first framing, serialized board cooldowns
   assert.equal(fetchAborted, true);
   assert.equal(queuedStarted, false);
 
+  // Observed 429/403 rate-limit cooldowns survive client disconnect during an in-flight board read
+  let cancelCooldownSubCalls = 0;
+  let notify429Observed;
+  const observed429 = new Promise(resolve => { notify429Observed = resolve; });
+  const cancelCooldownTransport = {
+    request: (_url, opts) => {
+      cancelCooldownSubCalls++;
+      if (cancelCooldownSubCalls === 1) {
+        queueMicrotask(() => notify429Observed());
+        return Promise.resolve(new Response('rate limited', { status: 429, headers: { 'retry-after': '60' } }));
+      }
+      if (cancelCooldownSubCalls === 2) {
+        return Promise.resolve(new Response('forbidden', { status: 403, headers: { 'x-ratelimit-remaining': '0' } }));
+      }
+      return new Promise((_, reject) => {
+        opts.signal.addEventListener('abort', () => reject(new Error('ABORTED')), { once: true });
+      });
+    }
+  };
+  const cancelCooldownCtx = { ...authorizedContext(), boardTransport: cancelCooldownTransport };
+  const cancelCooldownAc = new AbortController();
+  const pendingCooldown = handleMcpFetchRequest(makeAbortBoardReq('ab-rl-1', cancelCooldownAc.signal), {
+    context: cancelCooldownCtx
+  });
+  await observed429;
+  cancelCooldownAc.abort();
+  const resCooldownAborted = await pendingCooldown;
+  assert.equal(resCooldownAborted.status, 400);
+  const subCallsAfterCancel = cancelCooldownSubCalls;
+  const resCooldownNext = await handleMcpFetchRequest(makeAbortBoardReq('ab-rl-2'), {
+    context: cancelCooldownCtx
+  });
+  assert.equal(resCooldownNext.status, 200);
+  const nextBody = await resCooldownNext.json();
+  assert.equal(nextBody.result.isError, true);
+  assert.equal(nextBody.result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal(cancelCooldownSubCalls, subCallsAfterCancel);
+
   let nodeSocketAborted = false;
   let notifyNodeBoard;
   const nodeBoardStarted = new Promise(resolve => { notifyNodeBoard = resolve; });

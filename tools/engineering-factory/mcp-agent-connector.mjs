@@ -5,7 +5,7 @@ import { types } from 'node:util';
 import { planLanes } from '../engineering-coordinator/planner.mjs';
 import * as consumerOnboardingModule from './consumer-onboarding.mjs';
 import { selectScopedGuidanceAndLessons } from './curated-lessons.mjs';
-import { fetchFactoryBoardSnapshot } from './factory-board.mjs';
+import { fetchFactoryBoardSnapshot, parseRateLimitHeaders } from './factory-board.mjs';
 import { startLocalSdk, validateLocalOtlpEnvironment } from './local-otel-sdk.mjs';
 import {
   SPECIALIST_ROLES,
@@ -1881,30 +1881,46 @@ async function evaluateMcpTextFrame(text, {
         blockedUntilMs: Number.isFinite(rateLimitState.blockedUntilMs) ? rateLimitState.blockedUntilMs : 0,
         nextPollAtMs: Number.isFinite(rateLimitState.nextPollAtMs) ? rateLimitState.nextPollAtMs : 0
       };
-      const controller = new AbortController();
-      let timer;
-      let active = true;
-      try {
-        const snapshot = await raceWithDisconnect(Promise.race([
-          fetchFactoryBoardSnapshot({
-            repo: entry.repository,
-            rateLimitState: callState,
-            execGh: async () => { throw new Error('DISABLED'); },
-            request: (url, options) => {
-              if (!active) throw new Error('BOARD_READ_EXPIRED');
-              return transport.request(url, { ...options, signal: controller.signal });
-            }
-          }),
-          new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('BOARD_READ_TIMEOUT')), 5000);
-          })
-        ]));
+      const mergeCallState = () => {
         if (Number.isFinite(callState.blockedUntilMs)) {
           rateLimitState.blockedUntilMs = Math.max(rateLimitState.blockedUntilMs ?? 0, callState.blockedUntilMs);
         }
         if (Number.isFinite(callState.nextPollAtMs)) {
           rateLimitState.nextPollAtMs = Math.max(rateLimitState.nextPollAtMs ?? 0, callState.nextPollAtMs);
         }
+      };
+      const controller = new AbortController();
+      let timer;
+      let active = true;
+      try {
+        const boardPromise = fetchFactoryBoardSnapshot({
+          repo: entry.repository,
+          rateLimitState: callState,
+          execGh: async () => { throw new Error('DISABLED'); },
+          request: async (url, options) => {
+            if (!active) throw new Error('BOARD_READ_EXPIRED');
+            const signal = AbortSignal.any([options?.signal, controller.signal].filter(Boolean));
+            const res = await transport.request(url, { ...options, signal });
+            const nowMs = Date.now();
+            const rl = parseRateLimitHeaders(res?.headers, nowMs);
+            const isRateLimited = res?.status === 429 ||
+              (res?.status === 403 && (rl.remaining === 0 || rl.retryAfterMs !== null)) ||
+              rl.remaining === 0;
+            if (isRateLimited || rl.retryAfterMs !== null) {
+              const deadline = Math.max(rl.retryAfterMs ?? 0, rl.resetAtMs ?? 0) || (nowMs + 60_000);
+              callState.blockedUntilMs = Math.max(callState.blockedUntilMs, deadline);
+              callState.nextPollAtMs = Math.max(callState.nextPollAtMs, deadline);
+              mergeCallState();
+            }
+            return res;
+          }
+        }).finally(mergeCallState);
+        const snapshot = await raceWithDisconnect(Promise.race([
+          boardPromise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('BOARD_READ_TIMEOUT')), 5000);
+          })
+        ]));
         const inspected = inspectBoundedPlainTree(snapshot);
         return snapshot.ok !== true
           ? jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'))
@@ -1917,6 +1933,7 @@ async function evaluateMcpTextFrame(text, {
         if (disconnectError !== null) throw disconnectError;
         return jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'));
       } finally {
+        mergeCallState();
         active = false;
         controller.abort();
         clearTimeout(timer);
