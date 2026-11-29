@@ -182,8 +182,13 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   Validates `CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1` envelopes against registered
   consumer identity, `consentBinding.policyCommitSha`, freshness/retention (`1..90` days),
   allowlisted 40-hex `pinnedWorkflowSha`, exact-head W3C `traceparent`, `telemetry.mjs`
-  `receiptStageRows`, optional `milestone-eta-drift` `forecastDriftSummary` (`velocitySampleCount >= 5`
-  required whenever drift milliseconds are non-`null`, coordinated with `#193`/`#211`), and
+  `receiptStageRows`, optional `milestone-eta-drift` `forecastDriftSummary` (preserving verified
+  individual signed `actual - forecast` arithmetic drift even with `< 5` velocity samples while
+  rejecting manufactured drift on `open`, `overdue`, `cancelled`, `issue-closed-unaccepted`, or
+  `missing-evidence` states via `UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN`, isolating `scopeChanged`
+  observations from comparable-scope error distributions, reporting `ownerTargetDriftMs`
+  separately from original/latest forecast drift, and keeping `calibratedAccuracyEstablished: false`
+  so sample count alone never claims calibrated accuracy, coordinated with `#193`/`#211`), and
   strict plain-object privacy rules (rejecting titles, bodies, diffs, paths, actors, URLs,
   board UI snapshots, and secrets as `PRIVACY_BOUNDARY_VIOLATION`). Valid records partition
   cleanly across `acceptedVerified` (`verified-autonomous-outcome`), `quarantinedSynthetic`

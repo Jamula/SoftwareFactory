@@ -12,6 +12,7 @@ import {
   KAIZEN_COHORT_SOURCES,
   KAIZEN_EVIDENCE_MODES,
   KNOWN_ROLLBACK_REASONS,
+  MILESTONE_FORECAST_STATES,
   MIN_COHORT_ACCEPTED_OUTCOMES,
   MIN_CROSS_CONSUMER_REPOSITORIES,
   PROPOSAL_SCOPES,
@@ -3520,6 +3521,14 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     'historical-github-proxy'
   ]);
   assert.equal(ALLOWED_TELEMETRY_CONSENT_CATEGORIES.includes('milestone-eta-drift'), true);
+  assert.deepEqual(MILESTONE_FORECAST_STATES, [
+    'accepted-complete',
+    'open',
+    'overdue',
+    'cancelled',
+    'issue-closed-unaccepted',
+    'missing-evidence'
+  ]);
 
   const SPELLBOOK_ID = 200011;
   const FAMILYTREE_ID = 200036;
@@ -3982,6 +3991,18 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
 
   // Two consented repos with >=5 verified outcomes:
   // Repo 1 uses account-pooled AI credits (kept null); Repo 2 uses verified repository-attributed AI credits (0 spend).
+  // Early (<5) arithmetic forecast-drift observations are preserved (never suppressed), non-accepted states must stay null,
+  // and even >=5 comparable observations report 'exploratory-sample-uncalibrated' (calibratedAccuracyEstablished: false).
+  const repo1AcceptedReceipts = [1, 2, 3].map(n =>
+    makeConsumerReceipt(SPELLBOOK_ID, n, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: n,
+        baselineForecastDriftMs: 8_000_000,
+        revisedForecastDriftMs: 5_000_000,
+        ownerTargetDriftMs: 4_000_000
+      }
+    })
+  );
   const repo2Receipts = [1, 2, 3].map(n =>
     makeConsumerReceipt(FAMILYTREE_ID, n, POLICY_SHA_B, {
       billingAttribution: {
@@ -3992,7 +4013,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
         accountHardStopStatus: 'verified-enforced'
       },
       forecastDriftSummary: {
-        velocitySampleCount: 6,
+        velocitySampleCount: n - 1,
         baselineForecastDriftMs: -7_200_000,
         revisedForecastDriftMs: -4_500_000,
         ownerTargetDriftMs: -3_600_000
@@ -4012,10 +4033,10 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
         reworkRounds: null
       },
       forecastDriftSummary: {
-        velocitySampleCount: 5,
+        velocitySampleCount: 2,
         baselineForecastDriftMs: 8_000_000,
         revisedForecastDriftMs: 5_000_000,
-        ownerTargetDriftMs: 4_000_000
+        ownerTargetDriftMs: null
       }
     })
   );
@@ -4032,16 +4053,45 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
         ...validVerified.gateSummary,
         coveredLines: 900,
         minLinePct: 95
+      },
+      forecastDriftSummary: {
+        velocitySampleCount: 1,
+        baselineForecastDriftMs: -7_200_000,
+        revisedForecastDriftMs: -4_500_000,
+        ownerTargetDriftMs: -3_600_000
       }
     })
   );
+  const nonAcceptedAndChangedScopeReceipts = [
+    makeConsumerReceipt(SPELLBOOK_ID, 250, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: 1,
+        milestoneState: 'overdue',
+        scopeChanged: false,
+        baselineForecastDriftMs: null,
+        revisedForecastDriftMs: null,
+        ownerTargetDriftMs: null
+      }
+    }),
+    makeConsumerReceipt(FAMILYTREE_ID, 251, POLICY_SHA_B, {
+      billingAttribution: repo2Receipts[0].billingAttribution,
+      forecastDriftSummary: {
+        velocitySampleCount: 1,
+        milestoneState: 'accepted-complete',
+        scopeChanged: true,
+        baselineForecastDriftMs: 90_000_000,
+        revisedForecastDriftMs: 90_000_000,
+        ownerTargetDriftMs: 90_000_000
+      }
+    })
+  ];
   const badForecastReceipts = [
     makeConsumerReceipt(SPELLBOOK_ID, 301, POLICY_SHA_A, {
       forecastDriftSummary: {velocitySampleCount: -1}
     }),
     makeConsumerReceipt(SPELLBOOK_ID, 302, POLICY_SHA_A, {
       forecastDriftSummary: {
-        velocitySampleCount: 5,
+        velocitySampleCount: 1,
         baselineForecastDriftMs: 1.5,
         revisedForecastDriftMs: null,
         ownerTargetDriftMs: null
@@ -4049,7 +4099,17 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     }),
     makeConsumerReceipt(SPELLBOOK_ID, 303, POLICY_SHA_A, {
       forecastDriftSummary: {
-        velocitySampleCount: 4,
+        velocitySampleCount: 1,
+        milestoneState: 'bogus-state',
+        baselineForecastDriftMs: null,
+        revisedForecastDriftMs: null,
+        ownerTargetDriftMs: null
+      }
+    }),
+    makeConsumerReceipt(SPELLBOOK_ID, 304, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: 2,
+        milestoneState: 'issue-closed-unaccepted',
         baselineForecastDriftMs: 1_000,
         revisedForecastDriftMs: null,
         ownerTargetDriftMs: null
@@ -4064,10 +4124,11 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       trustedWorkflowShas: [WORKFLOW_SHA],
       consumers: singleRepoIngestion.consumers,
       receipts: [
-        ...[1, 2, 3].map(n => makeConsumerReceipt(SPELLBOOK_ID, n, POLICY_SHA_A)),
+        ...repo1AcceptedReceipts,
         ...repo2Receipts,
         ...blockedGateReceipts,
         ...blockedRepo2Receipts,
+        ...nonAcceptedAndChangedScopeReceipts,
         ...badForecastReceipts
       ]
     },
@@ -4092,20 +4153,73 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     true
   );
 
-  // Per-repo billing isolation: Spellbook stays null (account-scoped); FamilyTree sums its own repo-attributed credits (75) and 0 spend
+  // Per-repo billing & forecast-drift isolation:
+  // - Early <5 velocitySampleCount observations are preserved (5 comparable observations in each repo + 1 overdue in Spellbook + 1 changed-scope in FamilyTree).
+  // - Even with >=5 comparable observations, calibratedAccuracyEstablished remains false ('exploratory-sample-uncalibrated').
   const sbSummary = multiRepoResult.perRepository.find(r => r.repositoryId === SPELLBOOK_ID);
   const ftSummary = multiRepoResult.perRepository.find(r => r.repositoryId === FAMILYTREE_ID);
   assert.deepEqual(sbSummary.billingIsolation, {
     repoAttributedAiCreditsTotal: null,
     repoAttributedSpendUsdCents: null,
-    accountOrUnattributedReceiptCount: 5
+    accountOrUnattributedReceiptCount: 6
   });
   assert.deepEqual(ftSummary.billingIsolation, {
-    repoAttributedAiCreditsTotal: 75,
+    repoAttributedAiCreditsTotal: 90,
     repoAttributedSpendUsdCents: 0,
     accountOrUnattributedReceiptCount: 0
   });
+  assert.deepEqual(sbSummary.forecastDrift, {
+    acceptedObservationCount: 5,
+    comparableUnchangedScopeCount: 5,
+    scopeChangedObservationCount: 0,
+    nonAcceptedObservationCount: 1,
+    signedBaselineDriftP50Ms: 8_000_000,
+    signedRevisedDriftP50Ms: 5_000_000,
+    signedOwnerTargetVarianceP50Ms: 4_000_000,
+    absComparableRevisedDriftP50Ms: 5_000_000,
+    calibrationStatus: 'exploratory-sample-uncalibrated',
+    calibratedAccuracyEstablished: false
+  });
+  assert.deepEqual(ftSummary.forecastDrift, {
+    acceptedObservationCount: 6,
+    comparableUnchangedScopeCount: 5,
+    scopeChangedObservationCount: 1,
+    nonAcceptedObservationCount: 0,
+    signedBaselineDriftP50Ms: -7_200_000,
+    signedRevisedDriftP50Ms: -4_500_000,
+    signedOwnerTargetVarianceP50Ms: -3_600_000,
+    absComparableRevisedDriftP50Ms: 4_500_000,
+    calibrationStatus: 'exploratory-sample-uncalibrated',
+    calibratedAccuracyEstablished: false
+  });
   assert.equal(ftSummary.coverageStatus, 'failed');
+
+  // Verify early 1-observation forecast drift is preserved in perRepository ('insufficient-sample-uncalibrated') without suppression
+  const earlyObsCheck = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        makeConsumerReceipt(SPELLBOOK_ID, 1, POLICY_SHA_A, {
+          forecastDriftSummary: {
+            velocitySampleCount: 0,
+            baselineForecastDriftMs: -120_000,
+            revisedForecastDriftMs: -120_000,
+            ownerTargetDriftMs: -60_000
+          }
+        })
+      ]
+    },
+    factoryKnowledgeLanes: factoryLanes
+  });
+  const earlySb = earlyObsCheck.perRepository.find(r => r.repositoryId === SPELLBOOK_ID);
+  assert.equal(earlySb.forecastDrift.acceptedObservationCount, 1);
+  assert.equal(earlySb.forecastDrift.signedBaselineDriftP50Ms, -120_000);
+  assert.equal(earlySb.forecastDrift.signedOwnerTargetVarianceP50Ms, -60_000);
+  assert.equal(earlySb.forecastDrift.calibrationStatus, 'insufficient-sample-uncalibrated');
+  assert.equal(earlySb.forecastDrift.calibratedAccuracyEstablished, false);
 
   // Healthy multi-repo cohort within all SLOs produces NO_CROSS_CONSUMER_BOTTLENECKS (and single-repo skew is ignored)
   const healthyExec = (repoId, idx, slowCiOnlyInOneRepo) =>

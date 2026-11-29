@@ -1930,9 +1930,19 @@ export const CONSUMER_RECEIPT_EVIDENCE_CLASSES = Object.freeze([
   'historical-github-proxy'
 ]);
 
+export const MILESTONE_FORECAST_STATES = Object.freeze([
+  'accepted-complete',
+  'open',
+  'overdue',
+  'cancelled',
+  'issue-closed-unaccepted',
+  'missing-evidence'
+]);
+
 const consentCategorySet = new Set(ALLOWED_TELEMETRY_CONSENT_CATEGORIES);
 const billingScopeSet = new Set(BILLING_ATTRIBUTION_SCOPES);
 const consumerEvidenceClassSet = new Set(CONSUMER_RECEIPT_EVIDENCE_CLASSES);
+const milestoneForecastStateSet = new Set(MILESTONE_FORECAST_STATES);
 const allowedCalledWorkflowIds = new Set([
   'reusable-kpi-telemetry',
   'shadow-tests',
@@ -2273,7 +2283,17 @@ function validateForecastDriftSummary(drift, allowedCategories) {
   if (!allowedCategories.includes('milestone-eta-drift')) {
     return {ok: false, reason: 'CATEGORY_NOT_CONSENTED'};
   }
-  if (!exactRecord(drift, FORECAST_DRIFT_KEYS) || !nonnegInt(drift.velocitySampleCount)) {
+  if (!exactRecord(drift, FORECAST_DRIFT_KEYS, ['milestoneState', 'scopeChanged']) ||
+      !nonnegInt(drift.velocitySampleCount)) {
+    return {ok: false, reason: 'INVALID_FORECAST_DRIFT_SUMMARY'};
+  }
+  const milestoneState = hasOwnEnumerableData(drift, 'milestoneState')
+    ? drift.milestoneState
+    : 'accepted-complete';
+  const scopeChanged = hasOwnEnumerableData(drift, 'scopeChanged')
+    ? drift.scopeChanged
+    : false;
+  if (!milestoneForecastStateSet.has(milestoneState) || typeof scopeChanged !== 'boolean') {
     return {ok: false, reason: 'INVALID_FORECAST_DRIFT_SUMMARY'};
   }
   const driftFields = [
@@ -2284,11 +2304,20 @@ function validateForecastDriftSummary(drift, allowedCategories) {
   if (driftFields.some(v => v !== null && !safeSignedDriftMs(v))) {
     return {ok: false, reason: 'INVALID_FORECAST_DRIFT_SUMMARY'};
   }
-  if (drift.velocitySampleCount < MIN_COHORT_ACCEPTED_OUTCOMES &&
-      driftFields.some(v => v !== null)) {
-    return {ok: false, reason: 'UNVERIFIED_FORECAST_SAMPLE_BELOW_MIN'};
+  if (milestoneState !== 'accepted-complete' && driftFields.some(v => v !== null)) {
+    return {ok: false, reason: 'UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN'};
   }
-  return {ok: true, normalized: Object.freeze({...drift})};
+  return {
+    ok: true,
+    normalized: Object.freeze({
+      velocitySampleCount: drift.velocitySampleCount,
+      baselineForecastDriftMs: drift.baselineForecastDriftMs,
+      revisedForecastDriftMs: drift.revisedForecastDriftMs,
+      ownerTargetDriftMs: drift.ownerTargetDriftMs,
+      milestoneState,
+      scopeChanged
+    })
+  };
 }
 
 function invalidIngestionResult(reason) {
@@ -2596,7 +2625,13 @@ function invalidCrossConsumerResult(reason) {
 function summarizeConsentedRepository(repositoryId, records) {
   const ciDurations = [];
   const mergeDurations = [];
-  const absRevisedForecastDrifts = [];
+  const signedBaselineDrifts = [];
+  const signedRevisedDrifts = [];
+  const signedOwnerTargetVariances = [];
+  const comparableAbsRevisedDrifts = [];
+  let acceptedDriftObservationCount = 0;
+  let scopeChangedObservationCount = 0;
+  let nonAcceptedObservationCount = 0;
   let acceptedOutcomeCount = 0;
   let reworkMeasuredUnits = 0;
   let totalReworkRounds = 0;
@@ -2613,9 +2648,30 @@ function summarizeConsentedRepository(repositoryId, records) {
       if (row.stage === 'ci') ciDurations.push(row.duration);
       if (row.stage === 'merge') mergeDurations.push(row.duration);
     }
-    if (rec.forecastDriftSummary !== null &&
-        rec.forecastDriftSummary.revisedForecastDriftMs !== null) {
-      absRevisedForecastDrifts.push(Math.abs(rec.forecastDriftSummary.revisedForecastDriftMs));
+    const fd = rec.forecastDriftSummary;
+    if (fd !== null) {
+      if (fd.scopeChanged) scopeChangedObservationCount += 1;
+      if (fd.milestoneState !== 'accepted-complete') {
+        nonAcceptedObservationCount += 1;
+      } else {
+        if (fd.baselineForecastDriftMs !== null ||
+            fd.revisedForecastDriftMs !== null ||
+            fd.ownerTargetDriftMs !== null) {
+          acceptedDriftObservationCount += 1;
+        }
+        if (fd.baselineForecastDriftMs !== null) {
+          signedBaselineDrifts.push(fd.baselineForecastDriftMs);
+        }
+        if (fd.revisedForecastDriftMs !== null) {
+          signedRevisedDrifts.push(fd.revisedForecastDriftMs);
+          if (!fd.scopeChanged) {
+            comparableAbsRevisedDrifts.push(Math.abs(fd.revisedForecastDriftMs));
+          }
+        }
+        if (fd.ownerTargetDriftMs !== null) {
+          signedOwnerTargetVariances.push(fd.ownerTargetDriftMs);
+        }
+      }
     }
     if (rec.outcome === 'blocked' && gateBlockReasons.has(rec.reason)) {
       blockedGateCount += 1;
@@ -2665,13 +2721,32 @@ function summarizeConsentedRepository(repositoryId, records) {
       ? 'passed'
       : 'unknown';
 
+  const comparableDriftCount = comparableAbsRevisedDrifts.length;
+  const calibrationStatus = comparableDriftCount === 0
+    ? 'unknown'
+    : comparableDriftCount < MIN_COHORT_ACCEPTED_OUTCOMES
+      ? 'insufficient-sample-uncalibrated'
+      : 'exploratory-sample-uncalibrated';
+
   return Object.freeze({
     repositoryId,
     verifiedReceiptCount: records.length,
     acceptedOutcomeCount,
     ciP50Ms: nearestRankPercentile(ciDurations, 0.5),
     mergeP95Ms: nearestRankPercentile(mergeDurations, 0.95),
-    absForecastDriftP50Ms: nearestRankPercentile(absRevisedForecastDrifts, 0.5),
+    absForecastDriftP50Ms: nearestRankPercentile(comparableAbsRevisedDrifts, 0.5),
+    forecastDrift: Object.freeze({
+      acceptedObservationCount: acceptedDriftObservationCount,
+      comparableUnchangedScopeCount: comparableDriftCount,
+      scopeChangedObservationCount,
+      nonAcceptedObservationCount,
+      signedBaselineDriftP50Ms: nearestRankPercentile(signedBaselineDrifts, 0.5),
+      signedRevisedDriftP50Ms: nearestRankPercentile(signedRevisedDrifts, 0.5),
+      signedOwnerTargetVarianceP50Ms: nearestRankPercentile(signedOwnerTargetVariances, 0.5),
+      absComparableRevisedDriftP50Ms: nearestRankPercentile(comparableAbsRevisedDrifts, 0.5),
+      calibrationStatus,
+      calibratedAccuracyEstablished: false
+    }),
     reworkRateBps: reworkMeasuredUnits > 0
       ? Math.round((totalReworkRounds * 10_000) / reworkMeasuredUnits)
       : null,
@@ -2822,9 +2897,13 @@ export function aggregateCrossConsumerFactoryLearning(input) {
       metric: 'revisedForecastAbsDriftP50Ms',
       thresholdValue: 3_600_000,
       priorityBase: 600,
-      extract: s => (s.absForecastDriftP50Ms !== null && s.absForecastDriftP50Ms > 3_600_000
-        ? s.absForecastDriftP50Ms
-        : null)
+      extract: s => (
+        s.forecastDrift.comparableUnchangedScopeCount >= MIN_COHORT_ACCEPTED_OUTCOMES &&
+        s.forecastDrift.absComparableRevisedDriftP50Ms !== null &&
+        s.forecastDrift.absComparableRevisedDriftP50Ms > 3_600_000
+          ? s.forecastDrift.absComparableRevisedDriftP50Ms
+          : null
+      )
     }
   ];
 
