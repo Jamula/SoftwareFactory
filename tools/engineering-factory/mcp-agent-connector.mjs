@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createServer as createNodeHttpServer } from 'node:http';
 import { types } from 'node:util';
 import { planLanes } from '../engineering-coordinator/planner.mjs';
-import { buildReadOnlyOnboardingPlan, evaluateConsumerOnboardingSuccess } from './consumer-onboarding.mjs';
+import * as consumerOnboardingModule from './consumer-onboarding.mjs';
 import { selectScopedGuidanceAndLessons } from './curated-lessons.mjs';
 import { fetchFactoryBoardSnapshot } from './factory-board.mjs';
 import { startLocalSdk, validateLocalOtlpEnvironment } from './local-otel-sdk.mjs';
@@ -1377,6 +1377,49 @@ function handleGetBoundedWorkItemContext(args, context) {
   }, false);
 }
 
+const { buildReadOnlyOnboardingPlan, evaluateConsumerOnboardingSuccess } = consumerOnboardingModule;
+
+export function bindOnboardingSuccessToPlan(
+  rawSuccess,
+  plan,
+  supportsDiscoveryPlan = Object.hasOwn(consumerOnboardingModule, 'ONBOARDING_LIFECYCLE_PHASES')
+) {
+  return supportsDiscoveryPlan && isPlainObject(rawSuccess) && isPlainObject(plan) && plan.valid === true
+    ? { ...rawSuccess, discoveryPlan: plan }
+    : rawSuccess;
+}
+
+export function hasOnboardingPlanSuccessMismatch(plan, discovery, rawSuccess) {
+  if (!isPlainObject(plan) || plan.valid !== true || !isPlainObject(rawSuccess)) {
+    return false;
+  }
+  const planSelected = isPlainObject(plan.optInSelection) &&
+    isDenseArray(plan.optInSelection.selectedComponents, 16)
+    ? plan.optInSelection.selectedComponents
+    : isPlainObject(discovery) && isDenseArray(discovery.optInComponents, 16)
+      ? discovery.optInComponents
+      : [];
+  const planDependabot = isPlainObject(plan.optInSelection) &&
+    typeof plan.optInSelection.includeDependabot === 'boolean'
+    ? plan.optInSelection.includeDependabot
+    : isPlainObject(discovery) && discovery.includeDependabot === true;
+  const successSelected = isDenseArray(rawSuccess.optInComponents, 16)
+    ? rawSuccess.optInComponents
+    : [];
+  const successDependabot = rawSuccess.includeDependabot === true;
+  const generatedCount = isPlainObject(rawSuccess.usability)
+    ? rawSuccess.usability.generatedFileCount
+    : undefined;
+  return (
+    (Array.isArray(plan.plannedFiles) &&
+      typeof generatedCount === 'number' &&
+      generatedCount !== plan.plannedFiles.length) ||
+    planDependabot !== successDependabot ||
+    planSelected.length !== successSelected.length ||
+    planSelected.some((item, idx) => item !== successSelected[idx])
+  );
+}
+
 const wrapperDenied = reason => toolCallOutcome({ shadow: true, readOnly: true, reason }, true);
 
 function inspectAdditionalArguments(name, args) {
@@ -1479,7 +1522,11 @@ function handleAdditionalTool(name, args, context) {
   if (name === 'build_consumer_onboarding_plan') {
     if (!hasAllowedKeys(args, ['repositoryId', 'discovery'], ['success']) ||
         !isPlainObject(args.discovery) || args.discovery.repositoryId !== entry.repositoryId ||
-        args.discovery.repository !== entry.repository) return wrapperDenied('INVALID_ONBOARDING_ARGUMENTS');
+        args.discovery.repository !== entry.repository ||
+        (args.success !== undefined &&
+          (!isPlainObject(args.success) || Object.hasOwn(args.success, 'discoveryPlan')))) {
+      return wrapperDenied('INVALID_ONBOARDING_ARGUMENTS');
+    }
     const coverage = args.discovery.stricterCoverageThresholds;
     if (coverage !== undefined && (!hasAllowedKeys(coverage, ['line', 'branch']) ||
         coverage.line < entry.coverageThresholds.line || coverage.branch < entry.coverageThresholds.branch)) {
@@ -1493,8 +1540,8 @@ function handleAdditionalTool(name, args, context) {
         plan.localGates.minBranchCoverage < entry.coverageThresholds.branch)) {
       return wrapperDenied('LOCAL_GATE_BELOW_ENROLLMENT');
     }
-    const success = args.success === undefined ? undefined : evaluateConsumerOnboardingSuccess(args.success);
-    if (success?.valid || success?.shadowOnboarded === true) {
+    const baseSuccess = args.success === undefined ? undefined : evaluateConsumerOnboardingSuccess(args.success);
+    if (baseSuccess?.valid || baseSuccess?.shadowOnboarded === true) {
       const pkg = args.success.onboardingPackage;
       if (!plan.valid || pkg.repositoryId !== entry.repositoryId ||
           pkg.policy.repository !== entry.repository || pkg.policy.defaultBranch !== entry.defaultBranch ||
@@ -1517,6 +1564,32 @@ function handleAdditionalTool(name, args, context) {
           plan.localGates.requiredChecks.some(check => !pkg.localGates.requiredChecks.some(
             candidate => candidate.name === check.name && candidate.appId === check.appId))) {
         return wrapperDenied('ONBOARDING_IDENTITY_OR_GATE_MISMATCH');
+      }
+    }
+    let success = baseSuccess;
+    if (baseSuccess?.valid || baseSuccess?.shadowOnboarded === true) {
+      const boundInput = bindOnboardingSuccessToPlan(args.success, plan);
+      if (boundInput !== args.success) {
+        success = evaluateConsumerOnboardingSuccess(boundInput);
+      }
+      if (hasOnboardingPlanSuccessMismatch(plan, args.discovery, args.success) ||
+          success?.reason === 'PLAN_SUCCESS_SELECTION_MISMATCH') {
+        const failedSuccess = success?.reason === 'PLAN_SUCCESS_SELECTION_MISMATCH'
+          ? success
+          : Object.freeze({
+            ...success,
+            valid: false,
+            accepted: false,
+            shadowOnboarded: false,
+            reason: 'PLAN_SUCCESS_SELECTION_MISMATCH'
+          });
+        return toolCallOutcome(Object.freeze({
+          shadow: true,
+          readOnly: true,
+          reason: 'PLAN_SUCCESS_SELECTION_MISMATCH',
+          plan,
+          success: failedSuccess
+        }), true);
       }
     }
     result = success === undefined ? { plan } : { plan, success };
@@ -1802,6 +1875,8 @@ async function evaluateMcpTextFrame(text, {
     }
     const priorRead = repoQueues.get(entry.repositoryId) ?? Promise.resolve();
     const runSerializedRead = async () => {
+      const preDisconnect = getDisconnectError();
+      if (preDisconnect !== null) throw preDisconnect;
       const callState = {
         blockedUntilMs: Number.isFinite(rateLimitState.blockedUntilMs) ? rateLimitState.blockedUntilMs : 0,
         nextPollAtMs: Number.isFinite(rateLimitState.nextPollAtMs) ? rateLimitState.nextPollAtMs : 0
@@ -1849,7 +1924,7 @@ async function evaluateMcpTextFrame(text, {
     };
     const currentRead = priorRead.then(runSerializedRead, runSerializedRead);
     repoQueues.set(entry.repositoryId, currentRead.then(() => {}, () => {}));
-    response = await currentRead;
+    response = await raceWithDisconnect(currentRead);
   }
   return response;
 }
@@ -2352,25 +2427,55 @@ function parseLoopbackAllowlists(allowedHosts, allowedOrigins) {
 
 function acceptsJsonResponse(acceptHeader) {
   if (acceptHeader === null || acceptHeader === undefined || acceptHeader.trim() === '') return true;
+  let bestSpecificity = 0;
+  let bestQ = 1;
   for (const part of acceptHeader.split(',')) {
     const segments = part.trim().split(';').map(seg => seg.trim());
     const media = segments[0]?.toLowerCase();
-    if (media !== 'application/json' && media !== 'application/*' && media !== '*/*') continue;
+    const specificity = media === 'application/json'
+      ? 3
+      : media === 'application/*'
+        ? 2
+        : media === '*/*'
+          ? 1
+          : 0;
+    if (specificity === 0) continue;
     let q = 1;
-    let validParams = true;
     for (let i = 1; i < segments.length; i++) {
       const [k, v] = segments[i].split('=').map(s => s?.trim());
       if (k?.toLowerCase() === 'q') {
         if (v === undefined || !/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(v)) {
-          validParams = false;
-          break;
+          return false;
         }
         q = Number(v);
       }
     }
-    if (validParams && q > 0) return true;
+    if (specificity > bestSpecificity) {
+      bestSpecificity = specificity;
+      bestQ = q;
+    } else if (specificity === bestSpecificity) {
+      bestQ = Math.min(bestQ, q);
+    }
   }
-  return false;
+  return bestSpecificity > 0 && bestQ > 0;
+}
+
+function createSignalDisconnectHooks(signal) {
+  if (!signal) {
+    return { raceWithDisconnect: promise => promise, getDisconnectError: () => null };
+  }
+  const getDisconnectError = () => (signal.aborted ? new Error('CLIENT_DISCONNECTED') : null);
+  const raceWithDisconnect = promise => {
+    if (signal.aborted) return Promise.reject(new Error('CLIENT_DISCONNECTED'));
+    let onAbort;
+    const race = new Promise((resolve, reject) => {
+      onAbort = () => reject(new Error('CLIENT_DISCONNECTED'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(resolve, reject);
+    });
+    return race.finally(() => signal.removeEventListener('abort', onAbort));
+  };
+  return { raceWithDisconnect, getDisconnectError };
 }
 
 function isJsonContentType(contentTypeHeader) {
@@ -2407,6 +2512,7 @@ async function processMcpHttpExchange({
   getHeader,
   hasDuplicateHeader = () => false,
   readBodyBytes,
+  signal,
   options
 }) {
   if (!isPlainObject(options) || Object.keys(options).some(key => !ALLOWED_HTTP_OPTIONS_KEYS.has(key)) ||
@@ -2552,12 +2658,19 @@ async function processMcpHttpExchange({
     } catch {
       return httpJsonResponse(400, jsonRpcError(null, -32700, 'PARSE_ERROR', 'MALFORMED_JSON'));
     }
-    const rpcResponse = await evaluateMcpTextFrame(text, {
-      requestContext,
-      transport,
-      validTransport,
-      boardRateLimits: resolveBoardRateLimitsMap(options.boardRateLimits, transport, validTransport)
-    });
+    const disconnectHooks = createSignalDisconnectHooks(signal);
+    let rpcResponse;
+    try {
+      rpcResponse = await evaluateMcpTextFrame(text, {
+        requestContext,
+        transport,
+        validTransport,
+        boardRateLimits: resolveBoardRateLimitsMap(options.boardRateLimits, transport, validTransport),
+        ...disconnectHooks
+      });
+    } catch {
+      return httpJsonResponse(400, jsonRpcError(null, -32600, 'INVALID_REQUEST', 'REQUEST_ABORTED'));
+    }
     if (rpcResponse === null) {
       return {
         status: 202,
@@ -2597,7 +2710,12 @@ export async function handleMcpFetchRequest(request, options = {}) {
   }
   const readBodyBytes = async () => {
     if (request.body === null) return { ok: true, bytes: new Uint8Array(0) };
-    const reader = request.body.getReader();
+    let reader;
+    try {
+      reader = request.body.getReader();
+    } catch {
+      return { ok: false, reason: 'MALFORMED_BODY_STREAM' };
+    }
     const parts = [];
     let total = 0;
     try {
@@ -2621,6 +2739,7 @@ export async function handleMcpFetchRequest(request, options = {}) {
     rawUrl: request.url,
     getHeader: name => request.headers.get(name),
     readBodyBytes,
+    signal: request.signal,
     options
   });
   return new Response(out.body, { status: out.status, headers: out.headers });
@@ -2731,6 +2850,12 @@ export function createMcpHttpServer(options = {}) {
       req.on('error', onErr);
     });
 
+    const reqAbort = new AbortController();
+    const onDisconnect = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    req.once('aborted', onDisconnect);
+    res.once('close', onDisconnect);
     const effectiveObserve = options.observe ?? (otelSdk ? otelSdk.observe : undefined);
     const exchangeOptions = {
       context: rawContext,
@@ -2739,15 +2864,22 @@ export function createMcpHttpServer(options = {}) {
       ...(options.allowedOrigins !== undefined ? { allowedOrigins: options.allowedOrigins } : {}),
       ...(effectiveObserve !== undefined ? { observe: effectiveObserve } : {})
     };
-    const out = await processMcpHttpExchange({
-      method: (req.method ?? '').toUpperCase(),
-      rawUrl,
-      getHeader,
-      hasDuplicateHeader,
-      readBodyBytes,
-      options: exchangeOptions
-    });
-    if (!res.headersSent) {
+    let out;
+    try {
+      out = await processMcpHttpExchange({
+        method: (req.method ?? '').toUpperCase(),
+        rawUrl,
+        getHeader,
+        hasDuplicateHeader,
+        readBodyBytes,
+        signal: reqAbort.signal,
+        options: exchangeOptions
+      });
+    } finally {
+      req.off('aborted', onDisconnect);
+      res.off('close', onDisconnect);
+    }
+    if (!res.headersSent && !res.destroyed && !res.writableEnded) {
       res.writeHead(out.status, out.headers);
       res.end(out.body ?? '', () => {
         if (oversizedStream) req.destroy();
