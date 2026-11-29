@@ -12,6 +12,7 @@ import {
   DEFAULT_REPO,
   MIN_FORECAST_VELOCITY_SAMPLES,
   PR_TIMEFRAMES,
+  UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
   buildFactoryBoardSnapshot,
   buildStaticBoardPagesBundle,
   buildUnavailableSnapshot,
@@ -684,8 +685,15 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   assert.equal(m01.ciPassingPulls, 1);
   assert.equal(m01.ciFailingPulls, 1);
   assert.equal(m01.queuedPulls, 1);
-  assert.equal(m01.eta.status, "projected");
-  assert.match(m01.eta.label, /^ETA: .* PT \(~2\.0 PRs\/d, closure proxy\)$/);
+  assert.equal(m01.eta.status, "uncalibrated-proxy");
+  assert.equal(m01.eta.calibrated, false);
+  assert.equal(m01.eta.reliable, false);
+  assert.equal(m01.eta.verifiedAcceptance, false);
+  assert.deepEqual(m01.eta.unsupportedAssumptions, UNCALIBRATED_PROXY_ETA_ASSUMPTIONS);
+  assert.match(
+    m01.eta.label,
+    /^Unverified proxy ETA: ~.* PT \(uncalibrated 2\.0 PRs\/d ≠ issue closure\)$/,
+  );
   // Working open issue (#5) sorts before closed issue (#1) inside milestone drawer
   assert.deepEqual(m01.issues.map((i) => i.number), [5, 1]);
   assert.deepEqual(m01.issues[0].linkedPullNumbers, [132]);
@@ -696,22 +704,30 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   assert.equal(repoOnboarding.openIssues, 1);
   assert.equal(repoOnboarding.activePulls, 1);
   assert.equal(repoOnboarding.ciPendingPulls, 1);
-  assert.equal(repoOnboarding.eta.status, "due");
-  assert.match(repoOnboarding.eta.label, /ETA: Dec 5, 2026 PT \(due date\)/);
+  assert.equal(repoOnboarding.eta.status, "target-due");
+  assert.equal(repoOnboarding.eta.calibrated, false);
+  assert.match(repoOnboarding.eta.label, /ETA: Dec 5, 2026 PT \(owner dueOn target · uncalibrated\)/);
 
   const sfImprovements = snap.milestones.find((m) => m.id === "softwarefactory-improvements");
   assert.equal(sfImprovements.number, 11);
   assert.equal(sfImprovements.openIssues, 1);
   assert.deepEqual(sfImprovements.issues[0].assignees, ["cyrusjamula"]);
+  // Cumulative open issues across ordered milestones prevent concurrent 100%-capacity double-counting
+  assert.ok(Date.parse(sfImprovements.eta.iso) > Date.parse(m01.eta.iso));
 
   const m02 = snap.milestones.find((m) => m.id === "M02");
   assert.equal(m02.number, null);
   assert.equal(m02.state, "closed");
   assert.equal(m02.completionPercent, 100);
-  assert.equal(m02.eta.status, "completed");
-  assert.match(m02.eta.label, /^Completed \(issues closed · Nov 26, 2026, .* PT\)$/);
+  assert.equal(m02.eta.status, "closed-unverified");
+  assert.equal(m02.eta.verifiedAcceptance, false);
+  assert.match(
+    m02.eta.label,
+    /^Completed \(issues closed Nov 26, 2026, .* PT · unverified acceptance\)$/,
+  );
   assert.equal(snap.totals.milestonesOpen, 3);
   assert.equal(snap.mergedPulls[0].createdAt, "2026-11-26T22:50:00Z");
+  assert.deepEqual(snap.mergedPulls[0].linkedIssueNumbers, [18]);
 
   assert.equal(snap.unassignedIssues.length, 1);
   assert.equal(snap.unassignedIssues[0].number, 76);
@@ -726,7 +742,8 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   assert.equal(summary.intervalSeconds, 20);
   assert.equal(summary.paused, false);
   assert.equal(summary.milestones.length, 4);
-  assert.equal(summary.milestones[0].eta.status, "projected");
+  assert.equal(summary.milestones[0].eta.status, "uncalibrated-proxy");
+  assert.equal(summary.milestones[0].eta.calibrated, false);
 
   const stale = buildUnavailableSnapshot({
     repo: DEFAULT_REPO,
@@ -873,12 +890,16 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   const phase2 = spellbookSnap.milestones.find((m) => m.id === "phase2");
   assert.deepEqual(phase2.issues.map((i) => i.number), [3, 2, 6]);
   assert.equal(phase2.issues[0].priority, "P1");
-  // Insufficient velocity (<2 merges in 7d) fails closed to ETA: TBD
-  assert.equal(phase2.eta.label, "ETA: TBD");
-  // Phase1 completed without closedAt uses latest closed issue / merged PR timestamp in PT
+  // Insufficient velocity (<5 merges in 7d) fails closed to uncalibrated ETA: TBD
+  assert.equal(phase2.eta.label, "ETA: TBD (uncalibrated — insufficient history)");
+  assert.equal(phase2.eta.calibrated, false);
+  // Phase1 completed without closedAt uses latest closed issue / merged PR timestamp in PT with unverified-acceptance qualifier
   const phase1 = spellbookSnap.milestones.find((m) => m.id === "phase1");
   assert.equal(phase1.completionPercent, 100);
-  assert.match(phase1.eta.label, /^Completed \(issues closed · Nov 26, 2026, .* PT\)$/);
+  assert.match(
+    phase1.eta.label,
+    /^Completed \(issues closed Nov 26, 2026, .* PT · unverified acceptance\)$/,
+  );
 
   // Consumer repo with 0 configured GitHub milestones emits 0 milestone placeholders
   const milestoneLessConsumer = buildFactoryBoardSnapshot(
@@ -904,14 +925,14 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
     computeMilestoneEta(
       { id: "x", state: "closed", openIssues: 0, totalIssues: 0, activePulls: 0, completionPercent: 0, issues: [] },
     ).label,
-    "Completed (issues closed)",
+    "Completed (issues closed · unverified acceptance)",
   );
   assert.equal(
     computeMilestoneEta(
       { id: "x", state: "open", openIssues: 2, totalIssues: 2, activePulls: 0, completionPercent: 0, issues: [] },
       { generatedAt: "not-a-date", mergedPulls: [] },
     ).label,
-    "ETA: TBD",
+    "ETA: TBD (uncalibrated — insufficient history)",
   );
   assert.equal(
     isMilestoneCompleted({ state: "open", openIssues: 0, totalIssues: 2, activePulls: 1 }),
@@ -3317,9 +3338,9 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(refJson.snapshot.milestones[0].activePulls, 3);
     assert.equal(refJson.snapshot.milestones[0].issues[0].priority, "P0");
     assert.deepEqual(refJson.snapshot.milestones[0].issues[0].linkedPullNumbers, [184]);
-    assert.equal(refJson.snapshot.milestones.find((m) => m.id === "repo-onboarding").eta.status, "due");
+    assert.equal(refJson.snapshot.milestones.find((m) => m.id === "repo-onboarding").eta.status, "target-due");
     assert.equal(refJson.snapshot.milestones.at(-1).id, "M02");
-    assert.equal(refJson.snapshot.milestones.at(-1).eta.status, "completed");
+    assert.equal(refJson.snapshot.milestones.at(-1).eta.status, "closed-unverified");
 
     fetchMode = "rest-paged";
     const pagedRes = await host.fetch("/api/refresh");
@@ -3389,7 +3410,9 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         ["phase2", "phase1"],
       );
       assert.equal(sbState.snapshot.milestones[0].issues[0].priority, "P0");
-      assert.equal(sbState.snapshot.milestones[0].eta.status, "projected");
+      assert.equal(sbState.snapshot.milestones[0].eta.status, "uncalibrated-proxy");
+      assert.equal(sbState.snapshot.milestones[0].eta.calibrated, false);
+      assert.equal(sbState.snapshot.milestones[0].eta.reliable, false);
       assert.deepEqual(sbState.snapshot.unassignedIssues.map((i) => i.number), [3]);
       spellbookHost.stop();
 

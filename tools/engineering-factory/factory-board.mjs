@@ -33,6 +33,12 @@ export const CANONICAL_MILESTONES = Object.freeze([
 export const PR_TIMEFRAMES = Object.freeze(["7d", "30d", "90d", "all"]);
 export const DEFAULT_PR_TIMEFRAME = "7d";
 export const MIN_FORECAST_VELOCITY_SAMPLES = 5;
+export const UNCALIBRATED_PROXY_ETA_ASSUMPTIONS = Object.freeze([
+  "Uncalibrated 7d PR-merge spot rate; sample count (>=5) does not establish forecast calibration or confidence (#211).",
+  "PR merge throughput is not equivalent to issue closure (chore PRs close 0 issues; multi-PR or partial-acceptance issues require >1 PR).",
+  "GitHub issue closure is an activity proxy, not verified milestone outcome acceptance.",
+  "Stateless metadata omits durable baseline/revision history, dependency chains, scope changes, and task-size variance (#211).",
+]);
 const CANONICAL_TITLE_MAP = new Map(CANONICAL_MILESTONES.map((m) => [m.id, m.defaultTitle]));
 const CANONICAL_ORDER_MAP = new Map(CANONICAL_MILESTONES.map((m, idx) => [m.id, idx]));
 const WORKING_LABEL_PATTERN = /^(?:in[-_ ]?progress|active|working|claimed|agent[-_ ]?working|wip)$/i;
@@ -350,18 +356,37 @@ export function isMilestoneCompleted(milestone) {
 
 export function computeMilestoneEta(
   milestone,
-  { partial = false, generatedAt = null, mergedPulls = [] } = {},
+  {
+    partial = false,
+    generatedAt = null,
+    mergedPulls = [],
+    queuedOpenIssues = milestone.openIssues,
+  } = {},
 ) {
   if (partial || milestone.completionPercent === null) {
-    return { status: "tbd", label: "ETA: TBD (partial inventory)", iso: null };
+    return {
+      status: "tbd",
+      calibrated: false,
+      reliable: false,
+      verifiedAcceptance: false,
+      label: "ETA: TBD (partial inventory — unverified)",
+      iso: null,
+      unsupportedAssumptions: UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
+    };
   }
   if (isMilestoneCompleted(milestone)) {
     const directClosed = formatPacificTime(milestone.closedAt);
     if (directClosed) {
       return {
-        status: "completed",
-        label: `Completed (issues closed · ${directClosed})`,
+        status: "closed-unverified",
+        calibrated: false,
+        reliable: false,
+        verifiedAcceptance: false,
+        label: `Completed (issues closed ${directClosed} · unverified acceptance)`,
         iso: milestone.closedAt,
+        unsupportedAssumptions: [
+          "GitHub issue/milestone closure is an activity proxy, not verified milestone outcome acceptance (#211).",
+        ],
       };
     }
     let latestMs = -1;
@@ -382,26 +407,68 @@ export function computeMilestoneEta(
     }
     if (latestIso) {
       return {
-        status: "completed",
-        label: `Completed (issues closed · ${formatPacificTime(latestIso)})`,
+        status: "closed-unverified",
+        calibrated: false,
+        reliable: false,
+        verifiedAcceptance: false,
+        label: `Completed (issues closed ${formatPacificTime(latestIso)} · unverified acceptance)`,
         iso: latestIso,
+        unsupportedAssumptions: [
+          "GitHub issue/milestone closure is an activity proxy, not verified milestone outcome acceptance (#211).",
+        ],
       };
     }
-    return { status: "completed", label: "Completed (issues closed)", iso: null };
+    return {
+      status: "closed-unverified",
+      calibrated: false,
+      reliable: false,
+      verifiedAcceptance: false,
+      label: "Completed (issues closed · unverified acceptance)",
+      iso: null,
+      unsupportedAssumptions: [
+        "GitHub issue/milestone closure is an activity proxy, not verified milestone outcome acceptance (#211).",
+      ],
+    };
   }
 
   const dueFormatted = formatPacificTime(milestone.dueOn, { dateOnly: true });
   if (dueFormatted) {
-    return { status: "due", label: `ETA: ${dueFormatted} (due date)`, iso: milestone.dueOn };
+    return {
+      status: "target-due",
+      calibrated: false,
+      reliable: false,
+      verifiedAcceptance: false,
+      label: `ETA: ${dueFormatted} (owner dueOn target · uncalibrated)`,
+      iso: milestone.dueOn,
+      unsupportedAssumptions: [
+        "GitHub dueOn is a mutable owner target date, not a calibrated forecast or preserved baseline (#211).",
+      ],
+    };
   }
 
   if (milestone.openIssues === 0) {
-    return { status: "tbd", label: "ETA: TBD", iso: null };
+    return {
+      status: "tbd",
+      calibrated: false,
+      reliable: false,
+      verifiedAcceptance: false,
+      label: "ETA: TBD",
+      iso: null,
+      unsupportedAssumptions: UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
+    };
   }
 
   const refMs = typeof generatedAt === "string" ? Date.parse(generatedAt) : Number.NaN;
   if (Number.isNaN(refMs)) {
-    return { status: "tbd", label: "ETA: TBD", iso: null };
+    return {
+      status: "tbd",
+      calibrated: false,
+      reliable: false,
+      verifiedAcceptance: false,
+      label: "ETA: TBD (uncalibrated — insufficient history)",
+      iso: null,
+      unsupportedAssumptions: UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
+    };
   }
 
   const cutoffMs = refMs - 7 * DAY_MS;
@@ -410,18 +477,31 @@ export function computeMilestoneEta(
     .filter((ms) => !Number.isNaN(ms) && ms >= cutoffMs && ms <= refMs);
 
   if (recentMergedMs.length < MIN_FORECAST_VELOCITY_SAMPLES) {
-    return { status: "tbd", label: "ETA: TBD", iso: null };
+    return {
+      status: "tbd",
+      calibrated: false,
+      reliable: false,
+      verifiedAcceptance: false,
+      label: "ETA: TBD (uncalibrated — insufficient history)",
+      iso: null,
+      unsupportedAssumptions: UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
+    };
   }
 
   const spanDays = Math.max(1, (refMs - Math.min(...recentMergedMs)) / DAY_MS);
   const mergesPerDay = recentMergedMs.length / spanDays;
+  const effectiveOpen = Math.max(milestone.openIssues, queuedOpenIssues);
   const projectedIso = new Date(
-    refMs + Math.ceil((milestone.openIssues / mergesPerDay) * DAY_MS),
+    refMs + Math.ceil((effectiveOpen / mergesPerDay) * DAY_MS),
   ).toISOString();
   return {
-    status: "projected",
-    label: `ETA: ${formatPacificTime(projectedIso)} (~${mergesPerDay.toFixed(1)} PRs/d, closure proxy)`,
+    status: "uncalibrated-proxy",
+    calibrated: false,
+    reliable: false,
+    verifiedAcceptance: false,
+    label: `Unverified proxy ETA: ~${formatPacificTime(projectedIso, { dateOnly: true })} (uncalibrated ${mergesPerDay.toFixed(1)} PRs/d ≠ issue closure)`,
     iso: projectedIso,
+    unsupportedAssumptions: UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
   };
 }
 
@@ -816,6 +896,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       createdAt: typeof pr.createdAt === "string" ? pr.createdAt : null,
       mergedAt: typeof pr.mergedAt === "string" ? pr.mergedAt : null,
       headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
+      linkedIssueNumbers,
       milestoneId: resolveRepoScopedMilestoneId(
         inferPullMilestoneId(
           { title: pr.title, milestoneTitle, linkedIssueNumbers },
@@ -925,10 +1006,22 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
         eta: null,
         issues,
       };
-      card.eta = computeMilestoneEta(card, { partial, generatedAt, mergedPulls });
       return card;
     }),
   );
+
+  let cumulativeOpenIssues = 0;
+  for (const card of milestones) {
+    if (!isMilestoneCompleted(card) && card.openIssues > 0) {
+      cumulativeOpenIssues += card.openIssues;
+    }
+    card.eta = computeMilestoneEta(card, {
+      partial,
+      generatedAt,
+      mergedPulls,
+      queuedOpenIssues: cumulativeOpenIssues,
+    });
+  }
 
   const issuesOpen = allIssues.filter((i) => i.state === "OPEN").length;
   const issuesClosed = allIssues.filter((i) => i.state === "CLOSED").length;
@@ -2403,7 +2496,7 @@ export function initFactoryBoardClient(win) {
             const uPct = snap.partial
               ? null
               : Math.round((uClosed / uTotal) * 100);
-            const uPctLabel = uPct === null ? "Partial" : uPct + "% complete";
+            const uPctLabel = uPct === null ? "Partial" : uPct + "% complete (issue proxy)";
             return (
               '<article class="milestone-card" data-ms-card="UNASSIGNED">' +
               '<div class="milestone-top">' +
@@ -2411,11 +2504,9 @@ export function initFactoryBoardClient(win) {
               uTitle +
               "</div>" +
               '<div class="meta-row">' +
-              esc(uClosed + " closed · " + uOpen + " open (closure proxy)") +
+              esc(uClosed + " closed · " + uOpen + " open (closure proxy, not verified acceptance)") +
               "</div></div>" +
-              '<span class="pill ' +
-              (uPct === 100 ? "blue" : "muted") +
-              '" title="GitHub issue-closure proxy, not verified outcome acceptance">' +
+              '<span class="pill muted" title="GitHub issue-closure proxy, not verified outcome acceptance">' +
               uPctLabel +
               "</span>" +
               "</div>" +
@@ -2435,12 +2526,12 @@ export function initFactoryBoardClient(win) {
       const isOpen = state.openDrawers.has(m.id);
       const hasKnownPct = m.completionPercent !== null;
       const pctValue = hasKnownPct ? m.completionPercent : 0;
-      const pctLabel = hasKnownPct ? m.completionPercent + "% complete" : "Partial";
+      const pctLabel = hasKnownPct ? m.completionPercent + "% complete (issue proxy)" : "Partial";
       const progressAriaAttrs = hasKnownPct
         ? 'aria-valuenow="' + pctValue + '" aria-valuemin="0" aria-valuemax="100"'
         : 'aria-valuetext="Unknown (partial inventory)"';
       const etaLabel = m.eta.label;
-      const etaCompleted = m.eta.status === "completed";
+      const etaTooltip = m.eta.unsupportedAssumptions.join(" ");
       const issuesHtml = renderIssueItems(m.issues);
 
       return (
@@ -2452,20 +2543,18 @@ export function initFactoryBoardClient(win) {
         esc(m.title) +
         "</div>" +
         '<div class="meta-row">' +
-        esc(m.closedIssues + " closed · " + m.openIssues + " open (closure proxy)") +
+        esc(m.closedIssues + " closed · " + m.openIssues + " open (closure proxy, not verified acceptance)") +
         "</div>" +
         '<div class="meta-row eta-row" data-ms-eta="' +
         esc(m.id) +
         '">' +
-        '<span class="pill ' +
-        (etaCompleted ? "blue" : "muted") +
+        '<span class="pill muted" title="' +
+        esc(etaTooltip) +
         '">' +
         esc(etaLabel) +
         "</span>" +
         "</div></div>" +
-        '<span class="pill ' +
-        (m.completionPercent === 100 && m.totalIssues > 0 ? "blue" : "muted") +
-        '" title="GitHub issue-closure proxy, not verified outcome acceptance">' +
+        '<span class="pill muted" title="GitHub issue-closure proxy, not verified outcome acceptance">' +
         pctLabel +
         "</span>" +
         "</div>" +
@@ -3363,6 +3452,7 @@ export function buildStaticBoardPagesBundle({
     `const CANONICAL_ORDER_MAP = new Map(CANONICAL_MILESTONES.map((m, idx) => [m.id, idx]));`,
     `const WORKING_LABEL_PATTERN = ${WORKING_LABEL_PATTERN.toString()};`,
     `const MIN_FORECAST_VELOCITY_SAMPLES = ${MIN_FORECAST_VELOCITY_SAMPLES};`,
+    `const UNCALIBRATED_PROXY_ETA_ASSUMPTIONS = ${JSON.stringify(UNCALIBRATED_PROXY_ETA_ASSUMPTIONS)};`,
     `const DAY_MS = ${DAY_MS};`,
     `const MILESTONE_CODE_PATTERN = ${MILESTONE_CODE_PATTERN.toString()};`,
     `const HISTORICAL_MILESTONE_PATTERN = ${HISTORICAL_MILESTONE_PATTERN.toString()};`,
