@@ -2450,18 +2450,24 @@ function splitUnquotedHeader(text, delimiter) {
   return parts;
 }
 
+const HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
 function decodeHttpParamValue(rawVal) {
   if (rawVal.length === 0) return null;
   if (!rawVal.startsWith('"')) {
-    return rawVal.includes('"') ? null : rawVal;
+    return HTTP_TOKEN_RE.test(rawVal) ? rawVal : null;
   }
   if (rawVal.length < 2 || !rawVal.endsWith('"')) return null;
   let out = '';
   for (let i = 1; i < rawVal.length - 1; i++) {
     const ch = rawVal[i];
+    const code = rawVal.charCodeAt(i);
+    if (code !== 9 && (code < 0x20 || code === 0x7f)) return null;
     if (ch === '\\') {
       if (i + 1 >= rawVal.length - 1) return null;
-      out += rawVal[++i];
+      const nextCode = rawVal.charCodeAt(++i);
+      if (nextCode !== 9 && (nextCode < 0x20 || nextCode === 0x7f)) return null;
+      out += rawVal[i];
     } else if (ch === '"') {
       return null;
     } else {
@@ -2470,8 +2476,6 @@ function decodeHttpParamValue(rawVal) {
   }
   return out;
 }
-
-const HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 function isValidMediaRange(media) {
   const slash = media.indexOf('/');
@@ -2511,13 +2515,14 @@ function acceptsJsonResponse(acceptHeader) {
       if (seg === '') continue;
       const eqIdx = seg.indexOf('=');
       if (eqIdx <= 0) return false;
-      const k = seg.slice(0, eqIdx).trim().toLowerCase();
-      if (!HTTP_TOKEN_RE.test(k)) return false;
-      const rawVal = seg.slice(eqIdx + 1).trim();
+      const rawName = seg.slice(0, eqIdx);
+      const rawVal = seg.slice(eqIdx + 1);
+      if (!HTTP_TOKEN_RE.test(rawName)) return false;
+      const k = rawName.toLowerCase();
       const decodedVal = decodeHttpParamValue(rawVal);
       if (decodedVal === null) return false;
       if (k === 'q') {
-        if (seenQ || rawVal.startsWith('"') || !/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(decodedVal)) {
+        if (seenQ || rawVal.startsWith('"') || !/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(decodedVal)) {
           return false;
         }
         q = Number(decodedVal);
