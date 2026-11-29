@@ -66,10 +66,10 @@ human-reviewed advisory pattern candidates targeting **only** `Jamula/SoftwareFa
   restricts optional `factoryPathPrefixes` to `ALLOWED_FACTORY_OWNED_PATH_ROOTS`
   (`tools`, `src`, `tests`, `docs`, `scripts`, `config`, `agents`, `.github`; rejecting
   consumer path prefixes as `CONSUMER_PATH_LEAK_REJECTED`), scans retained metadata tokens
-  (`patternId`, `componentScope`, and `factoryPathPrefixes`) alongside `guidanceText` for
-  secret patterns (`SECRET_OR_CREDENTIAL_DETECTED`), and applies the full
-  `inspectGuidanceContent` prompt-injection, foreign GitHub slug/URL/`#issue`, and
-  `98%/95%` policy-weakening guards.
+  (`patternId`, `componentScope`, and `factoryPathPrefixes`) with substring-based credential
+  detection (catching underscore- or prefix-embedded tokens as `SECRET_OR_CREDENTIAL_DETECTED`)
+  alongside `guidanceText`, and applies the full `inspectGuidanceContent` prompt-injection,
+  foreign GitHub slug/URL/`#issue`, and `98%/95%` policy-weakening guards.
 - **Consent & cohort thresholds:** Every ID in `supportingRepositoryIds` must belong to
   `context.consentedRepositoryIds` (`UNCONSENTED_REPOSITORY_EVIDENCE` when unconsented or
   revoked). Candidates supported by `< 2` consented repositories

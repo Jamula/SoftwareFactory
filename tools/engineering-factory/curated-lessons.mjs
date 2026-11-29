@@ -2487,6 +2487,20 @@ const DEIDENTIFIED_LESSON_OPTIONAL_KEYS = [
   'proposedMinBranchCoveragePct'
 ];
 
+const METADATA_SECRET_PATTERN = new RegExp(
+  'gh[pousr]_[A-Za-z0-9_]{16,}|' +
+  'github_pat_[A-Za-z0-9_]{16,}|' +
+  'glpat-[A-Za-z0-9_-]{12,}|' +
+  'sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|' +
+  'xox[baprs]-[A-Za-z0-9-]{10,}|' +
+  'AKIA[0-9A-Z]{16}|' +
+  'AIza[0-9A-Za-z_-]{20,}|' +
+  'eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}|' +
+  '-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|' +
+  'bearer\\s+[A-Za-z0-9._~+/=-]{8,}',
+  'i'
+);
+
 function blockedPromotion(reason) {
   return Object.freeze({
     valid: false,
@@ -2595,7 +2609,7 @@ export function validateDeidentifiedFactoryLessonCandidate(candidate, context) {
     ...normalizedComponents,
     ...(factoryPathPrefixes ?? [])
   ];
-  if (retainedStrings.some(str => SECRET_PATTERNS.some(pattern => pattern.test(str)))) {
+  if (retainedStrings.some(str => METADATA_SECRET_PATTERN.test(str))) {
     return blockedPromotion('SECRET_OR_CREDENTIAL_DETECTED');
   }
 

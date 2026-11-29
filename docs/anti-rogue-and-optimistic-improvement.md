@@ -188,20 +188,20 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   (`DUPLICATE_EXECUTION_RECEIPT`), per-category `allowedCategories` enforcement across all
   populated fields (`stage-latency`, `gate-outcomes`, `coverage-counts`, `rework-counts`, and
   `milestone-eta-drift` via `CATEGORY_NOT_CONSENTED`), optional `milestone-eta-drift`
-  `forecastDriftSummary` (preserving verified individual signed `actual - forecast` arithmetic
-  drift even with `< 5` velocity samples while rejecting manufactured drift on `open`,
-  `overdue`, `cancelled`, `issue-closed-unaccepted`, or `missing-evidence` states via
-  `UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN`, isolating `scopeChanged` observations from
-  comparable-scope error distributions, reporting `ownerTargetDriftMs` separately from
-  original/latest forecast drift, and keeping `calibratedAccuracyEstablished: false` so sample
-  count alone never claims calibrated accuracy, coordinated with `#193`/`#211`), and strict
-  plain-object privacy rules (rejecting titles, bodies, diffs, paths, actors, URLs, board UI
-  snapshots, and secrets as `PRIVACY_BOUNDARY_VIOLATION` while scrubbing rejected `receiptId`
-  values to `null`). Valid records partition cleanly across `acceptedVerified`
-  (`verified-autonomous-outcome`), `quarantinedSynthetic` (`synthetic-fixture`), and
-  `quarantinedHistoricalProxy` (`historical-github-proxy`, aligned with `#195`
-  `reusable-kpi-telemetry.yml`), while malformed, unconsented, revoked, or stale receipts land
-  in `quarantinedRejected`.
+  `forecastDriftSummary` (requiring explicit `milestoneState` and `scopeChanged` fields,
+  preserving verified individual signed `actual - forecast` arithmetic drift even with `< 5`
+  velocity samples while rejecting manufactured drift on `open`, `overdue`, `cancelled`,
+  `issue-closed-unaccepted`, or `missing-evidence` states via `UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN`,
+  isolating `scopeChanged` observations from comparable-scope error distributions, reporting
+  `ownerTargetDriftMs` separately from original/latest forecast drift, and keeping
+  `calibratedAccuracyEstablished: false` so sample count alone never claims calibrated accuracy,
+  coordinated with `#193`/`#211`), and strict plain-object privacy rules (rejecting titles,
+  bodies, diffs, paths, actors, URLs, board UI snapshots, and GitHub/GitLab/Slack/Google/AWS/JWT
+  credentials as `PRIVACY_BOUNDARY_VIOLATION` while scrubbing rejected `receiptId` values to
+  `null`). Valid records partition cleanly across `acceptedVerified` (`verified-autonomous-outcome`),
+  `quarantinedSynthetic` (`synthetic-fixture`), and `quarantinedHistoricalProxy`
+  (`historical-github-proxy`, aligned with `#195` `reusable-kpi-telemetry.yml`), while malformed,
+  unconsented, revoked, or stale receipts land in `quarantinedRejected`.
 - **Verified GitHub billing attribution & unknown preservation (`BILLING_ATTRIBUTION_SCOPES`):**
   Reusable `workflow_call` Actions compute and artifact/cache storage execute in the caller
   repository's context and carry `repository` attribution (billed to the caller repository's
@@ -220,12 +220,14 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   withholds proposals (`INSUFFICIENT_CROSS_CONSUMER_COHORT`) until `>= 2` active consented
   repositories (`MIN_CROSS_CONSUMER_REPOSITORIES`) and `>= 5` verified accepted outcomes
   (`MIN_COHORT_ACCEPTED_OUTCOMES`) are present, requires bottlenecks to recur across `>= 2`
-  repositories so single-repo skew cannot trigger factory changes, reports detected bottlenecks
-  lacking a matching scope lane under `unmappedSignals` (`BOTTLENECKS_UNMAPPED_TO_LANES`), and
-  restricts target lanes strictly to `Jamula/SoftwareFactory` (`1471342715`) `"factory-velocity"`
-  and `"knowledge-map"` advisory PR proposals (`advisoryOnly: true`, `directMainMutation: false`,
-  `autoPolicyMutation: false`, `consumerPolicyMutation: false`, `requiresHumanApproval: true`
-  on governed paths).
+  repositories so single-repo skew cannot trigger factory changes, returns
+  `INSUFFICIENT_MEASURED_SLO_EVIDENCE` (`NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS`) rather than
+  claiming `ALL_SLOS_WITHIN_TARGET` whenever CI/merge durations, rework, or coverage remain
+  unmeasured, reports detected bottlenecks lacking a matching scope lane under `unmappedSignals`
+  (`BOTTLENECKS_UNMAPPED_TO_LANES`), and restricts target lanes strictly to
+  `Jamula/SoftwareFactory` (`1471342715`) `"factory-velocity"` and `"knowledge-map"` advisory
+  PR proposals (`advisoryOnly: true`, `directMainMutation: false`, `autoPolicyMutation: false`,
+  `consumerPolicyMutation: false`, `requiresHumanApproval: true` on governed paths).
 - **Offline scope vs. blocked live cross-repository transport:** Only offline in-memory
   evaluators and synthetic fixtures are active. Live cross-repository artifact pull requires
   separate owner approval for a least-privilege read-only GitHub App (`contents: read`,

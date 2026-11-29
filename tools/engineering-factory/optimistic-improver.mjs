@@ -2036,8 +2036,13 @@ const FORBIDDEN_PRIVACY_KEYS = new Set([
 const RECEIPT_SECRET_PATTERN = new RegExp(
   'gh[pousr]_[A-Za-z0-9_]{16,}|' +
   'github_pat_[A-Za-z0-9_]{16,}|' +
+  'glpat-[A-Za-z0-9_-]{12,}|' +
   'sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|' +
+  'xox[baprs]-[A-Za-z0-9-]{10,}|' +
   'AKIA[0-9A-Z]{16}|' +
+  'AIza[0-9A-Za-z_-]{20,}|' +
+  'eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}|' +
+  '-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|' +
   'bearer\\s+[A-Za-z0-9._~+/=-]{8,}',
   'i'
 );
@@ -2313,6 +2318,8 @@ function validatePopulatedConsentCategories(raw, stageRows, allowedCategorySet) 
 
 const FORECAST_DRIFT_KEYS = [
   'velocitySampleCount',
+  'milestoneState',
+  'scopeChanged',
   'baselineForecastDriftMs',
   'revisedForecastDriftMs',
   'ownerTargetDriftMs'
@@ -2325,17 +2332,10 @@ function validateForecastDriftSummary(drift, allowedCategories) {
   if (!allowedCategories.includes('milestone-eta-drift')) {
     return {ok: false, reason: 'CATEGORY_NOT_CONSENTED'};
   }
-  if (!exactRecord(drift, FORECAST_DRIFT_KEYS, ['milestoneState', 'scopeChanged']) ||
-      !nonnegInt(drift.velocitySampleCount)) {
-    return {ok: false, reason: 'INVALID_FORECAST_DRIFT_SUMMARY'};
-  }
-  const milestoneState = hasOwnEnumerableData(drift, 'milestoneState')
-    ? drift.milestoneState
-    : 'accepted-complete';
-  const scopeChanged = hasOwnEnumerableData(drift, 'scopeChanged')
-    ? drift.scopeChanged
-    : false;
-  if (!milestoneForecastStateSet.has(milestoneState) || typeof scopeChanged !== 'boolean') {
+  if (!exactRecord(drift, FORECAST_DRIFT_KEYS) ||
+      !nonnegInt(drift.velocitySampleCount) ||
+      !milestoneForecastStateSet.has(drift.milestoneState) ||
+      typeof drift.scopeChanged !== 'boolean') {
     return {ok: false, reason: 'INVALID_FORECAST_DRIFT_SUMMARY'};
   }
   const driftFields = [
@@ -2346,18 +2346,18 @@ function validateForecastDriftSummary(drift, allowedCategories) {
   if (driftFields.some(v => v !== null && !safeSignedDriftMs(v))) {
     return {ok: false, reason: 'INVALID_FORECAST_DRIFT_SUMMARY'};
   }
-  if (milestoneState !== 'accepted-complete' && driftFields.some(v => v !== null)) {
+  if (drift.milestoneState !== 'accepted-complete' && driftFields.some(v => v !== null)) {
     return {ok: false, reason: 'UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN'};
   }
   return {
     ok: true,
     normalized: Object.freeze({
       velocitySampleCount: drift.velocitySampleCount,
+      milestoneState: drift.milestoneState,
+      scopeChanged: drift.scopeChanged,
       baselineForecastDriftMs: drift.baselineForecastDriftMs,
       revisedForecastDriftMs: drift.revisedForecastDriftMs,
-      ownerTargetDriftMs: drift.ownerTargetDriftMs,
-      milestoneState,
-      scopeChanged
+      ownerTargetDriftMs: drift.ownerTargetDriftMs
     })
   };
 }
@@ -3079,13 +3079,24 @@ export function aggregateCrossConsumerFactoryLearning(input) {
     }));
   }
 
+  const allCoreSlosMeasured = activeSummaries.every(
+    s =>
+      s.ciP50Ms !== null &&
+      s.mergeP95Ms !== null &&
+      s.reworkRateBps !== null &&
+      s.coverageStatus === 'passed'
+  );
   const status = crossConsumerSignals.length === 0
-    ? 'NO_CROSS_CONSUMER_BOTTLENECKS'
+    ? allCoreSlosMeasured
+      ? 'NO_CROSS_CONSUMER_BOTTLENECKS'
+      : 'INSUFFICIENT_MEASURED_SLO_EVIDENCE'
     : proposals.length > 0
       ? 'ADVISORY_PROPOSALS_GENERATED'
       : 'BOTTLENECKS_UNMAPPED_TO_LANES';
   const reason = crossConsumerSignals.length === 0
-    ? 'ALL_SLOS_WITHIN_TARGET'
+    ? allCoreSlosMeasured
+      ? 'ALL_SLOS_WITHIN_TARGET'
+      : 'NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS'
     : proposals.length > 0
       ? 'CROSS_CONSUMER_LEARNING_AGGREGATED'
       : 'NO_MATCHING_FACTORY_LANE';

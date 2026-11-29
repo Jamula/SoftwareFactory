@@ -3538,8 +3538,6 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   const POLICY_SHA_B = 'b'.repeat(40);
   const HEAD_SHA = 'c'.repeat(40);
   const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
-  const SPAN_ID = '00f067aa0ba902b7';
-  const TRACEPARENT = `00-${TRACE_ID}-${SPAN_ID}-01`;
   const NOW = 1_800_000_000_000;
 
   const makeConsent = (overrides = {}) => ({
@@ -3739,6 +3737,9 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
 
   // Quarantine classification across privacy, consent, provenance, billing, gate, forecast, synthetic, and proxy classes
   const runtimePat = ['github', '_pat_', 'Z'.repeat(24)].join('');
+  const runtimeSlack = ['xox', 'b-', '1'.repeat(12)].join('');
+  const runtimeGoogle = ['AI', 'za', 'B'.repeat(24)].join('');
+  const runtimeGitlab = ['gl', 'pat-', 'C'.repeat(16)].join('');
   const getterReceipt = makeConsumerReceipt(SPELLBOOK_ID, 90, POLICY_SHA_A);
   Object.defineProperty(getterReceipt, 'observedAtMs', {
     enumerable: true,
@@ -3807,6 +3808,9 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       {...validVerified, receiptId: 'ui-leak', title: 'Secret issue title'},
       {...validVerified, receiptId: 'array-ui-leak', extraList: [{url: 'https://example.test'}]},
       {...validVerified, receiptId: runtimePat},
+      {...validVerified, receiptId: `id_${runtimeSlack}`},
+      {...validVerified, receiptId: `id_${runtimeGoogle}`},
+      {...validVerified, receiptId: `id_${runtimeGitlab}`},
       {...validVerified, receiptId: 'secret-leak', milestoneBucket: runtimePat},
       {...validVerified, receiptId: 'bad-schema', schemaVersion: 2},
       makeConsumerReceipt(999999, 2, POLICY_SHA_A),
@@ -3886,6 +3890,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       makeConsumerReceipt(SPELLBOOK_ID, 25, POLICY_SHA_A, {
         forecastDriftSummary: {
           velocitySampleCount: 5,
+          milestoneState: 'accepted-complete',
+          scopeChanged: false,
           baselineForecastDriftMs: 0,
           revisedForecastDriftMs: 0,
           ownerTargetDriftMs: 0
@@ -3956,6 +3962,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
         gateSummary: null,
         forecastDriftSummary: {
           velocitySampleCount: 1,
+          milestoneState: 'accepted-complete',
+          scopeChanged: false,
           baselineForecastDriftMs: -30_000,
           revisedForecastDriftMs: -15_000,
           ownerTargetDriftMs: -10_000
@@ -4120,6 +4128,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     makeConsumerReceipt(SPELLBOOK_ID, n, POLICY_SHA_A, {
       forecastDriftSummary: {
         velocitySampleCount: n,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
         baselineForecastDriftMs: 8_000_000,
         revisedForecastDriftMs: 5_000_000,
         ownerTargetDriftMs: 4_000_000
@@ -4137,6 +4147,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       },
       forecastDriftSummary: {
         velocitySampleCount: n - 1,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
         baselineForecastDriftMs: -7_200_000,
         revisedForecastDriftMs: -4_500_000,
         ownerTargetDriftMs: -3_600_000
@@ -4157,6 +4169,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       },
       forecastDriftSummary: {
         velocitySampleCount: 2,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
         baselineForecastDriftMs: 8_000_000,
         revisedForecastDriftMs: 5_000_000,
         ownerTargetDriftMs: null
@@ -4179,6 +4193,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       },
       forecastDriftSummary: {
         velocitySampleCount: 1,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
         baselineForecastDriftMs: -7_200_000,
         revisedForecastDriftMs: -4_500_000,
         ownerTargetDriftMs: -3_600_000
@@ -4215,6 +4231,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     makeConsumerReceipt(SPELLBOOK_ID, 302, POLICY_SHA_A, {
       forecastDriftSummary: {
         velocitySampleCount: 1,
+        milestoneState: 'accepted-complete',
+        scopeChanged: false,
         baselineForecastDriftMs: 1.5,
         revisedForecastDriftMs: null,
         ownerTargetDriftMs: null
@@ -4224,6 +4242,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       forecastDriftSummary: {
         velocitySampleCount: 1,
         milestoneState: 'bogus-state',
+        scopeChanged: false,
         baselineForecastDriftMs: null,
         revisedForecastDriftMs: null,
         ownerTargetDriftMs: null
@@ -4233,9 +4252,19 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       forecastDriftSummary: {
         velocitySampleCount: 2,
         milestoneState: 'issue-closed-unaccepted',
+        scopeChanged: false,
         baselineForecastDriftMs: 1_000,
         revisedForecastDriftMs: null,
         ownerTargetDriftMs: null
+      }
+    }),
+    // Omitted milestoneState / scopeChanged rejected fail-closed
+    makeConsumerReceipt(SPELLBOOK_ID, 305, POLICY_SHA_A, {
+      forecastDriftSummary: {
+        velocitySampleCount: 2,
+        baselineForecastDriftMs: 1_000,
+        revisedForecastDriftMs: 1_000,
+        ownerTargetDriftMs: 1_000
       }
     })
   ];
@@ -4328,6 +4357,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
         makeConsumerReceipt(SPELLBOOK_ID, 1, POLICY_SHA_A, {
           forecastDriftSummary: {
             velocitySampleCount: 0,
+            milestoneState: 'accepted-complete',
+            scopeChanged: false,
             baselineForecastDriftMs: -120_000,
             revisedForecastDriftMs: -120_000,
             ownerTargetDriftMs: -60_000
@@ -4500,6 +4531,50 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       .every(r => r.coverageStatus === 'passed'),
     true
   );
+
+  // Accepted cohort with unmeasured CI/merge durations or rework reports INSUFFICIENT_MEASURED_SLO_EVIDENCE (never ALL_SLOS_WITHIN_TARGET)
+  const unmeasuredSloExec = (repoId, idx) =>
+    createExecutionReceipt({
+      source: 'github-hosted',
+      repositoryId: repoId,
+      receiptId: `unmeas-${repoId}-${idx}`,
+      observedMs: NOW - 5_000,
+      stage: 'acceptance',
+      outcome: 'eligible',
+      reason: 'NONE',
+      durationMs: null,
+      stages: {acceptance: null},
+      quota: {verified: false},
+      cost: {verified: false},
+      humanTouches: {verified: false},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(800 + idx)}
+    });
+  const unmeasuredSloResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...[1, 2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 800 + n, POLICY_SHA_A, {
+            executionReceipt: unmeasuredSloExec(SPELLBOOK_ID, n),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: null, reworkRounds: null}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 800 + n, POLICY_SHA_B, {
+            executionReceipt: unmeasuredSloExec(FAMILYTREE_ID, n),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: null, reworkRounds: null}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(unmeasuredSloResult.valid, true);
+  assert.equal(unmeasuredSloResult.status, 'INSUFFICIENT_MEASURED_SLO_EVIDENCE');
+  assert.equal(unmeasuredSloResult.reason, 'NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS');
 });
 
 
