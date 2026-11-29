@@ -3,8 +3,25 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
+import { types } from "node:util";
+import { verifyHardStopReceipt } from "./budget.mjs";
+import {
+  CONSUMER_BASELINE_COVERAGE,
+  FACTORY_REPOSITORY_ID,
+  TRUSTED_WORKFLOW_CHECKOUT_PINS,
+} from "./consumer-onboarding.mjs";
+import { FAMILYHUB_MIN_COVERAGE } from "./familyhub-pilot-readiness.mjs";
+import { FAMILYTREE_BASELINE_COVERAGE } from "./familytree-pilot-readiness.mjs";
 import { startLocalSdk } from "./local-otel-sdk.mjs";
+import { CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION } from "./optimistic-improver.mjs";
+import {
+  SPELLBOOK_MIN_BRANCH_COVERAGE,
+  SPELLBOOK_MIN_LINE_COVERAGE,
+} from "./spellbook-pilot-readiness.mjs";
+import { VELOCITY_STAGE_OBJECTIVES } from "./stage-aggregate.mjs";
 import { telemetrySummary } from "./telemetry.mjs";
+
+const isNodeProxy = (value) => types.isProxy(value);
 
 export const DEFAULT_REPO = "Jamula/SoftwareFactory";
 export const DEFAULT_INTERVAL_SECONDS = 20;
@@ -33,6 +50,1025 @@ export const CANONICAL_MILESTONES = Object.freeze([
 export const PR_TIMEFRAMES = Object.freeze(["7d", "30d", "90d", "all"]);
 export const DEFAULT_PR_TIMEFRAME = "7d";
 export const MIN_FORECAST_VELOCITY_SAMPLES = 5;
+export const BOARD_KPI_SLOS = Object.freeze({
+  defaultRepo: DEFAULT_REPO,
+  defaultRepoId: FACTORY_REPOSITORY_ID,
+  receiptSchemaVersion: CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION,
+  trustedWorkflowShas: Object.freeze(Object.keys(TRUSTED_WORKFLOW_CHECKOUT_PINS)),
+  enrolledConsumerFloors: Object.freeze({
+    "jamula/spellbook": Object.freeze({
+      minLinePct: SPELLBOOK_MIN_LINE_COVERAGE,
+      minBranchPct: SPELLBOOK_MIN_BRANCH_COVERAGE,
+    }),
+    "jamula/familytree": Object.freeze({
+      minLinePct: FAMILYTREE_BASELINE_COVERAGE.line,
+      minBranchPct: FAMILYTREE_BASELINE_COVERAGE.branch,
+    }),
+    "jamula/familyhub": Object.freeze({
+      minLinePct: FAMILYHUB_MIN_COVERAGE.line,
+      minBranchPct: FAMILYHUB_MIN_COVERAGE.branch,
+    }),
+  }),
+  creationToMergeP50Ms: VELOCITY_STAGE_OBJECTIVES["creation->merge"].initialMs,
+  ciLastRequiredCheckP50Ms: VELOCITY_STAGE_OBJECTIVES["ciEvent->lastRequiredCheck"].initialMs,
+  ciStrictLessInitial: VELOCITY_STAGE_OBJECTIVES["ciEvent->lastRequiredCheck"].strictLessInitial,
+  eligibleToMergeP95Ms: VELOCITY_STAGE_OBJECTIVES["eligible->merge"].initialMs,
+  factoryLineCoverageMin: 98,
+  factoryBranchCoverageMin: 95,
+  consumerLineCoverageMin: CONSUMER_BASELINE_COVERAGE.line,
+  consumerBranchCoverageMin: CONSUMER_BASELINE_COVERAGE.branch,
+  maxReceiptAgeMs: 86_400_000,
+  maxHardStopAgeMs: 60_000,
+});
+
+const ISO_TZ_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|([+-])(\d{2}):(\d{2}))$/i;
+
+function parseStrictIsoMs(value) {
+  if (typeof value !== "string") {
+    return Number.NaN;
+  }
+  const m = ISO_TZ_TIMESTAMP_PATTERN.exec(value);
+  if (!m) {
+    return Number.NaN;
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+    return Number.NaN;
+  }
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day > daysInMonth) {
+    return Number.NaN;
+  }
+  if (m[8] && (Number(m[9]) > 23 || Number(m[10]) > 59)) {
+    return Number.NaN;
+  }
+  return Date.parse(value);
+}
+
+const RECEIPT_SECRET_PATTERN = new RegExp(
+  "gh[pousr]_[A-Za-z0-9_]{16,}|" +
+    "github_pat_[A-Za-z0-9_]{16,}|" +
+    "glpat-[A-Za-z0-9_-]{12,}|" +
+    "sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|" +
+    "xox[baprs]-[A-Za-z0-9-]{10,}|" +
+    "AKIA[0-9A-Z]{16}|" +
+    "AIza[0-9A-Za-z_-]{20,}|" +
+    "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}|" +
+    "-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|" +
+    "bearer\\s+[A-Za-z0-9._~+/=-]{8,}",
+  "i",
+);
+
+const FORBIDDEN_RECEIPT_PRIVACY_KEYS = new Set([
+  "title",
+  "issueTitle",
+  "pullTitle",
+  "body",
+  "issueBody",
+  "pullBody",
+  "diff",
+  "patch",
+  "paths",
+  "touchedPaths",
+  "changedPaths",
+  "sourcePath",
+  "author",
+  "actor",
+  "username",
+  "reviewer",
+  "url",
+  "headRefName",
+  "prompt",
+  "rawPrompt",
+  "systemPrompt",
+  "guidanceText",
+  "messages",
+  "token",
+  "accessToken",
+  "apiKey",
+  "secret",
+  "password",
+  "authorization",
+]);
+
+function readOwnPlainProp(target, key) {
+  if (target === null || typeof target !== "object" || isNodeProxy(target)) {
+    return undefined;
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    return desc && desc.enumerable && Object.hasOwn(desc, "value") ? desc.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function clonePlainReceiptTree(value, depth = 0, budget = { remaining: 3000 }) {
+  if (isNodeProxy(value)) {
+    return { ok: false, value: null };
+  }
+  budget.remaining -= 1;
+  if (budget.remaining < 0 || depth > 10) {
+    return { ok: false, value: null };
+  }
+  if (value === null || typeof value === "boolean") {
+    return { ok: true, value };
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) && !Object.is(value, -0)
+      ? { ok: true, value }
+      : { ok: false, value: null };
+  }
+  if (typeof value === "string") {
+    return value.length <= 512 && !RECEIPT_SECRET_PATTERN.test(value)
+      ? { ok: true, value }
+      : { ok: false, value: null };
+  }
+  if (typeof value !== "object") {
+    return { ok: false, value: null };
+  }
+  try {
+    if (Array.isArray(value)) {
+      if (
+        Object.getPrototypeOf(value) !== Array.prototype ||
+        value.length > 500 ||
+        Reflect.ownKeys(value).length !== value.length + 1
+      ) {
+        return { ok: false, value: null };
+      }
+      const out = [];
+      for (let i = 0; i < value.length; i += 1) {
+        const d = Object.getOwnPropertyDescriptor(value, i);
+        if (!d || !d.enumerable || !Object.hasOwn(d, "value")) {
+          return { ok: false, value: null };
+        }
+        const child = clonePlainReceiptTree(d.value, depth + 1, budget);
+        if (!child.ok) {
+          return { ok: false, value: null };
+        }
+        out.push(child.value);
+      }
+      return { ok: true, value: out };
+    }
+    if (Object.getPrototypeOf(value) !== Object.prototype) {
+      return { ok: false, value: null };
+    }
+    const keys = Reflect.ownKeys(value);
+    if (keys.length > 64) {
+      return { ok: false, value: null };
+    }
+    const out = {};
+    for (const key of keys) {
+      if (
+        typeof key !== "string" ||
+        key === "__proto__" ||
+        FORBIDDEN_RECEIPT_PRIVACY_KEYS.has(key)
+      ) {
+        return { ok: false, value: null };
+      }
+      const d = Object.getOwnPropertyDescriptor(value, key);
+      if (!d || !d.enumerable || !Object.hasOwn(d, "value")) {
+        return { ok: false, value: null };
+      }
+      const child = clonePlainReceiptTree(d.value, depth + 1, budget);
+      if (!child.ok) {
+        return { ok: false, value: null };
+      }
+      out[key] = child.value;
+    }
+    return { ok: true, value: out };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
+function isPlainSnapshotData(value, depth = 0, budget = { remaining: 250_000 }) {
+  if (isNodeProxy(value)) {
+    return false;
+  }
+  budget.remaining -= 1;
+  if (budget.remaining < 0 || depth > 14) {
+    return false;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "boolean" ||
+    typeof value === "string"
+  ) {
+    return true;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+  if (typeof value !== "object") {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      if (
+        Object.getPrototypeOf(value) !== Array.prototype ||
+        value.length > 2000 ||
+        Reflect.ownKeys(value).length !== value.length + 1
+      ) {
+        return false;
+      }
+      for (let i = 0; i < value.length; i += 1) {
+        const d = Object.getOwnPropertyDescriptor(value, i);
+        if (
+          !d ||
+          !d.enumerable ||
+          !Object.hasOwn(d, "value") ||
+          !isPlainSnapshotData(d.value, depth + 1, budget)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (Object.getPrototypeOf(value) !== Object.prototype) {
+      return false;
+    }
+    const keys = Reflect.ownKeys(value);
+    if (keys.length > 128) {
+      return false;
+    }
+    for (const key of keys) {
+      if (typeof key !== "string" || key === "__proto__") {
+        return false;
+      }
+      const d = Object.getOwnPropertyDescriptor(value, key);
+      if (!d || !d.enumerable || !Object.hasOwn(d, "value")) {
+        return false;
+      }
+      if (
+        depth === 0 &&
+        (key === "telemetryReceipt" ||
+          key === "repoPolicy" ||
+          key === "hardStopReceipt" ||
+          key === "milestones" ||
+          key === "unassignedIssues" ||
+          key === "rateLimit" ||
+          key === "error")
+      ) {
+        continue;
+      }
+      if (!isPlainSnapshotData(d.value, depth + 1, budget)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidBoardKpiSlos(slos) {
+  if (
+    typeof slos.defaultRepo !== "string" ||
+    slos.defaultRepo.length === 0 ||
+    !Number.isSafeInteger(slos.defaultRepoId) ||
+    slos.defaultRepoId < 1 ||
+    !Number.isSafeInteger(slos.receiptSchemaVersion) ||
+    slos.receiptSchemaVersion < 1 ||
+    !Array.isArray(slos.trustedWorkflowShas) ||
+    !slos.trustedWorkflowShas.every(
+      (sha) => typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha),
+    ) ||
+    !slos.enrolledConsumerFloors ||
+    typeof slos.enrolledConsumerFloors !== "object" ||
+    Array.isArray(slos.enrolledConsumerFloors) ||
+    typeof slos.ciStrictLessInitial !== "boolean"
+  ) {
+    return false;
+  }
+  const positiveMsKeys = [
+    "creationToMergeP50Ms",
+    "ciLastRequiredCheckP50Ms",
+    "eligibleToMergeP95Ms",
+    "maxReceiptAgeMs",
+    "maxHardStopAgeMs",
+  ];
+  for (const key of positiveMsKeys) {
+    if (typeof slos[key] !== "number" || !(slos[key] > 0)) {
+      return false;
+    }
+  }
+  const pctKeys = [
+    "factoryLineCoverageMin",
+    "factoryBranchCoverageMin",
+    "consumerLineCoverageMin",
+    "consumerBranchCoverageMin",
+  ];
+  for (const key of pctKeys) {
+    if (typeof slos[key] !== "number" || slos[key] < 0 || slos[key] > 100) {
+      return false;
+    }
+  }
+  for (const [slug, floor] of Object.entries(slos.enrolledConsumerFloors)) {
+    if (
+      !/^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}$/.test(slug) ||
+      !floor ||
+      typeof floor !== "object" ||
+      Array.isArray(floor) ||
+      typeof floor.minLinePct !== "number" ||
+      floor.minLinePct < 0 ||
+      floor.minLinePct > 100 ||
+      typeof floor.minBranchPct !== "number" ||
+      floor.minBranchPct < 0 ||
+      floor.minBranchPct > 100
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidNormalizedCi(ci) {
+  if (!ci || typeof ci !== "object" || Array.isArray(ci)) {
+    return false;
+  }
+  const nonNegInt = (v) => Number.isSafeInteger(v) && v >= 0;
+  if (
+    (ci.state !== "PASS" &&
+      ci.state !== "PENDING" &&
+      ci.state !== "FAIL" &&
+      ci.state !== "UNKNOWN") ||
+    !nonNegInt(ci.total) ||
+    !nonNegInt(ci.passed) ||
+    !nonNegInt(ci.failed) ||
+    !nonNegInt(ci.pending) ||
+    typeof ci.truncated !== "boolean" ||
+    ci.passed + ci.failed + ci.pending > ci.total
+  ) {
+    return false;
+  }
+  if (ci.failed > 0 && ci.state !== "FAIL") {
+    return false;
+  }
+  if (ci.failed === 0 && ci.pending > 0 && ci.state !== "PENDING" && ci.state !== "FAIL") {
+    return false;
+  }
+  return true;
+}
+
+function isRollupInventoryComplete(ci) {
+  return (
+    Boolean(ci) &&
+    ci.truncated === false &&
+    ci.total > 0 &&
+    ci.passed + ci.failed + ci.pending === ci.total
+  );
+}
+
+function isValidBoardTotals(totals, openPulls, mainBranch, source) {
+  if (
+    !totals ||
+    typeof totals !== "object" ||
+    Array.isArray(totals) ||
+    !Array.isArray(openPulls)
+  ) {
+    return false;
+  }
+  if (
+    mainBranch !== undefined &&
+    mainBranch !== null &&
+    (typeof mainBranch !== "object" ||
+      Array.isArray(mainBranch) ||
+      typeof mainBranch.name !== "string" ||
+      mainBranch.name.trim().length === 0 ||
+      !isValidNormalizedCi(mainBranch.ci))
+  ) {
+    return false;
+  }
+  const allowedReviews = new Set([
+    "APPROVED",
+    "CHANGES_REQUESTED",
+    "REVIEW_REQUIRED",
+    "PENDING",
+    "UNKNOWN",
+    "HAS_APPROVAL",
+  ]);
+  const validPrEntry = (pr) =>
+    Boolean(pr) &&
+    typeof pr === "object" &&
+    !Array.isArray(pr) &&
+    (pr.isDraft === undefined || typeof pr.isDraft === "boolean") &&
+    isValidNormalizedCi(pr.ci) &&
+    allowedReviews.has(pr.reviewStatus) &&
+    Boolean(pr.mergeQueue) &&
+    typeof pr.mergeQueue === "object" &&
+    !Array.isArray(pr.mergeQueue) &&
+    typeof pr.mergeQueue.known === "boolean" &&
+    (pr.mergeQueue.known ? typeof pr.mergeQueue.queued === "boolean" : pr.mergeQueue.queued === null);
+  const nonNegInt = (v) => Number.isSafeInteger(v) && v >= 0;
+  if (
+    !nonNegInt(totals.openPulls) ||
+    openPulls.length !== totals.openPulls ||
+    !openPulls.every(validPrEntry) ||
+    !Object.hasOwn(totals, "approvedPulls") ||
+    !Object.hasOwn(totals, "queuedPulls")
+  ) {
+    return false;
+  }
+  let passCount = 0;
+  let pendCount = 0;
+  let failCount = 0;
+  let unkCount = 0;
+  let approvedCount = 0;
+  let hasUnverifiedApproval = source === "github-rest";
+  let queuedCount = 0;
+  let queueUnknown = false;
+  for (const pr of openPulls) {
+    if (pr.ci.state === "PASS") passCount += 1;
+    else if (pr.ci.state === "PENDING") pendCount += 1;
+    else if (pr.ci.state === "FAIL") failCount += 1;
+    else unkCount += 1;
+    if (pr.reviewStatus === "APPROVED") approvedCount += 1;
+    if (pr.reviewStatus === "HAS_APPROVAL") hasUnverifiedApproval = true;
+    if (!pr.mergeQueue.known) queueUnknown = true;
+    else if (pr.mergeQueue.queued) queuedCount += 1;
+  }
+  if (
+    totals.ciPassingPulls !== passCount ||
+    totals.ciPendingPulls !== pendCount ||
+    totals.ciFailingPulls !== failCount ||
+    totals.ciUnknownPulls !== unkCount
+  ) {
+    return false;
+  }
+  if (hasUnverifiedApproval) {
+    if (totals.approvedPulls !== null) return false;
+  } else if (totals.approvedPulls !== null && totals.approvedPulls !== approvedCount) {
+    return false;
+  }
+  if (queueUnknown) {
+    if (totals.queuedPulls !== null) return false;
+  } else if (totals.queuedPulls !== null && totals.queuedPulls !== queuedCount) {
+    return false;
+  }
+  return true;
+}
+
+function resolveExpectedRepoId(isFactoryRepo, suppliedRepoId, slos = BOARD_KPI_SLOS) {
+  if (suppliedRepoId === undefined || suppliedRepoId === null) {
+    return isFactoryRepo ? slos.defaultRepoId : null;
+  }
+  if (!Number.isSafeInteger(suppliedRepoId) || suppliedRepoId <= 0) {
+    return null;
+  }
+  if (isFactoryRepo && suppliedRepoId !== slos.defaultRepoId) {
+    return null;
+  }
+  if (!isFactoryRepo && suppliedRepoId === slos.defaultRepoId) {
+    return null;
+  }
+  return suppliedRepoId;
+}
+
+function resolveMinimumCoverageFloor(repoSlug, isFactoryRepo, slos = BOARD_KPI_SLOS) {
+  if (isFactoryRepo) {
+    return {
+      minLinePct: slos.factoryLineCoverageMin,
+      minBranchPct: slos.factoryBranchCoverageMin,
+    };
+  }
+  const key = typeof repoSlug === "string" ? repoSlug.trim().toLowerCase() : "";
+  const floors = slos.enrolledConsumerFloors;
+  const enrolled = floors && Object.hasOwn(floors, key) ? floors[key] : undefined;
+  return {
+    minLinePct: Math.max(
+      slos.consumerLineCoverageMin,
+      enrolled ? enrolled.minLinePct : 0,
+    ),
+    minBranchPct: Math.max(
+      slos.consumerBranchCoverageMin,
+      enrolled ? enrolled.minBranchPct : 0,
+    ),
+  };
+}
+
+function validateBoardRepoPolicy(
+  rawPolicy,
+  { expectedRepoId, mainBranchName, minFloorL, minFloorB },
+) {
+  if (rawPolicy === null || rawPolicy === undefined) {
+    return { status: "missing", policy: null };
+  }
+  const cloned = clonePlainReceiptTree(rawPolicy);
+  if (
+    !cloned.ok ||
+    cloned.value === null ||
+    typeof cloned.value !== "object" ||
+    Array.isArray(cloned.value)
+  ) {
+    return { status: "invalid", policy: null };
+  }
+  const p = cloned.value;
+  const pKeys = Object.keys(p);
+  const rc = p.requiredCoverage;
+  if (
+    pKeys.length !== 4 ||
+    !pKeys.every((k) =>
+      k === "repositoryId" ||
+      k === "defaultBranch" ||
+      k === "policyCommitSha" ||
+      k === "requiredCoverage",
+    ) ||
+    !Number.isSafeInteger(p.repositoryId) ||
+    p.repositoryId <= 0 ||
+    p.repositoryId !== expectedRepoId ||
+    typeof p.defaultBranch !== "string" ||
+    p.defaultBranch.length === 0 ||
+    (typeof mainBranchName === "string" &&
+      mainBranchName.length > 0 &&
+      p.defaultBranch !== mainBranchName) ||
+    typeof p.policyCommitSha !== "string" ||
+    !/^[0-9a-f]{40}$/.test(p.policyCommitSha) ||
+    rc === null ||
+    typeof rc !== "object" ||
+    Array.isArray(rc) ||
+    Object.keys(rc).length !== 2 ||
+    !Object.hasOwn(rc, "minLinePct") ||
+    !Object.hasOwn(rc, "minBranchPct") ||
+    !Number.isFinite(rc.minLinePct) ||
+    rc.minLinePct < minFloorL ||
+    rc.minLinePct > 100 ||
+    !Number.isFinite(rc.minBranchPct) ||
+    rc.minBranchPct < minFloorB ||
+    rc.minBranchPct > 100
+  ) {
+    return { status: "invalid", policy: null };
+  }
+  return { status: "verified", policy: p };
+}
+
+function validateBoardHardStopReceipt(
+  rawHardStop,
+  { refTimeValid, parsedRef, evalNowMs = null, slos = BOARD_KPI_SLOS },
+) {
+  if (rawHardStop === null || rawHardStop === undefined) {
+    return { status: "missing", receipt: null };
+  }
+  const hasEvalNow = evalNowMs !== null && evalNowMs !== undefined;
+  if (hasEvalNow && (!Number.isSafeInteger(evalNowMs) || evalNowMs < 0)) {
+    return { status: "invalid", receipt: null };
+  }
+  const cloned = clonePlainReceiptTree(rawHardStop);
+  if (
+    !cloned.ok ||
+    cloned.value === null ||
+    typeof cloned.value !== "object" ||
+    Array.isArray(cloned.value)
+  ) {
+    return { status: "invalid", receipt: null };
+  }
+  const hs = cloned.value;
+  const keys = Object.keys(hs);
+  const allowed = new Set([
+    "receiptId",
+    "provider",
+    "includedOnly",
+    "overageDisabled",
+    "hardStopEnforced",
+    "paidUsageMicros",
+    "observedMs",
+  ]);
+  if (
+    keys.length !== 7 ||
+    !keys.every((k) => allowed.has(k)) ||
+    typeof hs.receiptId !== "string" ||
+    !/^[a-zA-Z0-9._:-]{1,120}$/.test(hs.receiptId) ||
+    typeof hs.provider !== "string" ||
+    !/^[a-z0-9][a-z0-9-]{1,63}$/.test(hs.provider) ||
+    typeof hs.includedOnly !== "boolean" ||
+    typeof hs.overageDisabled !== "boolean" ||
+    typeof hs.hardStopEnforced !== "boolean" ||
+    !Number.isSafeInteger(hs.paidUsageMicros) ||
+    hs.paidUsageMicros < 0 ||
+    !Number.isSafeInteger(hs.observedMs) ||
+    hs.observedMs < 0 ||
+    !refTimeValid ||
+    parsedRef < hs.observedMs ||
+    (hasEvalNow && evalNowMs < hs.observedMs) ||
+    !Number.isSafeInteger(slos.maxHardStopAgeMs) ||
+    slos.maxHardStopAgeMs <= 0
+  ) {
+    return { status: "invalid", receipt: null };
+  }
+  const effectiveNowMs = hasEvalNow ? Math.max(parsedRef, evalNowMs) : parsedRef;
+  if (effectiveNowMs - hs.observedMs > slos.maxHardStopAgeMs) {
+    return { status: "stale", receipt: hs };
+  }
+  if (hs.overageDisabled !== true || hs.paidUsageMicros > 0) {
+    return { status: "violation", receipt: hs };
+  }
+  if (hs.includedOnly !== true || hs.hardStopEnforced !== true) {
+    return { status: "unverified", receipt: hs };
+  }
+  return { status: "verified", receipt: hs };
+}
+
+function validateBoardTelemetryReceipt(
+  rawReceipt,
+  {
+    repoSlug = "",
+    isFactoryRepo,
+    expectedRepoId,
+    refTimeValid,
+    parsedRef,
+    evalNowMs = null,
+    mainBranchName,
+    mainHeadSha,
+    verifiedPolicy = null,
+    slos = BOARD_KPI_SLOS,
+  },
+) {
+  if (rawReceipt === null || rawReceipt === undefined) {
+    return { status: "missing", receipt: null };
+  }
+  const hasEvalNow = evalNowMs !== null && evalNowMs !== undefined;
+  if (hasEvalNow && (!Number.isSafeInteger(evalNowMs) || evalNowMs < 0)) {
+    return { status: "invalid", receipt: null };
+  }
+  const cloned = clonePlainReceiptTree(rawReceipt);
+  if (
+    !cloned.ok ||
+    cloned.value === null ||
+    typeof cloned.value !== "object" ||
+    Array.isArray(cloned.value)
+  ) {
+    return { status: "invalid", receipt: null };
+  }
+  const r = cloned.value;
+  const posInt = (n) => Number.isSafeInteger(n) && n > 0;
+  const nonNegInt = (n) => Number.isSafeInteger(n) && n >= 0;
+  const sha40 = (s) => typeof s === "string" && /^[0-9a-f]{40}$/.test(s);
+  const exactKeys = (obj, req, opt = []) => {
+    if (obj === null || typeof obj !== "object" || Array.isArray(obj)) {
+      return false;
+    }
+    const allowed = new Set([...req, ...opt]);
+    const keys = Object.keys(obj);
+    return keys.every((k) => allowed.has(k)) && req.every((k) => Object.hasOwn(obj, k));
+  };
+
+  if (
+    !exactKeys(
+      r,
+      [
+        "schemaVersion",
+        "receiptId",
+        "repositoryId",
+        "evidenceClass",
+        "milestoneBucket",
+        "observedAtMs",
+        "consentBinding",
+        "provenance",
+        "billingAttribution",
+        "executionReceipt",
+        "gateSummary",
+      ],
+      ["forecastDriftSummary"],
+    ) ||
+    r.schemaVersion !== slos.receiptSchemaVersion ||
+    typeof r.receiptId !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,96}$/.test(r.receiptId) ||
+    r.evidenceClass !== "verified-autonomous-outcome" ||
+    !posInt(r.repositoryId) ||
+    (!isFactoryRepo && r.repositoryId === slos.defaultRepoId) ||
+    expectedRepoId !== r.repositoryId ||
+    typeof r.milestoneBucket !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(r.milestoneBucket) ||
+    !nonNegInt(r.observedAtMs) ||
+    !refTimeValid ||
+    parsedRef < r.observedAtMs ||
+    (hasEvalNow && evalNowMs < r.observedAtMs) ||
+    !posInt(slos.maxReceiptAgeMs)
+  ) {
+    return { status: "invalid", receipt: null };
+  }
+
+  const cb = r.consentBinding;
+  if (
+    !exactKeys(cb, ["consentVersion", "policyCommitSha", "defaultBranchRef"]) ||
+    cb.consentVersion !== 1 ||
+    !sha40(cb.policyCommitSha) ||
+    (verifiedPolicy !== null && cb.policyCommitSha !== verifiedPolicy.policyCommitSha) ||
+    typeof cb.defaultBranchRef !== "string" ||
+    cb.defaultBranchRef.length === 0 ||
+    cb.defaultBranchRef.length > 128 ||
+    typeof mainBranchName !== "string" ||
+    mainBranchName.length === 0 ||
+    cb.defaultBranchRef !== mainBranchName
+  ) {
+    return { status: "invalid", receipt: null };
+  }
+
+  const prov = r.provenance;
+  const trustedShas = slos.trustedWorkflowShas;
+  const allowedWorkflows = new Set([
+    "reusable-kpi-telemetry",
+    "shadow-tests",
+    "reusable-automode-enqueue",
+  ]);
+  if (
+    !exactKeys(prov, [
+      "runnerEnvironment",
+      "callerRepositoryId",
+      "calledWorkflowRepoId",
+      "calledWorkflowId",
+      "pinnedWorkflowSha",
+      "headCommitSha",
+      "exactHeadVerified",
+      "traceparent",
+    ]) ||
+    prov.runnerEnvironment !== "github-hosted" ||
+    prov.callerRepositoryId !== r.repositoryId ||
+    prov.calledWorkflowRepoId !== slos.defaultRepoId ||
+    !allowedWorkflows.has(prov.calledWorkflowId) ||
+    !sha40(prov.pinnedWorkflowSha) ||
+    !Array.isArray(trustedShas) ||
+    trustedShas.length === 0 ||
+    !trustedShas.every(sha40) ||
+    !trustedShas.includes(prov.pinnedWorkflowSha) ||
+    !sha40(prov.headCommitSha) ||
+    prov.exactHeadVerified !== true ||
+    !sha40(mainHeadSha) ||
+    prov.headCommitSha !== mainHeadSha ||
+    typeof prov.traceparent !== "string"
+  ) {
+    return { status: "invalid", receipt: null };
+  }
+  const tpMatch = /^00-(?!0{32})([0-9a-f]{32})-(?!0{16})([0-9a-f]{16})-[0-9a-f]{2}$/.exec(
+    prov.traceparent,
+  );
+  if (!tpMatch) {
+    return { status: "invalid", receipt: null };
+  }
+
+  const er = r.executionReceipt;
+  const allowedStages = new Set([
+    "reconcile",
+    "normalize",
+    "evaluate",
+    "dispatch",
+    "ci",
+    "queue",
+    "review",
+    "merge-shadow",
+    "verify-main",
+    "acceptance",
+  ]);
+  const allowedOutcomes = new Set(["eligible", "blocked", "failed", "unknown"]);
+  const allowedReasons = new Set([
+    "NONE",
+    "INVALID_EVIDENCE",
+    "STALE",
+    "DEPENDENCY",
+    "QUOTA",
+    "POLICY",
+    "SECURITY",
+    "LEASE",
+    "REVIEW",
+    "COVERAGE",
+    "CHECKS",
+    "RUNTIME",
+    "OTHER",
+  ]);
+  if (
+    !exactKeys(er, [
+      "schemaVersion",
+      "valid",
+      "shadow",
+      "liveDispatch",
+      "liveMerge",
+      "source",
+      "repositoryId",
+      "receiptId",
+      "observedMs",
+      "stage",
+      "outcome",
+      "reason",
+      "durationMs",
+      "stages",
+      "quota",
+      "cost",
+      "humanTouches",
+      "correlation",
+    ]) ||
+    er.schemaVersion !== 1 ||
+    er.valid !== true ||
+    er.shadow !== true ||
+    er.liveDispatch !== false ||
+    er.liveMerge !== false ||
+    er.source !== "github-hosted" ||
+    er.repositoryId !== r.repositoryId ||
+    er.observedMs !== r.observedAtMs ||
+    typeof er.receiptId !== "string" ||
+    !/^[a-zA-Z0-9-]{1,64}$/.test(er.receiptId) ||
+    !allowedStages.has(er.stage) ||
+    !allowedOutcomes.has(er.outcome) ||
+    !allowedReasons.has(er.reason) ||
+    (er.durationMs !== null && !nonNegInt(er.durationMs)) ||
+    er.stages === null ||
+    typeof er.stages !== "object" ||
+    Array.isArray(er.stages) ||
+    Object.keys(er.stages).length === 0 ||
+    !Object.entries(er.stages).every(
+      ([k, v]) => allowedStages.has(k) && (v === null || nonNegInt(v)),
+    ) ||
+    (er.durationMs !== null &&
+      Object.hasOwn(er.stages, er.stage) &&
+      er.stages[er.stage] !== null &&
+      er.stages[er.stage] !== er.durationMs) ||
+    !exactKeys(er.quota, ["state", "verified", "includedOnly"]) ||
+    !(
+      (er.quota.state === "unknown" &&
+        er.quota.verified === false &&
+        er.quota.includedOnly === null) ||
+      ((er.quota.state === "verified-included" || er.quota.state === "exhausted") &&
+        er.quota.verified === true &&
+        er.quota.includedOnly === true)
+    ) ||
+    !exactKeys(er.cost, ["state", "verified", "currency", "amountMicros"]) ||
+    !(
+      (er.cost.state === "unknown" &&
+        er.cost.verified === false &&
+        er.cost.currency === null &&
+        er.cost.amountMicros === null) ||
+      (er.cost.state === "verified-zero" &&
+        er.cost.verified === true &&
+        er.cost.currency === "USD" &&
+        er.cost.amountMicros === 0)
+    ) ||
+    !exactKeys(er.humanTouches, ["state", "verified", "count"]) ||
+    !(
+      (er.humanTouches.state === "unknown" &&
+        er.humanTouches.verified === false &&
+        er.humanTouches.count === null) ||
+      (er.humanTouches.state === "verified" &&
+        er.humanTouches.verified === true &&
+        nonNegInt(er.humanTouches.count) &&
+        er.humanTouches.count <= 1000)
+    ) ||
+    !exactKeys(er.correlation, ["traceId", "spanId"]) ||
+    er.correlation.traceId !== tpMatch[1] ||
+    er.correlation.spanId !== tpMatch[2]
+  ) {
+    return { status: "invalid", receipt: null };
+  }
+
+  const ba = r.billingAttribution;
+  const billingScopes = new Set(["repository", "account", "unverified"]);
+  if (
+    !exactKeys(ba, [
+      "actionsCompute",
+      "artifactStorage",
+      "cloudSandbox",
+      "aiCredits",
+      "accountHardStopStatus",
+    ]) ||
+    !exactKeys(ba.actionsCompute, ["attributionScope", "billedEntityScope"]) ||
+    (ba.actionsCompute.attributionScope !== "repository" &&
+      ba.actionsCompute.attributionScope !== "unverified") ||
+    (ba.actionsCompute.billedEntityScope !== "caller-owner-account" &&
+      ba.actionsCompute.billedEntityScope !== "unknown") ||
+    !exactKeys(ba.artifactStorage, ["attributionScope", "billedEntityScope"]) ||
+    (ba.artifactStorage.attributionScope !== "repository" &&
+      ba.artifactStorage.attributionScope !== "unverified") ||
+    (ba.artifactStorage.billedEntityScope !== "caller-owner-account-pooled" &&
+      ba.artifactStorage.billedEntityScope !== "unknown") ||
+    !exactKeys(ba.cloudSandbox, ["attributionScope", "sandboxSeconds"]) ||
+    !billingScopes.has(ba.cloudSandbox.attributionScope) ||
+    (ba.cloudSandbox.sandboxSeconds !== null && !nonNegInt(ba.cloudSandbox.sandboxSeconds)) ||
+    (ba.cloudSandbox.attributionScope !== "repository" &&
+      ba.cloudSandbox.sandboxSeconds !== null) ||
+    !exactKeys(ba.aiCredits, ["attributionScope", "aiCreditsUsed", "incrementalBilledUsdCents"]) ||
+    !billingScopes.has(ba.aiCredits.attributionScope) ||
+    (ba.aiCredits.aiCreditsUsed !== null && !nonNegInt(ba.aiCredits.aiCreditsUsed)) ||
+    (ba.aiCredits.incrementalBilledUsdCents !== null &&
+      !nonNegInt(ba.aiCredits.incrementalBilledUsdCents)) ||
+    (ba.aiCredits.attributionScope !== "repository" &&
+      (ba.aiCredits.aiCreditsUsed !== null || ba.aiCredits.incrementalBilledUsdCents !== null)) ||
+    (ba.accountHardStopStatus !== "verified-enforced" && ba.accountHardStopStatus !== "unknown") ||
+    (er.cost.state === "verified-zero" &&
+      ba.aiCredits.incrementalBilledUsdCents !== null &&
+      ba.aiCredits.incrementalBilledUsdCents > 0)
+  ) {
+    return { status: "invalid", receipt: null };
+  }
+
+  const baseFloor = resolveMinimumCoverageFloor(repoSlug, isFactoryRepo, slos);
+  const floorL = verifiedPolicy
+    ? Math.max(baseFloor.minLinePct, verifiedPolicy.requiredCoverage.minLinePct)
+    : baseFloor.minLinePct;
+  const floorB = verifiedPolicy
+    ? Math.max(baseFloor.minBranchPct, verifiedPolicy.requiredCoverage.minBranchPct)
+    : baseFloor.minBranchPct;
+  const gs = r.gateSummary;
+  if (gs !== null) {
+    if (
+      !exactKeys(gs, [
+        "headCommitSha",
+        "coveredLines",
+        "totalLines",
+        "coveredBranches",
+        "totalBranches",
+        "minLinePct",
+        "minBranchPct",
+        "requiredChecksPassed",
+        "exactHeadApprovedReview",
+        "securityClear",
+        "gateBypasses",
+        "candidateRounds",
+        "reworkRounds",
+      ]) ||
+      gs.headCommitSha !== prov.headCommitSha ||
+      !Number.isFinite(gs.minLinePct) ||
+      gs.minLinePct < floorL ||
+      gs.minLinePct > 100 ||
+      !Number.isFinite(gs.minBranchPct) ||
+      gs.minBranchPct < floorB ||
+      gs.minBranchPct > 100
+    ) {
+      return { status: "invalid", receipt: null };
+    }
+    const covVals = [gs.coveredLines, gs.totalLines, gs.coveredBranches, gs.totalBranches];
+    const covNull = covVals.every((v) => v === null);
+    const covMeasured =
+      nonNegInt(gs.coveredLines) &&
+      posInt(gs.totalLines) &&
+      gs.coveredLines <= gs.totalLines &&
+      nonNegInt(gs.coveredBranches) &&
+      posInt(gs.totalBranches) &&
+      gs.coveredBranches <= gs.totalBranches;
+    const reworkNull = gs.candidateRounds === null && gs.reworkRounds === null;
+    const reworkValid =
+      posInt(gs.candidateRounds) &&
+      nonNegInt(gs.reworkRounds) &&
+      gs.reworkRounds === gs.candidateRounds - 1;
+    if (
+      (!covNull && !covMeasured) ||
+      (!reworkNull && !reworkValid) ||
+      (gs.requiredChecksPassed !== null && typeof gs.requiredChecksPassed !== "boolean") ||
+      (gs.exactHeadApprovedReview !== null && typeof gs.exactHeadApprovedReview !== "boolean") ||
+      (gs.securityClear !== null && typeof gs.securityClear !== "boolean") ||
+      (gs.gateBypasses !== null && !nonNegInt(gs.gateBypasses))
+    ) {
+      return { status: "invalid", receipt: null };
+    }
+  }
+
+  if (Object.hasOwn(r, "forecastDriftSummary") && r.forecastDriftSummary !== null) {
+    const fd = r.forecastDriftSummary;
+    const fdStates = new Set([
+      "accepted-complete",
+      "open",
+      "overdue",
+      "cancelled",
+      "issue-closed-unaccepted",
+      "missing-evidence",
+    ]);
+    const validDriftVal = (v) =>
+      v === null || (Number.isSafeInteger(v) && Math.abs(v) <= 31_536_000_000);
+    if (
+      !exactKeys(fd, [
+        "velocitySampleCount",
+        "milestoneState",
+        "scopeChanged",
+        "baselineForecastDriftMs",
+        "revisedForecastDriftMs",
+        "ownerTargetDriftMs",
+      ]) ||
+      !nonNegInt(fd.velocitySampleCount) ||
+      !fdStates.has(fd.milestoneState) ||
+      typeof fd.scopeChanged !== "boolean" ||
+      !validDriftVal(fd.baselineForecastDriftMs) ||
+      !validDriftVal(fd.revisedForecastDriftMs) ||
+      !validDriftVal(fd.ownerTargetDriftMs) ||
+      (fd.milestoneState !== "accepted-complete" &&
+        (fd.baselineForecastDriftMs !== null ||
+          fd.revisedForecastDriftMs !== null ||
+          fd.ownerTargetDriftMs !== null))
+    ) {
+      return { status: "invalid", receipt: null };
+    }
+  }
+
+  const effectiveNowMs = hasEvalNow ? Math.max(parsedRef, evalNowMs) : parsedRef;
+  if (effectiveNowMs - r.observedAtMs > slos.maxReceiptAgeMs) {
+    return { status: "stale", receipt: r };
+  }
+  return { status: "verified", receipt: r };
+}
 export const UNCALIBRATED_PROXY_ETA_ASSUMPTIONS = Object.freeze([
   "Uncalibrated 7d PR-merge spot rate; sample count (>=5) does not establish forecast calibration or confidence (#211).",
   "PR merge throughput is not equivalent to issue closure (chore PRs close 0 issues; multi-PR or partial-acceptance issues require >1 PR).",
@@ -53,6 +1089,7 @@ const ISSUE_REF_TOKEN_PATTERN =
 const GRAPHQL_SNAPSHOT_QUERY = [
   "query($owner:String!,$name:String!){",
   "repository(owner:$owner,name:$name){",
+  "defaultBranchRef{name target{... on Commit{oid statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}",
   "milestones(first:100,states:[OPEN,CLOSED]){pageInfo{hasNextPage} nodes{number title state dueOn closedAt}}",
   "openIssues:issues(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
   "closedIssues:issues(first:100,states:[CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
@@ -248,21 +1285,38 @@ function matchExistingNativeMilestone(texts, nativeMilestones) {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "");
-    if (nativeMilestones.has(slug)) {
-      return slug;
+    if (slug) {
+      const directMatches = [];
+      for (const [key, entry] of nativeMilestones.entries()) {
+        if (entry.titleSlug === slug) {
+          directMatches.push(key);
+        }
+      }
+      if (directMatches.length === 1) {
+        return directMatches[0];
+      }
+      if (directMatches.length > 1) {
+        continue;
+      }
     }
     const phaseMatch = PHASE_TOKEN_PATTERN.exec(text);
     if (phaseMatch) {
       const num = phaseMatch[1];
-      for (const key of nativeMilestones.keys()) {
+      const phaseMatches = [];
+      for (const [key, entry] of nativeMilestones.entries()) {
+        const ts = entry.titleSlug;
         if (
-          key === `phase${num}` ||
-          key === `phase-${num}` ||
-          key.startsWith(`phase${num}-`) ||
-          key.startsWith(`phase-${num}-`)
+          ts &&
+          (ts === `phase${num}` ||
+            ts === `phase-${num}` ||
+            ts.startsWith(`phase${num}-`) ||
+            ts.startsWith(`phase-${num}-`))
         ) {
-          return key;
+          phaseMatches.push(key);
         }
+      }
+      if (phaseMatches.length === 1) {
+        return phaseMatches[0];
       }
     }
   }
@@ -365,12 +1419,8 @@ export function isMergedTimeframeIncomplete(snapshot, timeframe = DEFAULT_PR_TIM
     return true;
   }
   const windowDays = timeframe === "30d" ? 30 : timeframe === "90d" ? 90 : 7;
-  const refMs =
-    typeof snapshot.generatedAt === "string" ? Date.parse(snapshot.generatedAt) : Number.NaN;
-  const boundaryMs =
-    typeof snapshot.mergedHistoryBoundaryAt === "string"
-      ? Date.parse(snapshot.mergedHistoryBoundaryAt)
-      : Number.NaN;
+  const refMs = parseStrictIsoMs(snapshot.generatedAt);
+  const boundaryMs = parseStrictIsoMs(snapshot.mergedHistoryBoundaryAt);
   if (Number.isNaN(refMs) || Number.isNaN(boundaryMs)) {
     return true;
   }
@@ -773,15 +1823,184 @@ export function normalizeMergeQueue(entry) {
   };
 }
 
-export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
+export function buildFactoryBoardSnapshot(raw, options = {}) {
+  if (
+    isNodeProxy(raw) ||
+    isNodeProxy(options) ||
+    options === null ||
+    typeof options !== "object" ||
+    Array.isArray(options)
+  ) {
+    throw new Error("PROXY_SNAPSHOT_INPUT_FORBIDDEN");
+  }
+  for (const key of Reflect.ownKeys(options)) {
+    const d = Object.getOwnPropertyDescriptor(options, key);
+    if (!d || !Object.hasOwn(d, "value")) {
+      throw new Error("ACCESSOR_SNAPSHOT_OPTIONS_FORBIDDEN");
+    }
+  }
+  const repo = readOwnPlainProp(options, "repo");
+  const source = readOwnPlainProp(options, "source");
+  const generatedAt = readOwnPlainProp(options, "generatedAt");
+  const repositoryId = readOwnPlainProp(options, "repositoryId") ?? null;
+  const rawTrustedShas = readOwnPlainProp(options, "trustedWorkflowShas");
+  let trustedWorkflowShas = BOARD_KPI_SLOS.trustedWorkflowShas;
+  if (rawTrustedShas !== undefined) {
+    const clonedShas = clonePlainReceiptTree(rawTrustedShas);
+    trustedWorkflowShas =
+      clonedShas.ok && Array.isArray(clonedShas.value) ? clonedShas.value : [];
+  }
   const defaultRepo = isDefaultFactoryRepo(repo);
-  const rawMilestones = Array.isArray(raw?.milestones) ? raw.milestones : [];
-  const rawIssues = Array.isArray(raw?.issues) ? raw.issues : [];
-  const rawOpenPulls = Array.isArray(raw?.openPulls) ? raw.openPulls : [];
-  const rawMergedPulls = Array.isArray(raw?.mergedPulls) ? raw.mergedPulls : [];
+  if (raw !== null && raw !== undefined) {
+    if (
+      typeof raw !== "object" ||
+      Array.isArray(raw) ||
+      Object.getPrototypeOf(raw) !== Object.prototype
+    ) {
+      throw new Error("INVALID_SNAPSHOT_INVENTORY");
+    }
+    for (const key of Reflect.ownKeys(raw)) {
+      const d = Object.getOwnPropertyDescriptor(raw, key);
+      if (!d || !d.enumerable || !Object.hasOwn(d, "value")) {
+        throw new Error("ACCESSOR_SNAPSHOT_INPUT_FORBIDDEN");
+      }
+    }
+  }
+  const propTruncated = readOwnPlainProp(raw, "truncated");
+  const propMergedTruncated = readOwnPlainProp(raw, "mergedPullsTruncated");
+  if (
+    (propTruncated !== undefined && typeof propTruncated !== "boolean") ||
+    (propMergedTruncated !== undefined && typeof propMergedTruncated !== "boolean")
+  ) {
+    throw new Error("INVALID_SNAPSHOT_INVENTORY");
+  }
+  const extractPlainInventoryArray = (container, key) => {
+    if (container === null || container === undefined) {
+      return [];
+    }
+    const val = container[key];
+    if (val === undefined || val === null) {
+      return [];
+    }
+    if (!isPlainSnapshotData(val, 1) || !Array.isArray(val)) {
+      throw new Error("INVALID_SNAPSHOT_INVENTORY");
+    }
+    return val;
+  };
+  const rawMilestones = extractPlainInventoryArray(raw, "milestones");
+  const rawIssues = extractPlainInventoryArray(raw, "issues");
+  const rawOpenPulls = extractPlainInventoryArray(raw, "openPulls");
+  const rawMergedPulls = extractPlainInventoryArray(raw, "mergedPulls");
+
+  const numberedCandidates = new Map();
+  const registerNumberedCandidate = (num, title, rank) => {
+    if (
+      !Number.isSafeInteger(num) ||
+      num < 1 ||
+      typeof title !== "string" ||
+      isHistoricalMilestoneTitle(title)
+    ) {
+      return;
+    }
+    const prev = numberedCandidates.get(num);
+    if (!prev || rank < prev.rank || (rank === prev.rank && title < prev.title)) {
+      numberedCandidates.set(num, { title, rank });
+    }
+  };
+  for (const m of rawMilestones) {
+    const rank = typeof m?.state === "string" && m.state.toUpperCase() === "CLOSED" ? 1 : 0;
+    registerNumberedCandidate(m?.number, m?.title, rank);
+  }
+  for (const item of rawIssues) {
+    if (Number.isSafeInteger(item?.number) && item.number >= 1 && typeof item.title === "string") {
+      registerNumberedCandidate(item.milestoneNumber, item.milestoneTitle, 2);
+    }
+  }
+  for (const pr of rawOpenPulls) {
+    if (Number.isSafeInteger(pr?.number) && pr.number >= 1 && typeof pr.title === "string") {
+      registerNumberedCandidate(pr.milestoneNumber, pr.milestoneTitle, 3);
+    }
+  }
+  for (const pr of rawMergedPulls) {
+    if (Number.isSafeInteger(pr?.number) && pr.number >= 1 && typeof pr.title === "string") {
+      registerNumberedCandidate(pr.milestoneNumber, pr.milestoneTitle, 4);
+    }
+  }
+
+  const sortedCandidateNumbers = [...numberedCandidates.keys()].sort((a, b) => a - b);
+  const unnumberedTitles = rawMilestones
+    .filter(
+      (m) =>
+        m &&
+        !(Number.isSafeInteger(m.number) && m.number > 0) &&
+        typeof m.title === "string" &&
+        !isHistoricalMilestoneTitle(m.title),
+    )
+    .map((m) => m.title)
+    .sort((a, b) => a.localeCompare(b));
+
+  const reservedTitleSlugs = new Map();
+  for (const num of sortedCandidateNumbers) {
+    const { title } = numberedCandidates.get(num);
+    const canonicalId = defaultRepo ? extractMilestoneStep(title).milestoneId : null;
+    const slug = canonicalId ?? resolveMilestoneIdFromTitle(title);
+    if (slug && !reservedTitleSlugs.has(slug)) {
+      reservedTitleSlugs.set(slug, num);
+    }
+  }
+  for (const title of unnumberedTitles) {
+    const canonicalId = defaultRepo ? extractMilestoneStep(title).milestoneId : null;
+    const slug = canonicalId ?? resolveMilestoneIdFromTitle(title);
+    if (slug && !reservedTitleSlugs.has(slug)) {
+      reservedTitleSlugs.set(slug, null);
+    }
+  }
 
   const nativeMilestones = new Map();
   const nativeIdByNumber = new Map();
+  const occupiedOwnerById = new Map();
+
+  const canClaimId = (candidate, num) => {
+    if (occupiedOwnerById.has(candidate)) {
+      return occupiedOwnerById.get(candidate) === num;
+    }
+    if (reservedTitleSlugs.has(candidate)) {
+      return reservedTitleSlugs.get(candidate) === num;
+    }
+    return true;
+  };
+
+  const allocateMilestoneId = (preferredId, num, isCanonical) => {
+    if (isCanonical) {
+      return preferredId;
+    }
+    if (preferredId && canClaimId(preferredId, num)) {
+      return preferredId;
+    }
+    if (num !== null) {
+      let candidate = `ms-${num}`;
+      let suffix = 1;
+      while (!canClaimId(candidate, num)) {
+        candidate = `ms-${num}-${suffix}`;
+        suffix += 1;
+      }
+      return candidate;
+    }
+    return null;
+  };
+
+  for (const num of sortedCandidateNumbers) {
+    const { title } = numberedCandidates.get(num);
+    const canonicalId = defaultRepo ? extractMilestoneStep(title).milestoneId : null;
+    const id = allocateMilestoneId(
+      canonicalId ?? resolveMilestoneIdFromTitle(title),
+      num,
+      Boolean(canonicalId),
+    );
+    occupiedOwnerById.set(id, num);
+    nativeIdByNumber.set(num, id);
+  }
+
   for (const m of rawMilestones) {
     if (!m || typeof m.title !== "string" || isHistoricalMilestoneTitle(m.title)) {
       continue;
@@ -789,49 +2008,41 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     const num = Number.isSafeInteger(m.number) && m.number > 0 ? m.number : null;
     const canonicalId = defaultRepo ? extractMilestoneStep(m.title).milestoneId : null;
     const baseSlug = resolveMilestoneIdFromTitle(m.title);
-    let id;
-    if (canonicalId) {
-      id = canonicalId;
-    } else if (
-      baseSlug &&
-      (!nativeMilestones.has(baseSlug) ||
-        (num !== null && nativeMilestones.get(baseSlug).number === num))
-    ) {
-      id = baseSlug;
-    } else if (num !== null) {
-      id = `ms-${num}`;
-    } else {
+    const id =
+      num !== null
+        ? nativeIdByNumber.get(num)
+        : allocateMilestoneId(canonicalId ?? baseSlug, null, Boolean(canonicalId));
+    if (!id) {
       continue;
     }
     const state = typeof m.state === "string" && m.state.toUpperCase() === "CLOSED" ? "closed" : "open";
     const dueOn = typeof m.dueOn === "string" && m.dueOn.length > 0 ? m.dueOn : null;
     const closedAt = typeof m.closedAt === "string" && m.closedAt.length > 0 ? m.closedAt : null;
     const existing = nativeMilestones.get(id);
-    if (!existing || (existing.state === "closed" && state === "open")) {
+    if (
+      !existing ||
+      (existing.state === "closed" && state === "open") ||
+      (existing.state === state && m.title < existing.title)
+    ) {
       nativeMilestones.set(id, {
         number: num,
         title: m.title,
+        titleSlug: canonicalId ?? baseSlug,
         state,
         dueOn,
         closedAt,
       });
     }
-    if (num !== null) {
-      nativeIdByNumber.set(num, id);
-    }
+    occupiedOwnerById.set(id, num);
   }
 
   const resolveNativeRefId = (milestoneNumber, milestoneTitle) => {
     if (milestoneTitle && isHistoricalMilestoneTitle(milestoneTitle)) {
       return null;
     }
-    if (milestoneNumber !== null && nativeIdByNumber.has(milestoneNumber)) {
-      return nativeIdByNumber.get(milestoneNumber);
-    }
-    if (milestoneNumber !== null && milestoneTitle) {
-      return resolveMilestoneIdFromTitle(milestoneTitle) ?? `ms-${milestoneNumber}`;
-    }
-    return null;
+    return milestoneNumber !== null && nativeIdByNumber.has(milestoneNumber)
+      ? nativeIdByNumber.get(milestoneNumber)
+      : null;
   };
 
   const issueByNumber = new Map();
@@ -976,12 +2187,21 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
         ? pr.milestoneNumber
         : null;
     const directNativeMergedId = resolveNativeRefId(milestoneNumber, milestoneTitle);
+    const createdAt = typeof pr.createdAt === "string" ? pr.createdAt : null;
+    const mergedAt = typeof pr.mergedAt === "string" ? pr.mergedAt : null;
+    const createdMs = parseStrictIsoMs(createdAt);
+    const mergedMs = parseStrictIsoMs(mergedAt);
+    const cycleTimeMs =
+      Number.isFinite(createdMs) && Number.isFinite(mergedMs) && mergedMs >= createdMs
+        ? mergedMs - createdMs
+        : null;
     const entry = {
       number: pr.number,
       title: pr.title,
       url: typeof pr.url === "string" ? pr.url : `https://github.com/${repo}/pull/${pr.number}`,
-      createdAt: typeof pr.createdAt === "string" ? pr.createdAt : null,
-      mergedAt: typeof pr.mergedAt === "string" ? pr.mergedAt : null,
+      createdAt,
+      mergedAt,
+      cycleTimeMs,
       updatedAt: typeof pr.updatedAt === "string" ? pr.updatedAt : null,
       headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
       linkedIssueNumbers,
@@ -1000,10 +2220,11 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     mergedPulls.push(entry);
   }
 
-  const partial = raw?.truncated === true || anyLabelsTruncated;
-  const mergedPullsTruncated = raw?.mergedPullsTruncated === true;
+  const partial = propTruncated === true || anyLabelsTruncated;
+  const mergedPullsTruncated = propMergedTruncated === true;
+  const rawBoundaryAt = readOwnPlainProp(raw, "mergedHistoryBoundaryAt");
   const mergedHistoryBoundaryAt =
-    typeof raw?.mergedHistoryBoundaryAt === "string" ? raw.mergedHistoryBoundaryAt : null;
+    typeof rawBoundaryAt === "string" ? rawBoundaryAt : null;
   const mergedWindow7dIncomplete = isMergedTimeframeIncomplete(
     { mergedPullsTruncated, mergedHistoryBoundaryAt, generatedAt },
     "7d",
@@ -1128,8 +2349,101 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
   const reviewDecisionUnknown =
     source === "github-rest" || openPulls.some((pr) => pr.reviewStatus === "HAS_APPROVAL");
 
+  const rawDefaultBranch = readOwnPlainProp(raw, "defaultBranch");
+  const mainBranch =
+    rawDefaultBranch &&
+    typeof rawDefaultBranch === "object" &&
+    isPlainSnapshotData(rawDefaultBranch, 1) &&
+    !Array.isArray(rawDefaultBranch) &&
+    typeof rawDefaultBranch.name === "string" &&
+    rawDefaultBranch.name.length > 0
+      ? {
+          name: rawDefaultBranch.name,
+          headSha: typeof rawDefaultBranch.headSha === "string" ? rawDefaultBranch.headSha : "",
+          ci: normalizeCheckRollup(rawDefaultBranch.checkRollup),
+        }
+      : null;
+
+  const rawRepoIdField = readOwnPlainProp(raw, "repositoryId");
+  const hasOptRepoId = repositoryId !== undefined && repositoryId !== null;
+  const hasRawRepoId = rawRepoIdField !== undefined && rawRepoIdField !== null;
+  const optIdValid = !hasOptRepoId || (Number.isSafeInteger(repositoryId) && repositoryId > 0);
+  const rawIdValid =
+    !hasRawRepoId || (Number.isSafeInteger(rawRepoIdField) && rawRepoIdField > 0);
+  const idsConsistent =
+    optIdValid &&
+    rawIdValid &&
+    (!hasOptRepoId || !hasRawRepoId || repositoryId === rawRepoIdField);
+  const suppliedRepoId = !idsConsistent
+    ? -1
+    : hasOptRepoId
+      ? repositoryId
+      : hasRawRepoId
+        ? rawRepoIdField
+        : null;
+  const expectedRepoId = resolveExpectedRepoId(defaultRepo, suppliedRepoId, BOARD_KPI_SLOS);
+  const effectiveRepoId =
+    suppliedRepoId !== null && suppliedRepoId > 0 && expectedRepoId !== null
+      ? suppliedRepoId
+      : null;
+  const optPolicy = readOwnPlainProp(options, "repoPolicy");
+  const rawPolicyField = readOwnPlainProp(raw, "repoPolicy");
+  const candidatePolicy =
+    optPolicy !== undefined && optPolicy !== null ? optPolicy : rawPolicyField ?? null;
+  const baseFloor = resolveMinimumCoverageFloor(repo, defaultRepo, BOARD_KPI_SLOS);
+  const policyCheck = validateBoardRepoPolicy(candidatePolicy, {
+    expectedRepoId,
+    mainBranchName: mainBranch?.name ?? "",
+    minFloorL: baseFloor.minLinePct,
+    minFloorB: baseFloor.minBranchPct,
+  });
+  const effectiveRepoPolicy = policyCheck.policy;
+
+  const optReceipt = readOwnPlainProp(options, "telemetryReceipt");
+  const rawReceiptField = readOwnPlainProp(raw, "telemetryReceipt");
+  const candidateReceipt =
+    optReceipt !== undefined && optReceipt !== null ? optReceipt : rawReceiptField ?? null;
+  const parsedGeneratedMs = parseStrictIsoMs(generatedAt);
+  const receiptValidation =
+    policyCheck.status === "invalid"
+      ? { status: "invalid", receipt: null }
+      : validateBoardTelemetryReceipt(candidateReceipt, {
+          repoSlug: repo,
+          isFactoryRepo: defaultRepo,
+          expectedRepoId,
+          refTimeValid: !Number.isNaN(parsedGeneratedMs),
+          parsedRef: parsedGeneratedMs,
+          mainBranchName: mainBranch?.name ?? "",
+          mainHeadSha: mainBranch?.headSha ?? "",
+          verifiedPolicy: effectiveRepoPolicy,
+          slos: { ...BOARD_KPI_SLOS, trustedWorkflowShas },
+        });
+  const effectiveReceipt = receiptValidation.receipt;
+
+  const optHardStop = readOwnPlainProp(options, "hardStopReceipt");
+  const rawHardStopField = readOwnPlainProp(raw, "hardStopReceipt");
+  const candidateHardStop =
+    optHardStop !== undefined && optHardStop !== null ? optHardStop : rawHardStopField ?? null;
+  const hardStopValidation =
+    expectedRepoId === null && (hasOptRepoId || hasRawRepoId)
+      ? { status: "invalid", receipt: null }
+      : validateBoardHardStopReceipt(candidateHardStop, {
+          refTimeValid: !Number.isNaN(parsedGeneratedMs),
+          parsedRef: parsedGeneratedMs,
+          slos: BOARD_KPI_SLOS,
+        });
+  const effectiveHardStopReceipt =
+    hardStopValidation.status === "verified" &&
+    typeof verifyHardStopReceipt === "function" &&
+    !verifyHardStopReceipt(hardStopValidation.receipt, parsedGeneratedMs).valid
+      ? null
+      : hardStopValidation.receipt;
+
+  const rawRateLimit = readOwnPlainProp(raw, "rateLimit");
+
   return {
     repo,
+    repositoryId: effectiveRepoId,
     source,
     readOnly: true,
     verified: true,
@@ -1140,7 +2454,17 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     stale: false,
     error: null,
     generatedAt,
-    rateLimit: raw?.rateLimit ?? null,
+    rateLimit:
+      rawRateLimit &&
+      typeof rawRateLimit === "object" &&
+      isPlainSnapshotData(rawRateLimit, 1) &&
+      !Array.isArray(rawRateLimit)
+        ? rawRateLimit
+        : null,
+    mainBranch,
+    repoPolicy: effectiveRepoPolicy,
+    hardStopReceipt: effectiveHardStopReceipt,
+    telemetryReceipt: effectiveReceipt,
     totals: {
       milestonesOpen: milestones.filter((m) => m.state === "open").length,
       issuesOpen,
@@ -1548,7 +2872,29 @@ function mapGraphqlClosingRefs(nodes) {
       ? tailMergedNode.updatedAt ?? tailMergedNode.mergedAt ?? null
       : null;
 
+  const defaultBranchNode = repoNode.defaultBranchRef;
+  const defaultBranchTarget = defaultBranchNode?.target;
+  const defaultBranchRollup = defaultBranchTarget?.statusCheckRollup;
+  const defaultBranch =
+    typeof defaultBranchNode?.name === "string" && defaultBranchNode.name.length > 0
+      ? {
+          name: defaultBranchNode.name,
+          headSha: defaultBranchTarget?.oid ?? "",
+          checkRollup: defaultBranchRollup
+            ? {
+                state: defaultBranchRollup.state,
+                totalCount: defaultBranchRollup.contexts?.totalCount,
+                truncated: defaultBranchRollup.contexts?.pageInfo?.hasNextPage === true,
+                contexts: Array.isArray(defaultBranchRollup.contexts?.nodes)
+                  ? defaultBranchRollup.contexts.nodes
+                  : [],
+              }
+            : null,
+        }
+      : null;
+
   return {
+    defaultBranch,
     milestones,
     issues: [...issueMap.values()],
     openPulls,
@@ -1978,8 +3324,8 @@ export async function fetchFactoryBoardSnapshot({
   rateLimitState = null,
   observe = noopObserve,
 } = {}) {
-  const generatedAt = clock();
-  const parsedClockMs = Date.parse(generatedAt);
+  const startedAt = clock();
+  const parsedClockMs = Date.parse(startedAt);
   const nowMs = Number.isNaN(parsedClockMs) ? Date.now() : parsedClockMs;
   let parsedRepo;
   try {
@@ -1989,7 +3335,7 @@ export async function fetchFactoryBoardSnapshot({
       telemetry: { reason: "INVALID_IDENTITY" },
       snapshot: buildUnavailableSnapshot({
         repo: String(repo),
-        generatedAt,
+        generatedAt: startedAt,
         error: { code: "INVALID_REPO_SLUG", message: "Repository must use owner/name format." },
         previousSnapshot: null,
       }),
@@ -2004,6 +3350,7 @@ export async function fetchFactoryBoardSnapshot({
         execGh,
         timeoutMs,
       });
+      const completedAt = clock();
       if (rateLimitState) {
         rateLimitState.blockedUntilMs = 0;
         rateLimitState.nextPollAtMs = 0;
@@ -2013,16 +3360,19 @@ export async function fetchFactoryBoardSnapshot({
         snapshot: buildFactoryBoardSnapshot(raw, {
           repo: parsedRepo.fullName,
           source: "gh-graphql",
-          generatedAt,
+          generatedAt: completedAt,
         }),
       };
     } catch {
-      if (rateLimitState && rateLimitState.blockedUntilMs > nowMs) {
+      const fallbackCheckAt = clock();
+      const parsedFallbackMs = Date.parse(fallbackCheckAt);
+      const fallbackNowMs = Number.isNaN(parsedFallbackMs) ? nowMs : parsedFallbackMs;
+      if (rateLimitState && rateLimitState.blockedUntilMs > fallbackNowMs) {
         return {
           telemetry: { reason: "RATE_LIMIT_OR_UNKNOWN" },
           snapshot: buildUnavailableSnapshot({
             repo: parsedRepo.fullName,
-            generatedAt,
+            generatedAt: fallbackCheckAt,
             error: {
               code: "REST_RATE_LIMITED",
               message: `Public GitHub REST rate limit active until ${new Date(rateLimitState.blockedUntilMs).toISOString()}.`,
@@ -2038,8 +3388,9 @@ export async function fetchFactoryBoardSnapshot({
           request,
           timeoutMs,
           maxBytes,
-          nowMs,
+          nowMs: fallbackNowMs,
         });
+        const completedAt = clock();
         if (rateLimitState && raw.rateLimit) {
           rateLimitState.blockedUntilMs = raw.rateLimit.blockedUntilMs;
           rateLimitState.nextPollAtMs = raw.rateLimit.nextPollAtMs;
@@ -2049,10 +3400,11 @@ export async function fetchFactoryBoardSnapshot({
           snapshot: buildFactoryBoardSnapshot(raw, {
             repo: parsedRepo.fullName,
             source: "github-rest",
-            generatedAt,
+            generatedAt: completedAt,
           }),
         };
       } catch (restErr) {
+        const failedAt = clock();
         const isRateLimited = restErr?.code === "REST_RATE_LIMITED";
         if (isRateLimited && rateLimitState && Number.isFinite(restErr.blockedUntilMs)) {
           rateLimitState.blockedUntilMs = restErr.blockedUntilMs;
@@ -2062,7 +3414,7 @@ export async function fetchFactoryBoardSnapshot({
           telemetry: { reason: isRateLimited ? "RATE_LIMIT_OR_UNKNOWN" : "READ_FAILED" },
           snapshot: buildUnavailableSnapshot({
             repo: parsedRepo.fullName,
-            generatedAt,
+            generatedAt: failedAt,
             error: {
               code: isRateLimited ? "REST_RATE_LIMITED" : "SNAPSHOT_FETCH_FAILED",
               message:
@@ -2242,11 +3594,755 @@ function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
+export function computeBoardKpiCards(
+  snapshot,
+  timeframe = "7d",
+  slos = BOARD_KPI_SLOS,
+  evalNowMs = null,
+) {
+  const CARD_DEFS = [
+    ["cycle-time", "PR Cycle Time (Proxy)"],
+    ["throughput", "Delivery Throughput (Proxy)"],
+    ["ci-health", "CI & Default-Branch Health"],
+    ["review-queue", "Review & Merge Queue"],
+    ["gate-compliance", "Coverage & Gate Compliance"],
+    ["spend-safety", "Autonomous Spend & Safety"],
+  ];
+  const unavailableCards = () =>
+    CARD_DEFS.map(([id, label]) => ({
+      id,
+      label,
+      value: "—",
+      statusLabel: "UNAVAILABLE",
+      statusTone: "muted",
+      sub: "Unavailable until verified read",
+    }));
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    !isPlainSnapshotData(snapshot) ||
+    Array.isArray(snapshot) ||
+    !slos ||
+    typeof slos !== "object" ||
+    !isPlainSnapshotData(slos) ||
+    Array.isArray(slos) ||
+    !isValidBoardKpiSlos(slos) ||
+    snapshot.verified !== true ||
+    (snapshot.stale !== undefined && typeof snapshot.stale !== "boolean") ||
+    (snapshot.partial !== undefined && typeof snapshot.partial !== "boolean") ||
+    (snapshot.mergedPullsTruncated !== undefined &&
+      typeof snapshot.mergedPullsTruncated !== "boolean") ||
+    typeof snapshot.repo !== "string" ||
+    !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(snapshot.repo.trim()) ||
+    !isValidBoardTotals(snapshot.totals, snapshot.openPulls, snapshot.mainBranch, snapshot.source)
+  ) {
+    return unavailableCards();
+  }
+
+  const fmtDuration = (ms) => {
+    if (ms < 120_000 && ms % 60_000 !== 0) {
+      return `${Math.round(ms / 1000)}s`;
+    }
+    if (ms < 3_600_000) {
+      const mins = ms / 60_000;
+      return `${Number.isInteger(mins) ? mins : mins.toFixed(1)}m`;
+    }
+    const hrs = ms / 3_600_000;
+    return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
+  };
+
+  const tf = timeframe === "30d" || timeframe === "90d" || timeframe === "all" ? timeframe : "7d";
+  const tfLabel =
+    tf === "30d" ? "Last 30d" : tf === "90d" ? "Last 90d" : tf === "all" ? "All" : "This week (7d)";
+  const parsedRef = parseStrictIsoMs(snapshot.generatedAt);
+  const refTimeValid = !Number.isNaN(parsedRef);
+  const windowDays = tf === "30d" ? 30 : tf === "90d" ? 90 : 7;
+  const cutoffMs = refTimeValid ? parsedRef - windowDays * 86_400_000 : Number.NaN;
+
+  const mergedList = Array.isArray(snapshot.mergedPulls) ? snapshot.mergedPulls : null;
+  const hasInvalidMergeTimestamp =
+    mergedList === null ||
+    mergedList.some((pr) => {
+      if (!pr) {
+        return true;
+      }
+      const mMs = parseStrictIsoMs(pr.mergedAt);
+      return Number.isNaN(mMs) || (refTimeValid && mMs > parsedRef);
+    });
+  const windowTimingComplete = refTimeValid && !hasInvalidMergeTimestamp;
+
+  const scopedMerged = !windowTimingComplete
+    ? []
+    : tf === "all"
+      ? mergedList
+      : mergedList.filter((pr) => parseStrictIsoMs(pr.mergedAt) >= cutoffMs);
+
+  let mergedIncomplete = false;
+  if (snapshot.mergedPullsTruncated === true) {
+    if (tf === "all" || !refTimeValid) {
+      mergedIncomplete = true;
+    } else {
+      const bMs = parseStrictIsoMs(snapshot.mergedHistoryBoundaryAt);
+      mergedIncomplete = Number.isNaN(bMs) || bMs >= cutoffMs;
+    }
+  }
+
+  const isFactoryRepo =
+    typeof snapshot.repo === "string" &&
+    snapshot.repo.trim().toLowerCase() === slos.defaultRepo.toLowerCase();
+  const expectedRepoId = resolveExpectedRepoId(isFactoryRepo, snapshot.repositoryId, slos);
+  const repoIdConflict =
+    snapshot.repositoryId !== undefined &&
+    snapshot.repositoryId !== null &&
+    expectedRepoId === null;
+  const mainName = snapshot.mainBranch?.name || "main";
+  const mainHeadSha = snapshot.mainBranch?.headSha || "";
+  const baseFloor = resolveMinimumCoverageFloor(snapshot.repo, isFactoryRepo, slos);
+  const policyCheck = validateBoardRepoPolicy(readOwnPlainProp(snapshot, "repoPolicy"), {
+    expectedRepoId,
+    mainBranchName: snapshot.mainBranch?.name ?? "",
+    minFloorL: baseFloor.minLinePct,
+    minFloorB: baseFloor.minBranchPct,
+  });
+  const verifiedPolicy = policyCheck.status === "verified" ? policyCheck.policy : null;
+  const consumerPolicyVerified = !repoIdConflict && (isFactoryRepo || verifiedPolicy !== null);
+
+  const receiptCheck =
+    policyCheck.status === "invalid" || repoIdConflict
+      ? { status: "invalid", receipt: null }
+      : validateBoardTelemetryReceipt(readOwnPlainProp(snapshot, "telemetryReceipt"), {
+          repoSlug: snapshot.repo,
+          isFactoryRepo,
+          expectedRepoId,
+          refTimeValid,
+          parsedRef,
+          evalNowMs,
+          mainBranchName: snapshot.mainBranch?.name ?? "",
+          mainHeadSha,
+          verifiedPolicy,
+          slos,
+        });
+  const receiptStatus = receiptCheck.status;
+  const verifiedReceipt = receiptCheck.status === "verified" ? receiptCheck.receipt : null;
+  const verifiedGateSummary = verifiedReceipt ? verifiedReceipt.gateSummary : null;
+  const verifiedBilling = verifiedReceipt ? verifiedReceipt.billingAttribution : null;
+  const hardStopCheck = repoIdConflict
+    ? { status: "invalid", receipt: null }
+    : validateBoardHardStopReceipt(readOwnPlainProp(snapshot, "hardStopReceipt"), {
+        refTimeValid,
+        parsedRef,
+        evalNowMs,
+        slos,
+      });
+  const hardStopOk = !snapshot.stale && hardStopCheck.status === "verified";
+  const hardStopViolation = !snapshot.stale && hardStopCheck.status === "violation";
+  const hardStopStale = hardStopCheck.status === "stale";
+
+  const t = snapshot.totals;
+  const durations = [];
+  for (const pr of scopedMerged) {
+    const createdMs = parseStrictIsoMs(pr.createdAt);
+    const mergedMs = parseStrictIsoMs(pr.mergedAt);
+    if (Number.isFinite(createdMs) && Number.isFinite(mergedMs) && mergedMs >= createdMs) {
+      const computedMs = mergedMs - createdMs;
+      if (pr.cycleTimeMs === undefined || pr.cycleTimeMs === computedMs) {
+        durations.push(computedMs);
+      }
+    }
+  }
+  durations.sort((a, b) => a - b);
+  const n = durations.length;
+  const missingCycleCount = scopedMerged.length - n;
+  const cycleSloText = `SLO: p50 <= ${fmtDuration(slos.creationToMergeP50Ms)}`;
+
+  let cycleCard;
+  if (!windowTimingComplete) {
+    cycleCard = snapshot.stale
+      ? {
+          id: "cycle-time",
+          label: "PR Cycle Time (Proxy)",
+          value: "—",
+          statusLabel: "STALE",
+          statusTone: "muted",
+          sub: `Stale snapshot (${tfLabel}) · ${cycleSloText}`,
+        }
+      : {
+          id: "cycle-time",
+          label: "PR Cycle Time (Proxy)",
+          value: "—",
+          statusLabel: "UNVERIFIED",
+          statusTone: "muted",
+          sub: `${!refTimeValid ? "Reference time unavailable" : "Merge timestamps incomplete"} (${tfLabel}) · ${cycleSloText}`,
+        };
+  } else if (mergedIncomplete || missingCycleCount > 0) {
+    cycleCard = snapshot.stale
+      ? {
+          id: "cycle-time",
+          label: "PR Cycle Time (Proxy)",
+          value: "—",
+          statusLabel: "STALE",
+          statusTone: "muted",
+          sub: `Stale snapshot (${tfLabel}) · ${cycleSloText}`,
+        }
+      : {
+          id: "cycle-time",
+          label: "PR Cycle Time (Proxy)",
+          value: "—",
+          statusLabel: mergedIncomplete && n > 0 ? "SAMPLED" : "UNVERIFIED",
+          statusTone: "muted",
+          sub: `${mergedIncomplete ? `History capped (≥ ${scopedMerged.length} sampled, ${tfLabel})` : `Timestamps incomplete (${tfLabel})`} · ${cycleSloText}`,
+        };
+  } else if (n === 0) {
+    cycleCard = snapshot.stale
+      ? {
+          id: "cycle-time",
+          label: "PR Cycle Time (Proxy)",
+          value: "—",
+          statusLabel: "STALE",
+          statusTone: "muted",
+          sub: `Stale snapshot (${tfLabel}) · ${cycleSloText}`,
+        }
+      : {
+          id: "cycle-time",
+          label: "PR Cycle Time (Proxy)",
+          value: "—",
+          statusLabel: "AWAITING SAMPLE",
+          statusTone: "muted",
+          sub: `0 merged PRs in ${tfLabel} · ${cycleSloText}`,
+        };
+  } else {
+    const p50 = durations[Math.ceil(0.5 * n) - 1];
+    const p95 = durations[Math.ceil(0.95 * n) - 1];
+    const withinSlo = p50 <= slos.creationToMergeP50Ms;
+    cycleCard = snapshot.stale
+      ? {
+          id: "cycle-time",
+          label: "PR Cycle Time (Proxy)",
+          value: `${fmtDuration(p50)} p50`,
+          statusLabel: "STALE",
+          statusTone: "muted",
+          sub: `Stale · p95 ${fmtDuration(p95)} (n=${n}, ${tfLabel}) · ${cycleSloText}`,
+        }
+      : {
+          id: "cycle-time",
+          label: "PR Cycle Time (Proxy)",
+          value: `${fmtDuration(p50)} p50`,
+          statusLabel: withinSlo ? "SLO MET" : "SLO WARN",
+          statusTone: withinSlo ? "blue" : "red",
+          sub: `p95 ${fmtDuration(p95)} (n=${n}, ${tfLabel} PR proxy) · ${cycleSloText}`,
+        };
+  }
+
+  const openPart =
+    `${snapshot.partial ? "≥ " : ""}${t.openPulls} open` +
+    (t.queuedPulls !== null && t.queuedPulls > 0 ? ` (${t.queuedPulls} queued)` : "");
+  let throughputCard;
+  if (!windowTimingComplete) {
+    throughputCard = snapshot.stale
+      ? {
+          id: "throughput",
+          label: "Delivery Throughput (Proxy)",
+          value: "Unavailable",
+          statusLabel: "STALE",
+          statusTone: "muted",
+          sub: `Stale (${tfLabel} PR proxy) · ${openPart}`,
+        }
+      : {
+          id: "throughput",
+          label: "Delivery Throughput (Proxy)",
+          value: "Unavailable",
+          statusLabel: "UNVERIFIED",
+          statusTone: "muted",
+          sub: `${!refTimeValid ? "Reference time unavailable" : "Merge timestamps incomplete"} (${tfLabel}) · ${openPart}`,
+        };
+  } else if (snapshot.stale) {
+    throughputCard = {
+      id: "throughput",
+      label: "Delivery Throughput (Proxy)",
+      value: `${mergedIncomplete ? "≥ " : ""}${scopedMerged.length} merged`,
+      statusLabel: "STALE",
+      statusTone: "muted",
+      sub: `Stale (${tfLabel} PR proxy) · ${openPart}`,
+    };
+  } else if (mergedIncomplete) {
+    throughputCard = {
+      id: "throughput",
+      label: "Delivery Throughput (Proxy)",
+      value: `≥ ${scopedMerged.length} merged`,
+      statusLabel: "SAMPLED",
+      statusTone: "muted",
+      sub: `Sampled (${tfLabel} capped, PR proxy) · ${openPart}`,
+    };
+  } else if (tf !== "all") {
+    throughputCard = {
+      id: "throughput",
+      label: "Delivery Throughput (Proxy)",
+      value: `${(scopedMerged.length / windowDays).toFixed(1)} PRs/d`,
+      statusLabel: scopedMerged.length === 0 ? "0 MERGES" : "PR PROXY",
+      statusTone: "muted",
+      sub: `${scopedMerged.length} merged (${tfLabel} proxy, not acceptance) · ${openPart}`,
+    };
+  } else if (scopedMerged.length === 0) {
+    throughputCard = {
+      id: "throughput",
+      label: "Delivery Throughput (Proxy)",
+      value: "0.0 PRs/d",
+      statusLabel: "0 MERGES",
+      statusTone: "muted",
+      sub: `0 merged (All, PR proxy) · ${openPart}`,
+    };
+  } else {
+    const earliestMs = Math.min(...scopedMerged.map((pr) => parseStrictIsoMs(pr.mergedAt)));
+    const spanDays = Math.max(1, (parsedRef - earliestMs) / 86_400_000);
+    throughputCard = {
+      id: "throughput",
+      label: "Delivery Throughput (Proxy)",
+      value: `${(scopedMerged.length / spanDays).toFixed(1)} PRs/d`,
+      statusLabel: "PR PROXY",
+      statusTone: "muted",
+      sub: `${scopedMerged.length} merged (~${Math.max(1, Math.round(spanDays))}d PR proxy) · ${openPart}`,
+    };
+  }
+
+  const ciSloText = `SLO: p50 ${slos.ciStrictLessInitial ? "<" : "<="} ${fmtDuration(slos.ciLastRequiredCheckP50Ms)}`;
+  const mainCi = snapshot.mainBranch?.ci ?? null;
+  const mainState = mainCi ? mainCi.state : "UNKNOWN";
+  const mainRollupTruncated = mainCi?.truncated === true;
+  const mainRollupComplete =
+    (mainState === "PASS" || mainState === "PENDING") && isRollupInventoryComplete(mainCi);
+  const openPullsList = snapshot.openPulls;
+  const openRollupTruncated = openPullsList.some((pr) => pr.ci.truncated === true);
+  const anyChecksTruncated = mainRollupTruncated || openRollupTruncated;
+  const verifiedPassingPulls = openPullsList.filter(
+    (pr) => pr.ci.state === "PASS" && isRollupInventoryComplete(pr.ci),
+  ).length;
+  const verifiedPendingPulls = openPullsList.filter(
+    (pr) => pr.ci.state === "PENDING" && isRollupInventoryComplete(pr.ci),
+  ).length;
+  const allOpenRollupsComplete = openPullsList.every(
+    (pr) => pr.ci.state !== "UNKNOWN" && isRollupInventoryComplete(pr.ci),
+  );
+  const unverifiedOpenPulls =
+    t.openPulls - verifiedPassingPulls - verifiedPendingPulls - t.ciFailingPulls;
+  const checksInventoryComplete =
+    mainRollupComplete &&
+    snapshot.partial !== true &&
+    !anyChecksTruncated &&
+    t.ciUnknownPulls === 0 &&
+    allOpenRollupsComplete;
+  const mainLabel =
+    mainState === "UNKNOWN" ||
+    ((mainState === "PASS" || mainState === "PENDING") &&
+      !mainRollupComplete &&
+      !mainRollupTruncated)
+      ? `${mainName} unverified`
+      : mainRollupTruncated && (mainState === "PASS" || mainState === "PENDING")
+        ? `${mainName} truncated`
+        : `${mainName} ${mainState}`;
+
+  let ciCard;
+  if (snapshot.stale === true) {
+    ciCard = {
+      id: "ci-health",
+      label: "CI & Default-Branch Health",
+      value: "Unavailable",
+      statusLabel: "STALE",
+      statusTone: "muted",
+      sub: `Snapshot stale · ${ciSloText}`,
+    };
+  } else if (mainState === "FAIL" || t.ciFailingPulls > 0) {
+    const failVal =
+      mainState === "FAIL" && t.ciFailingPulls > 0
+        ? `${mainName} + ${t.ciFailingPulls} PR fail`
+        : mainState === "FAIL"
+          ? `${mainName} FAIL`
+          : `${t.ciFailingPulls} PR failing`;
+    ciCard = {
+      id: "ci-health",
+      label: "CI & Default-Branch Health",
+      value: failVal,
+      statusLabel: "FAIL",
+      statusTone: "red",
+      sub: `${mainLabel} · ${verifiedPassingPulls}/${t.openPulls} PRs pass · ${ciSloText}`,
+    };
+  } else if (checksInventoryComplete && mainState === "PASS" && t.ciPendingPulls === 0) {
+    ciCard = {
+      id: "ci-health",
+      label: "CI & Default-Branch Health",
+      value:
+        t.openPulls > 0
+          ? `${mainName} + ${verifiedPassingPulls}/${t.openPulls} pass`
+          : `${mainName} PASS`,
+      statusLabel: "CHECKS PASS",
+      statusTone: "blue",
+      sub: `0 failing · CI p50 unmeasured (${ciSloText})`,
+    };
+  } else if (checksInventoryComplete && (mainState === "PENDING" || t.ciPendingPulls > 0)) {
+    ciCard = {
+      id: "ci-health",
+      label: "CI & Default-Branch Health",
+      value: mainState === "PENDING" ? `${mainName} pending` : `${t.ciPendingPulls} PR pending`,
+      statusLabel: "PENDING",
+      statusTone: "",
+      sub: `${mainLabel} · ${verifiedPassingPulls}/${t.openPulls} PRs pass · ${ciSloText}`,
+    };
+  } else {
+    ciCard = {
+      id: "ci-health",
+      label: "CI & Default-Branch Health",
+      value:
+        !anyChecksTruncated &&
+        t.openPulls > 0 &&
+        verifiedPassingPulls > 0 &&
+        unverifiedOpenPulls < t.openPulls
+          ? `${verifiedPassingPulls}/${t.openPulls} PRs pass`
+          : "Unverified",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${mainLabel}${openRollupTruncated ? " · PR checks truncated" : ""}${unverifiedOpenPulls > 0 ? ` · ${unverifiedOpenPulls} unknown` : ""} · ${ciSloText}`,
+    };
+  }
+
+  const mergeSloText = `SLO: <= ${fmtDuration(slos.eligibleToMergeP95Ms)}`;
+  const changesReqCount = openPullsList.filter(
+    (pr) => pr?.reviewStatus === "CHANGES_REQUESTED",
+  ).length;
+  const conflictCount = openPullsList.filter(
+    (pr) =>
+      pr &&
+      pr.isDraft !== true &&
+      (pr.mergeStateStatus === "DIRTY" || pr.mergeStateStatus === "CONFLICTING"),
+  ).length;
+
+  const hasUnknownReview = openPullsList.some(
+    (pr) => pr.reviewStatus === "UNKNOWN" || pr.reviewStatus === "HAS_APPROVAL",
+  );
+
+  let reviewQueueCard;
+  if (snapshot.stale === true) {
+    reviewQueueCard = {
+      id: "review-queue",
+      label: "Review & Merge Queue",
+      value: "Unavailable",
+      statusLabel: "STALE",
+      statusTone: "muted",
+      sub: `Snapshot stale · ${mergeSloText} eligible->merge`,
+    };
+  } else if (changesReqCount > 0 || conflictCount > 0) {
+    reviewQueueCard = {
+      id: "review-queue",
+      label: "Review & Merge Queue",
+      value:
+        changesReqCount > 0
+          ? `${changesReqCount} changes requested`
+          : `${conflictCount} conflicting`,
+      statusLabel: "ATTENTION",
+      statusTone: "red",
+      sub: `${t.queuedPulls === null ? "Queue unknown" : `${t.queuedPulls} queued`} · ${mergeSloText} eligible->merge`,
+    };
+  } else if (
+    t.queuedPulls === null ||
+    t.approvedPulls === null ||
+    hasUnknownReview ||
+    snapshot.partial === true
+  ) {
+    reviewQueueCard = {
+      id: "review-queue",
+      label: "Review & Merge Queue",
+      value: t.queuedPulls === null ? "Queue unknown" : `${snapshot.partial === true ? "≥ " : ""}${t.queuedPulls} queued`,
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${t.approvedPulls === null || hasUnknownReview ? "Approvals unverified" : `${t.approvedPulls} approved`} · ${mergeSloText} merge`,
+    };
+  } else {
+    reviewQueueCard = {
+      id: "review-queue",
+      label: "Review & Merge Queue",
+      value: `${t.queuedPulls} queued`,
+      statusLabel: t.queuedPulls > 0 ? "QUEUED" : "QUEUE CLEAR",
+      statusTone: t.queuedPulls > 0 ? "blue" : "muted",
+      sub: `${t.approvedPulls} approved · 0 changes requested · wait unmeasured (${mergeSloText})`,
+    };
+  }
+
+  const floorL = verifiedPolicy
+    ? Math.max(baseFloor.minLinePct, verifiedPolicy.requiredCoverage.minLinePct)
+    : baseFloor.minLinePct;
+  const floorB = verifiedPolicy
+    ? Math.max(baseFloor.minBranchPct, verifiedPolicy.requiredCoverage.minBranchPct)
+    : baseFloor.minBranchPct;
+  let complianceCard;
+  if (snapshot.stale || receiptStatus === "stale") {
+    complianceCard = {
+      id: "gate-compliance",
+      label: "Coverage & Gate Compliance",
+      value: "Unavailable",
+      statusLabel: "STALE",
+      statusTone: "muted",
+      sub: `Floor >=${floorL}%L / >=${floorB}%B · receipt stale`,
+    };
+  } else if (verifiedGateSummary === null) {
+    complianceCard = {
+      id: "gate-compliance",
+      label: "Coverage & Gate Compliance",
+      value: "Unavailable",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: consumerPolicyVerified
+        ? `Floor >=${floorL}%L / >=${floorB}%B · receipt unavailable`
+        : `Repo policy & bypass receipt unavailable (>=${floorL}%L / >=${floorB}%B min)`,
+    };
+  } else {
+    const gs = verifiedGateSummary;
+    const effL = Math.max(floorL, gs.minLinePct);
+    const effB = Math.max(floorB, gs.minBranchPct);
+    const covComplete = gs.coveredLines !== null;
+    const covBelow =
+      covComplete &&
+      (gs.coveredLines * 100 < effL * gs.totalLines ||
+        gs.coveredBranches * 100 < effB * gs.totalBranches);
+    const gateViolation =
+      covBelow ||
+      gs.requiredChecksPassed === false ||
+      gs.exactHeadApprovedReview === false ||
+      gs.securityClear === false ||
+      (gs.gateBypasses !== null && gs.gateBypasses > 0);
+    const allGatesVerified =
+      consumerPolicyVerified &&
+      covComplete &&
+      gs.requiredChecksPassed === true &&
+      gs.exactHeadApprovedReview === true &&
+      gs.securityClear === true &&
+      gs.gateBypasses === 0;
+    if (gateViolation) {
+      complianceCard = {
+        id: "gate-compliance",
+        label: "Coverage & Gate Compliance",
+        value: covComplete
+          ? `${((gs.coveredLines / gs.totalLines) * 100).toFixed(1)}%L / ${((gs.coveredBranches / gs.totalBranches) * 100).toFixed(1)}%B`
+          : "Gate failed",
+        statusLabel: "VIOLATION",
+        statusTone: "red",
+        sub: `${gs.gateBypasses === null ? "Bypasses unknown" : `${gs.gateBypasses} bypasses`} · floor >=${effL}%L / >=${effB}%B`,
+      };
+    } else if (!allGatesVerified) {
+      complianceCard = {
+        id: "gate-compliance",
+        label: "Coverage & Gate Compliance",
+        value: !consumerPolicyVerified
+          ? "Unavailable"
+          : covComplete
+            ? `${((gs.coveredLines / gs.totalLines) * 100).toFixed(1)}%L / ${((gs.coveredBranches / gs.totalBranches) * 100).toFixed(1)}%B`
+            : "Unavailable",
+        statusLabel: "UNVERIFIED",
+        statusTone: "muted",
+        sub: !consumerPolicyVerified
+          ? `Repo policy unavailable (>=${effL}%L / >=${effB}%B min)`
+          : `Partial gate receipt · floor >=${effL}%L / >=${effB}%B`,
+      };
+    } else {
+      complianceCard = {
+        id: "gate-compliance",
+        label: "Coverage & Gate Compliance",
+        value: `${((gs.coveredLines / gs.totalLines) * 100).toFixed(1)}%L / ${((gs.coveredBranches / gs.totalBranches) * 100).toFixed(1)}%B`,
+        statusLabel: "COMPLIANT",
+        statusTone: "blue",
+        sub: `0 bypasses · floor >=${effL}%L / >=${effB}%B`,
+      };
+    }
+  }
+
+  const hsNote = hardStopOk
+    ? "Acct hard-stop verified (<=60s)"
+    : hardStopStale
+      ? "Hard-stop stale (>60s)"
+      : "Hard-stop unverified";
+  let spendCard;
+  if (snapshot.stale) {
+    spendCard = {
+      id: "spend-safety",
+      label: "Autonomous Spend & Safety",
+      value: "Unavailable",
+      statusLabel: "STALE",
+      statusTone: "muted",
+      sub: "Repo spend & hard-stop receipt stale",
+    };
+  } else if (hardStopViolation && verifiedBilling === null) {
+    spendCard = {
+      id: "spend-safety",
+      label: "Autonomous Spend & Safety",
+      value: "Unavailable",
+      statusLabel: "VIOLATION",
+      statusTone: "red",
+      sub: "Hard-stop disabled or paid overage > $0",
+    };
+  } else if (receiptStatus === "stale") {
+    spendCard = {
+      id: "spend-safety",
+      label: "Autonomous Spend & Safety",
+      value: "Unavailable",
+      statusLabel: "STALE",
+      statusTone: "muted",
+      sub: `Repo spend receipt stale · ${hsNote.toLowerCase()}`,
+    };
+  } else if (verifiedBilling === null) {
+    spendCard = {
+      id: "spend-safety",
+      label: "Autonomous Spend & Safety",
+      value: "Unavailable",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: hardStopOk
+        ? "Acct hard-stop verified (<=60s) · repo spend & bypasses unavailable"
+        : hardStopStale
+          ? "Hard-stop receipt stale (>60s) · repo spend unavailable"
+          : "Repo spend, hard-stop & bypass receipts unavailable",
+    };
+  } else {
+    const ai = verifiedBilling.aiCredits;
+    const totalRepoMetersVerified =
+      verifiedReceipt !== null &&
+      verifiedReceipt.executionReceipt.cost.state === "verified-zero" &&
+      verifiedReceipt.executionReceipt.cost.verified === true &&
+      verifiedReceipt.executionReceipt.cost.amountMicros === 0 &&
+      verifiedReceipt.executionReceipt.quota.verified === true &&
+      verifiedReceipt.executionReceipt.quota.includedOnly === true &&
+      verifiedBilling.actionsCompute.attributionScope === "repository" &&
+      verifiedBilling.actionsCompute.billedEntityScope !== "unknown" &&
+      verifiedBilling.artifactStorage.attributionScope === "repository" &&
+      verifiedBilling.artifactStorage.billedEntityScope !== "unknown" &&
+      verifiedBilling.cloudSandbox.attributionScope === "repository" &&
+      verifiedBilling.cloudSandbox.sandboxSeconds !== null &&
+      ai.attributionScope === "repository" &&
+      ai.incrementalBilledUsdCents !== null;
+    const bypassCount = verifiedGateSummary ? verifiedGateSummary.gateBypasses : null;
+    const safetyBad =
+      hardStopViolation ||
+      (verifiedGateSummary !== null &&
+        ((bypassCount !== null && bypassCount > 0) || verifiedGateSummary.securityClear === false));
+    const safetyClear =
+      consumerPolicyVerified &&
+      verifiedGateSummary !== null &&
+      bypassCount === 0 &&
+      verifiedGateSummary.securityClear === true;
+    if (ai.attributionScope === "repository" && ai.incrementalBilledUsdCents !== null) {
+      const spendVal = totalRepoMetersVerified
+        ? `$${(ai.incrementalBilledUsdCents / 100).toFixed(2)}`
+        : `$${(ai.incrementalBilledUsdCents / 100).toFixed(2)} AI`;
+      if (ai.incrementalBilledUsdCents > 0 || safetyBad) {
+        spendCard = {
+          id: "spend-safety",
+          label: "Autonomous Spend & Safety",
+          value: spendVal,
+          statusLabel: "VIOLATION",
+          statusTone: "red",
+          sub:
+            (ai.incrementalBilledUsdCents > 0
+              ? "Repo AI spend > $0 (total spend unverified)"
+              : hardStopViolation
+                ? "Hard-stop disabled or paid overage > $0"
+                : "Security/policy gate violation") + ` · ${hsNote.toLowerCase()}`,
+        };
+      } else if (!totalRepoMetersVerified) {
+        spendCard = {
+          id: "spend-safety",
+          label: "Autonomous Spend & Safety",
+          value: spendVal,
+          statusLabel: "AI-ONLY $0",
+          statusTone: "muted",
+          sub: `Total repo spend unverified · ${hsNote.toLowerCase()} · ${bypassCount !== null ? `${bypassCount} bypasses` : "bypasses unverified"}`,
+        };
+      } else {
+        const fullyVerified = hardStopOk && safetyClear;
+        spendCard = {
+          id: "spend-safety",
+          label: "Autonomous Spend & Safety",
+          value: "$0.00",
+          statusLabel: fullyVerified ? "VERIFIED $0" : "PARTIAL",
+          statusTone: fullyVerified ? "blue" : "muted",
+          sub: `${hsNote} · ${bypassCount !== null ? `${bypassCount} bypasses` : "bypasses unverified"}`,
+        };
+      }
+    } else {
+      const repoUnmeasured = ai.attributionScope === "repository";
+      spendCard = {
+        id: "spend-safety",
+        label: "Autonomous Spend & Safety",
+        value: "Unavailable",
+        statusLabel: safetyBad ? "VIOLATION" : repoUnmeasured ? "UNVERIFIED" : "UNATTRIBUTED",
+        statusTone: safetyBad ? "red" : "muted",
+        sub: safetyBad
+          ? hardStopViolation
+            ? "Hard-stop disabled or paid overage > $0"
+            : "Gate/security violation · repo spend unavailable"
+          : `${hsNote} · ${repoUnmeasured ? "repo spend unmeasured" : "repo AI spend unattributed"}${bypassCount !== null ? ` · ${bypassCount} bypasses` : ""}`,
+      };
+    }
+  }
+
+  return [cycleCard, throughputCard, ciCard, reviewQueueCard, complianceCard, spendCard];
+}
+
+const CLIENT_KPI_PRELUDE = [
+  "const isNodeProxy = () => false;",
+  `const BOARD_KPI_SLOS = ${JSON.stringify(BOARD_KPI_SLOS)};`,
+  `const ISO_TZ_TIMESTAMP_PATTERN = ${ISO_TZ_TIMESTAMP_PATTERN.toString()};`,
+  `const RECEIPT_SECRET_PATTERN = ${RECEIPT_SECRET_PATTERN.toString()};`,
+  `const FORBIDDEN_RECEIPT_PRIVACY_KEYS = new Set(${JSON.stringify([...FORBIDDEN_RECEIPT_PRIVACY_KEYS])});`,
+  parseStrictIsoMs.toString(),
+  readOwnPlainProp.toString(),
+  clonePlainReceiptTree.toString(),
+  isPlainSnapshotData.toString(),
+  isValidBoardKpiSlos.toString(),
+  isValidNormalizedCi.toString(),
+  isRollupInventoryComplete.toString(),
+  isValidBoardTotals.toString(),
+  resolveExpectedRepoId.toString(),
+  resolveMinimumCoverageFloor.toString(),
+  validateBoardRepoPolicy.toString(),
+  validateBoardHardStopReceipt.toString(),
+  validateBoardTelemetryReceipt.toString(),
+  computeBoardKpiCards.toString(),
+].join("\n");
+
 export function initFactoryBoardClient(win) {
   const doc = win.document;
   const fetchImpl = win.fetch;
   const EventSourceImpl = win.EventSource;
   const boardToken = doc.body.getAttribute("data-board-token") || "";
+  const nowFn = win.Date && typeof win.Date.now === "function" ? () => win.Date.now() : Date.now;
+  const setTimer = typeof win.setTimeout === "function" ? win.setTimeout.bind(win) : setTimeout;
+  const clearTimer =
+    typeof win.clearTimeout === "function" ? win.clearTimeout.bind(win) : clearTimeout;
+  let receiptExpiryTimer = null;
+
+  const clearReceiptExpiryTimer = () => {
+    if (receiptExpiryTimer !== null) {
+      clearTimer(receiptExpiryTimer);
+      receiptExpiryTimer = null;
+    }
+  };
+
+  const scheduleReceiptExpiry = (snap, evalMs) => {
+    clearReceiptExpiryTimer();
+    if (!snap || snap.stale) return;
+    const deadlines = [];
+    const hsMs = snap.hardStopReceipt?.observedMs;
+    if (Number.isSafeInteger(hsMs) && hsMs + BOARD_KPI_SLOS.maxHardStopAgeMs >= evalMs) {
+      deadlines.push(hsMs + BOARD_KPI_SLOS.maxHardStopAgeMs + 1);
+    }
+    const trMs = snap.telemetryReceipt?.observedAtMs;
+    if (Number.isSafeInteger(trMs) && trMs + BOARD_KPI_SLOS.maxReceiptAgeMs >= evalMs) {
+      deadlines.push(trMs + BOARD_KPI_SLOS.maxReceiptAgeMs + 1);
+    }
+    if (deadlines.length === 0) return;
+    const delayMs = Math.min(2_147_483_647, Math.max(10, Math.min(...deadlines) - evalMs));
+    receiptExpiryTimer = setTimer(() => {
+      receiptExpiryTimer = null;
+      render();
+    }, delayMs);
+    receiptExpiryTimer?.unref?.();
+  };
 
   const state = {
     envelope: null,
@@ -2479,28 +4575,41 @@ export function initFactoryBoardClient(win) {
     const mergedSummaryEl = el("merged-prs-summary");
     mergedDrawerEl.open = state.mergedPrsOpen;
 
-    const t = snap.totals;
-    if (!snap.verified || !t) {
-      mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
-      el("kpi-grid").innerHTML = [
-        "Closed Issues (Proxy)",
-        "Active Milestones",
-        "Open Pull Requests",
-        "CI Check Health",
-        "Review & Merge Queue",
-        "Recent Merges",
-      ]
+    const renderKpiCardsHtml = (cards) =>
+      cards
         .map(
-          (label) =>
-            '<div class="kpi-card">' +
+          (k) =>
+            '<div class="kpi-card" data-kpi="' +
+            esc(k.id) +
+            '">' +
+            '<div class="kpi-top">' +
             '<span class="kpi-label">' +
-            esc(label) +
+            esc(k.label) +
             "</span>" +
-            '<span class="kpi-value">—</span>' +
-            '<span class="kpi-sub">Unavailable until verified read</span>' +
+            '<span class="pill' +
+            (k.statusTone ? " " + k.statusTone : "") +
+            '">' +
+            esc(k.statusLabel) +
+            "</span>" +
+            "</div>" +
+            '<span class="kpi-value">' +
+            esc(k.value) +
+            "</span>" +
+            '<span class="kpi-sub">' +
+            esc(k.sub) +
+            "</span>" +
             "</div>",
         )
         .join("");
+
+    const t = snap.totals;
+    const evalNowMs = nowFn();
+    if (!snap.verified || !t) {
+      clearReceiptExpiryTimer();
+      mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
+      el("kpi-grid").innerHTML = renderKpiCardsHtml(
+        computeBoardKpiCards(snap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
+      );
       const unavailableHtml =
         '<div class="empty-state">Live GitHub metadata unavailable — awaiting verified snapshot.</div>';
       updateSectionHtml("milestones-grid", unavailableHtml);
@@ -2520,71 +4629,10 @@ export function initFactoryBoardClient(win) {
       ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled)"
       : "Recently Updated Merged Pull Requests (" + scopedMerged.length + ")";
 
-    const completedMilestoneCount = snap.milestones.filter(isCompletedMilestone).length;
-    const milestoneSub =
-      snap.milestones.length === 0
-        ? "No milestones configured"
-        : snap.partial
-           ? "Milestone completion unknown (partial inventory)"
-          : completedMilestoneCount + " closed-issue complete · " + t.milestonesOpen + " open";
-
-    const issueSub = snap.partial
-      ? "Sampled subset (pagination cap reached)"
-      : t.completionPercent + "% closed (activity proxy, not verified acceptance)";
-    el("kpi-grid").innerHTML = [
-      {
-        label: "Closed Issues (Proxy)",
-        value: snap.partial
-          ? "≥ " + t.issuesClosed + " closed"
-          : t.issuesClosed + " / " + t.issuesTotal,
-        sub: issueSub,
-      },
-      {
-        label: "Active Milestones",
-        value: t.milestonesOpen + " / " + snap.milestones.length,
-        sub: milestoneSub,
-      },
-      {
-        label: "Open Pull Requests",
-        value: (snap.partial ? "≥ " : "") + String(t.openPulls),
-        sub: t.draftPulls + " draft · " + (t.openPulls - t.draftPulls) + " ready",
-      },
-      {
-        label: "CI Check Health",
-        value: t.ciPassingPulls + " pass",
-        sub: t.ciPendingPulls + " pending · " + t.ciFailingPulls + " failing",
-      },
-      {
-        label: "Review & Merge Queue",
-        value: t.queuedPulls === null ? "Unknown queue" : t.queuedPulls + " queued",
-        sub:
-          t.approvedPulls === null
-            ? "Approval gates unverified"
-            : t.approvedPulls + " approved open PRs",
-      },
-      {
-        label: "Recent Merges",
-        value: (mergedIncomplete ? "≥ " : "") + String(scopedMerged.length),
-        sub: mergedIncomplete
-          ? "Sampled merged PRs · " + activeTfLabel + " (capped)"
-          : "Merged PRs · " + activeTfLabel,
-      },
-    ]
-      .map(
-        (k) =>
-          '<div class="kpi-card">' +
-          '<span class="kpi-label">' +
-          esc(k.label) +
-          "</span>" +
-          '<span class="kpi-value">' +
-          esc(k.value) +
-          "</span>" +
-          '<span class="kpi-sub">' +
-          esc(k.sub) +
-          "</span>" +
-          "</div>",
-      )
-      .join("");
+    el("kpi-grid").innerHTML = renderKpiCardsHtml(
+      computeBoardKpiCards(snap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
+    );
+    scheduleReceiptExpiry(snap, evalNowMs);
 
     const renderIssueItems = (issues) =>
       issues.length === 0
@@ -3008,6 +5056,7 @@ export function initFactoryBoardClient(win) {
     fmtTime,
     timeframeLabel,
     filterMergedByTimeframe,
+    computeBoardKpiCards,
     ciBadge,
     reviewBadge,
     queueBadge,
@@ -3138,7 +5187,8 @@ export function renderBoardHtml({
     .banner { border: 1px solid var(--board-red); background: var(--board-red-soft); color: var(--board-red); border-radius: 8px; padding: 10px 14px; font-size: 13px; }
     .banner[hidden] { display: none; }
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
-    .kpi-card { border: 1px solid var(--board-border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+    .kpi-card { border: 1px solid var(--board-border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
     .kpi-label { color: var(--board-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: var(--font-weight-semibold, 600); }
     .kpi-value { font-size: 20px; font-weight: var(--font-weight-semibold, 600); line-height: 24px; }
     .kpi-sub { color: var(--board-muted); font-size: 12px; }
@@ -3345,12 +5395,7 @@ export function createStaticPagesHost(
         })),
         openPulls: openPullsRaw.map((pr) => {
           const headSha = pr.head.sha || "";
-          const runs = headSha ? checkRunsBySha.get(headSha) : null;
-          const checkRollup = !runs
-            ? null
-            : runs.length === 0
-              ? { state: "PENDING", contexts: [] }
-              : { contexts: runs };
+          const checkRollup = headSha ? checkRunsBySha.get(headSha) ?? null : null;
           return {
             number: pr.number,
             title: pr.title,
@@ -3476,15 +5521,61 @@ export function createStaticPagesHost(
         .filter(Boolean)
         .slice(0, 8);
       if (headShas.length > 0) {
-        const checkResponses = await Promise.all(
-          headShas.map((sha) => realFetch(`${base}/commits/${sha}/check-runs?per_page=100`, { headers })),
-        );
+        const [checkResponses, statusResponses] = await Promise.all([
+          Promise.all(
+            headShas.map((sha) =>
+              realFetch(`${base}/commits/${sha}/check-runs?per_page=100`, { headers }),
+            ),
+          ),
+          Promise.all(
+            headShas.map((sha) =>
+              realFetch(`${base}/commits/${sha}/status?per_page=100`, { headers }),
+            ),
+          ),
+        ]);
         for (let idx = 0; idx < headShas.length; idx += 1) {
           const cr = checkResponses[idx];
+          const sr = statusResponses[idx];
           applyRateLimitDeadline(cr);
+          applyRateLimitDeadline(sr);
+          let checksPayload = null;
           if (cr.ok) {
+            const crHasNext = /\brel="next"/i.test(cr.headers.get("link") || "");
             const cj = await cr.json();
-            checkRunsBySha.set(headShas[idx], cj.check_runs);
+            if (Array.isArray(cj?.check_runs)) {
+              const rawTotal = Number.isSafeInteger(cj.total_count) ? cj.total_count : null;
+              checksPayload = {
+                check_runs: cj.check_runs,
+                total_count:
+                  crHasNext && rawTotal !== null
+                    ? Math.max(rawTotal, cj.check_runs.length + 1)
+                    : crHasNext
+                      ? cj.check_runs.length + 1
+                      : rawTotal,
+              };
+            }
+          }
+          let statusPayload = null;
+          if (sr.ok) {
+            const srHasNext = /\brel="next"/i.test(sr.headers.get("link") || "");
+            const sj = await sr.json();
+            if (Array.isArray(sj?.statuses)) {
+              const rawTotal = Number.isSafeInteger(sj.total_count) ? sj.total_count : null;
+              statusPayload = {
+                state: sj.state,
+                statuses: sj.statuses,
+                total_count:
+                  srHasNext && rawTotal !== null
+                    ? Math.max(rawTotal, sj.statuses.length + 1)
+                    : srHasNext
+                      ? sj.statuses.length + 1
+                      : rawTotal,
+              };
+            }
+          }
+          const combined = combineRestChecksAndStatus(checksPayload, statusPayload);
+          if (combined) {
+            checkRunsBySha.set(headShas[idx], combined);
           }
         }
       }
@@ -3581,6 +5672,9 @@ export function createStaticPagesHost(
 
   return {
     document: doc,
+    Date: win.Date,
+    setTimeout: typeof win.setTimeout === "function" ? win.setTimeout.bind(win) : undefined,
+    clearTimeout: typeof win.clearTimeout === "function" ? win.clearTimeout.bind(win) : undefined,
     EventSource: StaticEventSource,
     fetch: staticFetch,
     stop: () => {
@@ -3676,11 +5770,13 @@ export function buildStaticBoardPagesBundle({
     sortMilestones.toString(),
     parseAggregateCheckState.toString(),
     normalizeCheckRollup.toString(),
+    combineRestChecksAndStatus.toString(),
     normalizeReviewStatus.toString(),
     normalizeMergeQueue.toString(),
     buildFactoryBoardSnapshot.toString(),
   ].join("\n");
   const clientJs =
+    `${CLIENT_KPI_PRELUDE}\n` +
     `${staticSnapshotPrelude}\n` +
     `const createStaticPagesHost = ${createStaticPagesHost.toString()};\n` +
     `const initFactoryBoardClient = ${initFactoryBoardClient.toString()};\n` +
@@ -3896,7 +5992,7 @@ export async function startLoopbackBoardServer({
     repo: normalizedRepo,
     boardToken,
   });
-  const clientJs = `(${initFactoryBoardClient.toString()})(window);\n`;
+  const clientJs = `${CLIENT_KPI_PRELUDE}\n(${initFactoryBoardClient.toString()})(window);\n`;
 
   let expectedHost = "";
   let expectedOrigin = "";

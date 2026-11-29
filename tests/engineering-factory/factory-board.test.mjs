@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
+  BOARD_KPI_SLOS,
   CANONICAL_MILESTONES,
   DEFAULT_INTERVAL_SECONDS,
   DEFAULT_PR_TIMEFRAME,
@@ -17,6 +18,7 @@ import {
   buildStaticBoardPagesBundle,
   buildUnavailableSnapshot,
   combineRestChecksAndStatus,
+  computeBoardKpiCards,
   computeMilestoneEta,
   createBoardPoller,
   createSseClientRegistry,
@@ -951,6 +953,124 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   assert.equal(emojiMs.id, "ms-8");
   assert.equal(emojiMs.openIssues, 1);
 
+  // Regression (#217 late review): title slug "MS 2" (#1) must never collide with fallback ID "ms-2" for non-ASCII milestone (#2), in any order, chained slugs, truncated refs, or unmilestoned labels
+  for (const milestoneList of [
+    [
+      { number: 1, title: "MS 2", state: "OPEN" },
+      { number: 2, title: "🚀", state: "OPEN" },
+      { number: 3, title: "MS 2 1", state: "OPEN" },
+      { title: "🎉", state: "OPEN" },
+    ],
+    [
+      { number: 2, title: "🚀", state: "OPEN" },
+      { number: 3, title: "MS 2 1", state: "OPEN" },
+      { number: 1, title: "MS 2", state: "OPEN" },
+    ],
+  ]) {
+    const ms2CollisionSnap = buildFactoryBoardSnapshot(
+      {
+        milestones: milestoneList,
+        issues: [
+          { number: 10, title: "In MS 2 (#1)", state: "CLOSED", closedAt: "2026-11-28T00:00:00Z", milestoneNumber: 1, milestoneTitle: "MS 2" },
+          { number: 11, title: "In rocket (#2)", state: "OPEN", milestoneNumber: 2, milestoneTitle: "🚀" },
+          { number: 12, title: "In MS 2 1 (#3)", state: "OPEN", milestoneNumber: 3, milestoneTitle: "MS 2 1" },
+          { number: 13, title: "Truncated emoji (#4)", state: "OPEN", milestoneNumber: 4, milestoneTitle: "🎯" },
+          { number: 14, title: "Unmilestoned with fallback-like label", state: "OPEN", labels: ["ms-2-2"] },
+        ],
+        openPulls: [
+          { number: 20, title: "PR on rocket", milestoneNumber: 2, milestoneTitle: "🚀" },
+        ],
+        mergedPulls: [],
+      },
+      { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-29T05:00:00Z" },
+    );
+    assert.equal(ms2CollisionSnap.milestones.length, 4);
+    const byNum = new Map(ms2CollisionSnap.milestones.map((m) => [m.number, m]));
+    assert.equal(new Set(ms2CollisionSnap.milestones.map((m) => m.id)).size, 4);
+    assert.equal(byNum.get(1).id, "ms-2");
+    assert.equal(byNum.get(1).completionPercent, 100);
+    assert.equal(byNum.get(2).id, "ms-2-2");
+    assert.equal(byNum.get(2).openIssues, 1);
+    assert.equal(byNum.get(2).activePulls, 1);
+    assert.equal(byNum.get(3).id, "ms-2-1");
+    assert.equal(byNum.get(3).openIssues, 1);
+    assert.equal(byNum.get(4).id, "ms-4");
+    assert.deepEqual(ms2CollisionSnap.unassignedIssues.map((i) => i.number), [14]);
+  }
+
+  // Regression (#222 review r4735210944): when numbered milestones are absent from rawMilestones, reversing issue/PR reference order preserves identical milestone IDs
+  const refItemsForward = [
+    { number: 10, title: "In MS 2 (#1)", state: "OPEN", milestoneNumber: 1, milestoneTitle: "MS 2" },
+    { number: 11, title: "In rocket (#2)", state: "OPEN", milestoneNumber: 2, milestoneTitle: "🚀" },
+  ];
+  const refPrsForward = [
+    { number: 21, title: "PR MS 3", milestoneNumber: 3, milestoneTitle: "MS 2" },
+  ];
+  const absentFwdSnap = buildFactoryBoardSnapshot(
+    { milestones: [{ title: "Alpha", state: "OPEN" }, { title: "Beta", state: "OPEN" }], issues: refItemsForward, openPulls: refPrsForward, mergedPulls: [] },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-29T05:00:00Z" },
+  );
+  const absentRevSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [{ title: "Beta", state: "OPEN" }, { title: "Alpha", state: "OPEN" }],
+      issues: [...refItemsForward].reverse(),
+      openPulls: refPrsForward,
+      mergedPulls: [{ number: 30, title: "Merged on #2", mergedAt: "2026-11-29T04:00:00Z", milestoneNumber: 2, milestoneTitle: "🚀" }],
+    },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-29T05:00:00Z" },
+  );
+  const fwdByNum = new Map(absentFwdSnap.milestones.filter((m) => m.number !== null).map((m) => [m.number, m.id]));
+  const revByNum = new Map(absentRevSnap.milestones.filter((m) => m.number !== null).map((m) => [m.number, m.id]));
+  assert.deepEqual(fwdByNum, revByNum);
+  assert.equal(fwdByNum.get(1), "ms-2");
+  assert.equal(fwdByNum.get(2), "ms-2-1");
+  assert.equal(fwdByNum.get(3), "ms-3");
+
+  // Regression (#222 review r4735906538): equal-rank conflicting titles for the same milestone number resolve deterministically regardless of read order
+  const conflictingTitleIssues = [
+    { number: 50, title: "Old title (#1)", state: "OPEN", milestoneNumber: 1, milestoneTitle: "MS 2" },
+    { number: 51, title: "Renamed title (#1)", state: "OPEN", milestoneNumber: 1, milestoneTitle: "Release" },
+    { number: 52, title: "Rocket (#2)", state: "OPEN", milestoneNumber: 2, milestoneTitle: "🚀" },
+  ];
+  const conflictFwd = buildFactoryBoardSnapshot(
+    { milestones: [], issues: conflictingTitleIssues, openPulls: [], mergedPulls: [] },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-29T05:00:00Z" },
+  );
+  const conflictRev = buildFactoryBoardSnapshot(
+    { milestones: [], issues: [...conflictingTitleIssues].reverse(), openPulls: [], mergedPulls: [] },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-29T05:00:00Z" },
+  );
+  assert.deepEqual(
+    new Map(conflictFwd.milestones.map((m) => [m.number, m.id])),
+    new Map(conflictRev.milestones.map((m) => [m.number, m.id])),
+  );
+  assert.equal(conflictFwd.milestones.find((m) => m.number === 1).id, "ms-2");
+  assert.equal(conflictFwd.milestones.find((m) => m.number === 2).id, "ms-2-1");
+
+  // Regression (#222 review r4735370014): ambiguous phase/title-slug matches across #1 "Phase 1" and #2 "Phase-1" leave unmilestoned issues unassigned regardless of API order
+  const ambigMilestones = [
+    { number: 1, title: "Phase 1", state: "OPEN" },
+    { number: 2, title: "Phase-1", state: "OPEN" },
+  ];
+  const ambigIssues = [
+    { number: 40, title: "Labeled Phase1", state: "CLOSED", labels: ["Phase1"] },
+    { number: 41, title: "Labeled Phase 1", state: "OPEN", labels: ["Phase 1"] },
+  ];
+  const ambigFwd = buildFactoryBoardSnapshot(
+    { milestones: ambigMilestones, issues: ambigIssues, openPulls: [], mergedPulls: [] },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-29T05:00:00Z" },
+  );
+  const ambigRev = buildFactoryBoardSnapshot(
+    { milestones: [...ambigMilestones].reverse(), issues: ambigIssues, openPulls: [], mergedPulls: [] },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-29T05:00:00Z" },
+  );
+  assert.deepEqual(ambigFwd.unassignedIssues.map((i) => i.number), [41, 40]);
+  assert.deepEqual(ambigRev.unassignedIssues.map((i) => i.number), [41, 40]);
+  assert.deepEqual(
+    ambigFwd.milestones.map((m) => ({ id: m.id, open: m.openIssues, closed: m.closedIssues })).sort((a, b) => a.id.localeCompare(b.id)),
+    ambigRev.milestones.map((m) => ({ id: m.id, open: m.openIssues, closed: m.closedIssues })).sort((a, b) => a.id.localeCompare(b.id)),
+  );
+
   // Incomplete 7d merged-PR history withholds velocity projection and tracks timeframe completeness accurately
   const truncatedMergedSnap = buildFactoryBoardSnapshot(
     {
@@ -1227,6 +1347,44 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
     reason: "NONE",
   });
 
+  // Regression (#222 review r4735828072): PR merging while GraphQL read is in flight receives post-read generatedAt so cycle-time & throughput remain valid
+  let clockStep = 0;
+  const clockTicks = ["2026-11-27T01:00:00Z", "2026-11-27T01:00:04Z"];
+  const inflightMergeSnap = await fetchFactoryBoardSnapshot({
+    repo: DEFAULT_REPO,
+    clock: () => clockTicks[Math.min(clockStep++, clockTicks.length - 1)],
+    execGh: async () =>
+      JSON.stringify({
+        data: {
+          repository: {
+            ...graphqlPayload.data.repository,
+            mergedPulls: {
+              pageInfo: { hasNextPage: false },
+              nodes: [
+                {
+                  number: 999,
+                  title: "Merged mid-read",
+                  url: "https://github.com/Jamula/SoftwareFactory/pull/999",
+                  createdAt: "2026-11-27T00:58:00Z",
+                  mergedAt: "2026-11-27T01:00:02Z",
+                  updatedAt: "2026-11-27T01:00:02Z",
+                  headRefName: "u/dev/mid",
+                  milestone: null,
+                  closingIssuesReferences: { nodes: [] },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    request: async () => {
+      throw new Error("unused");
+    },
+  });
+  assert.equal(inflightMergeSnap.generatedAt, "2026-11-27T01:00:04Z");
+  assert.equal(computeBoardKpiCards(inflightMergeSnap, "7d")[0].statusLabel, "SLO MET");
+  assert.equal(computeBoardKpiCards(inflightMergeSnap, "7d")[1].statusLabel, "PR PROXY");
+
   // Multi-page cursor pagination + truncation detection + pinned --hostname github.com
   let gqlCalls = 0;
   const paginatedGqlRaw = await fetchViaGhGraphql({
@@ -1258,6 +1416,20 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
       return JSON.stringify({
         data: {
           repository: {
+            defaultBranchRef: {
+              name: "main",
+              target: {
+                oid: "a".repeat(40),
+                statusCheckRollup: {
+                  state: "SUCCESS",
+                  contexts: {
+                    totalCount: 1,
+                    pageInfo: { hasNextPage: false },
+                    nodes: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" }],
+                  },
+                },
+              },
+            },
             milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
             openIssues: {
               pageInfo: { hasNextPage: true, endCursor: "cur-1" },
@@ -1291,6 +1463,48 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(gqlCalls, 2);
   assert.equal(paginatedGqlRaw.issues.length, 2);
   assert.equal(paginatedGqlRaw.truncated, true);
+  assert.equal(paginatedGqlRaw.defaultBranch.name, "main");
+  assert.equal(paginatedGqlRaw.defaultBranch.headSha, "a".repeat(40));
+
+  const nullRollupBranchRaw = await fetchViaGhGraphql({
+    owner: "Jamula",
+    name: "SoftwareFactory",
+    execGh: async () =>
+      JSON.stringify({
+        data: {
+          repository: {
+            defaultBranchRef: { name: "trunk", target: { statusCheckRollup: { state: "PENDING", contexts: null } } },
+            milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
+            openIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            closedIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            openPulls: { pageInfo: { hasNextPage: false }, nodes: [] },
+            mergedPulls: { nodes: [] },
+          },
+        },
+      }),
+  });
+  assert.equal(nullRollupBranchRaw.defaultBranch.name, "trunk");
+  assert.equal(nullRollupBranchRaw.defaultBranch.headSha, "");
+  assert.deepEqual(nullRollupBranchRaw.defaultBranch.checkRollup.contexts, []);
+
+  const missingRollupBranchRaw = await fetchViaGhGraphql({
+    owner: "Jamula",
+    name: "SoftwareFactory",
+    execGh: async () =>
+      JSON.stringify({
+        data: {
+          repository: {
+            defaultBranchRef: { name: "main", target: { oid: "b".repeat(40), statusCheckRollup: null } },
+            milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
+            openIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            closedIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            openPulls: { pageInfo: { hasNextPage: false }, nodes: [] },
+            mergedPulls: { nodes: [] },
+          },
+        },
+      }),
+  });
+  assert.equal(missingRollupBranchRaw.defaultBranch.checkRollup, null);
 
   const validInitialRepoWithNext = {
     milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
@@ -2851,10 +3065,12 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
 
   assert.equal(elements.get("error-banner").hidden, false);
   assert.match(elements.get("error-banner").textContent, /Partial bounded inventory/);
-  assert.match(elements.get("kpi-grid").innerHTML, /Closed Issues \(Proxy\)/);
-  assert.match(elements.get("kpi-grid").innerHTML, /≥ 2 closed/);
-  assert.match(elements.get("kpi-grid").innerHTML, /Milestone completion unknown \(partial inventory\)/);
-  assert.match(elements.get("kpi-grid").innerHTML, /Merged PRs · This week \(7d\)/);
+  assert.match(elements.get("kpi-grid").innerHTML, /PR Cycle Time \(Proxy\)/);
+  assert.match(elements.get("kpi-grid").innerHTML, /Delivery Throughput \(Proxy\)/);
+  assert.match(elements.get("kpi-grid").innerHTML, /2 merged \(This week \(7d\) proxy, not acceptance\) · ≥ 3 open/);
+  assert.match(elements.get("kpi-grid").innerHTML, /SLO: p50 &lt; 75s/);
+  assert.match(elements.get("kpi-grid").innerHTML, /Coverage &amp; Gate Compliance/);
+  assert.match(elements.get("kpi-grid").innerHTML, /Autonomous Spend &amp; Safety/);
   // Milestone drawers AND merged PR drawer start collapsed by default!
   assert.equal(client.state.openDrawers.size, 0);
   assert.equal(client.state.mergedPrsOpen, false);
@@ -2958,7 +3174,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
       snapshot: emptyConsumerSnap,
     }),
   });
-  assert.match(elements.get("kpi-grid").innerHTML, /No milestones configured/);
+  assert.match(elements.get("kpi-grid").innerHTML, /Repo policy &amp; bypass receipt unavailable/);
   assert.match(elements.get("milestones-grid").innerHTML, /No milestones or issues found for this repository/);
 
   // Capped/incomplete merged PR history displays sampled indicator and non-definitive empty message
@@ -2983,7 +3199,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     elements.get("merged-prs-summary").textContent,
     "Recently Updated Merged Pull Requests (≥ 0 sampled)",
   );
-  assert.match(elements.get("kpi-grid").innerHTML, /Sampled merged PRs · This week \(7d\) \(capped\)/);
+  assert.match(elements.get("kpi-grid").innerHTML, /Sampled \(This week \(7d\) capped, PR proxy\)/);
   assert.match(
     elements.get("merged-prs-wrap").innerHTML,
     /Merged pull request history is capped before covering this week \(7d\); count unknown\./,
@@ -3069,7 +3285,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   });
   assert.equal(elements.get("error-banner").hidden, true);
   assert.equal(elements.get("error-banner").textContent, "");
-  assert.match(elements.get("kpi-grid").innerHTML, /100% closed \(activity proxy, not verified acceptance\)/);
+  assert.match(elements.get("kpi-grid").innerHTML, /0 merged PRs in This week \(7d\) · SLO: p50 &lt;= 10m/);
   assert.match(elements.get("milestones-grid").innerHTML, /role="progressbar" aria-label="M01 - Auto closed issue activity proxy" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"/);
 
   const staleDegraded = buildUnavailableSnapshot({
@@ -3085,7 +3301,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     }),
   });
   assert.match(elements.get("error-banner").textContent, /Degraded \(showing last verified snapshot\)/);
-  assert.match(elements.get("kpi-grid").innerHTML, /activity proxy, not verified acceptance/);
+  assert.match(elements.get("kpi-grid").innerHTML, /STALE/);
 
   // REST snapshot with unknown mergeQueue renders "Unknown queue" and "Queue unknown"
   const restUnknownQueueSnap = buildFactoryBoardSnapshot(
@@ -3376,13 +3592,14 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         if (String(url).includes("/check-runs")) {
           if (String(url).includes("sha-pass")) {
             return new Response(
-              JSON.stringify({ check_runs: [{ status: "completed", conclusion: "success" }] }),
+              JSON.stringify({ total_count: 1, check_runs: [{ status: "completed", conclusion: "success" }] }),
               { status: 200 },
             );
           }
           if (String(url).includes("sha-fail")) {
             return new Response(
               JSON.stringify({
+                total_count: 2,
                 check_runs: [
                   { status: "in_progress", conclusion: null },
                   { status: "completed", conclusion: "failure" },
@@ -3391,7 +3608,19 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
               { status: 200 },
             );
           }
-          return new Response(JSON.stringify({ check_runs: [] }), { status: 200 });
+          return new Response(JSON.stringify({ total_count: 0, check_runs: [] }), { status: 200 });
+        }
+        if (String(url).includes("/commits/") && String(url).includes("/status")) {
+          if (String(url).includes("sha-empty")) {
+            return new Response(
+              JSON.stringify({ total_count: 1, state: "pending", statuses: [{ state: "pending" }] }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({ total_count: 0, state: "pending", statuses: [] }),
+            { status: 200 },
+          );
         }
         if (String(url).includes("/milestones")) {
           return new Response(
@@ -3512,6 +3741,66 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(pagedJson.snapshot.partial, true);
     assert.equal(pagedJson.snapshot.totals.issuesTotal, 5);
     assert.equal(pagedJson.snapshot.totals.completionPercent, null);
+
+    // Regression (#222 reviews r4735906459, r4736006968): Pages REST combines /check-runs and legacy /status, preserving truncation and legacy failures
+    let legacyStatusMode = "capped";
+    const cappedCheckHost = createStaticPagesHost({
+      document: { body: { getAttribute: (k) => (k === "data-repo" ? DEFAULT_REPO : "") } },
+      Date: { now: () => Date.parse("2026-11-28T12:00:00Z") },
+      fetch: async (url) => {
+        if (url === "./snapshot.json") return new Response("missing", { status: 404 });
+        if (String(url).includes("/check-runs")) {
+          return new Response(
+            JSON.stringify({
+              total_count: legacyStatusMode === "capped" ? 150 : 1,
+              check_runs: [{ status: "completed", conclusion: "success" }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (String(url).includes("/commits/") && String(url).includes("/status")) {
+          if (legacyStatusMode === "legacy-fail") {
+            return new Response(
+              JSON.stringify({ total_count: 1, state: "failure", statuses: [{ state: "failure" }] }),
+              { status: 200 },
+            );
+          }
+          if (legacyStatusMode === "status-missing") {
+            return new Response("error", { status: 502 });
+          }
+          return new Response(
+            JSON.stringify({ total_count: 0, state: "pending", statuses: [] }),
+            { status: 200 },
+          );
+        }
+        if (String(url).includes("state=open")) {
+          return new Response(
+            JSON.stringify([
+              { number: 300, title: "Capped checks PR", state: "open", draft: false, auto_merge: false, head: { ref: "u/dev/cap", sha: "sha-cap" }, html_url: "https://github.com/Jamula/SoftwareFactory/pull/300", updated_at: "2026-11-28T00:00:00Z" },
+            ]),
+            { status: 200 },
+          );
+        }
+        return new Response("[]", { status: 200 });
+      },
+    });
+    const cappedState = await (await cappedCheckHost.fetch("/api/refresh")).json();
+    assert.equal(cappedState.snapshot.openPulls[0].ci.total, 150);
+    assert.equal(cappedState.snapshot.openPulls[0].ci.truncated, true);
+    const cappedKpis = computeBoardKpiCards(cappedState.snapshot, "7d");
+    assert.equal(cappedKpis[2].statusLabel, "UNVERIFIED");
+    assert.equal(cappedKpis[2].value, "Unverified");
+    assert.match(cappedKpis[2].sub, /PR checks truncated/);
+
+    legacyStatusMode = "legacy-fail";
+    const legacyFailState = await (await cappedCheckHost.fetch("/api/refresh")).json();
+    assert.equal(legacyFailState.snapshot.openPulls[0].ci.state, "FAIL");
+    assert.equal(computeBoardKpiCards(legacyFailState.snapshot, "7d")[2].statusLabel, "FAIL");
+
+    legacyStatusMode = "status-missing";
+    const statusMissingState = await (await cappedCheckHost.fetch("/api/refresh")).json();
+    assert.equal(statusMissingState.snapshot.openPulls[0].ci.state, "UNKNOWN");
+    assert.equal(computeBoardKpiCards(statusMissingState.snapshot, "7d")[2].statusLabel, "UNVERIFIED");
 
     // Consumer static bundle (Jamula/Spellbook) uses Spellbook Live Board title, Phase1–Phase2 milestones, and rejects invalid repo slugs
     const consumerDir = mkdtempSync(join(tmpdir(), "sf-spellbook-pages-"));
@@ -3713,3 +4002,1886 @@ test(".github/workflows/deploy-pages.yml enforces 40-hex SHA-pinned Actions, lea
   }
 });
 
+test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, and fail-closed receipt validation", () => {
+  // Contract-derived SLO constants come directly from stage-aggregate.mjs and consumer-onboarding.mjs
+  assert.equal(BOARD_KPI_SLOS.creationToMergeP50Ms, 600_000);
+  assert.equal(BOARD_KPI_SLOS.ciLastRequiredCheckP50Ms, 75_000);
+  assert.equal(BOARD_KPI_SLOS.ciStrictLessInitial, true);
+  assert.equal(BOARD_KPI_SLOS.eligibleToMergeP95Ms, 120_000);
+  assert.equal(BOARD_KPI_SLOS.factoryLineCoverageMin, 98);
+  assert.equal(BOARD_KPI_SLOS.factoryBranchCoverageMin, 95);
+  assert.equal(BOARD_KPI_SLOS.consumerLineCoverageMin, 95);
+  assert.equal(BOARD_KPI_SLOS.consumerBranchCoverageMin, 90);
+  assert.equal(BOARD_KPI_SLOS.trustedWorkflowShas.length >= 1, true);
+
+  // Cold-start / unverified / proxy snapshots fail closed across all 6 KPI cards without invoking proxy traps
+  let outerTrapCount = 0;
+  const proxySnapshot = new Proxy(
+    { verified: true, totals: {} },
+    {
+      get() {
+        outerTrapCount += 1;
+        throw new Error("snapshot trap must not run");
+      },
+      getPrototypeOf() {
+        outerTrapCount += 1;
+        throw new Error("proto trap must not run");
+      },
+    },
+  );
+  const throwingVerifiedObj = {};
+  let verifiedGetterCalls = 0;
+  Object.defineProperty(throwingVerifiedObj, "verified", {
+    enumerable: true,
+    get() {
+      verifiedGetterCalls += 1;
+      throw new Error("getter threw");
+    },
+  });
+  let genGetterCalls = 0;
+  const throwingGenAtObj = {
+    verified: true,
+    totals: { openPulls: 0 },
+  };
+  Object.defineProperty(throwingGenAtObj, "generatedAt", {
+    enumerable: true,
+    get() {
+      genGetterCalls += 1;
+      throw new Error("generatedAt getter must not execute");
+    },
+  });
+  const nestedTotalsProxy = {
+    verified: true,
+    totals: new Proxy({ openPulls: 0 }, {
+      get() {
+        outerTrapCount += 1;
+        throw new Error("nested totals proxy must not execute");
+      },
+    }),
+  };
+  const sparseOpenPullsSnap = { verified: true, totals: {}, openPulls: [] };
+  sparseOpenPullsSnap.openPulls[2] = {};
+  const revokedSnap = Proxy.revocable({ verified: true, totals: {} }, {});
+  revokedSnap.revoke();
+  for (const unverified of [
+    null,
+    undefined,
+    [],
+    { verified: false, totals: null },
+    { verified: true, totals: null },
+    { verified: true, totals: {}, badNum: Number.NaN },
+    { verified: true, totals: {}, badFn: () => {} },
+    { verified: true, totals: Object.create({ openPulls: 0 }) },
+    proxySnapshot,
+    revokedSnap.proxy,
+    throwingVerifiedObj,
+    throwingGenAtObj,
+    nestedTotalsProxy,
+    sparseOpenPullsSnap,
+  ]) {
+    const coldCards = computeBoardKpiCards(unverified);
+    assert.equal(coldCards.length, 6);
+    assert.equal(
+      coldCards.every(
+        (c) => c.value === "—" && c.statusLabel === "UNAVAILABLE" && c.statusTone === "muted",
+      ),
+      true,
+    );
+  }
+  assert.equal(verifiedGetterCalls, 0);
+  assert.equal(genGetterCalls, 0);
+
+  // Malformed or revoked slos configuration fails closed to UNAVAILABLE instead of throwing (#222 reviews r4735370059, r4735370105)
+  const revokedSlos = Proxy.revocable({ ...BOARD_KPI_SLOS }, {});
+  revokedSlos.revoke();
+  for (const badSlos of [
+    null,
+    [],
+    revokedSlos.proxy,
+    {},
+    { ...BOARD_KPI_SLOS, creationToMergeP50Ms: 0 },
+    { ...BOARD_KPI_SLOS, factoryLineCoverageMin: 101 },
+    { ...BOARD_KPI_SLOS, enrolledConsumerFloors: { "jamula/spellbook": { minLinePct: -1, minBranchPct: 90 } } },
+  ]) {
+    const badSlosCards = computeBoardKpiCards(
+      {
+        verified: true,
+        repo: DEFAULT_REPO,
+        openPulls: [],
+        totals: {
+          openPulls: 0,
+          ciPassingPulls: 0,
+          ciPendingPulls: 0,
+          ciFailingPulls: 0,
+          ciUnknownPulls: 0,
+          approvedPulls: 0,
+          queuedPulls: 0,
+        },
+      },
+      "7d",
+      badSlos,
+    );
+    assert.equal(badSlosCards.every((c) => c.statusLabel === "UNAVAILABLE"), true);
+  }
+  // Hydrated snapshots missing required totals counters (e.g. missing queuedPulls / approvedPulls / openPulls mismatch) fail closed (#222 review r4735477759)
+  for (const badTotalsSnap of [
+    {
+      verified: true,
+      repo: DEFAULT_REPO,
+      openPulls: [],
+      totals: { openPulls: 0, ciPassingPulls: 0, ciPendingPulls: 0, ciFailingPulls: 0, ciUnknownPulls: 0 },
+    },
+    {
+      verified: true,
+      repo: DEFAULT_REPO,
+      openPulls: [],
+      totals: { openPulls: 1, ciPassingPulls: 1, ciPendingPulls: 0, ciFailingPulls: 0, ciUnknownPulls: 0, approvedPulls: 0, queuedPulls: 0 },
+    },
+    {
+      verified: true,
+      repo: DEFAULT_REPO,
+      openPulls: [],
+      totals: { openPulls: 0, ciPassingPulls: 0, ciPendingPulls: 0, ciFailingPulls: 0, ciUnknownPulls: 0, approvedPulls: 1, queuedPulls: 0 },
+    },
+  ]) {
+    assert.equal(
+      computeBoardKpiCards(badTotalsSnap, "7d").every((c) => c.statusLabel === "UNAVAILABLE"),
+      true,
+    );
+  }
+  // Malformed boolean flags and contradictory PR/totals CI/review/queue states fail closed (#222 reviews r4735568269, r4735651761)
+  const validMinimalPr = {
+    number: 1,
+    isDraft: false,
+    reviewStatus: "APPROVED",
+    mergeStateStatus: "CLEAN",
+    mergeQueue: { known: true, queued: false, state: null, position: null },
+    ci: { state: "PASS", total: 1, passed: 1, failed: 0, pending: 0, truncated: false },
+  };
+  const validMinimalSnap = {
+    verified: true,
+    repo: DEFAULT_REPO,
+    source: "gh-graphql",
+    openPulls: [validMinimalPr],
+    mainBranch: {
+      name: "main",
+      ci: { state: "PASS", total: 1, passed: 1, failed: 0, pending: 0, truncated: false },
+    },
+    totals: {
+      openPulls: 1,
+      ciPassingPulls: 1,
+      ciPendingPulls: 0,
+      ciFailingPulls: 0,
+      ciUnknownPulls: 0,
+      approvedPulls: 1,
+      queuedPulls: 0,
+    },
+  };
+  for (const malformedFlagSnap of [
+    { ...validMinimalSnap, verified: "false" },
+    { ...validMinimalSnap, verified: 1 },
+    { ...validMinimalSnap, stale: "false" },
+    { ...validMinimalSnap, partial: "false" },
+    { ...validMinimalSnap, mergedPullsTruncated: 1 },
+    { ...validMinimalSnap, mainBranch: { name: "", ci: validMinimalSnap.mainBranch.ci } },
+    { ...validMinimalSnap, mainBranch: { name: "main", ci: { ...validMinimalSnap.mainBranch.ci, truncated: "false" } } },
+    { ...validMinimalSnap, openPulls: [{ ...validMinimalPr, isDraft: "false" }] },
+    { ...validMinimalSnap, openPulls: [{ ...validMinimalPr, ci: null }] },
+    {
+      ...validMinimalSnap,
+      openPulls: [{ ...validMinimalPr, ci: { state: "FAIL", total: 1, passed: 0, failed: 1, pending: 0, truncated: false } }],
+    },
+    { ...validMinimalSnap, totals: { ...validMinimalSnap.totals, approvedPulls: 0 } },
+    { ...validMinimalSnap, totals: { ...validMinimalSnap.totals, queuedPulls: 1 } },
+  ]) {
+    assert.equal(
+      computeBoardKpiCards(malformedFlagSnap, "7d").every((c) => c.statusLabel === "UNAVAILABLE"),
+      true,
+    );
+  }
+  assert.equal(
+    computeBoardKpiCards({ verified: true, totals: {} }, "7d", proxySnapshot)[0].statusLabel,
+    "UNAVAILABLE",
+  );
+  assert.equal(outerTrapCount, 0);
+  assert.throws(
+    () => buildFactoryBoardSnapshot(proxySnapshot, { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2026-11-29T12:00:00Z" }),
+    /PROXY_SNAPSHOT_INPUT_FORBIDDEN/,
+  );
+  assert.throws(
+    () => buildFactoryBoardSnapshot({}, proxySnapshot),
+    /PROXY_SNAPSHOT_INPUT_FORBIDDEN/,
+  );
+  assert.equal(outerTrapCount, 0);
+  // Accessor getters on options (e.g. repositoryId, trustedWorkflowShas) are rejected before execution (#222 review r4735828027)
+  let optionGetterCalls = 0;
+  const getterOpts = { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2026-11-29T12:00:00Z" };
+  Object.defineProperty(getterOpts, "repositoryId", {
+    enumerable: true,
+    get() {
+      optionGetterCalls += 1;
+      throw new Error("options getter must not execute");
+    },
+  });
+  assert.throws(
+    () => buildFactoryBoardSnapshot({}, getterOpts),
+    /ACCESSOR_SNAPSHOT_OPTIONS_FORBIDDEN/,
+  );
+  assert.equal(optionGetterCalls, 0);
+
+  // Proxy/getter trustedWorkflowShas and accessor-backed raw flags/branches fail closed without invoking traps or accessors (#222 reviews r4735906504, r4735906567, r4736158098)
+  let rawBranchGetterCalls = 0;
+  const rawWithBranchGetter = { milestones: [], issues: [], openPulls: [], mergedPulls: [] };
+  Object.defineProperty(rawWithBranchGetter, "defaultBranch", {
+    enumerable: true,
+    get() {
+      rawBranchGetterCalls += 1;
+      throw new Error("raw.defaultBranch getter must not execute");
+    },
+  });
+  let truncGetterCalls = 0;
+  const rawWithMergedTruncGetter = { milestones: [], issues: [], openPulls: [], mergedPulls: [] };
+  Object.defineProperty(rawWithMergedTruncGetter, "mergedPullsTruncated", {
+    enumerable: true,
+    get() {
+      truncGetterCalls += 1;
+      return true;
+    },
+  });
+  const rawWithTruncGetter = { milestones: [], issues: [], openPulls: [], mergedPulls: [] };
+  Object.defineProperty(rawWithTruncGetter, "truncated", {
+    enumerable: true,
+    get() {
+      truncGetterCalls += 1;
+      return true;
+    },
+  });
+  for (const getterRaw of [rawWithBranchGetter, rawWithMergedTruncGetter, rawWithTruncGetter]) {
+    assert.throws(
+      () =>
+        buildFactoryBoardSnapshot(getterRaw, {
+          repo: DEFAULT_REPO,
+          source: "gh-graphql",
+          generatedAt: "2026-11-29T12:00:00Z",
+        }),
+      /ACCESSOR_SNAPSHOT_INPUT_FORBIDDEN/,
+    );
+  }
+  assert.equal(rawBranchGetterCalls, 0);
+  assert.equal(truncGetterCalls, 0);
+  for (const badBoolFlagRaw of [
+    { truncated: "false" },
+    { mergedPullsTruncated: 1 },
+  ]) {
+    assert.throws(
+      () =>
+        buildFactoryBoardSnapshot(badBoolFlagRaw, {
+          repo: DEFAULT_REPO,
+          source: "gh-graphql",
+          generatedAt: "2026-11-29T12:00:00Z",
+        }),
+      /INVALID_SNAPSHOT_INVENTORY/,
+    );
+  }
+
+  // Revoked Proxy in raw.defaultBranch / raw.rateLimit fails closed without throwing (#222 review r4736095347)
+  const revokedDefaultBranch = Proxy.revocable({ name: "main" }, {});
+  revokedDefaultBranch.revoke();
+  const safeFromRevokedBranch = buildFactoryBoardSnapshot(
+    { defaultBranch: revokedDefaultBranch.proxy, rateLimit: revokedDefaultBranch.proxy },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2026-11-29T12:00:00Z" },
+  );
+  assert.equal(safeFromRevokedBranch.mainBranch, null);
+  assert.equal(safeFromRevokedBranch.rateLimit, null);
+
+  // Inventory trees with nested accessors or revoked Proxies reject deterministically before reading entries (#222 review r4736095305)
+  let invGetterCalls = 0;
+  const issueWithGetter = { number: 0, title: "Invalid" };
+  Object.defineProperty(issueWithGetter, "milestoneNumber", {
+    enumerable: true,
+    get() {
+      invGetterCalls += 1;
+      throw new Error("inventory getter must not execute");
+    },
+  });
+  const revokedInvArr = Proxy.revocable([], {});
+  revokedInvArr.revoke();
+  for (const badRawInv of [
+    [],
+    { issues: [issueWithGetter] },
+    { issues: revokedInvArr.proxy },
+    { milestones: "not-array" },
+  ]) {
+    assert.throws(
+      () => buildFactoryBoardSnapshot(badRawInv, { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2026-11-29T12:00:00Z" }),
+      /INVALID_SNAPSHOT_INVENTORY/,
+    );
+  }
+  assert.equal(invGetterCalls, 0);
+
+  let shaTrapCalls = 0;
+  const proxyTrustedShas = new Proxy([BOARD_KPI_SLOS.trustedWorkflowShas[0]], {
+    get() {
+      shaTrapCalls += 1;
+      throw new Error("trustedWorkflowShas proxy trap must not run");
+    },
+  });
+  const getterShaElem = [];
+  Object.defineProperty(getterShaElem, 0, {
+    enumerable: true,
+    get() {
+      shaTrapCalls += 1;
+      throw new Error("trustedWorkflowShas[0] getter must not run");
+    },
+  });
+  for (const untrustedShas of [proxyTrustedShas, getterShaElem]) {
+    const snapBadShas = buildFactoryBoardSnapshot(
+      { defaultBranch: { name: "main", headSha: "a".repeat(40) } },
+      {
+        repo: DEFAULT_REPO,
+        source: "gh-graphql",
+        generatedAt: "2026-11-29T12:00:00Z",
+        trustedWorkflowShas: untrustedShas,
+        telemetryReceipt: { schemaVersion: 1 },
+      },
+    );
+    assert.equal(snapBadShas.telemetryReceipt, null);
+  }
+  assert.equal(shaTrapCalls, 0);
+
+  const refIso = "2026-11-29T12:00:00Z";
+  const refMs = Date.parse(refIso);
+  const headSha = "a".repeat(40);
+  const policySha = "b".repeat(40);
+  const trustedWorkflowSha = BOARD_KPI_SLOS.trustedWorkflowShas[0];
+  const traceId = "1".repeat(32);
+  const spanId = "2".repeat(16);
+
+  // cycleTimeMs fails closed (null) on missing or clock-skewed createdAt > mergedAt (even alongside a fast valid PR!)
+  const skewSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [
+        { number: 1, title: "Skewed", createdAt: "2026-11-29T11:10:00Z", mergedAt: "2026-11-29T11:00:00Z" },
+        { number: 2, title: "Fast valid", createdAt: "2026-11-29T11:04:00Z", mergedAt: "2026-11-29T11:05:00Z" },
+      ],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(skewSnap.mergedPulls[0].cycleTimeMs, null);
+  assert.equal(skewSnap.mergedPulls[1].cycleTimeMs, 60_000);
+  const skewCards = computeBoardKpiCards(skewSnap, "7d");
+  assert.equal(skewCards[0].value, "—");
+  assert.equal(skewCards[0].statusLabel, "UNVERIFIED");
+  assert.match(skewCards[0].sub, /Timestamps incomplete/);
+  assert.equal(skewCards[1].value, "0.3 PRs/d");
+
+  // Cached cycleTimeMs on hydrated snapshots is never trusted when createdAt is missing, malformed, post-merge, or mismatched (#222 review r4735280838)
+  // Timezone-less timestamps are also rejected in both buildFactoryBoardSnapshot and computeBoardKpiCards (#222 review r4736095383)
+  const tzLessSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [
+        { number: 94, title: "DST naive", createdAt: "2026-11-01T01:55:00", mergedAt: "2026-11-01T02:05:00" },
+      ],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(tzLessSnap.mergedPulls[0].cycleTimeMs, null);
+  assert.equal(computeBoardKpiCards(tzLessSnap, "all")[0].statusLabel, "UNVERIFIED");
+  assert.equal(computeBoardKpiCards(tzLessSnap, "all")[1].statusLabel, "UNVERIFIED");
+  assert.equal(
+    computeBoardKpiCards({ ...skewSnap, generatedAt: "2026-11-29T12:00:00" }, "7d")[0].statusLabel,
+    "UNVERIFIED",
+  );
+
+  for (const tamperedPr of [
+    { number: 91, title: "Null created", createdAt: null, mergedAt: "2026-11-29T11:05:00Z", cycleTimeMs: 1000 },
+    { number: 92, title: "Skewed created", createdAt: "2026-11-29T11:10:00Z", mergedAt: "2026-11-29T11:05:00Z", cycleTimeMs: 1000 },
+    { number: 93, title: "Mismatched cache", createdAt: "2026-11-29T10:00:00Z", mergedAt: "2026-11-29T11:05:00Z", cycleTimeMs: 1000 },
+    { number: 95, title: "TZ-less created", createdAt: "2026-11-29T11:04:00", mergedAt: "2026-11-29T11:05:00Z", cycleTimeMs: 60_000 },
+    { number: 96, title: "Feb 30 rollover", createdAt: "2026-02-30T10:00:00Z", mergedAt: "2026-03-02T10:01:00Z" },
+    { number: 97, title: "Non-leap Feb 29", createdAt: "2100-02-29T10:00:00Z", mergedAt: "2100-03-01T10:01:00Z" },
+    { number: 98, title: "Bad offset", createdAt: "2026-11-29T11:04:00+25:00", mergedAt: "2026-11-29T11:05:00Z" },
+  ]) {
+    const tamperedCards = computeBoardKpiCards({ ...skewSnap, mergedPulls: [tamperedPr] }, "all");
+    assert.equal(tamperedCards[0].value, "—");
+    assert.equal(tamperedCards[0].statusLabel, "UNVERIFIED");
+  }
+  const leapValidSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [
+        { number: 99, title: "Leap Feb 29", createdAt: "2024-02-29T10:00:00+00:00", mergedAt: "2024-02-29T10:02:00Z" },
+        { number: 100, title: "Century leap", createdAt: "2000-02-29T10:00:00Z", mergedAt: "2000-02-29T10:01:00Z" },
+      ],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2024-03-01T00:00:00Z" },
+  );
+  assert.equal(leapValidSnap.mergedPulls[0].cycleTimeMs, 120_000);
+  assert.equal(leapValidSnap.mergedPulls[1].cycleTimeMs, 60_000);
+  const feb30NormSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [{ number: 101, title: "Bad Feb 30", createdAt: "2026-02-30T10:00:00Z", mergedAt: "2026-03-02T10:01:00Z" }],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(feb30NormSnap.mergedPulls[0].cycleTimeMs, null);
+
+  // Conforming schema-v1 receipt with hosted provenance, trusted workflow pin, W3C traceparent correlation, and exact-head gateSummary
+  const makeValidReceipt = (overrides = {}) => ({
+    schemaVersion: 1,
+    receiptId: "rcpt-sf-1",
+    repositoryId: 1471342715,
+    evidenceClass: "verified-autonomous-outcome",
+    milestoneBucket: "M01",
+    observedAtMs: refMs - 5000,
+    consentBinding: {
+      consentVersion: 1,
+      policyCommitSha: policySha,
+      defaultBranchRef: "main",
+    },
+    provenance: {
+      runnerEnvironment: "github-hosted",
+      callerRepositoryId: 1471342715,
+      calledWorkflowRepoId: 1471342715,
+      calledWorkflowId: "reusable-kpi-telemetry",
+      pinnedWorkflowSha: trustedWorkflowSha,
+      headCommitSha: headSha,
+      exactHeadVerified: true,
+      traceparent: `00-${traceId}-${spanId}-01`,
+    },
+    billingAttribution: {
+      actionsCompute: {
+        attributionScope: "repository",
+        billedEntityScope: "caller-owner-account",
+      },
+      artifactStorage: {
+        attributionScope: "repository",
+        billedEntityScope: "caller-owner-account-pooled",
+      },
+      cloudSandbox: {
+        attributionScope: "repository",
+        sandboxSeconds: 12,
+      },
+      aiCredits: {
+        attributionScope: "repository",
+        aiCreditsUsed: 0,
+        incrementalBilledUsdCents: 0,
+      },
+      accountHardStopStatus: "verified-enforced",
+    },
+    executionReceipt: {
+      schemaVersion: 1,
+      valid: true,
+      shadow: true,
+      liveDispatch: false,
+      liveMerge: false,
+      source: "github-hosted",
+      repositoryId: 1471342715,
+      receiptId: "exec-sf-1",
+      observedMs: refMs - 5000,
+      stage: "ci",
+      outcome: "eligible",
+      reason: "NONE",
+      durationMs: 74_999,
+      stages: {
+        ci: 74_999,
+        "merge-shadow": 45,
+      },
+      quota: {
+        state: "verified-included",
+        verified: true,
+        includedOnly: true,
+      },
+      cost: {
+        state: "verified-zero",
+        verified: true,
+        currency: "USD",
+        amountMicros: 0,
+      },
+      humanTouches: {
+        state: "verified",
+        verified: true,
+        count: 0,
+      },
+      correlation: {
+        traceId,
+        spanId,
+      },
+    },
+    gateSummary: {
+      headCommitSha: headSha,
+      coveredLines: 9900,
+      totalLines: 10000,
+      coveredBranches: 9600,
+      totalBranches: 10000,
+      minLinePct: 98,
+      minBranchPct: 95,
+      requiredChecksPassed: true,
+      exactHeadApprovedReview: true,
+      securityClear: true,
+      gateBypasses: 0,
+      candidateRounds: 1,
+      reworkRounds: 0,
+    },
+    forecastDriftSummary: {
+      velocitySampleCount: 5,
+      milestoneState: "accepted-complete",
+      scopeChanged: false,
+      baselineForecastDriftMs: 0,
+      revisedForecastDriftMs: -1000,
+      ownerTargetDriftMs: 0,
+    },
+    ...overrides,
+  });
+
+  const baseValidReceipt = makeValidReceipt();
+  const baseHardStopReceipt = {
+    receiptId: "hs-sf-1",
+    provider: "github-copilot",
+    includedOnly: true,
+    overageDisabled: true,
+    hardStopEnforced: true,
+    paidUsageMicros: 0,
+    observedMs: refMs - 15_000,
+  };
+
+  const healthySnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: {
+          state: "SUCCESS",
+          totalCount: 1,
+          contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+        },
+      },
+      milestones: [],
+      issues: [],
+      openPulls: [
+        {
+          number: 210,
+          title: "Queued clean PR",
+          reviewDecision: "APPROVED",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: { state: "QUEUED", position: 1 },
+          checkRollup: { contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+        },
+      ],
+      mergedPulls: [
+        // 7d PR: 45s (< 120s second formatter)
+        { number: 201, title: "Fast 7d", createdAt: "2026-11-29T10:00:00Z", mergedAt: "2026-11-29T10:00:45Z" },
+        // 7d PR: exactly 10m (600,000 ms <= 10m SLO boundary)
+        { number: 202, title: "Boundary 7d", createdAt: "2026-11-28T10:00:00Z", mergedAt: "2026-11-28T10:10:00Z" },
+        // 30d PR: 25.5m (decimal minute formatter > 10m SLO)
+        { number: 190, title: "Slower 30d", createdAt: "2026-11-15T10:00:00Z", mergedAt: "2026-11-15T10:25:30Z" },
+        // 90d PR: 2h (exact hour formatter)
+        { number: 150, title: "Hour 90d", createdAt: "2026-10-01T10:00:00Z", mergedAt: "2026-10-01T12:00:00Z" },
+        // All-time PR: 2.5h (decimal hour formatter)
+        { number: 90, title: "Historical", createdAt: "2026-06-01T10:00:00Z", mergedAt: "2026-06-01T12:30:00Z" },
+      ],
+    },
+    {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      telemetryReceipt: baseValidReceipt,
+      hardStopReceipt: baseHardStopReceipt,
+    },
+  );
+
+  const cards7d = computeBoardKpiCards(healthySnap, "7d");
+  assert.equal(cards7d[0].value, "45s p50");
+  assert.equal(cards7d[0].statusLabel, "SLO MET");
+  assert.equal(cards7d[0].statusTone, "blue");
+  assert.match(cards7d[0].sub, /p95 10m \(n=2, This week \(7d\) PR proxy\) · SLO: p50 <= 10m/);
+  assert.equal(cards7d[1].value, "0.3 PRs/d");
+  assert.equal(cards7d[1].statusLabel, "PR PROXY");
+  assert.equal(cards7d[1].statusTone, "muted");
+  assert.match(cards7d[1].sub, /\(1 queued\)/);
+  // Single execution-stage stages.ci does NOT claim CI SLO MET (#222 review r4735104405)
+  assert.equal(cards7d[2].value, "main + 1/1 pass");
+  assert.equal(cards7d[2].statusLabel, "CHECKS PASS");
+  assert.equal(cards7d[2].statusTone, "blue");
+  assert.match(cards7d[2].sub, /CI p50 unmeasured \(SLO: p50 < 75s\)/);
+  // merge-shadow duration does NOT establish eligible->merge interval (#222 review r4730269907)
+  assert.equal(cards7d[3].value, "1 queued");
+  assert.equal(cards7d[3].statusLabel, "QUEUED");
+  assert.equal(cards7d[3].statusTone, "blue");
+  assert.match(cards7d[3].sub, /wait unmeasured \(SLO: <= 2m\)/);
+  assert.equal(cards7d[4].value, "99.0%L / 96.0%B");
+  assert.equal(cards7d[4].statusLabel, "COMPLIANT");
+  assert.equal(cards7d[4].statusTone, "blue");
+  assert.equal(cards7d[5].value, "$0.00");
+  assert.equal(cards7d[5].statusLabel, "VERIFIED $0");
+  assert.equal(cards7d[5].statusTone, "blue");
+  assert.match(cards7d[5].sub, /Acct hard-stop verified \(<=60s\) · 0 bypasses/);
+
+  // Representative max-paginated inventory (1,000 issues x 50 labels) evaluates KPI cards cleanly without hitting false node-budget rejection (#222 review r4736398832)
+  const fiftyLabels = Array.from({ length: 50 }, (_, j) => `lbl-${j}`);
+  const thousandIssues = Array.from({ length: 1000 }, (_, i) => ({
+    number: i + 1,
+    title: `[M01] Paginated issue ${i + 1}`,
+    state: "OPEN",
+    labels: fiftyLabels,
+    milestoneNumber: 2,
+    milestoneTitle: "M01 - Autonomous SoftwareFactory",
+  }));
+  const largeInventorySnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+      },
+      milestones: [{ number: 2, title: "M01 - Autonomous SoftwareFactory", state: "OPEN" }],
+      issues: thousandIssues,
+      openPulls: [],
+      mergedPulls: [{ number: 501, title: "Fast merge", createdAt: "2026-11-29T11:59:00Z", mergedAt: "2026-11-29T11:59:30Z" }],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  const largeKpiCards = computeBoardKpiCards(largeInventorySnap, "7d");
+  assert.equal(largeKpiCards[0].statusLabel, "SLO MET");
+  assert.equal(largeKpiCards[2].statusLabel, "CHECKS PASS");
+  assert.equal(largeKpiCards[3].statusLabel, "QUEUE CLEAR");
+
+  // Without a fresh (<=60s) hardStopReceipt, a 2h-old telemetryReceipt retains measured $0.00 spend as PARTIAL with Hard-stop unverified (#222 review r4735104424)
+  const twoHourOldTelemetry = makeValidReceipt({
+    observedAtMs: refMs - 7_200_000,
+    executionReceipt: { ...baseValidReceipt.executionReceipt, observedMs: refMs - 7_200_000 },
+  });
+  const noHardStopCards = computeBoardKpiCards(
+    { ...healthySnap, telemetryReceipt: twoHourOldTelemetry, hardStopReceipt: null },
+    "7d",
+  );
+  assert.equal(noHardStopCards[5].value, "$0.00");
+  assert.equal(noHardStopCards[5].statusLabel, "PARTIAL");
+  assert.equal(noHardStopCards[5].statusTone, "muted");
+  assert.match(noHardStopCards[5].sub, /Hard-stop unverified · 0 bypasses/);
+
+  // Stale hardStopReceipt (>60s) also stays PARTIAL and notes stale (>60s), while violated hardStopReceipt flags VIOLATION
+  const staleHardStopCards = computeBoardKpiCards(
+    {
+      ...healthySnap,
+      hardStopReceipt: { ...baseHardStopReceipt, observedMs: refMs - 65_000 },
+    },
+    "7d",
+  );
+  assert.equal(staleHardStopCards[5].statusLabel, "PARTIAL");
+  assert.match(staleHardStopCards[5].sub, /Hard-stop stale \(>60s\)/);
+
+  const violatedHardStopNoTel = computeBoardKpiCards(
+    {
+      ...healthySnap,
+      telemetryReceipt: null,
+      hardStopReceipt: { ...baseHardStopReceipt, overageDisabled: false },
+    },
+    "7d",
+  );
+  assert.equal(violatedHardStopNoTel[5].statusLabel, "VIOLATION");
+  assert.equal(violatedHardStopNoTel[5].statusTone, "red");
+
+  const staleHardStopNoTel = computeBoardKpiCards(
+    {
+      ...healthySnap,
+      telemetryReceipt: null,
+      hardStopReceipt: { ...baseHardStopReceipt, observedMs: refMs - 65_000 },
+    },
+    "7d",
+  );
+  assert.match(staleHardStopNoTel[5].sub, /Hard-stop receipt stale \(>60s\)/);
+
+  const verifiedHardStopNoTel = computeBoardKpiCards(
+    { ...healthySnap, telemetryReceipt: null, hardStopReceipt: baseHardStopReceipt },
+    "7d",
+  );
+  assert.match(verifiedHardStopNoTel[5].sub, /Acct hard-stop verified \(<=60s\) · repo spend & bypasses unavailable/);
+
+  const unverifiedHardStopFlag = computeBoardKpiCards(
+    { ...healthySnap, hardStopReceipt: { ...baseHardStopReceipt, hardStopEnforced: false } },
+    "7d",
+  );
+  assert.equal(unverifiedHardStopFlag[5].statusLabel, "PARTIAL");
+
+  // Switching windows dynamically updates cycle-time p50/p95 and throughput across 30d, 90d, and all
+  const cards30d = computeBoardKpiCards(healthySnap, "30d");
+  assert.equal(cards30d[0].value, "10m p50");
+  assert.equal(cards30d[0].statusLabel, "SLO MET");
+  assert.match(cards30d[0].sub, /p95 25\.5m/);
+  const cards90d = computeBoardKpiCards(healthySnap, "90d");
+  assert.equal(cards90d[0].value, "10m p50");
+  assert.match(cards90d[0].sub, /p95 2h/);
+  const cardsAll = computeBoardKpiCards(healthySnap, "all");
+  assert.equal(cardsAll[0].value, "25.5m p50");
+  assert.equal(cardsAll[0].statusLabel, "SLO WARN");
+  assert.equal(cardsAll[0].statusTone, "red");
+  assert.match(cardsAll[0].sub, /p95 2\.5h/);
+  assert.match(cardsAll[1].sub, /d PR proxy\)/);
+
+  const unsupportedMergeStageSnap = {
+    ...healthySnap,
+    telemetryReceipt: makeValidReceipt({
+      executionReceipt: {
+        ...baseValidReceipt.executionReceipt,
+        stages: { ci: 74_000, merge: 60_000 },
+      },
+    }),
+  };
+  const unsupportedMergeCards = computeBoardKpiCards(unsupportedMergeStageSnap, "7d");
+  assert.equal(unsupportedMergeCards[4].statusLabel, "UNVERIFIED");
+  assert.equal(unsupportedMergeCards[5].statusLabel, "UNATTRIBUTED" === unsupportedMergeCards[5].statusLabel ? "UNATTRIBUTED" : "UNVERIFIED");
+  assert.equal(unsupportedMergeCards[3].value, "1 queued");
+
+  // Truncated check rollups on main or open PRs never produce CHECKS PASS, while preserving observed failures (#222 review r4730269899)
+  const truncatedMainPassSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: {
+          state: "SUCCESS",
+          totalCount: 150,
+          truncated: true,
+          contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+        },
+      },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(truncatedMainPassSnap.mainBranch.ci.state, "PASS");
+  assert.equal(truncatedMainPassSnap.mainBranch.ci.truncated, true);
+  const truncMainNoReceiptCards = computeBoardKpiCards(truncatedMainPassSnap, "7d");
+  assert.equal(truncMainNoReceiptCards[2].statusLabel, "UNVERIFIED");
+  assert.equal(truncMainNoReceiptCards[2].statusTone, "muted");
+  assert.match(truncMainNoReceiptCards[2].sub, /main truncated/);
+
+  const truncatedPrPassSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+      },
+      milestones: [],
+      issues: [],
+      openPulls: [
+        {
+          number: 211,
+          title: "Truncated passing PR",
+          reviewDecision: "APPROVED",
+          mergeQueueEntry: null,
+          checkRollup: {
+            state: "SUCCESS",
+            totalCount: 120,
+            truncated: true,
+            contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+          },
+        },
+      ],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso, telemetryReceipt: baseValidReceipt },
+  );
+  assert.equal(computeBoardKpiCards(truncatedPrPassSnap, "7d")[2].statusLabel, "UNVERIFIED");
+  assert.match(computeBoardKpiCards(truncatedPrPassSnap, "7d")[2].sub, /PR checks truncated/);
+  const truncatedPrFailSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: { state: "SUCCESS", totalCount: 120, truncated: true, contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+      },
+      milestones: [],
+      issues: [],
+      openPulls: [
+        {
+          number: 212,
+          title: "Truncated failing PR",
+          checkRollup: { state: "FAILURE", totalCount: 120, truncated: true, contexts: [{ status: "COMPLETED", conclusion: "FAILURE" }] },
+        },
+      ],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(computeBoardKpiCards(truncatedPrFailSnap, "7d")[2].statusLabel, "FAIL");
+
+  // Missing check inventories (e.g. state: "SUCCESS" with contexts: null / []) stay UNVERIFIED while preserving observed failures (#222 review r4735651780)
+  const missingMainCheckInvSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: null } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(computeBoardKpiCards(missingMainCheckInvSnap, "7d")[2].statusLabel, "UNVERIFIED");
+  assert.equal(computeBoardKpiCards(missingMainCheckInvSnap, "7d")[2].value, "Unverified");
+  assert.match(computeBoardKpiCards(missingMainCheckInvSnap, "7d")[2].sub, /main unverified/);
+
+  const missingPrCheckInvSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [
+        { number: 213, title: "Null contexts PR", reviewDecision: "APPROVED", mergeQueueEntry: null, checkRollup: { state: "SUCCESS", contexts: null } },
+      ],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(computeBoardKpiCards(missingPrCheckInvSnap, "7d")[2].statusLabel, "UNVERIFIED");
+  assert.equal(computeBoardKpiCards(missingPrCheckInvSnap, "7d")[2].value, "Unverified");
+
+  const missingMainFailInvSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "FAILURE", contexts: null } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(computeBoardKpiCards(missingMainFailInvSnap, "7d")[2].statusLabel, "FAIL");
+
+  // Incomplete merge timestamps or missing/malformed generatedAt withhold cycle-time & throughput claims without wall-clock fallback while preserving check & receipt cards (#222 review r4730269920)
+  const missingMergedAtSnap = {
+    ...healthySnap,
+    mergedPulls: [
+      ...healthySnap.mergedPulls,
+      { number: 205, title: "Missing mergedAt", createdAt: "2026-11-29T09:00:00Z", mergedAt: null, cycleTimeMs: null },
+    ],
+  };
+  const missingMergedCards = computeBoardKpiCards(missingMergedAtSnap, "7d");
+  assert.equal(missingMergedCards[0].value, "—");
+  assert.equal(missingMergedCards[0].statusLabel, "UNVERIFIED");
+  assert.match(missingMergedCards[0].sub, /Merge timestamps incomplete/);
+  assert.equal(missingMergedCards[1].value, "Unavailable");
+  assert.equal(missingMergedCards[1].statusLabel, "UNVERIFIED");
+  // Unrelated check, queue, compliance, and spend cards remain verified!
+  assert.equal(missingMergedCards[2].statusLabel, "CHECKS PASS");
+  assert.equal(missingMergedCards[3].statusLabel, "QUEUED");
+  assert.equal(missingMergedCards[4].statusLabel, "COMPLIANT");
+  assert.equal(missingMergedCards[5].statusLabel, "VERIFIED $0");
+
+  const missingMergedStaleCards = computeBoardKpiCards({ ...missingMergedAtSnap, stale: true }, "7d");
+  assert.equal(missingMergedStaleCards[0].statusLabel, "STALE");
+  assert.equal(missingMergedStaleCards[1].statusLabel, "STALE");
+
+  const futureMergedCards = computeBoardKpiCards(
+    {
+      ...healthySnap,
+      mergedPulls: [{ number: 206, title: "Future skew", createdAt: refIso, mergedAt: "2026-11-30T00:00:00Z", cycleTimeMs: 3600_000 }],
+    },
+    "7d",
+  );
+  assert.equal(futureMergedCards[0].statusLabel, "UNVERIFIED");
+  assert.equal(futureMergedCards[1].statusLabel, "UNVERIFIED");
+
+  for (const badGenAt of [null, "", "not-a-date"]) {
+    for (const tf of ["7d", "all"]) {
+      const badGenCards = computeBoardKpiCards({ ...healthySnap, generatedAt: badGenAt }, tf);
+      assert.equal(badGenCards[0].value, "—");
+      assert.equal(badGenCards[0].statusLabel, "UNVERIFIED");
+      assert.match(badGenCards[0].sub, /Reference time unavailable/);
+      assert.equal(badGenCards[1].value, "Unavailable");
+      assert.equal(badGenCards[1].statusLabel, "UNVERIFIED");
+      // Non-time-dependent queue check remains preserved
+      assert.equal(badGenCards[3].statusLabel, "QUEUED");
+    }
+  }
+
+  // Missing mainBranch.headSha prevents receipt promotion (#222 review r4730269879)
+  const missingHeadSnap = {
+    ...healthySnap,
+    mainBranch: null,
+    telemetryReceipt: baseValidReceipt,
+  };
+  assert.equal(computeBoardKpiCards(missingHeadSnap, "7d")[4].statusLabel, "UNVERIFIED");
+  assert.equal(computeBoardKpiCards(missingHeadSnap, "7d")[5].statusLabel, "UNVERIFIED");
+
+  // Non-strict-less custom SLO configuration branch + no stage receipt + main PASS with 0 vs >0 open PRs + QUEUE CLEAR vs QUEUED
+  const noReceiptMainPassZeroOpen = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+      },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  const zeroOpenCards = computeBoardKpiCards(noReceiptMainPassZeroOpen, "all", {
+    ...BOARD_KPI_SLOS,
+    ciStrictLessInitial: false,
+  });
+  assert.equal(zeroOpenCards[0].statusLabel, "AWAITING SAMPLE");
+  assert.equal(zeroOpenCards[1].value, "0.0 PRs/d");
+  assert.equal(zeroOpenCards[1].statusLabel, "0 MERGES");
+  assert.equal(zeroOpenCards[2].value, "main PASS");
+  assert.equal(zeroOpenCards[2].statusLabel, "CHECKS PASS");
+  assert.match(zeroOpenCards[2].sub, /SLO: p50 <= 75s/);
+  assert.equal(zeroOpenCards[3].value, "0 queued");
+  assert.equal(zeroOpenCards[3].statusLabel, "QUEUE CLEAR");
+
+  // Main + open PR check states: main+1 pass, main FAIL, main+PR fail, main pending, PR pending, conflicting PR, queued>0 without receipt
+  const noReceiptMainPassOneQueued = {
+    ...healthySnap,
+    telemetryReceipt: null,
+  };
+  const oneQueuedCards = computeBoardKpiCards(noReceiptMainPassOneQueued, "7d");
+  assert.equal(oneQueuedCards[2].value, "main + 1/1 pass");
+  assert.equal(oneQueuedCards[3].statusLabel, "QUEUED");
+
+  const mainFailOnlySnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: { state: "FAILURE", contexts: [{ status: "COMPLETED", conclusion: "FAILURE" }] },
+      },
+      milestones: [],
+      issues: [],
+      openPulls: [
+        {
+          number: 1,
+          title: "Dirty PR",
+          isDraft: false,
+          reviewDecision: "APPROVED",
+          mergeStateStatus: "CONFLICTING",
+          mergeQueueEntry: null,
+          checkRollup: { contexts: [{ status: "COMPLETED", conclusion: "FAILURE" }] },
+        },
+      ],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  const mainAndPrFailCards = computeBoardKpiCards(mainFailOnlySnap, "7d");
+  assert.equal(mainAndPrFailCards[2].value, "main + 1 PR fail");
+  assert.equal(mainAndPrFailCards[2].statusLabel, "FAIL");
+  assert.equal(mainAndPrFailCards[3].value, "1 conflicting");
+  assert.equal(mainAndPrFailCards[3].statusLabel, "ATTENTION");
+
+  const mainFailZeroPrFail = {
+    ...noReceiptMainPassZeroOpen,
+    mainBranch: { name: "main", headSha: "", ci: { state: "FAIL", total: 1, passed: 0, failed: 1, pending: 0, truncated: false } },
+  };
+  assert.equal(computeBoardKpiCards(mainFailZeroPrFail, "7d")[2].value, "main FAIL");
+
+  const mainPendingSnap = {
+    ...noReceiptMainPassZeroOpen,
+    mainBranch: { name: "main", headSha: "", ci: { state: "PENDING", total: 1, passed: 0, failed: 0, pending: 1, truncated: false } },
+  };
+  assert.equal(computeBoardKpiCards(mainPendingSnap, "7d")[2].value, "main pending");
+  assert.equal(computeBoardKpiCards(mainPendingSnap, "7d")[2].statusLabel, "PENDING");
+
+  // Incomplete or truncated main PENDING rollups stay UNVERIFIED rather than PENDING (#222 review r4735742758)
+  for (const incompleteMainPendingCi of [
+    { state: "PENDING", total: 0, passed: 0, failed: 0, pending: 0, truncated: false },
+    { state: "PENDING", total: 10, passed: 0, failed: 0, pending: 1, truncated: true },
+  ]) {
+    const incPendCards = computeBoardKpiCards(
+      {
+        ...noReceiptMainPassZeroOpen,
+        mainBranch: { name: "main", headSha: "", ci: incompleteMainPendingCi },
+      },
+      "7d",
+    );
+    assert.equal(incPendCards[2].statusLabel, "UNVERIFIED");
+    assert.equal(incPendCards[2].value, "Unverified");
+  }
+
+  const prPendingSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+      },
+      milestones: [],
+      issues: [],
+      openPulls: [
+        {
+          number: 2,
+          title: "Pending PR",
+          reviewDecision: "APPROVED",
+          mergeQueueEntry: null,
+          checkRollup: { contexts: [{ status: "IN_PROGRESS", conclusion: null }] },
+        },
+      ],
+      mergedPulls: [{ number: 3, title: "Merged", createdAt: "2026-11-29T11:00:00Z", mergedAt: "2026-11-29T11:05:00Z" }],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.equal(computeBoardKpiCards(prPendingSnap, "7d")[2].value, "1 PR pending");
+  assert.equal(
+    computeBoardKpiCards({ ...prPendingSnap, partial: true }, "7d")[3].value,
+    "≥ 0 queued",
+  );
+  // Stale snapshot with >=1 valid merged PR (non-truncated vs truncated)
+  const staleCompleteSample = computeBoardKpiCards({ ...prPendingSnap, stale: true }, "7d");
+  assert.equal(staleCompleteSample[0].statusLabel, "STALE");
+  assert.match(staleCompleteSample[0].value, /5m p50/);
+  const staleTruncatedSample = computeBoardKpiCards(
+    { ...prPendingSnap, stale: true, mergedPullsTruncated: true, mergedHistoryBoundaryAt: refIso },
+    "7d",
+  );
+  assert.equal(staleTruncatedSample[0].statusLabel, "STALE");
+  assert.equal(staleTruncatedSample[0].value, "—");
+  assert.equal(staleTruncatedSample[1].value, "≥ 1 merged");
+  const staleZeroMerges = computeBoardKpiCards({ ...noReceiptMainPassZeroOpen, stale: true }, "7d");
+  assert.equal(staleZeroMerges[0].statusLabel, "STALE");
+  assert.equal(staleZeroMerges[0].value, "—");
+  // Capped window with >=1 valid merged PR withholds p50 value and renders SAMPLED
+  const cappedSampleCard = computeBoardKpiCards(
+    { ...prPendingSnap, mergedPullsTruncated: true, mergedHistoryBoundaryAt: refIso },
+    "7d",
+  )[0];
+  assert.equal(cappedSampleCard.value, "—");
+  assert.equal(cappedSampleCard.statusLabel, "SAMPLED");
+
+  // Proxy & trap hardening (#222 review r4730246314): outer & nested proxies never execute traps on server or Node KPI evaluation
+  let receiptTrapCalls = 0;
+  const proxyReceipt = new Proxy(baseValidReceipt, {
+    get() {
+      receiptTrapCalls += 1;
+      throw new Error("get trap must not run");
+    },
+    getPrototypeOf() {
+      receiptTrapCalls += 1;
+      throw new Error("getPrototypeOf trap must not run");
+    },
+    ownKeys() {
+      receiptTrapCalls += 1;
+      throw new Error("ownKeys trap must not run");
+    },
+  });
+  const snapFromProxyReceipt = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso, telemetryReceipt: proxyReceipt },
+  );
+  assert.equal(snapFromProxyReceipt.telemetryReceipt, null);
+  assert.equal(
+    computeBoardKpiCards({ ...noReceiptMainPassZeroOpen, telemetryReceipt: proxyReceipt }, "7d")[4].statusLabel,
+    "UNVERIFIED",
+  );
+  const nestedProxyReceipt = makeValidReceipt({
+    gateSummary: new Proxy(baseValidReceipt.gateSummary, {
+      get() {
+        receiptTrapCalls += 1;
+        throw new Error("nested trap must not run");
+      },
+    }),
+  });
+  assert.equal(
+    computeBoardKpiCards({ ...noReceiptMainPassZeroOpen, telemetryReceipt: nestedProxyReceipt }, "7d")[4].statusLabel,
+    "UNVERIFIED",
+  );
+  assert.equal(receiptTrapCalls, 0);
+
+  // Browser bundle environment (where node:util types.isProxy is replaced by () => false) catches throwing proxy/getter traps safely without crashing render
+  const outBundleDir = mkdtempSync(join(tmpdir(), "sf-kpi-proxy-check-"));
+  try {
+    buildStaticBoardPagesBundle({ outputDir: outBundleDir, snapshot: noReceiptMainPassZeroOpen });
+    const bundleSource = readFileSync(join(outBundleDir, "client.mjs"), "utf8");
+    const initLineIdx = bundleSource.lastIndexOf("\ninitFactoryBoardClient(");
+    const browserEvaluateKpis = new Function(
+      "snap",
+      `${bundleSource.slice(0, initLineIdx)}\nreturn computeBoardKpiCards(snap, "7d");`,
+    );
+    const throwingBrowserProxy = new Proxy(baseValidReceipt, {
+      getPrototypeOf() {
+        throw new Error("browser getPrototypeOf trap");
+      },
+    });
+    const browserCards = browserEvaluateKpis({
+      ...noReceiptMainPassZeroOpen,
+      telemetryReceipt: throwingBrowserProxy,
+    });
+    assert.equal(browserCards[4].statusLabel, "UNVERIFIED");
+    assert.equal(browserCards[5].statusLabel, "UNVERIFIED");
+  } finally {
+    rmSync(outBundleDir, { recursive: true, force: true });
+  }
+
+  // Provenance, execution-receipt, privacy, secret, and head-binding rejections (#222 reviews r4730246312 & r4730269879)
+  const getterObj = {};
+  Object.defineProperty(getterObj, "schemaVersion", { enumerable: true, get: () => 1 });
+  const sparseArr = [];
+  sparseArr[2] = "x";
+  const getterArr = [1];
+  Object.defineProperty(getterArr, 0, { enumerable: true, get: () => 1 });
+  let deepObj = { leaf: 1 };
+  for (let i = 0; i < 12; i += 1) {
+    deepObj = { nested: deepObj };
+  }
+  const wideObj = {};
+  for (let i = 0; i < 66; i += 1) {
+    wideObj[`k${i}`] = i;
+  }
+  const secretToken = "ghp" + "_" + "A".repeat(24);
+  const invalidReceipts = [
+    getterObj,
+    [],
+    Object.create({ schemaVersion: 1 }),
+    { ...baseValidReceipt, extraForbiddenKey: 1 },
+    { ...baseValidReceipt, title: "ui prose forbidden" },
+    makeValidReceipt({ receiptId: secretToken }),
+    makeValidReceipt({ observedAtMs: -0 }),
+    makeValidReceipt({ forecastDriftSummary: sparseArr }),
+    makeValidReceipt({ forecastDriftSummary: getterArr }),
+    makeValidReceipt({ forecastDriftSummary: [1, () => {}] }),
+    makeValidReceipt({ forecastDriftSummary: [1, 2] }),
+    makeValidReceipt({ forecastDriftSummary: deepObj }),
+    wideObj,
+    // Missing provenance or synthetic provenance/executionReceipt
+    { ...baseValidReceipt, provenance: null },
+    makeValidReceipt({ provenance: { ...baseValidReceipt.provenance, runnerEnvironment: "synthetic" } }),
+    makeValidReceipt({ provenance: { ...baseValidReceipt.provenance, callerRepositoryId: 999 } }),
+    makeValidReceipt({ provenance: { ...baseValidReceipt.provenance, calledWorkflowRepoId: 999 } }),
+    makeValidReceipt({ provenance: { ...baseValidReceipt.provenance, calledWorkflowId: "untrusted-wf" } }),
+    makeValidReceipt({ provenance: { ...baseValidReceipt.provenance, pinnedWorkflowSha: "f".repeat(40) } }),
+    makeValidReceipt({ provenance: { ...baseValidReceipt.provenance, headCommitSha: "c".repeat(40) } }),
+    makeValidReceipt({ provenance: { ...baseValidReceipt.provenance, exactHeadVerified: false } }),
+    makeValidReceipt({ provenance: { ...baseValidReceipt.provenance, traceparent: "bad-traceparent" } }),
+    makeValidReceipt({ consentBinding: { ...baseValidReceipt.consentBinding, defaultBranchRef: "develop" } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, valid: false } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, source: "synthetic" } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, repositoryId: 999 } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, observedMs: refMs - 9999 } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, durationMs: 100, stages: { ci: 200 } } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, quota: { state: "verified-included", verified: false, includedOnly: true } } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, cost: { state: "verified-zero", verified: true, currency: "EUR", amountMicros: 0 } } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, humanTouches: { state: "verified", verified: true, count: 9999 } } }),
+    makeValidReceipt({ executionReceipt: { ...baseValidReceipt.executionReceipt, correlation: { traceId: "3".repeat(32), spanId } } }),
+    makeValidReceipt({ gateSummary: { ...baseValidReceipt.gateSummary, headCommitSha: "d".repeat(40) } }),
+    makeValidReceipt({ gateSummary: { ...baseValidReceipt.gateSummary, minLinePct: 90 } }),
+    makeValidReceipt({ gateSummary: { ...baseValidReceipt.gateSummary, coveredLines: 10, totalLines: null } }),
+    makeValidReceipt({ gateSummary: { ...baseValidReceipt.gateSummary, candidateRounds: 2, reworkRounds: 0 } }),
+    makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        cloudSandbox: { attributionScope: "account", sandboxSeconds: 10 },
+      },
+    }),
+    makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        aiCredits: { attributionScope: "account", aiCreditsUsed: null, incrementalBilledUsdCents: 0 },
+      },
+    }),
+    makeValidReceipt({
+      forecastDriftSummary: {
+        velocitySampleCount: 5,
+        milestoneState: "open",
+        scopeChanged: false,
+        baselineForecastDriftMs: 100,
+        revisedForecastDriftMs: null,
+        ownerTargetDriftMs: null,
+      },
+    }),
+  ];
+  for (const badReceipt of invalidReceipts) {
+    const cards = computeBoardKpiCards(
+      { ...noReceiptMainPassZeroOpen, telemetryReceipt: badReceipt },
+      "7d",
+    );
+    assert.equal(cards[4].statusLabel, "UNVERIFIED");
+    assert.equal(cards[5].statusLabel, "UNVERIFIED");
+  }
+
+  // Partial gateSummary fields (null coverage or null booleans) stay UNVERIFIED rather than COMPLIANT
+  const partialGateSnap = {
+    ...noReceiptMainPassZeroOpen,
+    telemetryReceipt: makeValidReceipt({
+      gateSummary: {
+        ...baseValidReceipt.gateSummary,
+        coveredLines: null,
+        totalLines: null,
+        coveredBranches: null,
+        totalBranches: null,
+        candidateRounds: null,
+        reworkRounds: null,
+      },
+    }),
+  };
+  assert.equal(computeBoardKpiCards(partialGateSnap, "7d")[4].statusLabel, "UNVERIFIED");
+  const partialReviewNullSnap = {
+    ...noReceiptMainPassZeroOpen,
+    telemetryReceipt: makeValidReceipt({
+      gateSummary: {
+        ...baseValidReceipt.gateSummary,
+        exactHeadApprovedReview: null,
+      },
+    }),
+  };
+  assert.equal(computeBoardKpiCards(partialReviewNullSnap, "7d")[4].statusLabel, "UNVERIFIED");
+  assert.match(computeBoardKpiCards(partialReviewNullSnap, "7d")[4].value, /99\.0%L/);
+
+  // Consumer repo trying to reuse SoftwareFactory repositoryId (1471342715) fails closed
+  const consumerSpoofSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: "Jamula/Spellbook",
+      repositoryId: 999,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      telemetryReceipt: baseValidReceipt,
+    },
+  );
+  assert.equal(consumerSpoofSnap.telemetryReceipt, null);
+  assert.equal(computeBoardKpiCards(consumerSpoofSnap, "7d")[4].statusLabel, "UNVERIFIED");
+
+  // Explicitly conflicting repositoryId on Jamula/SoftwareFactory fails closed in both normalization and hydrated KPI evaluation (#222 review r4736243887)
+  const factoryConflictNormSnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 999,
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      telemetryReceipt: baseValidReceipt,
+      hardStopReceipt: baseHardStopReceipt,
+    },
+  );
+  assert.equal(factoryConflictNormSnap.repositoryId, null);
+  assert.equal(factoryConflictNormSnap.telemetryReceipt, null);
+  assert.equal(factoryConflictNormSnap.hardStopReceipt, null);
+  for (const hydratedConflictId of [999, 0, "999"]) {
+    const hydratedFactoryConflictCards = computeBoardKpiCards(
+      { ...healthySnap, repositoryId: hydratedConflictId },
+      "7d",
+    );
+    assert.equal(hydratedFactoryConflictCards[4].statusLabel, "UNVERIFIED");
+    assert.equal(hydratedFactoryConflictCards[5].statusLabel, "UNVERIFIED");
+  }
+
+  // Stale receipt (> 24h old) renders STALE on compliance & spend cards without poisoning fresh GitHub metadata cards
+  const staleReceipt = makeValidReceipt({
+    observedAtMs: refMs - 90_000_000,
+    executionReceipt: { ...baseValidReceipt.executionReceipt, observedMs: refMs - 90_000_000 },
+  });
+  const staleReceiptSnap = {
+    ...noReceiptMainPassZeroOpen,
+    telemetryReceipt: staleReceipt,
+  };
+  const staleReceiptCards = computeBoardKpiCards(staleReceiptSnap, "7d");
+  assert.equal(staleReceiptCards[4].statusLabel, "STALE");
+  assert.equal(staleReceiptCards[5].statusLabel, "STALE");
+
+  // Valid account-pooled AI credits (`null` spend) keeps value "Unavailable" (`UNATTRIBUTED`) while surfacing fresh hardStopReceipt status
+  const accountPooledSnap = {
+    ...noReceiptMainPassZeroOpen,
+    hardStopReceipt: baseHardStopReceipt,
+    telemetryReceipt: makeValidReceipt({
+      executionReceipt: {
+        ...baseValidReceipt.executionReceipt,
+        cost: { state: "unknown", verified: false, currency: null, amountMicros: null },
+      },
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        cloudSandbox: { attributionScope: "account", sandboxSeconds: null },
+        aiCredits: {
+          attributionScope: "account",
+          aiCreditsUsed: null,
+          incrementalBilledUsdCents: null,
+        },
+      },
+    }),
+  };
+  const accountPooledCards = computeBoardKpiCards(accountPooledSnap, "7d");
+  assert.equal(accountPooledCards[5].value, "Unavailable");
+  assert.equal(accountPooledCards[5].statusLabel, "UNATTRIBUTED");
+  assert.match(accountPooledCards[5].sub, /Acct hard-stop verified \(<=60s\) · repo AI spend unattributed · 0 bypasses/);
+
+  // Repository-attributed unmeasured spend (`incrementalBilledUsdCents: null`) preserves valid gateSummary coverage while keeping spend `Unavailable` (`UNVERIFIED`, never `$0.00` — #222 review r4735104454)
+  const repoNullSpendSnap = {
+    ...noReceiptMainPassZeroOpen,
+    hardStopReceipt: baseHardStopReceipt,
+    telemetryReceipt: makeValidReceipt({
+      executionReceipt: {
+        ...baseValidReceipt.executionReceipt,
+        cost: { state: "unknown", verified: false, currency: null, amountMicros: null },
+      },
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        aiCredits: {
+          attributionScope: "repository",
+          aiCreditsUsed: 4,
+          incrementalBilledUsdCents: null,
+        },
+      },
+    }),
+  };
+  const repoNullSpendCards = computeBoardKpiCards(repoNullSpendSnap, "7d");
+  assert.equal(repoNullSpendCards[4].statusLabel, "COMPLIANT");
+  assert.equal(repoNullSpendCards[5].value, "Unavailable");
+  assert.equal(repoNullSpendCards[5].statusLabel, "UNVERIFIED");
+  assert.match(repoNullSpendCards[5].sub, /Acct hard-stop verified \(<=60s\) · repo spend unmeasured · 0 bypasses/);
+
+  // Account-pooled with unknown hard-stop and null gateSummary + unknown quota/touches
+  const accountUnknownNoGateSnap = {
+    ...noReceiptMainPassZeroOpen,
+    telemetryReceipt: makeValidReceipt({
+      gateSummary: null,
+      forecastDriftSummary: null,
+      executionReceipt: {
+        ...baseValidReceipt.executionReceipt,
+        quota: { state: "unknown", verified: false, includedOnly: null },
+        cost: { state: "unknown", verified: false, currency: null, amountMicros: null },
+        humanTouches: { state: "unknown", verified: false, count: null },
+      },
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        cloudSandbox: { attributionScope: "unverified", sandboxSeconds: null },
+        accountHardStopStatus: "unknown",
+        aiCredits: {
+          attributionScope: "unverified",
+          aiCreditsUsed: null,
+          incrementalBilledUsdCents: null,
+        },
+      },
+    }),
+  };
+  assert.match(
+    computeBoardKpiCards(accountUnknownNoGateSnap, "7d")[5].sub,
+    /Hard-stop unverified · repo AI spend unattributed/,
+  );
+
+  // Repo-attributed $0 with unknown hard-stop / missing gateSummary renders PARTIAL; non-zero spend & gate bypass render VIOLATION
+  const repoZeroPartialSnap = {
+    ...noReceiptMainPassZeroOpen,
+    telemetryReceipt: makeValidReceipt({
+      gateSummary: null,
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        accountHardStopStatus: "unknown",
+        aiCredits: {
+          attributionScope: "repository",
+          aiCreditsUsed: null,
+          incrementalBilledUsdCents: 0,
+        },
+      },
+    }),
+  };
+  assert.equal(computeBoardKpiCards(repoZeroPartialSnap, "7d")[5].statusLabel, "PARTIAL");
+
+  // Consumer coverage floors (#222 reviews r4735077908 & r4735104377):
+  // 1) Spellbook receipt claiming 95% floor with 96% coverage is rejected (< 97% enrolled Spellbook floor -> UNVERIFIED)
+  const spellbookWeakReceiptSnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 4242,
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: "Jamula/Spellbook",
+      source: "gh-graphql",
+      generatedAt: refIso,
+      telemetryReceipt: makeValidReceipt({
+        repositoryId: 4242,
+        provenance: { ...baseValidReceipt.provenance, callerRepositoryId: 4242 },
+        executionReceipt: { ...baseValidReceipt.executionReceipt, repositoryId: 4242 },
+        gateSummary: {
+          ...baseValidReceipt.gateSummary,
+          minLinePct: 95,
+          minBranchPct: 90,
+          coveredLines: 9600,
+          totalLines: 10000,
+        },
+      }),
+    },
+  );
+  assert.equal(spellbookWeakReceiptSnap.telemetryReceipt, null);
+  assert.equal(computeBoardKpiCards(spellbookWeakReceiptSnap, "7d")[4].statusLabel, "UNVERIFIED");
+
+  // 2) Consumer receipt with >=97% floor but WITHOUT authoritative repoPolicy stays UNVERIFIED (never COMPLIANT)
+  const spellbookNoPolicySnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 4242,
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: "Jamula/Spellbook",
+      source: "gh-graphql",
+      generatedAt: refIso,
+      telemetryReceipt: makeValidReceipt({
+        repositoryId: 4242,
+        provenance: { ...baseValidReceipt.provenance, callerRepositoryId: 4242 },
+        executionReceipt: { ...baseValidReceipt.executionReceipt, repositoryId: 4242 },
+        gateSummary: {
+          ...baseValidReceipt.gateSummary,
+          minLinePct: 97,
+          minBranchPct: 90,
+          coveredLines: 9800,
+          totalLines: 10000,
+        },
+      }),
+    },
+  );
+  const spellbookNoPolicyCards = computeBoardKpiCards(spellbookNoPolicySnap, "7d");
+  assert.equal(spellbookNoPolicyCards[4].value, "Unavailable");
+  assert.equal(spellbookNoPolicyCards[4].statusLabel, "UNVERIFIED");
+  assert.match(spellbookNoPolicyCards[4].sub, /Repo policy unavailable \(>=97%L \/ >=90%B min\)/);
+
+  // 3) Authoritative repoPolicy on Spellbook verifies 97.5% COMPLIANT, flags 96.0% VIOLATION, and rejects weakened/mismatched repoPolicy
+  const validSpellbookPolicy = {
+    repositoryId: 4242,
+    defaultBranch: "main",
+    policyCommitSha: policySha,
+    requiredCoverage: { minLinePct: 97, minBranchPct: 90 },
+  };
+  const spellbookCompliantSnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 4242,
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: "Jamula/Spellbook",
+      source: "gh-graphql",
+      generatedAt: refIso,
+      repoPolicy: validSpellbookPolicy,
+      hardStopReceipt: baseHardStopReceipt,
+      telemetryReceipt: makeValidReceipt({
+        repositoryId: 4242,
+        provenance: { ...baseValidReceipt.provenance, callerRepositoryId: 4242 },
+        executionReceipt: { ...baseValidReceipt.executionReceipt, repositoryId: 4242 },
+        gateSummary: {
+          ...baseValidReceipt.gateSummary,
+          minLinePct: 97,
+          minBranchPct: 90,
+          coveredLines: 9750,
+          totalLines: 10000,
+        },
+      }),
+    },
+  );
+  const sbCompliantCards = computeBoardKpiCards(spellbookCompliantSnap, "7d");
+  assert.equal(sbCompliantCards[4].statusLabel, "COMPLIANT");
+  assert.equal(sbCompliantCards[5].statusLabel, "VERIFIED $0");
+
+  // Invalid / weakened / mismatched repoPolicy or invalid hardStopReceipt fails closed
+  for (const badPolicy of [
+    [],
+    { ...validSpellbookPolicy, requiredCoverage: { minLinePct: 95, minBranchPct: 90 } },
+    { ...validSpellbookPolicy, policyCommitSha: "e".repeat(40) },
+    { ...validSpellbookPolicy, defaultBranch: "trunk" },
+  ]) {
+    assert.equal(
+      computeBoardKpiCards({ ...spellbookCompliantSnap, repoPolicy: badPolicy }, "7d")[4].statusLabel,
+      "UNVERIFIED",
+    );
+  }
+  assert.equal(
+    computeBoardKpiCards({ ...spellbookCompliantSnap, telemetryReceipt: null }, "7d")[4].sub,
+    "Floor >=97%L / >=90%B · receipt unavailable",
+  );
+  assert.equal(
+    buildFactoryBoardSnapshot(
+      {
+        defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+        milestones: [],
+        issues: [],
+        openPulls: [],
+        mergedPulls: [],
+      },
+      {
+        repo: DEFAULT_REPO,
+        source: "gh-graphql",
+        generatedAt: refIso,
+        hardStopReceipt: [],
+      },
+    ).hardStopReceipt,
+    null,
+  );
+  assert.equal(
+    computeBoardKpiCards(
+      { ...staleReceiptSnap, hardStopReceipt: baseHardStopReceipt },
+      "7d",
+    )[5].sub,
+    "Repo spend receipt stale · acct hard-stop verified (<=60s)",
+  );
+
+  // Inherited prototype keys on repoSlug (e.g. "constructor") never resolve NaN coverage floors or bypass 95%/90% baseline (#222 review r4735827955)
+  assert.equal(
+    computeBoardKpiCards({ ...validMinimalSnap, repo: "constructor" }, "7d").every(
+      (c) => c.statusLabel === "UNAVAILABLE",
+    ),
+    true,
+  );
+  const protoKeySnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 7777,
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: "constructor",
+      source: "gh-graphql",
+      generatedAt: refIso,
+      repoPolicy: {
+        schemaVersion: 1,
+        repositoryId: 7777,
+        policyCommitSha: policySha,
+        defaultBranch: "main",
+        telemetryLearning: { enabled: true },
+        requiredCoverage: { minLinePct: 0, minBranchPct: 0 },
+      },
+      telemetryReceipt: makeValidReceipt({
+        repositoryId: 7777,
+        provenance: { ...baseValidReceipt.provenance, callerRepositoryId: 7777 },
+        executionReceipt: { ...baseValidReceipt.executionReceipt, repositoryId: 7777 },
+        gateSummary: {
+          ...baseValidReceipt.gateSummary,
+          minLinePct: 0,
+          minBranchPct: 0,
+          coveredLines: 0,
+          totalLines: 100,
+          coveredBranches: 0,
+          totalBranches: 100,
+        },
+      }),
+    },
+  );
+  assert.equal(protoKeySnap.repoPolicy, null);
+  assert.equal(protoKeySnap.telemetryReceipt, null);
+  const orgConstructorSnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 7778,
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/constructor", source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.match(computeBoardKpiCards(orgConstructorSnap, "7d")[4].sub, />=95%L \/ >=90%B/);
+
+  // Canonical slug keys for enrolled consumer floors including Jamula/FamilyHub (#222 review r4736486648)
+  assert.equal(Object.hasOwn(BOARD_KPI_SLOS.enrolledConsumerFloors, "jamula/familyhub"), true);
+  assert.equal(Object.hasOwn(BOARD_KPI_SLOS.enrolledConsumerFloors, "familyhub"), false);
+  assert.deepEqual(BOARD_KPI_SLOS.enrolledConsumerFloors["jamula/familyhub"], {
+    minLinePct: 95,
+    minBranchPct: 90,
+  });
+  const familyHubSnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 1431589772,
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/FamilyHub", source: "gh-graphql", generatedAt: refIso },
+  );
+  assert.match(computeBoardKpiCards(familyHubSnap, "7d")[4].sub, />=95%L \/ >=90%B/);
+  const stricterFamilyHubSlos = {
+    ...BOARD_KPI_SLOS,
+    enrolledConsumerFloors: {
+      ...BOARD_KPI_SLOS.enrolledConsumerFloors,
+      "jamula/familyhub": { minLinePct: 96, minBranchPct: 92 },
+    },
+  };
+  assert.match(
+    computeBoardKpiCards(familyHubSnap, "7d", stricterFamilyHubSlos)[4].sub,
+    />=96%L \/ >=92%B/,
+  );
+  assert.equal(
+    computeBoardKpiCards(familyHubSnap, "7d", {
+      ...BOARD_KPI_SLOS,
+      enrolledConsumerFloors: { familyhub: { minLinePct: 95, minBranchPct: 90 } },
+    })[4].statusLabel,
+    "UNAVAILABLE",
+  );
+
+  const consumerViolationSnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 4242,
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: "Jamula/Spellbook",
+      source: "gh-graphql",
+      generatedAt: refIso,
+      repoPolicy: validSpellbookPolicy,
+      telemetryReceipt: makeValidReceipt({
+        repositoryId: 4242,
+        provenance: { ...baseValidReceipt.provenance, callerRepositoryId: 4242 },
+        executionReceipt: {
+          ...baseValidReceipt.executionReceipt,
+          repositoryId: 4242,
+          cost: { state: "unknown", verified: false, currency: null, amountMicros: null },
+        },
+        gateSummary: {
+          ...baseValidReceipt.gateSummary,
+          minLinePct: 97,
+          minBranchPct: 90,
+          coveredLines: null,
+          totalLines: null,
+          coveredBranches: null,
+          totalBranches: null,
+          gateBypasses: 1,
+        },
+        billingAttribution: {
+          ...baseValidReceipt.billingAttribution,
+          accountHardStopStatus: "unknown",
+          aiCredits: {
+            attributionScope: "repository",
+            aiCreditsUsed: 5,
+            incrementalBilledUsdCents: 25,
+          },
+        },
+      }),
+    },
+  );
+  const violationCards = computeBoardKpiCards(consumerViolationSnap, "7d");
+  assert.equal(violationCards[4].value, "Gate failed");
+  assert.equal(violationCards[4].statusLabel, "VIOLATION");
+  assert.equal(violationCards[4].statusTone, "red");
+  assert.equal(violationCards[5].value, "$0.25 AI");
+  assert.equal(violationCards[5].statusLabel, "VIOLATION");
+  assert.equal(violationCards[5].statusTone, "red");
+
+  // AI-only zero spend with unknown execution cost or unverified Actions/storage/sandbox attribution never claims VERIFIED $0 (#222 review r4735477728)
+  for (const aiOnlyReceipt of [
+    makeValidReceipt({
+      executionReceipt: {
+        ...baseValidReceipt.executionReceipt,
+        cost: { state: "unknown", verified: false, currency: null, amountMicros: null },
+      },
+    }),
+    makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        actionsCompute: { attributionScope: "unverified", billedEntityScope: "unknown" },
+      },
+    }),
+    makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        artifactStorage: { attributionScope: "unverified", billedEntityScope: "unknown" },
+      },
+    }),
+    makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        cloudSandbox: { attributionScope: "account", sandboxSeconds: null },
+      },
+    }),
+  ]) {
+    const aiOnlyCards = computeBoardKpiCards(
+      { ...healthySnap, telemetryReceipt: aiOnlyReceipt, hardStopReceipt: baseHardStopReceipt },
+      "7d",
+    );
+    assert.equal(aiOnlyCards[5].value, "$0.00 AI");
+    assert.equal(aiOnlyCards[5].statusLabel, "AI-ONLY $0");
+    assert.equal(aiOnlyCards[5].statusTone, "muted");
+    assert.match(aiOnlyCards[5].sub, /Total repo spend unverified/);
+  }
+
+  // Gate/security violation with $0 repo spend and verified hard-stop + gate violation with unattributed AI pool
+  const repoZeroSafetyBadSnap = {
+    ...noReceiptMainPassZeroOpen,
+    hardStopReceipt: baseHardStopReceipt,
+    telemetryReceipt: makeValidReceipt({
+      gateSummary: { ...baseValidReceipt.gateSummary, securityClear: false, gateBypasses: null },
+    }),
+  };
+  assert.match(computeBoardKpiCards(repoZeroSafetyBadSnap, "7d")[4].sub, /Bypasses unknown/);
+  assert.match(computeBoardKpiCards(repoZeroSafetyBadSnap, "7d")[5].sub, /Security\/policy gate violation · acct hard-stop verified \(<=60s\)/);
+
+  const unattributedSafetyBadSnap = {
+    ...noReceiptMainPassZeroOpen,
+    telemetryReceipt: makeValidReceipt({
+      executionReceipt: {
+        ...baseValidReceipt.executionReceipt,
+        cost: { state: "unknown", verified: false, currency: null, amountMicros: null },
+      },
+      gateSummary: { ...baseValidReceipt.gateSummary, gateBypasses: 2 },
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        cloudSandbox: { attributionScope: "unverified", sandboxSeconds: null },
+        accountHardStopStatus: "verified-enforced",
+        aiCredits: { attributionScope: "unverified", aiCreditsUsed: null, incrementalBilledUsdCents: null },
+      },
+    }),
+  };
+  assert.equal(computeBoardKpiCards(unattributedSafetyBadSnap, "7d")[5].statusLabel, "VIOLATION");
+
+  // Evaluation-time expiry (#222 review r4735210979): aged baked snapshots and paused boards expire receipt-derived badges deterministically against evalNowMs
+  const twoDaysLaterMs = refMs + 2 * 86_400_000;
+  const agedEvalCards = computeBoardKpiCards(healthySnap, "7d", BOARD_KPI_SLOS, twoDaysLaterMs);
+  assert.equal(agedEvalCards[4].statusLabel, "STALE");
+  assert.equal(agedEvalCards[5].statusLabel, "STALE");
+  // Hard-stop expires at >60s while 24h telemetryReceipt stays fresh (downgrading VERIFIED $0 -> PARTIAL)
+  const seventySecLaterCards = computeBoardKpiCards(healthySnap, "7d", BOARD_KPI_SLOS, refMs + 70_000);
+  assert.equal(seventySecLaterCards[4].statusLabel, "COMPLIANT");
+  assert.equal(seventySecLaterCards[5].value, "$0.00");
+  assert.equal(seventySecLaterCards[5].statusLabel, "PARTIAL");
+  assert.match(seventySecLaterCards[5].sub, /Hard-stop stale \(>60s\)/);
+  // Invalid or clock-skewed evalNowMs (< observedAtMs) fails closed to UNVERIFIED
+  for (const badEvalNow of [-1, Number.NaN, "bad", refMs - 60_000]) {
+    const badNowCards = computeBoardKpiCards(healthySnap, "7d", BOARD_KPI_SLOS, badEvalNow);
+    assert.equal(badNowCards[4].statusLabel, "UNVERIFIED");
+    assert.equal(badNowCards[5].statusLabel, "UNVERIFIED");
+  }
+
+  // Client expiry timer re-renders and expires VERIFIED $0 even while auto-refresh is paused
+  let clientClockMs = refMs;
+  let pendingExpiryCb = null;
+  let clearedTimers = 0;
+  const makeMiniEl = () => ({
+    hidden: false,
+    open: false,
+    value: "20",
+    options: [{ value: "20" }],
+    textContent: "",
+    innerHTML: "",
+    className: "",
+    setAttribute() {},
+    getAttribute() {
+      return null;
+    },
+    addEventListener() {},
+    appendChild() {},
+    querySelectorAll() {
+      return [];
+    },
+  });
+  const miniEls = new Map(
+    [
+      "sse-dot",
+      "sse-text",
+      "repo-pill",
+      "status-text",
+      "toggle-pause",
+      "interval-select",
+      "pr-timeframe-select",
+      "updated-text",
+      "source-text",
+      "error-banner",
+      "kpi-grid",
+      "milestones-grid",
+      "open-prs-wrap",
+      "merged-prs-wrap",
+      "merged-prs-drawer",
+      "merged-prs-summary",
+      "refresh-now",
+      "pr-filters",
+    ].map((id) => [id, makeMiniEl()]),
+  );
+  const pausedEnvelope = {
+    seq: 1,
+    config: { repo: DEFAULT_REPO, intervalSeconds: 60, paused: true, status: "Paused" },
+    snapshot: healthySnap,
+  };
+  let sseStateCb = null;
+  const pausedClientWin = {
+    Date: { now: () => clientClockMs },
+    setTimeout: (cb) => {
+      pendingExpiryCb = cb;
+      return { unref() {} };
+    },
+    clearTimeout: () => {
+      clearedTimers += 1;
+    },
+    document: {
+      body: { getAttribute: () => "" },
+      activeElement: null,
+      getElementById: (id) => miniEls.get(id),
+      createElement: () => makeMiniEl(),
+    },
+    EventSource: class {
+      addEventListener(ev, fn) {
+        if (ev === "state") sseStateCb = fn;
+      }
+    },
+    fetch: async () => new Response(JSON.stringify(pausedEnvelope), { status: 200 }),
+  };
+  initFactoryBoardClient(pausedClientWin);
+  sseStateCb({ data: JSON.stringify(pausedEnvelope) });
+  assert.match(miniEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+  assert.equal(typeof pendingExpiryCb, "function");
+  // Advance viewer clock past 60s while refresh remains paused -> local expiry timer downgrades VERIFIED $0 to PARTIAL
+  clientClockMs = refMs + 65_000;
+  pendingExpiryCb();
+  assert.doesNotMatch(miniEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+  assert.match(miniEls.get("kpi-grid").innerHTML, /Hard-stop stale \(&gt;60s\)/);
+  // Cold/unavailable state clears any scheduled receipt expiry timer
+  sseStateCb({
+    data: JSON.stringify({
+      seq: 2,
+      config: pausedEnvelope.config,
+      snapshot: buildUnavailableSnapshot({
+        repo: DEFAULT_REPO,
+        generatedAt: refIso,
+        error: { code: "OFFLINE", message: "offline" },
+        previousSnapshot: null,
+      }),
+    }),
+  });
+  assert.equal(clearedTimers >= 1, true);
+});
