@@ -1,10 +1,12 @@
-// Read-only, deterministic MCP server and multi-agent isolation connector (#136).
+// Read-only, deterministic MCP server and multi-agent isolation connector (#136, #182, #197).
 import { createHash } from 'node:crypto';
+import { createServer as createNodeHttpServer } from 'node:http';
 import { types } from 'node:util';
 import { planLanes } from '../engineering-coordinator/planner.mjs';
 import { buildReadOnlyOnboardingPlan, evaluateConsumerOnboardingSuccess } from './consumer-onboarding.mjs';
 import { selectScopedGuidanceAndLessons } from './curated-lessons.mjs';
 import { fetchFactoryBoardSnapshot } from './factory-board.mjs';
+import { startLocalSdk, validateLocalOtlpEnvironment } from './local-otel-sdk.mjs';
 import {
   SPECIALIST_ROLES,
   validateKnowledgeMap,
@@ -19,12 +21,20 @@ import {
   DEFAULT_FACTORY_SCOPE,
   guardedSquashEvidence as evaluateProtectedSquash
 } from './protected-squash.mjs';
+import { telemetrySummary } from './telemetry.mjs';
 
 export const CONNECTOR_PROTOCOL_VERSION = '1.0.0';
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 export const MCP_SERVER_NAME = 'softwarefactory-mcp-connector';
 export const MAX_MCP_REQUEST_BYTES = 65_536;
 export const MAX_MCP_FRAMED_LINES = 100;
+export const MCP_HTTP_ENDPOINT_PATH = '/mcp';
+export const MCP_HEALTHZ_PATH = '/healthz';
+export const DEFAULT_MCP_HTTP_HOST = '127.0.0.1';
+export const DEFAULT_MCP_HTTP_PORT = 3847;
+export const ALLOWED_MCP_BIND_HOSTS = Object.freeze(['127.0.0.1', '::1']);
+export const ALLOWED_MCP_LOOPBACK_HOSTNAMES = Object.freeze(['127.0.0.1', '[::1]', 'localhost']);
+export const SUPPORTED_MCP_TRANSPORTS = Object.freeze(['stdio', 'http']);
 
 export const CROSS_MODEL_MODES = Object.freeze([
   'independent-review',
@@ -1683,6 +1693,167 @@ const serializeMcpStdioFrame = response =>
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
 
+const serializeMcpContentLengthFrame = response => {
+  const body = serializeMcpStdioFrame(response);
+  return `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`;
+};
+
+const STDIO_HEADER_PREFIXES = Object.freeze(['content-length:', 'content-type:']);
+const MAX_STDIO_HEADER_PREFIX_LEN = 15;
+const CRLF_CRLF = Buffer.from('\r\n\r\n');
+const MAX_STDIO_HEADER_BYTES = 256;
+const BOARD_QUEUES_BY_MAP = new WeakMap();
+const BOARD_RATE_LIMITS_BY_TRANSPORT = new WeakMap();
+
+function resolveBoardRateLimitsMap(explicitMap, transport, validTransport) {
+  if (explicitMap !== undefined) return explicitMap;
+  if (!validTransport) return new Map();
+  let cached = BOARD_RATE_LIMITS_BY_TRANSPORT.get(transport);
+  if (cached === undefined) {
+    cached = new Map();
+    BOARD_RATE_LIMITS_BY_TRANSPORT.set(transport, cached);
+  }
+  return cached;
+}
+
+const matchesPrefixIgnoreCase = (buf, prefix) => {
+  const limit = Math.min(buf.length, prefix.length);
+  for (let i = 0; i < limit; i++) {
+    const code = buf[i] >= 65 && buf[i] <= 90 ? buf[i] + 32 : buf[i];
+    if (code !== prefix.charCodeAt(i)) return false;
+  }
+  return true;
+};
+
+const matchesStdioHeaderPrefix = buf =>
+  STDIO_HEADER_PREFIXES.some(prefix => matchesPrefixIgnoreCase(buf, prefix));
+
+const hasCompleteStdioHeaderPrefix = buf =>
+  STDIO_HEADER_PREFIXES.some(prefix => buf.length >= prefix.length && matchesPrefixIgnoreCase(buf, prefix));
+
+function parseStdioHeaderLength(headerBuf) {
+  const lines = headerBuf.toString('latin1').split('\r\n');
+  let length = null;
+  for (const line of lines) {
+    const match = /^([A-Za-z0-9-]+):[ \t]*([\x20-\x7e]+)$/.exec(line);
+    if (!match) return { ok: false, code: -32700, message: 'PARSE_ERROR', reason: 'MALFORMED_JSON' };
+    const name = match[1].toLowerCase();
+    if (name === 'content-length') {
+      if (length !== null || !/^\d+$/.test(match[2])) {
+        return { ok: false, code: -32700, message: 'PARSE_ERROR', reason: 'MALFORMED_JSON' };
+      }
+      length = Number(match[2]);
+    } else if (name !== 'content-type') {
+      return { ok: false, code: -32700, message: 'PARSE_ERROR', reason: 'MALFORMED_JSON' };
+    }
+  }
+  if (!Number.isSafeInteger(length)) {
+    return { ok: false, code: -32700, message: 'PARSE_ERROR', reason: 'MALFORMED_JSON' };
+  }
+  if (length > MAX_MCP_REQUEST_BYTES) {
+    return { ok: false, code: -32600, message: 'INVALID_REQUEST', reason: 'PAYLOAD_TOO_LARGE' };
+  }
+  return { ok: true, length };
+}
+
+function extractContextAndBoardTransport(context, defaultAuthorized = false) {
+  let transport;
+  let requestContext = context;
+  if (isPlainObject(context) && Object.hasOwn(context, 'boardTransport')) {
+    transport = context.boardTransport;
+    requestContext = Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'boardTransport'));
+  }
+  if (defaultAuthorized && isPlainObject(requestContext) && requestContext.authorizedRepositories === undefined) {
+    requestContext = {
+      ...requestContext,
+      authorizedRepositories: [{
+        repositoryId: DEFAULT_FACTORY_SCOPE.repositoryId,
+        repository: DEFAULT_FACTORY_SCOPE.repository
+      }]
+    };
+  }
+  const validTransport = isPlainObject(transport) &&
+    hasAllowedKeys(transport, ['request']) && typeof transport.request === 'function';
+  return { requestContext, transport, validTransport };
+}
+
+async function evaluateMcpTextFrame(text, {
+  requestContext,
+  transport,
+  validTransport,
+  boardRateLimits,
+  raceWithDisconnect = promise => promise,
+  getDisconnectError = () => null
+}) {
+  let response = handleMcpConnectorRequest(text, requestContext);
+  if (validTransport && response?.result?.structuredContent?.reason === 'BOARD_TRANSPORT_REQUIRED') {
+    const envelope = JSON.parse(text);
+    const entry = parseAuthorizedRepositories(requestContext.authorizedRepositories)
+      .byId.get(envelope.params.arguments.repositoryId);
+    let rateLimitState = boardRateLimits.get(entry.repositoryId);
+    if (!isPlainObject(rateLimitState)) {
+      rateLimitState = {};
+      boardRateLimits.set(entry.repositoryId, rateLimitState);
+    }
+    let repoQueues = BOARD_QUEUES_BY_MAP.get(boardRateLimits);
+    if (repoQueues === undefined) {
+      repoQueues = new Map();
+      BOARD_QUEUES_BY_MAP.set(boardRateLimits, repoQueues);
+    }
+    const priorRead = repoQueues.get(entry.repositoryId) ?? Promise.resolve();
+    const runSerializedRead = async () => {
+      const callState = {
+        blockedUntilMs: Number.isFinite(rateLimitState.blockedUntilMs) ? rateLimitState.blockedUntilMs : 0,
+        nextPollAtMs: Number.isFinite(rateLimitState.nextPollAtMs) ? rateLimitState.nextPollAtMs : 0
+      };
+      const controller = new AbortController();
+      let timer;
+      let active = true;
+      try {
+        const snapshot = await raceWithDisconnect(Promise.race([
+          fetchFactoryBoardSnapshot({
+            repo: entry.repository,
+            rateLimitState: callState,
+            execGh: async () => { throw new Error('DISABLED'); },
+            request: (url, options) => {
+              if (!active) throw new Error('BOARD_READ_EXPIRED');
+              return transport.request(url, { ...options, signal: controller.signal });
+            }
+          }),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('BOARD_READ_TIMEOUT')), 5000);
+          })
+        ]));
+        if (Number.isFinite(callState.blockedUntilMs)) {
+          rateLimitState.blockedUntilMs = Math.max(rateLimitState.blockedUntilMs ?? 0, callState.blockedUntilMs);
+        }
+        if (Number.isFinite(callState.nextPollAtMs)) {
+          rateLimitState.nextPollAtMs = Math.max(rateLimitState.nextPollAtMs ?? 0, callState.nextPollAtMs);
+        }
+        const inspected = inspectBoundedPlainTree(snapshot);
+        return snapshot.ok !== true
+          ? jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'))
+          : inspected.valid && !inspected.hasSecret &&
+            Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_MCP_REQUEST_BYTES
+            ? jsonRpcResult(envelope.id, toolCallOutcome(snapshot, false))
+            : jsonRpcResult(envelope.id, wrapperDenied('BOARD_RESULT_UNSAFE'));
+      } catch {
+        const disconnectError = getDisconnectError();
+        if (disconnectError !== null) throw disconnectError;
+        return jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'));
+      } finally {
+        active = false;
+        controller.abort();
+        clearTimeout(timer);
+      }
+    };
+    const currentRead = priorRead.then(runSerializedRead, runSerializedRead);
+    repoQueues.set(entry.repositoryId, currentRead.then(() => {}, () => {}));
+    response = await currentRead;
+  }
+  return response;
+}
+
 const framedBatchDenied = reason => Object.freeze({
   shadow: true,
   valid: false,
@@ -1792,14 +1963,7 @@ export function processMcpFramedMessages(lines, context = {}) {
 // Transport is injected separately from JSON-only authorization context; defaults never reach gh or fetch.
 export async function startMcpStdioServer({ input = process.stdin, output = process.stdout, env = process.env, context = {} } = {}) {
   void env;
-  let transport;
-  let requestContext = context;
-  if (isPlainObject(context) && Object.hasOwn(context, 'boardTransport')) {
-    transport = context.boardTransport;
-    requestContext = Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'boardTransport'));
-  }
-  const validTransport = isPlainObject(transport) &&
-    hasAllowedKeys(transport, ['request']) && typeof transport.request === 'function';
+  const { requestContext, transport, validTransport } = extractContextAndBoardTransport(context, false);
   let streamFailure = input.errored ?? output.errored ??
     (output.destroyed || !output.writable ? new Error('OUTPUT_CLOSED') : null);
   const failureWaiters = new Set();
@@ -1824,15 +1988,20 @@ export async function startMcpStdioServer({ input = process.stdin, output = proc
   output.on('close', onClose);
   let pending = Buffer.alloc(0);
   let oversized = false;
+  let framingMode = null;
+  let expectedBodyBytes = 0;
   let activeWrite = Promise.resolve();
   const boardRateLimits = new Map();
-  const writeFrame = async response => {
+  const writeFrame = async (response, contentLengthFramed = false) => {
     if (response === null) return;
+    const wire = contentLengthFramed
+      ? serializeMcpContentLengthFrame(response)
+      : `${serializeMcpStdioFrame(response)}\n`;
     let onDrain;
     try {
       let drainDone = Promise.resolve();
       const writeDone = new Promise((resolve, reject) => {
-        if (!output.write(`${serializeMcpStdioFrame(response)}\n`, 'utf8', error => {
+        if (!output.write(wire, 'utf8', error => {
           if (error) reject(error);
           else resolve();
         })) {
@@ -1851,65 +2020,40 @@ export async function startMcpStdioServer({ input = process.stdin, output = proc
       if (onDrain !== undefined) output.off('drain', onDrain);
     }
   };
-  const handleFrame = async () => {
-    let response;
-    if (oversized) {
-      response = jsonRpcError(null, -32600, 'INVALID_REQUEST', 'PAYLOAD_TOO_LARGE');
-    } else {
-      let text;
-      try {
-        const bytes = pending.length && pending[pending.length - 1] === 13 ? pending.subarray(0, -1) : pending;
-        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      } catch {
-        response = jsonRpcError(null, -32700, 'PARSE_ERROR', 'MALFORMED_JSON');
-      }
-      if (text !== undefined) response = handleMcpConnectorRequest(text, requestContext);
-      if (validTransport && response?.result?.structuredContent?.reason === 'BOARD_TRANSPORT_REQUIRED') {
-        const envelope = JSON.parse(text);
-        const entry = parseAuthorizedRepositories(requestContext.authorizedRepositories).byId.get(envelope.params.arguments.repositoryId);
-        let rateLimitState = boardRateLimits.get(entry.repositoryId);
-        if (rateLimitState === undefined) {
-          rateLimitState = {};
-          boardRateLimits.set(entry.repositoryId, rateLimitState);
-        }
-        const controller = new AbortController();
-        let timer;
-        let active = true;
-        try {
-          const snapshot = await untilSettledOrFailed(Promise.race([
-            fetchFactoryBoardSnapshot({
-              repo: entry.repository,
-              rateLimitState,
-              execGh: async () => { throw new Error('DISABLED'); },
-              request: (url, options) => {
-                if (!active) throw new Error('BOARD_READ_EXPIRED');
-                return transport.request(url, { ...options, signal: controller.signal });
-              }
-            }),
-            new Promise((_, reject) => {
-              timer = setTimeout(() => reject(new Error('BOARD_READ_TIMEOUT')), 5000);
-            })
-          ]));
-          const inspected = inspectBoundedPlainTree(snapshot);
-          response = snapshot.ok !== true
-            ? jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'))
-            : inspected.valid && !inspected.hasSecret &&
-            Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_MCP_REQUEST_BYTES
-            ? jsonRpcResult(envelope.id, toolCallOutcome(snapshot, false))
-            : jsonRpcResult(envelope.id, wrapperDenied('BOARD_RESULT_UNSAFE'));
-        } catch {
-          if (streamFailure !== null) throw streamFailure;
-          response = jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'));
-        } finally {
-          active = false;
-          controller.abort();
-          clearTimeout(timer);
-        }
-      }
+  const evaluateDecodedBytes = async (rawBytes, contentLengthFramed) => {
+    if (rawBytes.length === 0 && contentLengthFramed) {
+      await writeFrame(jsonRpcError(null, -32700, 'PARSE_ERROR', 'EMPTY_PAYLOAD'), true);
+      return;
     }
+    let response;
+    let text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+    } catch {
+      response = jsonRpcError(null, -32700, 'PARSE_ERROR', 'MALFORMED_JSON');
+    }
+    if (text !== undefined) {
+      response = await evaluateMcpTextFrame(text, {
+        requestContext,
+        transport,
+        validTransport,
+        boardRateLimits,
+        raceWithDisconnect: untilSettledOrFailed,
+        getDisconnectError: () => streamFailure
+      });
+    }
+    await writeFrame(response, contentLengthFramed);
+  };
+  const handleNewlineFrame = async () => {
+    if (oversized) {
+      pending = Buffer.alloc(0);
+      oversized = false;
+      await writeFrame(jsonRpcError(null, -32600, 'INVALID_REQUEST', 'PAYLOAD_TOO_LARGE'), false);
+      return;
+    }
+    const bytes = pending.length && pending[pending.length - 1] === 13 ? pending.subarray(0, -1) : pending;
     pending = Buffer.alloc(0);
-    oversized = false;
-    await writeFrame(response);
+    await evaluateDecodedBytes(bytes, false);
   };
   const chunks = [];
   let inputEnded = input.readableEnded === true || input.destroyed === true;
@@ -1938,17 +2082,90 @@ export async function startMcpStdioServer({ input = process.stdin, output = proc
   input.on('error', onInputError);
   input.on('close', onInputClose);
   try {
-    while (true) {
+    let corruptHeaderStream = false;
+    while (!corruptHeaderStream) {
       if (chunks.length === 0 && !inputEnded) {
+        const waitNext = new Promise(resolve => { notifyPump = resolve; });
         input.resume();
-        await untilSettledOrFailed(new Promise(resolve => { notifyPump = resolve; }));
+        if (chunks.length === 0 && !inputEnded) {
+          await untilSettledOrFailed(waitNext);
+        } else {
+          notifyPump = undefined;
+        }
         continue;
       }
       if (streamFailure !== null) throw streamFailure;
       if (chunks.length === 0) break;
       const bytes = chunks.shift();
       let start = 0;
-      while (start < bytes.length) {
+      while (start < bytes.length && !corruptHeaderStream) {
+        if (framingMode === null) {
+          const needPrefix = MAX_STDIO_HEADER_PREFIX_LEN - pending.length;
+          const probe = needPrefix > 0
+            ? Buffer.concat([pending, bytes.subarray(start, Math.min(bytes.length, start + needPrefix))])
+            : pending;
+          if (matchesStdioHeaderPrefix(probe)) {
+            start += probe.length - pending.length;
+            pending = probe;
+            if (hasCompleteStdioHeaderPrefix(pending)) {
+              framingMode = 'header';
+            }
+            continue;
+          }
+          framingMode = 'newline';
+        }
+        if (framingMode === 'header') {
+          const nl = bytes.indexOf(10, start);
+          const room = MAX_STDIO_HEADER_BYTES + 4 - pending.length;
+          const rawEnd = nl < 0 ? bytes.length : nl + 1;
+          const take = Math.min(rawEnd - start, room);
+          if (take > 0) {
+            pending = Buffer.concat([pending, bytes.subarray(start, start + take)]);
+            start += take;
+          }
+          const delim = pending.indexOf(CRLF_CRLF);
+          if (delim < 0) {
+            if (pending.length >= MAX_STDIO_HEADER_BYTES + 4) {
+              await writeFrame(jsonRpcError(null, -32700, 'PARSE_ERROR', 'MALFORMED_JSON'), true);
+              pending = Buffer.alloc(0);
+              framingMode = null;
+              corruptHeaderStream = true;
+            }
+            continue;
+          }
+          const parsedHeader = parseStdioHeaderLength(pending.subarray(0, delim));
+          pending = pending.subarray(delim + 4);
+          if (!parsedHeader.ok) {
+            await writeFrame(jsonRpcError(null, parsedHeader.code, parsedHeader.message, parsedHeader.reason), true);
+            pending = Buffer.alloc(0);
+            framingMode = null;
+            corruptHeaderStream = true;
+            continue;
+          }
+          if (parsedHeader.length === 0) {
+            framingMode = null;
+            await evaluateDecodedBytes(Buffer.alloc(0), true);
+            continue;
+          }
+          expectedBodyBytes = parsedHeader.length;
+          framingMode = 'body';
+          continue;
+        }
+        if (framingMode === 'body') {
+          const needed = expectedBodyBytes - pending.length;
+          if (needed > 0) {
+            const take = Math.min(needed, bytes.length - start);
+            pending = Buffer.concat([pending, bytes.subarray(start, start + take)]);
+            start += take;
+          }
+          if (pending.length < expectedBodyBytes) continue;
+          const bodyBytes = pending;
+          pending = Buffer.alloc(0);
+          framingMode = null;
+          expectedBodyBytes = 0;
+          await evaluateDecodedBytes(bodyBytes, true);
+          continue;
+        }
         const newline = bytes.indexOf(10, start);
         const end = newline < 0 ? bytes.length : newline;
         const part = bytes.subarray(start, end);
@@ -1963,13 +2180,19 @@ export async function startMcpStdioServer({ input = process.stdin, output = proc
         if (newline < 0) break;
         if (pending.length > MAX_MCP_REQUEST_BYTES &&
             pending[pending.length - 1] !== 13) oversized = true;
-        await handleFrame();
+        framingMode = null;
+        await handleNewlineFrame();
         start = newline + 1;
       }
     }
-    if (pending.length || oversized) {
+    if (!corruptHeaderStream && (framingMode === 'header' || framingMode === 'body')) {
+      pending = Buffer.alloc(0);
+      framingMode = null;
+      await writeFrame(jsonRpcError(null, -32700, 'PARSE_ERROR', 'MALFORMED_JSON'), true);
+    } else if (!corruptHeaderStream && (pending.length || oversized)) {
       if (pending.length > MAX_MCP_REQUEST_BYTES) oversized = true;
-      await handleFrame();
+      framingMode = null;
+      await handleNewlineFrame();
     }
   } finally {
     input.off('data', onData);
@@ -1984,44 +2207,759 @@ export async function startMcpStdioServer({ input = process.stdin, output = proc
   }
 }
 
-export async function runMcpStdioCli({
-  input = process.stdin,
-  output = process.stdout,
-  stderr = process.stderr,
-  env = process.env
-} = {}) {
-  if (env === null || typeof env !== 'object') {
-    stderr.write('Invalid MCP repository enrollment.\n');
-    return 1;
+function parseCliEnrollment(env) {
+  if (env === null || typeof env !== 'object' || types.isProxy(env)) {
+    return { ok: false };
   }
   const rawEnrollment = env.SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES;
   let authorizedRepositories = [{
     repositoryId: DEFAULT_FACTORY_SCOPE.repositoryId,
     repository: DEFAULT_FACTORY_SCOPE.repository
   }];
-  let valid = true;
   if (rawEnrollment !== undefined) {
     if (typeof rawEnrollment !== 'string' ||
         Buffer.byteLength(rawEnrollment, 'utf8') > MAX_MCP_REQUEST_BYTES) {
-      valid = false;
-    } else {
-      try {
-        authorizedRepositories = JSON.parse(rawEnrollment);
-        valid = validateMcpConnectorEnrollment(authorizedRepositories);
-      } catch {
-        valid = false;
+      return { ok: false };
+    }
+    try {
+      authorizedRepositories = JSON.parse(rawEnrollment);
+      if (!validateMcpConnectorEnrollment(authorizedRepositories)) {
+        return { ok: false };
       }
+    } catch {
+      return { ok: false };
     }
   }
-  if (!valid) {
+  return { ok: true, authorizedRepositories };
+}
+
+export async function runMcpStdioCli({
+  input = process.stdin,
+  output = process.stdout,
+  stderr = process.stderr,
+  env = process.env
+} = {}) {
+  const enrollment = parseCliEnrollment(env);
+  if (!enrollment.ok) {
     stderr.write('Invalid MCP repository enrollment.\n');
     return 1;
   }
   try {
-    await startMcpStdioServer({ input, output, env, context: { authorizedRepositories } });
+    await startMcpStdioServer({ input, output, env, context: { authorizedRepositories: enrollment.authorizedRepositories } });
     return 0;
   } catch {
     stderr.write('MCP server stopped.\n');
+    return 1;
+  }
+}
+
+const ALLOWED_HTTP_OPTIONS_KEYS = new Set([
+  'context',
+  'allowedHosts',
+  'allowedOrigins',
+  'observe',
+  'boardRateLimits'
+]);
+const ALLOWED_HTTP_SERVER_KEYS = new Set([
+  'host',
+  'port',
+  'context',
+  'allowedHosts',
+  'allowedOrigins',
+  'observe',
+  'env',
+  'startOtelSdk',
+  'headersTimeoutMs',
+  'requestTimeoutMs'
+]);
+const SINGLE_VALUE_SECURITY_HEADERS = Object.freeze([
+  'host',
+  'origin',
+  'authorization',
+  'proxy-authorization',
+  'content-type',
+  'content-length',
+  'mcp-protocol-version',
+  'mcp-session-id',
+  'sec-fetch-site'
+]);
+const BASE_MCP_HTTP_HEADERS = Object.freeze({
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'mcp-protocol-version': MCP_PROTOCOL_VERSION
+});
+const OTEL_TRIGGER_ENV = /^OTEL_(?:EXPORTER_OTLP_.+|(?:TRACES|METRICS|LOGS)_EXPORTER)$/i;
+
+function parseLoopbackHostAuthority(raw) {
+  if (typeof raw !== 'string') return null;
+  const match = /^(127\.0\.0\.1|localhost|\[::1\])(?::([1-9]\d{0,4}))?$/i.exec(raw);
+  if (!match) return null;
+  const port = match[2] === undefined ? null : Number(match[2]);
+  if (port !== null && port > 65535) return null;
+  const hostname = match[1].toLowerCase();
+  return { hostname, port, authority: port === null ? hostname : `${hostname}:${port}` };
+}
+
+function parseLoopbackOrigin(raw) {
+  if (typeof raw !== 'string') return null;
+  const match = /^(https?):\/\/(127\.0\.0\.1|localhost|\[::1\])(?::([1-9]\d{0,4}))?$/i.exec(raw);
+  if (!match) return null;
+  const scheme = match[1].toLowerCase();
+  const hostname = match[2].toLowerCase();
+  const port = match[3] === undefined ? null : Number(match[3]);
+  if (port !== null && port > 65535) return null;
+  const defaultPort = (scheme === 'http' && port === 80) || (scheme === 'https' && port === 443);
+  return `${scheme}://${hostname}${port === null || defaultPort ? '' : `:${port}`}`;
+}
+
+function normalizeLoopbackBindHost(rawHost) {
+  if (rawHost === '127.0.0.1') return '127.0.0.1';
+  if (rawHost === '::1' || rawHost === '[::1]') return '::1';
+  return null;
+}
+
+function canonicalLoopbackAuthority(parsed, protocol) {
+  const defaultPort = protocol === 'https:' ? 443 : 80;
+  const effectivePort = parsed.port ?? defaultPort;
+  return effectivePort === defaultPort
+    ? parsed.hostname
+    : `${parsed.hostname}:${effectivePort}`;
+}
+
+function parseLoopbackAllowlists(allowedHosts, allowedOrigins) {
+  let hostsList = null;
+  if (allowedHosts !== undefined) {
+    if (!isDenseArray(allowedHosts, 32) || allowedHosts.length === 0) return null;
+    hostsList = [];
+    for (const item of allowedHosts) {
+      const parsed = parseLoopbackHostAuthority(item);
+      if (!parsed) return null;
+      hostsList.push(parsed);
+    }
+  }
+  let originsSet = null;
+  if (allowedOrigins !== undefined) {
+    if (!isDenseArray(allowedOrigins, 32) || allowedOrigins.length === 0) return null;
+    originsSet = new Set();
+    for (const item of allowedOrigins) {
+      const parsed = parseLoopbackOrigin(item);
+      if (!parsed) return null;
+      originsSet.add(parsed);
+    }
+  }
+  return { hostsList, originsSet };
+}
+
+function acceptsJsonResponse(acceptHeader) {
+  if (acceptHeader === null || acceptHeader === undefined || acceptHeader.trim() === '') return true;
+  for (const part of acceptHeader.split(',')) {
+    const segments = part.trim().split(';').map(seg => seg.trim());
+    const media = segments[0]?.toLowerCase();
+    if (media !== 'application/json' && media !== 'application/*' && media !== '*/*') continue;
+    let q = 1;
+    let validParams = true;
+    for (let i = 1; i < segments.length; i++) {
+      const [k, v] = segments[i].split('=').map(s => s?.trim());
+      if (k?.toLowerCase() === 'q') {
+        if (v === undefined || !/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(v)) {
+          validParams = false;
+          break;
+        }
+        q = Number(v);
+      }
+    }
+    if (validParams && q > 0) return true;
+  }
+  return false;
+}
+
+function isJsonContentType(contentTypeHeader) {
+  if (typeof contentTypeHeader !== 'string' || contentTypeHeader.trim() === '') return false;
+  const parts = contentTypeHeader.split(';').map(s => s.trim());
+  if (parts[0].toLowerCase() !== 'application/json') return false;
+  for (let i = 1; i < parts.length; i++) {
+    if (!/^charset="?utf-8"?$/i.test(parts[i])) return false;
+  }
+  return true;
+}
+
+const httpJsonResponse = (status, payload, extraHeaders = {}) => ({
+  status,
+  headers: {
+    ...BASE_MCP_HTTP_HEADERS,
+    'content-type': 'application/json; charset=utf-8',
+    ...extraHeaders
+  },
+  body: serializeMcpStdioFrame(payload),
+  telemetry: status === 403
+    ? { outcome: 'blocked', reason: 'SECURITY' }
+    : status >= 400
+      ? { outcome: 'blocked', reason: 'INVALID_EVIDENCE' }
+      : telemetrySummary(payload?.result?.structuredContent ?? { reason: 'REQUEST_SIMULATED' })
+});
+
+const httpTransportError = (status, error, reason, extraHeaders = {}) =>
+  httpJsonResponse(status, { shadow: true, readOnly: true, error, reason }, extraHeaders);
+
+async function processMcpHttpExchange({
+  method,
+  rawUrl,
+  getHeader,
+  hasDuplicateHeader = () => false,
+  readBodyBytes,
+  options
+}) {
+  if (!isPlainObject(options) || Object.keys(options).some(key => !ALLOWED_HTTP_OPTIONS_KEYS.has(key)) ||
+      (options.observe !== undefined && typeof options.observe !== 'function') ||
+      (options.boardRateLimits !== undefined && !(options.boardRateLimits instanceof Map))) {
+    return httpTransportError(500, 'INVALID_SERVER_OPTIONS', 'INVALID_HTTP_SERVER_CONFIG');
+  }
+  const allowlists = parseLoopbackAllowlists(options.allowedHosts, options.allowedOrigins);
+  if (!allowlists) {
+    return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_CONFIGURATION_FORBIDDEN');
+  }
+  const rawContext = options.context === undefined ? {} : options.context;
+  const { requestContext, transport, validTransport } = extractContextAndBoardTransport(rawContext, true);
+  if (!isValidConnectorContext(requestContext) ||
+      !parseAuthorizedRepositories(requestContext.authorizedRepositories).ok) {
+    return httpTransportError(500, 'INVALID_CONNECTOR_CONTEXT', 'INVALID_CONNECTOR_CONTEXT');
+  }
+
+  const execute = async () => {
+    if (hasDuplicateHeader()) {
+      return httpTransportError(400, 'BAD_REQUEST', 'DUPLICATE_SECURITY_HEADER');
+    }
+    if (getHeader('authorization') !== null || getHeader('proxy-authorization') !== null) {
+      return httpTransportError(403, 'FORBIDDEN', 'CREDENTIAL_HEADER_FORBIDDEN');
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return httpTransportError(400, 'BAD_REQUEST', 'INVALID_REQUEST_URL');
+    }
+    if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+        parsedUrl.username !== '' || parsedUrl.password !== '' || parsedUrl.hash !== '') {
+      return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_HOST_FORBIDDEN');
+    }
+    const urlAuthority = parseLoopbackHostAuthority(parsedUrl.host);
+    if (!urlAuthority) {
+      return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_HOST_FORBIDDEN');
+    }
+    const canonicalUrlAuthority = canonicalLoopbackAuthority(urlAuthority, parsedUrl.protocol);
+    if (allowlists.hostsList !== null &&
+        !allowlists.hostsList.some(
+          allowed => canonicalLoopbackAuthority(allowed, parsedUrl.protocol) === canonicalUrlAuthority
+        )) {
+      return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_HOST_FORBIDDEN');
+    }
+    const hostHeader = getHeader('host');
+    if (hostHeader !== null) {
+      const headerAuthority = parseLoopbackHostAuthority(hostHeader.trim());
+      if (!headerAuthority ||
+          canonicalLoopbackAuthority(headerAuthority, parsedUrl.protocol) !== canonicalUrlAuthority) {
+        return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_HOST_FORBIDDEN');
+      }
+    }
+    const secFetchSite = getHeader('sec-fetch-site');
+    if (secFetchSite !== null && secFetchSite.trim().toLowerCase() === 'cross-site') {
+      return httpTransportError(403, 'FORBIDDEN', 'CROSS_SITE_REQUEST_FORBIDDEN');
+    }
+    const originHeader = getHeader('origin');
+    if (originHeader !== null) {
+      const parsedOrigin = parseLoopbackOrigin(originHeader.trim());
+      if (!parsedOrigin || (allowlists.originsSet !== null && !allowlists.originsSet.has(parsedOrigin))) {
+        return httpTransportError(403, 'FORBIDDEN', 'FORBIDDEN_ORIGIN');
+      }
+    }
+    const protocolVersionHeader = getHeader('mcp-protocol-version');
+    if (protocolVersionHeader !== null && protocolVersionHeader.trim() !== MCP_PROTOCOL_VERSION) {
+      return httpTransportError(400, 'BAD_REQUEST', 'UNSUPPORTED_MCP_PROTOCOL_VERSION');
+    }
+    if (parsedUrl.search !== '') {
+      return httpTransportError(400, 'BAD_REQUEST', 'QUERY_PARAMETERS_FORBIDDEN');
+    }
+
+    if (parsedUrl.pathname === MCP_HEALTHZ_PATH) {
+      if (method !== 'GET') {
+        return httpTransportError(405, 'METHOD_NOT_ALLOWED', 'METHOD_NOT_ALLOWED', { allow: 'GET' });
+      }
+      return {
+        status: 200,
+        headers: { ...BASE_MCP_HTTP_HEADERS, 'content-type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          status: 'ok',
+          shadow: true,
+          readOnly: true,
+          transport: 'streamable-http',
+          serverName: MCP_SERVER_NAME,
+          version: CONNECTOR_PROTOCOL_VERSION,
+          mcpProtocolVersion: MCP_PROTOCOL_VERSION,
+          loopbackOnly: true,
+          remoteHostingAccepted: false,
+          externalMergeAuthorityOnly: true,
+          allowDirectMergeOrPolicyWrite: false
+        }),
+        telemetry: { outcome: 'eligible', reason: 'NONE' }
+      };
+    }
+
+    if (parsedUrl.pathname !== MCP_HTTP_ENDPOINT_PATH) {
+      return httpTransportError(404, 'NOT_FOUND', 'UNKNOWN_MCP_ENDPOINT');
+    }
+    if (getHeader('mcp-session-id') !== null) {
+      return httpTransportError(404, 'NOT_FOUND', 'SESSION_NOT_FOUND');
+    }
+    if (method !== 'POST') {
+      return httpTransportError(405, 'METHOD_NOT_ALLOWED', 'METHOD_NOT_ALLOWED', { allow: 'POST' });
+    }
+    if (!acceptsJsonResponse(getHeader('accept'))) {
+      return httpTransportError(406, 'NOT_ACCEPTABLE', 'NOT_ACCEPTABLE');
+    }
+    if (!isJsonContentType(getHeader('content-type'))) {
+      return httpTransportError(415, 'UNSUPPORTED_MEDIA_TYPE', 'UNSUPPORTED_CONTENT_TYPE');
+    }
+    const contentLengthHeader = getHeader('content-length');
+    if (contentLengthHeader !== null) {
+      const trimmedCl = contentLengthHeader.trim();
+      if (!/^\d+$/.test(trimmedCl)) {
+        return httpTransportError(400, 'BAD_REQUEST', 'INVALID_CONTENT_LENGTH');
+      }
+      if (Number(trimmedCl) > MAX_MCP_REQUEST_BYTES) {
+        return httpJsonResponse(
+          413,
+          jsonRpcError(null, -32600, 'INVALID_REQUEST', 'PAYLOAD_TOO_LARGE'),
+          { connection: 'close' }
+        );
+      }
+    }
+    const bodyResult = await readBodyBytes();
+    if (!bodyResult.ok) {
+      return bodyResult.reason === 'PAYLOAD_TOO_LARGE'
+        ? httpJsonResponse(
+          413,
+          jsonRpcError(null, -32600, 'INVALID_REQUEST', 'PAYLOAD_TOO_LARGE'),
+          { connection: 'close' }
+        )
+        : httpJsonResponse(400, jsonRpcError(null, -32700, 'PARSE_ERROR', 'MALFORMED_JSON'));
+    }
+    if (bodyResult.bytes.length === 0) {
+      return httpJsonResponse(400, jsonRpcError(null, -32700, 'PARSE_ERROR', 'EMPTY_PAYLOAD'));
+    }
+    let text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bodyResult.bytes);
+    } catch {
+      return httpJsonResponse(400, jsonRpcError(null, -32700, 'PARSE_ERROR', 'MALFORMED_JSON'));
+    }
+    const rpcResponse = await evaluateMcpTextFrame(text, {
+      requestContext,
+      transport,
+      validTransport,
+      boardRateLimits: resolveBoardRateLimitsMap(options.boardRateLimits, transport, validTransport)
+    });
+    if (rpcResponse === null) {
+      return {
+        status: 202,
+        headers: { ...BASE_MCP_HTTP_HEADERS },
+        body: null,
+        telemetry: { outcome: 'eligible', reason: 'NONE' }
+      };
+    }
+    if (rpcResponse.error?.code === -32700 || rpcResponse.error?.code === -32600) {
+      const status = rpcResponse.error.data?.reason === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+      return httpJsonResponse(
+        status,
+        rpcResponse,
+        status === 413 ? { connection: 'close' } : {}
+      );
+    }
+    return httpJsonResponse(200, rpcResponse);
+  };
+
+  let pendingExec;
+  const runOnce = () => (pendingExec ??= execute());
+  if (options.observe === undefined) {
+    return runOnce();
+  }
+  try {
+    await options.observe('evaluate', async () => (await runOnce()).telemetry);
+  } catch {
+    // Telemetry observer errors must not discard HTTP responses or evaluate a request twice.
+  }
+  return runOnce();
+}
+
+export async function handleMcpFetchRequest(request, options = {}) {
+  if (!(request instanceof Request)) {
+    const invalid = httpTransportError(400, 'BAD_REQUEST', 'INVALID_FETCH_REQUEST');
+    return new Response(invalid.body, { status: invalid.status, headers: invalid.headers });
+  }
+  const readBodyBytes = async () => {
+    if (request.body === null) return { ok: true, bytes: new Uint8Array(0) };
+    const reader = request.body.getReader();
+    const parts = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_MCP_REQUEST_BYTES) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, reason: 'PAYLOAD_TOO_LARGE' };
+        }
+        parts.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+      return { ok: true, bytes: Buffer.concat(parts, total) };
+    } catch {
+      return { ok: false, reason: 'MALFORMED_BODY_STREAM' };
+    }
+  };
+  const out = await processMcpHttpExchange({
+    method: request.method.toUpperCase(),
+    rawUrl: request.url,
+    getHeader: name => request.headers.get(name),
+    readBodyBytes,
+    options
+  });
+  return new Response(out.body, { status: out.status, headers: out.headers });
+}
+
+function resolveOptionalLoopbackOtlpConfig(env) {
+  if (env === undefined) return { enabled: false, config: null };
+  if (env === null || typeof env !== 'object' || types.isProxy(env)) {
+    throw new Error('LOCAL_OTLP_CONFIGURATION_REQUIRED');
+  }
+  const hasOtelEnv = Object.entries(env).some(
+    ([key, val]) => val !== undefined && OTEL_TRIGGER_ENV.test(key)
+  );
+  if (!hasOtelEnv) return { enabled: false, config: null };
+  const config = {
+    endpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT,
+    protocol: env.OTEL_EXPORTER_OTLP_PROTOCOL,
+    headers: env.OTEL_EXPORTER_OTLP_HEADERS
+  };
+  if (!validateLocalOtlpEnvironment(config, env)) {
+    throw new Error('LOCAL_OTLP_CONFIGURATION_REQUIRED');
+  }
+  return { enabled: true, config };
+}
+
+export function createMcpHttpServer(options = {}) {
+  if (!isPlainObject(options) || Object.keys(options).some(key => !ALLOWED_HTTP_SERVER_KEYS.has(key))) {
+    throw new Error('INVALID_HTTP_SERVER_CONFIG');
+  }
+  const rawHost = options.host === undefined ? DEFAULT_MCP_HTTP_HOST : options.host;
+  const bindHost = normalizeLoopbackBindHost(rawHost);
+  if (bindHost === null) {
+    throw new Error('NON_LOOPBACK_BIND_FORBIDDEN');
+  }
+  const port = options.port === undefined ? DEFAULT_MCP_HTTP_PORT : options.port;
+  if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
+    throw new Error('INVALID_HTTP_PORT');
+  }
+  const headersTimeoutMs = options.headersTimeoutMs === undefined ? 5000 : options.headersTimeoutMs;
+  const requestTimeoutMs = options.requestTimeoutMs === undefined ? 10000 : options.requestTimeoutMs;
+  if (!isPositiveInt(headersTimeoutMs) || headersTimeoutMs > 60_000 ||
+      !isPositiveInt(requestTimeoutMs) || requestTimeoutMs > 60_000 ||
+      (options.observe !== undefined && typeof options.observe !== 'function') ||
+      (options.startOtelSdk !== undefined && typeof options.startOtelSdk !== 'function')) {
+    throw new Error('INVALID_HTTP_SERVER_CONFIG');
+  }
+  if (!parseLoopbackAllowlists(options.allowedHosts, options.allowedOrigins)) {
+    throw new Error('NON_LOOPBACK_BIND_FORBIDDEN');
+  }
+  const rawContext = options.context === undefined ? {} : options.context;
+  const { requestContext } = extractContextAndBoardTransport(rawContext, true);
+  if (!isValidConnectorContext(requestContext) ||
+      !parseAuthorizedRepositories(requestContext.authorizedRepositories).ok) {
+    throw new Error('INVALID_CONNECTOR_CONTEXT');
+  }
+  const otlpSetup = resolveOptionalLoopbackOtlpConfig(options.env);
+  const startOtel = options.startOtelSdk === undefined ? startLocalSdk : options.startOtelSdk;
+  const boardRateLimits = new Map();
+  let otelSdk = null;
+  let boundOrigin = null;
+  const sockets = new Set();
+
+  const server = createNodeHttpServer(async (req, res) => {
+    const distinct = req.headersDistinct ?? {};
+    const hasDuplicateHeader = () => SINGLE_VALUE_SECURITY_HEADERS.some(
+      name => Array.isArray(distinct[name]) && distinct[name].length > 1
+    );
+    const getHeader = name => {
+      const values = distinct[name];
+      if (Array.isArray(values)) return values.length > 0 ? values[0] : null;
+      const single = req.headers[name];
+      return typeof single === 'string' ? single : null;
+    };
+    const hostHeader = getHeader('host');
+    const parsedHost = hostHeader === null ? null : parseLoopbackHostAuthority(hostHeader.trim());
+    const rawTarget = typeof req.url === 'string' && req.url.startsWith('/') ? req.url : null;
+    const rawUrl = parsedHost !== null && rawTarget !== null
+      ? `http://${parsedHost.authority}${rawTarget}`
+      : 'http://invalid.non-loopback/';
+    let oversizedStream = false;
+    const readBodyBytes = () => new Promise(resolve => {
+      const parts = [];
+      let total = 0;
+      let done = false;
+      const finish = outcome => {
+        if (done) return;
+        done = true;
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', onErr);
+        resolve(outcome);
+      };
+      const onData = chunk => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.length;
+        if (total > MAX_MCP_REQUEST_BYTES) {
+          oversizedStream = true;
+          req.pause();
+          finish({ ok: false, reason: 'PAYLOAD_TOO_LARGE' });
+          return;
+        }
+        parts.push(buf);
+      };
+      const onEnd = () => finish({ ok: true, bytes: Buffer.concat(parts, total) });
+      const onErr = () => finish({ ok: false, reason: 'MALFORMED_BODY_STREAM' });
+      req.on('data', onData);
+      req.on('end', onEnd);
+      req.on('error', onErr);
+    });
+
+    const effectiveObserve = options.observe ?? (otelSdk ? otelSdk.observe : undefined);
+    const exchangeOptions = {
+      context: rawContext,
+      boardRateLimits,
+      ...(options.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
+      ...(options.allowedOrigins !== undefined ? { allowedOrigins: options.allowedOrigins } : {}),
+      ...(effectiveObserve !== undefined ? { observe: effectiveObserve } : {})
+    };
+    const out = await processMcpHttpExchange({
+      method: (req.method ?? '').toUpperCase(),
+      rawUrl,
+      getHeader,
+      hasDuplicateHeader,
+      readBodyBytes,
+      options: exchangeOptions
+    });
+    if (!res.headersSent) {
+      res.writeHead(out.status, out.headers);
+      res.end(out.body ?? '', () => {
+        if (oversizedStream) req.destroy();
+      });
+    }
+  });
+
+  server.headersTimeout = headersTimeoutMs;
+  server.requestTimeout = requestTimeoutMs;
+  server.keepAliveTimeout = 2000;
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+
+  const start = async () => {
+    if (otlpSetup.enabled && otelSdk === null) {
+      otelSdk = await (startOtel === startLocalSdk
+        ? startLocalSdk(otlpSetup.config, undefined, options.env)
+        : startOtel(otlpSetup.config, options.env));
+      if (!otelSdk) throw new Error('LOCAL_OTLP_CONFIGURATION_REQUIRED');
+    }
+    try {
+      await new Promise((resolve, reject) => {
+        const onListenError = error => {
+          server.off('listening', onListening);
+          reject(error);
+        };
+        const onListening = () => {
+          server.off('error', onListenError);
+          resolve();
+        };
+        server.once('error', onListenError);
+        server.once('listening', onListening);
+        server.listen(port, bindHost);
+      });
+    } catch (error) {
+      if (otelSdk) {
+        await otelSdk.shutdown().catch(() => {});
+        otelSdk = null;
+      }
+      throw error;
+    }
+    const addr = server.address();
+    const urlHost = bindHost === '::1' ? '[::1]' : bindHost;
+    boundOrigin = `http://${urlHost}:${addr.port}`;
+    return Object.freeze({
+      host: bindHost,
+      port: addr.port,
+      origin: boundOrigin,
+      mcpUrl: `${boundOrigin}${MCP_HTTP_ENDPOINT_PATH}`,
+      healthzUrl: `${boundOrigin}${MCP_HEALTHZ_PATH}`,
+      loopbackOnly: true,
+      remoteHostingAccepted: false
+    });
+  };
+
+  const stop = async () => {
+    if (server.listening) {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve, reject) => {
+        server.close(err => (err ? reject(err) : resolve()));
+      });
+    }
+    boundOrigin = null;
+    if (otelSdk) {
+      const activeSdk = otelSdk;
+      otelSdk = null;
+      await activeSdk.shutdown();
+    }
+  };
+
+  return Object.freeze({
+    server,
+    host: bindHost,
+    start,
+    stop,
+    getOrigin: () => boundOrigin,
+    getMcpUrl: () => (boundOrigin === null ? null : `${boundOrigin}${MCP_HTTP_ENDPOINT_PATH}`)
+  });
+}
+
+function parseMcpCliArgs(argv, env) {
+  if (!Array.isArray(argv) || argv.some(arg => typeof arg !== 'string')) {
+    return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+  }
+  let transport = 'stdio';
+  let transportSeen = false;
+  let hostArg;
+  let portArg;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--transport' && i + 1 < argv.length) {
+      if (transportSeen) return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+      transport = argv[++i];
+      transportSeen = true;
+    } else if (arg.startsWith('--transport=')) {
+      if (transportSeen) return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+      transport = arg.slice('--transport='.length);
+      transportSeen = true;
+    } else if (arg === '--host' && i + 1 < argv.length) {
+      if (hostArg !== undefined) return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+      hostArg = argv[++i];
+    } else if (arg.startsWith('--host=')) {
+      if (hostArg !== undefined) return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+      hostArg = arg.slice('--host='.length);
+    } else if (arg === '--port' && i + 1 < argv.length) {
+      if (portArg !== undefined) return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+      portArg = argv[++i];
+    } else if (arg.startsWith('--port=')) {
+      if (portArg !== undefined) return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+      portArg = arg.slice('--port='.length);
+    } else {
+      return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+    }
+  }
+  if (!SUPPORTED_MCP_TRANSPORTS.includes(transport)) {
+    return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+  }
+  if (transport === 'stdio') {
+    if (hostArg !== undefined || portArg !== undefined) {
+      return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+    }
+    return { ok: true, transport: 'stdio' };
+  }
+  const rawHost = hostArg ?? env.SOFTWAREFACTORY_MCP_HTTP_HOST ?? DEFAULT_MCP_HTTP_HOST;
+  const bindHost = normalizeLoopbackBindHost(rawHost);
+  if (bindHost === null) {
+    return { ok: false, message: 'Non-loopback MCP HTTP bind forbidden.\n' };
+  }
+  const rawPort = portArg ?? env.SOFTWAREFACTORY_MCP_HTTP_PORT;
+  let port = DEFAULT_MCP_HTTP_PORT;
+  if (rawPort !== undefined) {
+    if (typeof rawPort !== 'string' || !/^\d+$/.test(rawPort)) {
+      return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+    }
+    port = Number(rawPort);
+    if (!Number.isSafeInteger(port) || port > 65535) {
+      return { ok: false, message: 'Invalid MCP CLI arguments.\n' };
+    }
+  }
+  return { ok: true, transport: 'http', host: bindHost, port };
+}
+
+export async function runMcpCli({
+  input = process.stdin,
+  output = process.stdout,
+  stderr = process.stderr,
+  env = process.env,
+  argv = process.argv.slice(2),
+  signal,
+  onHttpListening,
+  startOtelSdk
+} = {}) {
+  const enrollment = parseCliEnrollment(env);
+  if (!enrollment.ok) {
+    stderr.write('Invalid MCP repository enrollment.\n');
+    return 1;
+  }
+  const parsedArgs = parseMcpCliArgs(argv, env);
+  if (!parsedArgs.ok) {
+    stderr.write(parsedArgs.message);
+    return 1;
+  }
+  if (parsedArgs.transport === 'stdio') {
+    return runMcpStdioCli({ input, output, stderr, env });
+  }
+  let handle;
+  try {
+    handle = createMcpHttpServer({
+      host: parsedArgs.host,
+      port: parsedArgs.port,
+      context: { authorizedRepositories: enrollment.authorizedRepositories },
+      env,
+      ...(startOtelSdk !== undefined ? { startOtelSdk } : {})
+    });
+    const info = await handle.start();
+    stderr.write(`${JSON.stringify({
+      event: 'mcp-http-listening',
+      mcpUrl: info.mcpUrl,
+      healthzUrl: info.healthzUrl,
+      loopbackOnly: true,
+      remoteHostingAccepted: false
+    })}\n`);
+    onHttpListening?.(info);
+    await new Promise(resolve => {
+      if (signal) {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        signal.addEventListener('abort', resolve, { once: true });
+        return;
+      }
+      const onSig = () => {
+        process.off('SIGINT', onSig);
+        process.off('SIGTERM', onSig);
+        resolve();
+      };
+      process.once('SIGINT', onSig);
+      process.once('SIGTERM', onSig);
+    });
+    await handle.stop();
+    return 0;
+  } catch (error) {
+    if (handle) {
+      await handle.stop().catch(() => {});
+    }
+    const msg = error?.message === 'LOCAL_OTLP_CONFIGURATION_REQUIRED'
+      ? 'Invalid local OTLP configuration.\n'
+      : 'MCP HTTP server stopped.\n';
+    stderr.write(msg);
     return 1;
   }
 }

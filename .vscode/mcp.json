@@ -3,7 +3,11 @@
     "softwarefactory": {
       "type": "stdio",
       "command": "node",
-      "args": ["bin/softwarefactory-mcp.mjs"]
+      "args": ["bin/softwarefactory-mcp.mjs", "--transport", "stdio"]
+    },
+    "softwarefactory-http": {
+      "type": "http",
+      "url": "http://127.0.0.1:3847/mcp"
     }
   }
 }
