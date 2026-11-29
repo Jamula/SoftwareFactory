@@ -153,6 +153,7 @@ export const CONSUMER_COMPONENT_CATALOG = Object.freeze([
 
 const COPILOT_SETUP_STEPS_PATH = '.github/workflows/copilot-setup-steps.yml';
 const DEPENDABOT_FILE_PATH = '.github/dependabot.yml';
+const DEPENDABOT_ALIAS_PATH = '.github/dependabot.yaml';
 const PINNED_ACTIONS_CHECKOUT_STEP = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
 
 export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
@@ -1319,8 +1320,13 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
   const normalizedExisting = existingPaths.map(identity);
   const conflicts = [];
   for (const planned of plannedFiles) {
-    const pp = identity(planned.path);
-    if (normalizedExisting.some(ep => ep === pp || pp.startsWith(`${ep}/`) || ep.startsWith(`${pp}/`))) {
+    const candidatePaths = planned.path === DEPENDABOT_FILE_PATH
+      ? [planned.path, DEPENDABOT_ALIAS_PATH]
+      : [planned.path];
+    if (candidatePaths.some(candidate => {
+      const pp = identity(candidate);
+      return normalizedExisting.some(ep => ep === pp || pp.startsWith(`${ep}/`) || ep.startsWith(`${pp}/`));
+    })) {
       conflicts.push(planned.path);
     }
   }
@@ -1842,6 +1848,7 @@ export const ONBOARDING_LIFECYCLE_PHASES = Object.freeze([
 ]);
 
 const BACKLOG_INPUT_KEYS = new Set([
+  'inventoryComplete',
   'milestones',
   'issues',
   'priorReadinessIssues',
@@ -1893,7 +1900,7 @@ const validMilestoneEntry = item =>
   nonNegInt(item.openIssues) &&
   Object.hasOwn(item, 'closedIssues') &&
   nonNegInt(item.closedIssues) &&
-  (!Object.hasOwn(item, 'dueOn') || text(item.dueOn, 40));
+  (!Object.hasOwn(item, 'dueOn') || item.dueOn === null || text(item.dueOn, 40));
 
 const validIssueEntry = item =>
   plainAllowed(item, ISSUE_KEYS) &&
@@ -1932,6 +1939,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
     });
 
   if (!plainAllowed(backlogInput, BACKLOG_INPUT_KEYS) ||
+      (Object.hasOwn(backlogInput, 'inventoryComplete') &&
+        typeof backlogInput.inventoryComplete !== 'boolean') ||
       !Object.hasOwn(backlogInput, 'milestones') ||
       !Object.hasOwn(backlogInput, 'issues') ||
       !dense(backlogInput.milestones, 64) ||
@@ -1941,6 +1950,9 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
       !backlogInput.issues.every(validIssueEntry) ||
       !unique(backlogInput.issues.map(i => i.number))) {
     return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+  }
+  if (Object.hasOwn(backlogInput, 'inventoryComplete') && !backlogInput.inventoryComplete) {
+    return denyBacklog('BACKLOG_INVENTORY_INCOMPLETE');
   }
 
   let unmetReadiness = [];
@@ -1981,12 +1993,14 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
       skipReason = 'ISSUE_CLAIM_LABEL_ACTIVE';
     } else if (issue.hasOpenLinkedPr) {
       skipReason = 'ACTIVE_LINKED_PR_EXISTS';
-    } else if (Object.hasOwn(issue, 'touchesProtectedControlPlane') && issue.touchesProtectedControlPlane) {
+    } else if (!Object.hasOwn(issue, 'touchesProtectedControlPlane') ||
+               !Object.hasOwn(issue, 'unacceptedDependencyIssues')) {
+      skipReason = 'ISSUE_EVIDENCE_INCOMPLETE';
+    } else if (issue.touchesProtectedControlPlane) {
       skipReason = 'PROTECTED_CONTROL_PLANE_ISSUE';
     } else if (!issue.boundedScope) {
       skipReason = 'UNBOUNDED_ISSUE_SCOPE';
-    } else if (Object.hasOwn(issue, 'unacceptedDependencyIssues') &&
-               issue.unacceptedDependencyIssues.length > 0) {
+    } else if (issue.unacceptedDependencyIssues.length > 0) {
       skipReason = 'ISSUE_DEPENDENCIES_UNRESOLVED';
     }
 
@@ -2013,12 +2027,14 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
     return left.number - right.number;
   });
 
+  const milestoneDueValue = m =>
+    Object.hasOwn(m, 'dueOn') && m.dueOn !== null ? m.dueOn : '\uffff';
   const milestoneBucket = m => (m.state === 'closed' ? 2 : (m.openIssues > 0 ? 0 : 1));
   const sortedMilestones = [...backlogInput.milestones].sort((left, right) => {
     const bucketDiff = milestoneBucket(left) - milestoneBucket(right);
     if (bucketDiff !== 0) return bucketDiff;
-    const leftDue = Object.hasOwn(left, 'dueOn') ? left.dueOn : '\uffff';
-    const rightDue = Object.hasOwn(right, 'dueOn') ? right.dueOn : '\uffff';
+    const leftDue = milestoneDueValue(left);
+    const rightDue = milestoneDueValue(right);
     if (leftDue !== rightDue) return leftDue < rightDue ? -1 : 1;
     return left.number - right.number;
   });
@@ -2040,7 +2056,7 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
           state: m.state,
           openIssues: m.openIssues,
           closedIssues: m.closedIssues,
-          ...(Object.hasOwn(m, 'dueOn') ? { dueOn: m.dueOn } : {})
+          ...(Object.hasOwn(m, 'dueOn') && m.dueOn !== null ? { dueOn: m.dueOn } : {})
         })
       )
     ),

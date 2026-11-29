@@ -2745,10 +2745,12 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     /version: 2[\s\S]*package-ecosystem: "github-actions"[\s\S]*interval: "weekly"/
   );
 
-  // Existing-file collision checks protect copilot-setup-steps.yml and dependabot.yml without overwriting
+  // Existing-file collision checks protect copilot-setup-steps.yml and dependabot.yml/.yaml without overwriting
   for (const existingPath of [
     '.github/workflows/copilot-setup-steps.yml',
-    '.GITHUB/dependabot.yml'
+    '.GITHUB/dependabot.yml',
+    '.github/dependabot.yaml',
+    '.GITHUB/DEPENDABOT.YAML'
   ]) {
     const collision = buildReadOnlyOnboardingPlan({
       ...baseDiscovery,
@@ -2936,6 +2938,11 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
   assert.ok(prompt.fields.description.length > 20);
   assert.ok(prompt.fields['argument-hint'].length > 0);
 
+  assert.ok(skillRaw.includes('/branches/{defaultBranch}/protection'));
+  assert.ok(skillRaw.includes('docs/CODEOWNERS'));
+  assert.ok(skillRaw.includes('--paginate'));
+  assert.ok(skillRaw.includes('if .due_on != null then {dueOn: .due_on} else {} end'));
+
   for (const doc of [skillRaw, agentRaw, promptRaw]) {
     for (const comp of ONBOARDING_OPT_IN_COMPONENTS) {
       assert.ok(doc.includes(comp.id), `Portable onboarding package must list ${comp.id}`);
@@ -2957,8 +2964,9 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
   assert.deepEqual(ACTIVE_ISSUE_CLAIM_LABELS, ['in-progress', 'claimed', 'agent-working']);
 
   const spellbookBacklog = {
+    inventoryComplete: true,
     milestones: [
-      { number: 4, title: 'Phase4 0.4.x', state: 'open', openIssues: 0, closedIssues: 2 },
+      { number: 4, title: 'Phase4 0.4.x', state: 'open', openIssues: 0, closedIssues: 2, dueOn: null },
       { number: 3, title: 'Historical 0.0.x', state: 'closed', openIssues: 0, closedIssues: 10 },
       { number: 2, title: 'Phase2 0.2.x', state: 'open', openIssues: 5, closedIssues: 0, dueOn: '2027-02-01T00:00:00Z' },
       { number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 8, closedIssues: 23, dueOn: '2027-01-15T00:00:00Z' },
@@ -2969,13 +2977,15 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       { number: 11, title: 'Assigned issue', state: 'open', assignees: ['synthetic-dev'], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 12, title: 'Claimed issue', state: 'open', assignees: [], labels: ['Claimed'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 13, title: 'Linked PR issue', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: true, boundedScope: true },
-      { number: 14, title: 'Workflow control-plane edit', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: true },
-      { number: 15, title: 'Broad unbounded epic', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: false },
-      { number: 16, title: 'Blocked on prerequisite', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: true, unacceptedDependencyIssues: [103] },
+      { number: 14, title: 'Workflow control-plane edit', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: true, unacceptedDependencyIssues: [] },
+      { number: 15, title: 'Broad unbounded epic', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: false, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 16, title: 'Blocked on prerequisite', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [103] },
+      { number: 19, title: 'Missing control-plane and dependency evidence', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true },
+      { number: 21, title: 'Missing dependency evidence only', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false },
       { number: 25, title: 'Unlabeled polish task', state: 'open', assignees: [], labels: ['enhancement'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
-      { number: 20, title: 'Secondary P1 item', state: 'open', milestoneNumber: 2, assignees: [], labels: ['priority:P1', 'priority:P2'], hasOpenLinkedPr: false, boundedScope: true },
-      { number: 18, title: 'Primary P1 item', state: 'open', milestoneNumber: 1, assignees: [], labels: ['P1'], hasOpenLinkedPr: false, boundedScope: true },
-      { number: 17, title: 'Top P0 bounded candidate', state: 'open', milestoneNumber: 1, priorityRank: 0, assignees: [], labels: ['priority:P2'], hasOpenLinkedPr: false, boundedScope: true }
+      { number: 20, title: 'Secondary P1 item', state: 'open', milestoneNumber: 2, assignees: [], labels: ['priority:P1', 'priority:P2'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 18, title: 'Primary P1 item', state: 'open', milestoneNumber: 1, assignees: [], labels: ['P1'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 17, title: 'Top P0 bounded candidate', state: 'open', milestoneNumber: 1, priorityRank: 0, assignees: [], labels: ['priority:P2'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] }
     ],
     priorReadinessIssues: [{ issue: 103, ready: false }]
   };
@@ -2994,6 +3004,7 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     unconfirmed.prioritizedMilestones.map(m => m.number),
     [1, 2, 5, 4, 3]
   );
+  assert.equal(Object.hasOwn(unconfirmed.prioritizedMilestones[3], 'dueOn'), false);
   assert.deepEqual(
     unconfirmed.eligibleIssues.map(i => i.number),
     [17, 18, 20, 25]
@@ -3007,7 +3018,9 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       [13, 'ACTIVE_LINKED_PR_EXISTS'],
       [14, 'PROTECTED_CONTROL_PLANE_ISSUE'],
       [15, 'UNBOUNDED_ISSUE_SCOPE'],
-      [16, 'ISSUE_DEPENDENCIES_UNRESOLVED']
+      [16, 'ISSUE_DEPENDENCIES_UNRESOLVED'],
+      [19, 'ISSUE_EVIDENCE_INCOMPLETE'],
+      [21, 'ISSUE_EVIDENCE_INCOMPLETE']
     ]
   );
 
@@ -3051,10 +3064,25 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     }).reason,
     'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
   );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      userAgreedPriorityIssueNumbers: [19]
+    }).reason,
+    'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      inventoryComplete: false
+    }).reason,
+    'BACKLOG_INVENTORY_INCOMPLETE'
+  );
 
   for (const badBacklog of [
     null,
     {},
+    { inventoryComplete: 'true', milestones: [], issues: [] },
     { milestones: 'bad', issues: [] },
     { milestones: [{ number: 1, title: 'M', state: 'invalid', openIssues: 0, closedIssues: 0 }], issues: [] },
     { milestones: [{ number: 1, title: 'M', state: 'open', openIssues: 0, closedIssues: 0, dueOn: '' }], issues: [] },
@@ -3157,7 +3185,7 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
     telemetryOptIn: validDefaultOffConsent,
     backlogDiscovery: {
       milestones: [{ number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 1, closedIssues: 0 }],
-      issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true }],
+      issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] }],
       userAgreedPriorityIssueNumbers: [17]
     }
   });
