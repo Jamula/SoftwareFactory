@@ -1,0 +1,101 @@
+---
+name: softwarefactory-onboard
+description: Inspect a target GitHub repository in read-only Stage 0 discovery (<=5 min, $0 spend) and build a deterministic, zero-copy SoftwareFactory onboarding plan using SHA-pinned workflow callers, disabled-at-rest local policy, and optional Dependabot github-actions updates. Use when onboarding, enrolling, or adopting SoftwareFactory in a new or existing repository.
+license: Apache-2.0
+---
+
+# SoftwareFactory Zero-Copy Onboarding Skill (`softwarefactory-onboard`)
+
+Use this skill to inspect a greenfield or existing GitHub repository in **read-only Stage 0 discovery** and produce a deterministic, conflict-checked onboarding plan via `buildReadOnlyOnboardingPlan` (`tools/engineering-factory/consumer-onboarding.mjs` or MCP `build_consumer_onboarding_plan`) without copying code or mutating live repository state.
+
+## Non-negotiable safety & governance invariants
+
+1. **Read-only Stage 0 default (`$0` spend, `<= 5 min`):**
+   - Perform zero file writes, branch creations, issue/PR mutations, workflow dispatches, merges, approvals, credential changes, or deployments during discovery (`liveMutations: 0`, `deployments: 0`, `overwriteExistingFiles: false`).
+   - Require at most **`<= 5` mandatory user settings** (`repository`, `repositoryId`, `pinnedFactorySha`, `stackProfile`, plus optional `stricterCoverageThresholds`; explicit owner authorization and `$0` billing confirmation are tracked separately).
+2. **Repo-owned callers, exact immutable pins, distinct execution/usage/billing attribution, and availability boundary (`copiedMjsFiles === 0`):**
+   - All workflows, caller files, exact immutable `@<40-hex-sha>` pins, `.github/softwarefactory-policy.json`, approvals, budgets, gates, and `1`-commit independent rollback are **owned and maintained by the consumer repository**—never centrally mutated by `Jamula/SoftwareFactory`.
+   - Keep **execution context**, **verified per-product usage attribution**, and **the account billed** strictly distinct (never overclaiming platform per-repo AI billing):
+     1. *Execution context:* Workflows run in the caller/consumer repository (`FACTORY_EXECUTION_CONTEXT_FORBIDDEN` / `TARGET_REPO_EXECUTION_REQUIRED`).
+     2. *Verified per-product usage attribution:* GitHub Actions `workflow_call` compute and artifact/cache storage carry native `repository` attribution, whereas **Copilot Cloud Sandboxes and AI Credits (`1 credit = $0.01`) are metered/pooled at the owning user/org/cost-center account level without a native `repository` column in GitHub's AI usage report** (`UNVERIFIED_PLATFORM_REPO_BILLING_CLAIM` if per-repo platform AI billing is claimed; `policy.creditLimit` is an in-repo soft cap).
+     3. *Account billed:* Usage bills to the consumer repository's owning user/org/cost-center account (`consumer-repo-owner-account`), backed by verified account/org `$0` overage hard-stops.
+   - Never copy `.mjs`, `.cs`, or evaluator source files into a consumer repository. Repo-owned callers may pin shared `Jamula/SoftwareFactory` workflows (`callerOwnedByConsumer: true`), upgraded only through the consumer repository's own reviewed PRs (such as optional `.github/dependabot.yml` `github-actions` updates).
+   - **Shared workflow availability distinction:** Pinning `uses: Jamula/SoftwareFactory/.github/workflows/<name>.yml@<40-hex-sha>` prevents upstream code drift until the consumer merges a new SHA, **but remains a runtime availability/visibility dependency** on `Jamula/SoftwareFactory` (`upstreamAvailabilityDependency: true`)—if the shared workflow path or repository is unreachable, unpublished, or restricted, GitHub Actions fails closed while the consumer's local gates and `1`-commit rollback remain under consumer control.
+3. **Never trust synthetic, placeholder, mutable, or unpublished pins:**
+   - Every workflow pin must be an immutable 40-lowercase-hex commit SHA (`@<40-hex-sha>`) published on `Jamula/SoftwareFactory` and paired with its verified internal `checkoutRef` (`TRUSTED_WORKFLOW_CHECKOUT_PINS` or explicit `observedCheckoutRef` + `pinnedCheckoutSha`).
+   - Reject branch/tag refs (`@main`, `@v1.0.0`), mismatched workflow/checkout SHAs (`PIN_SHA_MISMATCH`), unverified checkout pins (`CHECKOUT_PIN_UNVERIFIED`), and self-enrollment of `Jamula/SoftwareFactory` / `1471342715` (`INVALID_CONSUMER_POLICY`).
+4. **Preserve all stricter local gates, claim locks, and `$0` hard-stops:**
+   - Stored consumer policy must remain disabled at rest (`"mode": "disabled"`, `"killSwitch": true`).
+   - Effective coverage floors never drop below `Math.max(95, profile.line, existing.line)` lines and `Math.max(90, profile.branch, existing.branch)` branches (`LOCAL_GATE_WEAKENED` on any reduction).
+   - Retain all existing required check contexts and trusted `appId` producers, formal `APPROVED`-only independent review (`allowCommentedBotApproval: false`), `Math.min(profile.maxActive, existing.maxConcurrency)` concurrency caps, active migration-freeze blocks, per-repository `$0` AI-credit/Actions overage hard-stops (`paidOverageAllowed: false`), GitHub-native universal issue-claim checks (`assignees`, `in-progress` / `claimed` / `agent-working` labels, open linked Draft/Ready PRs, and `refs/heads/work-queue` CAS leases), and `1`-commit independent rollback.
+5. **Fail closed on unavailable upstream contracts (`COMPONENT_CONTRACT_UNAVAILABLE`):**
+   - Never fabricate guessed `workflow_call` inputs or client MCP schemas for components whose upstream contract or published `main` SHA is not yet confirmed.
+
+## Step 1 — Read-only target repository, milestone & backlog discovery (`Stage 0`)
+
+Run inside the target repository's context (note: if running on a remote host that lacks a registered checkout entry for the target repository, inspect read-only GitHub metadata via `gh` and disclose that hosted consumer session execution is not yet verified). Collect both repository gates and consumer-native backlog state:
+
+```bash
+# 1. Repository identity, numeric repositoryId, defaultBranch, visibility, and merge methods
+gh api repos/{owner}/{repo} --jq '{
+  repository: .full_name,
+  repositoryId: .id,
+  defaultBranch: .default_branch,
+  visibility: .visibility,
+  allowSquashMerge: .allow_squash_merge,
+  allowMergeCommit: .allow_merge_commit,
+  allowRebaseMerge: .allow_rebase_merge
+}'
+
+# 2. Active default-branch protection rules and required status check contexts + integration_id (appId)
+gh api repos/{owner}/{repo}/rules/branches/{defaultBranch}
+
+# 3. Existing workflow, policy, CODEOWNERS, and Dependabot paths (collision check — never overwrite)
+gh api repos/{owner}/{repo}/git/trees/{defaultBranch}?recursive=1 --jq '[.tree[].path | select(startswith(".github/") or startswith(".vscode/") or . == "CODEOWNERS")]'
+
+# 4. Consumer-native milestones (e.g., Phase1..Phase4, semver, or M01..M05), open issues, priority labels (priority:P* or P*), and open PR collisions
+gh api repos/{owner}/{repo}/milestones?state=all --jq '[.[] | {number, title, state, openIssues: .open_issues, closedIssues: .closed_issues, dueOn: .due_on}]'
+gh issue list --repo {owner}/{repo} --state open --limit 100 --json number,title,state,milestone,assignees,labels
+gh pr list --repo {owner}/{repo} --state open --limit 100 --json number,title,isDraft,headRefName,closingIssuesReferences
+```
+
+Verify all `8` required `discoveredRepository` fields before planning (`defaultBranch`, `mergeMethod`, `checks`, `reviewers`, `owners`, `coverage`, `maxConcurrency`, `existingFiles`; missing fields fail closed with `DISCOVERY_INVENTORY_INCOMPLETE`), and triage the consumer's backlog via `prioritizeConsumerOnboardingBacklog`:
+- Preserve the consumer repository's own milestone taxonomy (for example `Phase1`–`Phase4` rather than forcing SoftwareFactory's `M01`–`M05`) and priority labels (`priority:P0`–`priority:P3` as well as `P0`–`P3`).
+- Automatically defer closed issues (`ISSUE_CLOSED`), assigned issues (`ISSUE_ALREADY_ASSIGNED`), claim-labeled issues (`in-progress`, `claimed`, `agent-working` -> `ISSUE_CLAIM_LABEL_ACTIVE`), open-PR-linked issues (`ACTIVE_LINKED_PR_EXISTS`), control-plane issues (`PROTECTED_CONTROL_PLANE_ISSUE`), unbounded issues (`UNBOUNDED_ISSUE_SCOPE`), and unresolved dependencies (`ISSUE_DEPENDENCIES_UNRESOLVED`), while surfacing unmet readiness prerequisites (for example `Jamula/Spellbook#103`).
+- Present the eligible candidate list and phased rollout plan to the user, ask the user to confirm or reorder `userAgreedPriorityIssueNumbers` (`userPriorityConfirmed: true`), and never assume plan approval without explicit user confirmation.
+- **Value-based milestone planning & expectation management (`evaluateValueMilestonePlan`):**
+  - Before `"go"`, collaborate with the target repository owner to group work into **cohesive value-delivering milestones** (`cohesiveValueVerified: true`, explicit `valueOutcome`, measurable `acceptanceCriteria`, acyclic `dependsOnMilestones`, and `priorityOrder`), preserving repo-native milestones (such as `Phase1`–`Phase4`) rather than arbitrary buckets (`ARBITRARY_MILESTONE_GROUPING_REJECTED`) and never mutating GitHub milestones without approval (`UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN`).
+  - Keep four expectation timestamps strictly separate: `ownerTargetMs` (owner target / `due_on`), `baselineForecastMs` (immutable initial ETA locked with `baselineLocked: true`, `BASELINE_FORECAST_NOT_IMMUTABLE`), `revisedForecastMs` (rolling progress refinement, `REVISED_WITHOUT_BASELINE_FORECAST`), and `verifiedCompletedMs` (actual healthy-branch completion), computing `forecastRevisionDeltaMs`, `baselineForecastDriftMs`, `revisedForecastDriftMs`, and `ownerTargetDriftMs`.
+  - **Never invent ETAs from absent history:** when `velocitySampleCount < 5`, keep `baselineForecastMs: null` and `revisedForecastMs: null` (`forecastStatus: "tbd-insufficient-history"`; fabricated estimates fail closed with `UNGROUNDED_ETA_FORECAST_FORBIDDEN`).
+
+## Step 2 — Stack profile & à-la-carte component selection
+
+Select one cataloged `stackProfile`:
+- `baseline-95-90`: standard `>=95%` line / `>=90%` branch floor, `maxActive: 1`.
+- `ios-webkit-97-90`: `>=97%` line / `>=90%` branch floor, `>=2` required platform checks, locked `main` + `squash`, `maxActive: 2` (e.g., `Jamula/Spellbook`).
+- `web-genealogy-95-90`: `>=95%` line / `>=90%` branch floor, locked `main` + `squash`, `maxActive: 1`, strict private-data isolation (e.g., `Jamula/FamilyTree`).
+- `strict-up-to-date-migration-gated`: `100%` line / `100%` branch floor, locked `trunk` + `merge`, hard migration-freeze check, `maxActive: 1` (e.g., `FamilyHub`).
+
+Present the à-la-carte opt-in menu (`ONBOARDING_OPT_IN_COMPONENTS` + `includeDependabot`):
+
+| Option / Component ID | Generated Repo-Local Path | Contract Status | Notes |
+| --- | --- | --- | --- |
+| *(Core Stage 1 Baseline)* | `.github/workflows/softwarefactory-shadow-replay.yml` + `.github/softwarefactory-policy.json` | **Ready** (`contractReady: true`) | Always included; pins `shadow-tests.yml@<40-hex-sha>` with `mode: "disabled"` and `killSwitch: true` |
+| `copilot-setup-steps` | `.github/workflows/copilot-setup-steps.yml` | **Ready** (`contractReady: true`) | Read-only `contents: read` Copilot Cloud Agent setup job with SHA-pinned `actions/checkout` and `persist-credentials: false` |
+| `includeDependabot: true` | `.github/dependabot.yml` | **Ready** (`contractReady: true`) | Weekly `package-ecosystem: "github-actions"` SHA-pinned upgrade PRs (`0` copied `.mjs` files) |
+| `reusable-automode-enqueue` | `.github/workflows/softwarefactory-automode-enqueue.yml` | **Blocked (`#195`)** (`COMPONENT_CONTRACT_UNAVAILABLE`) | Fail closed until `#195` confirms `reusable-automode-enqueue.yml` `workflow_call` interface & published `main` SHA |
+| `reusable-kpi-telemetry` | `.github/workflows/softwarefactory-kpi-telemetry.yml` | **Blocked (`#195`)** (`COMPONENT_CONTRACT_UNAVAILABLE`) | Fail closed until `#195` confirms `reusable-kpi-telemetry.yml` `workflow_call` interface & published `main` SHA |
+| `reusable-board-pages` | `.github/workflows/softwarefactory-board-pages.yml` | **Blocked (`#195`)** (`COMPONENT_CONTRACT_UNAVAILABLE`) | Fail closed until `#195` confirms `reusable-board-pages.yml` `workflow_call` interface & published `main` SHA |
+| `remote-mcp` | `.vscode/mcp.json` | **Blocked (`#197`)** (`COMPONENT_CONTRACT_UNAVAILABLE`) | Fail closed until `#197` confirms dual `stdio` + Streamable HTTP (`/mcp`) client config schema |
+
+## Step 3 — Plan approval vs. durable owner `"go"` & separate cross-repo learning consent
+
+1. **Validate Stage 0 dry-run plan** with `buildReadOnlyOnboardingPlan(discoveryInput)` (including optional `backlogDiscovery` and default-off `telemetryOptIn`):
+   - Confirm `valid === true` (`READ_ONLY_ONBOARDING_PLAN_READY`) or surface exact fail-closed reasons (`EXISTING_FILE_CONFLICT`, `LOCAL_GATE_WEAKENED`, `CHECKOUT_PIN_UNVERIFIED`, `UNSUPPORTED_OPT_IN_COMPONENT`, `COMPONENT_CONTRACT_UNAVAILABLE`, `PRIORITIZED_ISSUE_NOT_ELIGIBLE`).
+2. **Distinguish Stage 1 plan approval from live autonomous `"go"` (`evaluateConsumerGoApproval`):**
+   - **Stage 1 shadow PR plan approval (`targetStage: "stage-1-shadow-pr"`):** Once `userPriorityConfirmed === true` (`prioritizedPlanAgreed: true`), user confirmation authorizes proposing only the reviewable **disabled-at-rest Stage 1 PR** (`mode: "disabled"`, `killSwitch: true`). Merging that PR achieves `STAGE_1_SHADOW_ONBOARDED` (`accepted: false`, `liveActivation: false`).
+   - **Live autonomous owner `"go"` (`targetStage: "live-autonomous-delivery"` — currently unimplemented / fail-closed `LIVE_GO_TRANSITION_UNIMPLEMENTED`):** Never claim a working durable owner-`"go"` live transition or hosted consumer session until verified. Ephemeral chat approval is rejected (`CHAT_GO_APPROVAL_NOT_DURABLE`), `core.mjs` currently models `['disabled', 'shadow']` only, and live consumer dispatch remains blocked behind `M01` (`#10`), `#194`/`#195` reusable workflows, consumer readiness (e.g., `Jamula/Spellbook#103`), verified `$0` overage hard-stops, and a durable GitHub-recorded activation gate.
+3. **Keep centralized cumulative learning strictly non-controlling, separate, revocable, and default-off (`evaluateCrossRepoLearningConsent`):**
+   - Each consumer repository executes independently and owns its gates; **centralized/cumulative learning (`#205` / `#137` / `#14`) never controls, dispatches, or mutates consumer repositories** (`CENTRAL_CONTROL_OF_CONSUMER_FORBIDDEN` if `centralLearningControlsConsumer !== false`).
+   - Existing local telemetry (`local-otel-sdk.mjs`) is strictly loopback-only (`127.0.0.1` / `[::1]`).
+   - Cross-repo telemetry/learning consent (`#205`) is **never** inferred from Stage 1 onboarding or from a delivery `"go"` (`CONSENT_SEPARATE_FROM_GO_REQUIRED`). It defaults to `enabled: false`, must be 1-commit revocable (`REVOCABLE_CONSENT_REQUIRED`), allows only prose-free sanitized aggregate KPIs (`sanitizedAggregateMetricsOnly: true`, `includePrivateRepoData: false`), never assumes an authenticated transport or provisions credentials (`UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN`), never adds unverified fields to `.github/softwarefactory-policy.json`, and fails closed (`CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE`, `exportEnabled: false`) until `#195`, `#196`, `#205`, and `#137` cross-repo ingestion and portfolio Kaizen contracts are verified.

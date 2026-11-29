@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
+  ACTIVE_ISSUE_CLAIM_LABELS,
   CONSUMER_BASELINE_COVERAGE,
   CONSUMER_COMPONENT_CATALOG,
   CONSUMER_CONTRACT_VERSION,
@@ -10,7 +11,10 @@ import {
   FACTORY_REPOSITORY_ID,
   MANDATORY_ONBOARDING_SETTINGS,
   MAX_MANDATORY_USER_SETTINGS,
+  MIN_FORECAST_VELOCITY_SAMPLES,
   ONBOARDING_DISCOVERY_MODES,
+  ONBOARDING_LIFECYCLE_PHASES,
+  ONBOARDING_OPT_IN_COMPONENTS,
   ONBOARDING_STACK_PROFILES,
   ONBOARDING_SUCCESS_STAGES,
   ONBOARDING_SUCCESS_THRESHOLDS,
@@ -18,8 +22,12 @@ import {
   REUSABLE_WORKFLOW_PREFIX,
   TRUSTED_WORKFLOW_CHECKOUT_PINS,
   buildReadOnlyOnboardingPlan,
+  evaluateConsumerGoApproval,
   evaluateConsumerOnboardingSuccess,
+  evaluateCrossRepoLearningConsent,
+  evaluateValueMilestonePlan,
   planConsumerBootstrap,
+  prioritizeConsumerOnboardingBacklog,
   verifyConsumerOnboardingPackage,
   verifyIndependentRollback,
   verifyWorkflowPin
@@ -2136,6 +2144,9 @@ test('evaluateConsumerOnboardingSuccess verifies M03->M04->M05 rollout order, gr
     '../../docs/consumer-onboarding.md',
     '../../docs/consumer-adoption-contract.md',
     '../../docs/workflows.md',
+    '../../.github/skills/softwarefactory-onboard/SKILL.md',
+    '../../.github/agents/softwarefactory-onboard.agent.md',
+    '../../.github/prompts/softwarefactory-onboard.prompt.md',
     '../../tools/engineering-factory/consumer-onboarding.mjs',
     '../../tests/engineering-factory/consumer-onboarding.test.mjs',
     '../../docs/evidence/m03-01-onboarding-success-contract.json'
@@ -2637,3 +2648,1007 @@ test('evaluateConsumerOnboardingSuccess fails closed across all usability, gover
     assert.equal(out.reason, expectedReason);
   }
 });
+
+test('supports zero-copy opt-in components and Dependabot updates while failing closed on unavailable #195/#197 contracts', () => {
+  assert.equal(Object.isFrozen(ONBOARDING_OPT_IN_COMPONENTS), true);
+  assert.deepEqual(
+    ONBOARDING_OPT_IN_COMPONENTS.map(item => item.id),
+    [
+      'copilot-setup-steps',
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages',
+      'remote-mcp'
+    ]
+  );
+  for (const item of ONBOARDING_OPT_IN_COMPONENTS) {
+    assert.equal(Object.isFrozen(item), true);
+    assert.equal(item.callerOwnedByConsumer, true);
+    assert.equal(item.upstreamAvailabilityDependency, item.upstreamWorkflow !== null);
+    assert.equal(item.zeroCopy, true);
+    assert.equal(item.mutatesGitHub, false);
+    assert.equal(item.requiresConsumerSecrets, false);
+  }
+  assert.deepEqual(
+    ONBOARDING_OPT_IN_COMPONENTS.filter(item => item.contractReady).map(item => item.id),
+    ['copilot-setup-steps']
+  );
+  assert.deepEqual(
+    ONBOARDING_OPT_IN_COMPONENTS.filter(item => !item.contractReady).map(item => [item.id, item.upstreamIssue]),
+    [
+      ['reusable-automode-enqueue', 195],
+      ['reusable-kpi-telemetry', 195],
+      ['reusable-board-pages', 195],
+      ['remote-mcp', 197]
+    ]
+  );
+  // Never mark synthetic, placeholder, or unpublished pins trusted
+  assert.deepEqual(Object.keys(TRUSTED_WORKFLOW_CHECKOUT_PINS), [reviewedWorkflowSha]);
+
+  const baseDiscovery = {
+    repository: 'example/opt-in-consumer',
+    repositoryId: 900810,
+    pinnedFactorySha: reviewedWorkflowSha,
+    stackProfile: 'baseline-95-90'
+  };
+
+  // Default plan omits optInSelection to preserve exact backward-compatible output
+  const defaultPlan = buildReadOnlyOnboardingPlan(baseDiscovery);
+  assert.equal(defaultPlan.valid, true);
+  assert.equal(Object.hasOwn(defaultPlan, 'optInSelection'), false);
+  assert.equal(defaultPlan.plannedFiles.length, 2);
+
+  // Explicit empty optInComponents / false includeDependabot keeps 2 files while reporting selection state
+  const explicitBaseline = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    optInComponents: [],
+    includeDependabot: false
+  });
+  assert.equal(explicitBaseline.valid, true);
+  assert.equal(explicitBaseline.plannedFiles.length, 2);
+  assert.deepEqual(explicitBaseline.optInSelection.selectedComponents, []);
+  assert.equal(explicitBaseline.optInSelection.includeDependabot, false);
+  assert.equal(explicitBaseline.optInSelection.copiedMjsFiles, 0);
+  assert.equal(explicitBaseline.optInSelection.universalIssueClaimLockPreserved, true);
+  assert.deepEqual(explicitBaseline.optInSelection.availableComponents, ['copilot-setup-steps']);
+
+  // Dependency-independent copilot-setup-steps + Dependabot github-actions updates generate 4 zero-copy files
+  const fullReadyOptIn = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    optInComponents: ['copilot-setup-steps'],
+    includeDependabot: true
+  });
+  assert.equal(fullReadyOptIn.valid, true);
+  assert.equal(fullReadyOptIn.reason, 'READ_ONLY_ONBOARDING_PLAN_READY');
+  assert.equal(fullReadyOptIn.plannedFiles.length, 4);
+  assert.equal(fullReadyOptIn.plannedFiles.every(file => !file.path.endsWith('.mjs')), true);
+  assert.deepEqual(
+    fullReadyOptIn.plannedFiles.map(file => file.path),
+    [
+      '.github/workflows/softwarefactory-shadow-replay.yml',
+      '.github/softwarefactory-policy.json',
+      '.github/workflows/copilot-setup-steps.yml',
+      '.github/dependabot.yml'
+    ]
+  );
+  assert.deepEqual(
+    fullReadyOptIn.rollbackPlan.revertPaths,
+    fullReadyOptIn.plannedFiles.map(file => file.path)
+  );
+  assert.equal(fullReadyOptIn.rollbackPlan.commitsToRevert, 1);
+  assert.match(
+    fullReadyOptIn.plannedFiles[2].content,
+    /uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1[\s\S]*persist-credentials: false/
+  );
+  assert.match(
+    fullReadyOptIn.plannedFiles[3].content,
+    /version: 2[\s\S]*package-ecosystem: "github-actions"[\s\S]*interval: "weekly"/
+  );
+
+  // Existing-file collision checks protect copilot-setup-steps.yml and dependabot.yml without overwriting
+  for (const existingPath of [
+    '.github/workflows/copilot-setup-steps.yml',
+    '.GITHUB/dependabot.yml'
+  ]) {
+    const collision = buildReadOnlyOnboardingPlan({
+      ...baseDiscovery,
+      optInComponents: ['copilot-setup-steps'],
+      includeDependabot: true,
+      existingFiles: [existingPath]
+    });
+    assert.equal(collision.valid, false);
+    assert.equal(collision.reason, 'EXISTING_FILE_CONFLICT');
+  }
+
+  // Unavailable #195 workflow callers and #197 remote-mcp fail closed with exact upstream blockers
+  for (const [requested, expectedBlockers] of [
+    [['reusable-automode-enqueue'], ['component-contract-unavailable:reusable-automode-enqueue:#195']],
+    [['reusable-kpi-telemetry'], ['component-contract-unavailable:reusable-kpi-telemetry:#195']],
+    [['reusable-board-pages'], ['component-contract-unavailable:reusable-board-pages:#195']],
+    [['remote-mcp'], ['component-contract-unavailable:remote-mcp:#197']],
+    [
+      ['copilot-setup-steps', 'reusable-automode-enqueue', 'remote-mcp'],
+      [
+        'component-contract-unavailable:reusable-automode-enqueue:#195',
+        'component-contract-unavailable:remote-mcp:#197'
+      ]
+    ]
+  ]) {
+    const blocked = buildReadOnlyOnboardingPlan({
+      ...baseDiscovery,
+      optInComponents: requested
+    });
+    assert.equal(blocked.valid, false);
+    assert.equal(blocked.reason, 'COMPONENT_CONTRACT_UNAVAILABLE');
+    assert.deepEqual(blocked.blockers, expectedBlockers);
+  }
+
+  // Unknown opt-in component IDs fail closed with UNSUPPORTED_OPT_IN_COMPONENT
+  const unknownComponent = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    optInComponents: ['copied-local-mjs-runner']
+  });
+  assert.equal(unknownComponent.valid, false);
+  assert.equal(unknownComponent.reason, 'UNSUPPORTED_OPT_IN_COMPONENT');
+  assert.deepEqual(unknownComponent.blockers, ['unsupported-opt-in-component:copied-local-mjs-runner']);
+
+  // Malformed opt-in inputs and prototype pollution fail closed without executing getters/proxies
+  let traps = 0;
+  const failTrap = () => {
+    traps += 1;
+    throw new Error('opt-in trap must not execute');
+  };
+  const getterComponents = ['copilot-setup-steps'];
+  Object.defineProperty(getterComponents, 0, { enumerable: true, get: failTrap });
+  for (const invalidOptIn of [
+    { optInComponents: null },
+    { optInComponents: 'copilot-setup-steps' },
+    { optInComponents: new Proxy(['copilot-setup-steps'], { get: failTrap }) },
+    { optInComponents: getterComponents },
+    { optInComponents: [''] },
+    { optInComponents: ['copilot-setup-steps', 'COPILOT-SETUP-STEPS'] },
+    { includeDependabot: 'true' },
+    { includeDependabot: 1 }
+  ]) {
+    assert.equal(
+      buildReadOnlyOnboardingPlan({ ...baseDiscovery, ...invalidOptIn }).reason,
+      'DISCOVERY_INPUT_INVALID'
+    );
+  }
+  try {
+    Object.defineProperty(Object.prototype, 'optInComponents', { get: failTrap, configurable: true });
+    Object.defineProperty(Object.prototype, 'includeDependabot', { get: failTrap, configurable: true });
+    assert.equal(buildReadOnlyOnboardingPlan(baseDiscovery).valid, true);
+  } finally {
+    delete Object.prototype.optInComponents;
+    delete Object.prototype.includeDependabot;
+  }
+  assert.equal(traps, 0);
+
+  // evaluateConsumerOnboardingSuccess enforces matching generatedFileCount and fail-closed opt-in rules
+  const pkg = planToOnboardingPackage(fullReadyOptIn);
+  const baseSuccess = makeSuccessScorecardInput({
+    pkg,
+    peerPkg: familyTreePkg,
+    existingGates: {
+      lineCoverage: 95,
+      branchCoverage: 90,
+      requiredChecks: [],
+      maxConcurrency: 1
+    }
+  });
+  const stage1WithOptIn = evaluateConsumerOnboardingSuccess({
+    ...baseSuccess,
+    optInComponents: ['copilot-setup-steps'],
+    includeDependabot: true,
+    usability: { ...baseSuccess.usability, generatedFileCount: 4 }
+  });
+  assert.equal(stage1WithOptIn.valid, true);
+  assert.equal(stage1WithOptIn.stage, 'STAGE_1_SHADOW_ONBOARDED');
+  assert.equal(stage1WithOptIn.metrics.generatedFileCount, 4);
+
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      optInComponents: [],
+      includeDependabot: false
+    }).stage,
+    'STAGE_1_SHADOW_ONBOARDED'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      optInComponents: ['copilot-setup-steps'],
+      includeDependabot: true
+    }).reason,
+    'GENERATED_FILES_COUNT_INVALID'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      optInComponents: 'bad'
+    }).reason,
+    'SUCCESS_INPUT_INVALID'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      includeDependabot: 'yes'
+    }).reason,
+    'SUCCESS_INPUT_INVALID'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      optInComponents: ['unknown-opt-in']
+    }).reason,
+    'UNSUPPORTED_OPT_IN_COMPONENT'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      optInComponents: ['reusable-automode-enqueue']
+    }).reason,
+    'COMPONENT_CONTRACT_UNAVAILABLE'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      optInComponents: ['remote-mcp']
+    }).reason,
+    'COMPONENT_CONTRACT_UNAVAILABLE'
+  );
+});
+
+test('portable softwarefactory-onboard skill, custom agent, and prompt declare valid frontmatter and fail-closed contracts', async () => {
+  const parseFrontmatter = raw => {
+    const match = raw.match(/^---\n([\s\S]*?)\n---\n([\s\S]+)$/);
+    assert.ok(match, 'Markdown artifact must contain YAML frontmatter and non-empty body');
+    const fields = Object.create(null);
+    for (const line of match[1].split('\n')) {
+      const idx = line.indexOf(':');
+      assert.ok(idx > 0, `Invalid frontmatter line: ${line}`);
+      fields[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+    }
+    return { fields, body: match[2] };
+  };
+
+  const [skillRaw, agentRaw, promptRaw] = await Promise.all([
+    readFile(new URL('../../.github/skills/softwarefactory-onboard/SKILL.md', import.meta.url), 'utf8'),
+    readFile(new URL('../../.github/agents/softwarefactory-onboard.agent.md', import.meta.url), 'utf8'),
+    readFile(new URL('../../.github/prompts/softwarefactory-onboard.prompt.md', import.meta.url), 'utf8')
+  ]);
+
+  const skill = parseFrontmatter(skillRaw);
+  assert.equal(skill.fields.name, 'softwarefactory-onboard');
+  assert.ok(skill.fields.description.length > 20 && skill.fields.description.length <= 1024);
+  assert.ok(skillRaw.split('\n').length <= 500, 'SKILL.md must stay concise (< 500 lines)');
+
+  const agent = parseFrontmatter(agentRaw);
+  assert.equal(agent.fields.name, 'softwarefactory-onboard');
+  assert.ok(agent.fields.description.length > 20);
+  assert.match(agent.fields.tools, /\["read",\s*"search",\s*"execute",\s*"edit",\s*"github\/\*"\]/);
+  assert.ok(agent.body.length <= 30_000);
+
+  const prompt = parseFrontmatter(promptRaw);
+  assert.equal(prompt.fields.name, 'softwarefactory-onboard');
+  assert.equal(prompt.fields.agent, 'softwarefactory-onboard');
+  assert.ok(prompt.fields.description.length > 20);
+  assert.ok(prompt.fields['argument-hint'].length > 0);
+
+  for (const doc of [skillRaw, agentRaw, promptRaw]) {
+    for (const comp of ONBOARDING_OPT_IN_COMPONENTS) {
+      assert.ok(doc.includes(comp.id), `Portable onboarding package must list ${comp.id}`);
+    }
+    assert.ok(doc.includes('COMPONENT_CONTRACT_UNAVAILABLE'));
+    assert.ok(doc.includes('LIVE_GO_TRANSITION_UNIMPLEMENTED'));
+    assert.ok(doc.includes('CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE'));
+    assert.ok(doc.includes('prioritizeConsumerOnboardingBacklog'));
+    assert.ok(doc.includes('#195'));
+    assert.ok(doc.includes('#197'));
+    assert.ok(doc.includes('buildReadOnlyOnboardingPlan'));
+    assert.ok(doc.includes('github-actions'));
+  }
+});
+
+test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4 milestones, priority:P* labels, claim locks, and user priority confirmation', () => {
+  assert.equal(Object.isFrozen(ACTIVE_ISSUE_CLAIM_LABELS), true);
+  assert.equal(Object.isFrozen(ONBOARDING_LIFECYCLE_PHASES), true);
+  assert.deepEqual(ACTIVE_ISSUE_CLAIM_LABELS, ['in-progress', 'claimed', 'agent-working']);
+
+  const spellbookBacklog = {
+    milestones: [
+      { number: 4, title: 'Phase4 0.4.x', state: 'open', openIssues: 0, closedIssues: 2 },
+      { number: 3, title: 'Historical 0.0.x', state: 'closed', openIssues: 0, closedIssues: 10 },
+      { number: 2, title: 'Phase2 0.2.x', state: 'open', openIssues: 5, closedIssues: 0, dueOn: '2027-02-01T00:00:00Z' },
+      { number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 8, closedIssues: 23, dueOn: '2027-01-15T00:00:00Z' },
+      { number: 5, title: 'Phase3 0.3.x', state: 'open', openIssues: 3, closedIssues: 0 }
+    ],
+    issues: [
+      { number: 10, title: 'Closed issue', state: 'closed', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true },
+      { number: 11, title: 'Assigned issue', state: 'open', assignees: ['synthetic-dev'], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true },
+      { number: 12, title: 'Claimed issue', state: 'open', assignees: [], labels: ['Claimed'], hasOpenLinkedPr: false, boundedScope: true },
+      { number: 13, title: 'Linked PR issue', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: true, boundedScope: true },
+      { number: 14, title: 'Workflow control-plane edit', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: true },
+      { number: 15, title: 'Broad unbounded epic', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: false },
+      { number: 16, title: 'Blocked on prerequisite', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: true, unacceptedDependencyIssues: [103] },
+      { number: 25, title: 'Unlabeled polish task', state: 'open', assignees: [], labels: ['enhancement'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 20, title: 'Secondary P1 item', state: 'open', milestoneNumber: 2, assignees: [], labels: ['priority:P1', 'priority:P2'], hasOpenLinkedPr: false, boundedScope: true },
+      { number: 18, title: 'Primary P1 item', state: 'open', milestoneNumber: 1, assignees: [], labels: ['P1'], hasOpenLinkedPr: false, boundedScope: true },
+      { number: 17, title: 'Top P0 bounded candidate', state: 'open', milestoneNumber: 1, priorityRank: 0, assignees: [], labels: ['priority:P2'], hasOpenLinkedPr: false, boundedScope: true }
+    ],
+    priorReadinessIssues: [{ issue: 103, ready: false }]
+  };
+
+  // Without userAgreedPriorityIssueNumbers: ordered by priorityRank / priority:P* / number, userPriorityConfirmed === false
+  const unconfirmed = prioritizeConsumerOnboardingBacklog(spellbookBacklog);
+  assert.equal(unconfirmed.valid, true);
+  assert.equal(unconfirmed.reason, 'BACKLOG_PRIORITIZED');
+  assert.equal(unconfirmed.readOnly, true);
+  assert.equal(unconfirmed.liveDispatch, false);
+  assert.equal(unconfirmed.telemetryPermissionInferred, false);
+  assert.equal(unconfirmed.userPriorityConfirmed, false);
+  assert.equal(unconfirmed.planApprovalReady, false);
+  assert.deepEqual(unconfirmed.unmetReadinessIssues, [103]);
+  assert.deepEqual(
+    unconfirmed.prioritizedMilestones.map(m => m.number),
+    [1, 2, 5, 4, 3]
+  );
+  assert.deepEqual(
+    unconfirmed.eligibleIssues.map(i => i.number),
+    [17, 18, 20, 25]
+  );
+  assert.deepEqual(
+    unconfirmed.deferredIssues.map(d => [d.number, d.reason]),
+    [
+      [10, 'ISSUE_CLOSED'],
+      [11, 'ISSUE_ALREADY_ASSIGNED'],
+      [12, 'ISSUE_CLAIM_LABEL_ACTIVE'],
+      [13, 'ACTIVE_LINKED_PR_EXISTS'],
+      [14, 'PROTECTED_CONTROL_PLANE_ISSUE'],
+      [15, 'UNBOUNDED_ISSUE_SCOPE'],
+      [16, 'ISSUE_DEPENDENCIES_UNRESOLVED']
+    ]
+  );
+
+  // Explicit user-agreed priority reordering + resolved readiness -> planApprovalReady === true
+  const confirmed = prioritizeConsumerOnboardingBacklog({
+    ...spellbookBacklog,
+    priorReadinessIssues: [{ issue: 103, ready: true }],
+    userAgreedPriorityIssueNumbers: [20, 17]
+  });
+  assert.equal(confirmed.valid, true);
+  assert.equal(confirmed.userPriorityConfirmed, true);
+  assert.equal(confirmed.planApprovalReady, true);
+  assert.deepEqual(confirmed.unmetReadinessIssues, []);
+  assert.deepEqual(confirmed.eligibleIssues.map(i => i.number), [20, 17, 18, 25]);
+  assert.equal(confirmed.eligibleIssues[0].milestoneNumber, 2);
+  assert.equal(Object.hasOwn(confirmed.eligibleIssues[3], 'milestoneNumber'), false);
+
+  // Also test reversed dueOn comparison branch and tie-breaking by milestone number
+  const reversedDue = prioritizeConsumerOnboardingBacklog({
+    milestones: [
+      { number: 9, title: 'Later due', state: 'open', openIssues: 1, closedIssues: 0, dueOn: '2027-05-01T00:00:00Z' },
+      { number: 8, title: 'Same due lower num', state: 'open', openIssues: 1, closedIssues: 0, dueOn: '2027-03-01T00:00:00Z' },
+      { number: 10, title: 'Same due higher num', state: 'open', openIssues: 1, closedIssues: 0, dueOn: '2027-03-01T00:00:00Z' }
+    ],
+    issues: []
+  });
+  assert.deepEqual(reversedDue.prioritizedMilestones.map(m => m.number), [8, 10, 9]);
+
+  // Rejects unknown or ineligible userAgreedPriorityIssueNumbers and malformed backlog inputs
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      userAgreedPriorityIssueNumbers: [999]
+    }).reason,
+    'UNKNOWN_PRIORITIZED_ISSUE'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      userAgreedPriorityIssueNumbers: [11]
+    }).reason,
+    'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
+  );
+
+  for (const badBacklog of [
+    null,
+    {},
+    { milestones: 'bad', issues: [] },
+    { milestones: [{ number: 1, title: 'M', state: 'invalid', openIssues: 0, closedIssues: 0 }], issues: [] },
+    { milestones: [{ number: 1, title: 'M', state: 'open', openIssues: 0, closedIssues: 0, dueOn: '' }], issues: [] },
+    {
+      milestones: [
+        { number: 1, title: 'M1', state: 'open', openIssues: 0, closedIssues: 0 },
+        { number: 1, title: 'M2', state: 'open', openIssues: 0, closedIssues: 0 }
+      ],
+      issues: []
+    },
+    {
+      milestones: [],
+      issues: [{ number: 1, title: 'Self dep', state: 'open', assignees: [], labels: [], hasOpenLinkedPr: false, boundedScope: true, unacceptedDependencyIssues: [1] }]
+    },
+    {
+      milestones: [],
+      issues: [{ number: 1, title: 'Bad touch', state: 'open', assignees: [], labels: [], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: 'yes' }]
+    },
+    {
+      milestones: [],
+      issues: [{ number: 1, title: 'Bad ms', state: 'open', milestoneNumber: 0, assignees: [], labels: [], hasOpenLinkedPr: false, boundedScope: true }]
+    },
+    {
+      milestones: [],
+      issues: [{ number: 1, title: 'Bad rank', state: 'open', priorityRank: -1, assignees: [], labels: [], hasOpenLinkedPr: false, boundedScope: true }]
+    },
+    {
+      milestones: [],
+      issues: [],
+      priorReadinessIssues: [{ issue: 103, ready: 'no' }]
+    },
+    {
+      milestones: [],
+      issues: [],
+      priorReadinessIssues: [{ issue: 103, ready: true }, { issue: 103, ready: false }]
+    },
+    {
+      milestones: [],
+      issues: [],
+      userAgreedPriorityIssueNumbers: [1, 1]
+    }
+  ]) {
+    assert.equal(prioritizeConsumerOnboardingBacklog(badBacklog).reason, 'BACKLOG_DISCOVERY_INVALID');
+  }
+});
+
+test('enforces separate default-off cross-repo learning consent and honest fail-closed owner-go boundaries', () => {
+  const validDefaultOffConsent = {
+    enabled: false,
+    explicitOwnerConsent: false,
+    consentSeparateFromDeliveryGo: true,
+    singleCommitRevocable: true,
+    centralLearningControlsConsumer: false,
+    sanitizedAggregateMetricsOnly: true,
+    includePrivateRepoData: false,
+    assumedAuthenticatedTransport: false,
+    provisionCredentials: false
+  };
+
+  const consentCheck = evaluateCrossRepoLearningConsent(validDefaultOffConsent);
+  assert.equal(consentCheck.valid, true);
+  assert.equal(consentCheck.reason, 'TELEMETRY_CONSENT_DEFAULT_OFF_VERIFIED');
+  assert.equal(consentCheck.exportEnabled, false);
+  assert.equal(consentCheck.loopbackOnlyToday, true);
+  assert.equal(consentCheck.centralLearningControlsConsumer, false);
+  assert.equal(consentCheck.modifiesSharedPolicySchema, false);
+
+  for (const [override, expectedReason] of [
+    [{ centralLearningControlsConsumer: true }, 'CENTRAL_CONTROL_OF_CONSUMER_FORBIDDEN'],
+    [{ includePrivateRepoData: true }, 'UNSAFE_TELEMETRY_OPT_IN'],
+    [{ sanitizedAggregateMetricsOnly: false }, 'UNSAFE_TELEMETRY_OPT_IN'],
+    [{ consentSeparateFromDeliveryGo: false }, 'CONSENT_SEPARATE_FROM_GO_REQUIRED'],
+    [{ singleCommitRevocable: false }, 'REVOCABLE_CONSENT_REQUIRED'],
+    [{ assumedAuthenticatedTransport: true }, 'UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN'],
+    [{ provisionCredentials: true }, 'UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN'],
+    [{ enabled: true, explicitOwnerConsent: false }, 'TELEMETRY_CONSENT_REQUIRED'],
+    [{ enabled: true, explicitOwnerConsent: true }, 'CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE']
+  ]) {
+    const out = evaluateCrossRepoLearningConsent({ ...validDefaultOffConsent, ...override });
+    assert.equal(out.valid, false);
+    assert.equal(out.exportEnabled, false);
+    assert.equal(out.centralLearningControlsConsumer, false);
+    assert.equal(out.reason, expectedReason);
+  }
+  assert.equal(evaluateCrossRepoLearningConsent(null).reason, 'DISCOVERY_INPUT_INVALID');
+  assert.equal(
+    evaluateCrossRepoLearningConsent({ ...validDefaultOffConsent, enabled: 'false' }).reason,
+    'DISCOVERY_INPUT_INVALID'
+  );
+
+  // buildReadOnlyOnboardingPlan integrates backlogDiscovery + default-off telemetryOptIn without altering shared policy schema
+  const baseDiscovery = {
+    repository: 'example/spellbook',
+    repositoryId: 900202,
+    pinnedFactorySha: reviewedWorkflowSha,
+    stackProfile: 'ios-webkit-97-90'
+  };
+  const withLifecycle = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    telemetryOptIn: validDefaultOffConsent,
+    backlogDiscovery: {
+      milestones: [{ number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 1, closedIssues: 0 }],
+      issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true }],
+      userAgreedPriorityIssueNumbers: [17]
+    }
+  });
+  assert.equal(withLifecycle.valid, true);
+  assert.equal(withLifecycle.telemetryConsent.exportEnabled, false);
+  assert.equal(withLifecycle.backlogPlan.planApprovalReady, true);
+  assert.equal(Object.keys(withLifecycle.policy).length, 13);
+
+  const blockedTelemetryPlan = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    telemetryOptIn: { ...validDefaultOffConsent, enabled: true, explicitOwnerConsent: true }
+  });
+  assert.equal(blockedTelemetryPlan.valid, false);
+  assert.equal(blockedTelemetryPlan.reason, 'CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE');
+  assert.deepEqual(blockedTelemetryPlan.blockers, [
+    'telemetry-contract-unavailable:reusable-kpi-telemetry:#195'
+  ]);
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...baseDiscovery,
+      telemetryOptIn: { ...validDefaultOffConsent, includePrivateRepoData: true }
+    }).reason,
+    'UNSAFE_TELEMETRY_OPT_IN'
+  );
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...baseDiscovery,
+      backlogDiscovery: { milestones: 'bad', issues: [] }
+    }).reason,
+    'BACKLOG_DISCOVERY_INVALID'
+  );
+
+  // evaluateConsumerGoApproval separates Stage 1 plan approval from unimplemented live owner-go transition
+  const baseGo = {
+    repository: 'example/spellbook',
+    repositoryId: 900202,
+    executionRepository: 'example/spellbook',
+    billedAccountScope: 'consumer-repo-owner-account',
+    perProductAttribution: {
+      actionsComputeAndStorageRepoAttributed: true,
+      copilotAndAiCreditsRepoAttributedByPlatform: false
+    },
+    targetStage: 'stage-1-shadow-pr',
+    approvalChannel: 'chat-plan-confirmation',
+    approvalCommitSha: null,
+    stage1ShadowPrMerged: false,
+    prioritizedPlanAgreed: true,
+    m01AutonomousAccepted: false,
+    ownerRepoScopedAuthorization: false,
+    zeroDollarOverageHardStopVerified: false,
+    killSwitchActive: true
+  };
+  const stage1Approved = evaluateConsumerGoApproval(baseGo);
+  assert.equal(stage1Approved.valid, true);
+  assert.equal(stage1Approved.reason, 'STAGE_1_PLAN_APPROVAL_READY');
+  assert.equal(stage1Approved.executionRepository, 'example/spellbook');
+  assert.equal(stage1Approved.billedAccountScope, 'consumer-repo-owner-account');
+  assert.deepEqual(stage1Approved.perProductAttribution, {
+    actionsComputeAndStorageRepoAttributed: true,
+    copilotAndAiCreditsRepoAttributedByPlatform: false
+  });
+  assert.equal(stage1Approved.liveTransitionImplemented, false);
+  assert.equal(stage1Approved.hostedConsumerSessionVerified, false);
+  assert.equal(stage1Approved.liveDispatchExecuted, false);
+  assert.equal(stage1Approved.telemetryExportAuthorized, false);
+
+  assert.equal(
+    evaluateConsumerGoApproval({ ...baseGo, approvalChannel: 'implicit-silence' }).reason,
+    'UNSUPPORTED_APPROVAL_CHANNEL'
+  );
+  assert.equal(
+    evaluateConsumerGoApproval({ ...baseGo, prioritizedPlanAgreed: false }).reason,
+    'PRIORITIZED_PLAN_AGREEMENT_REQUIRED'
+  );
+  assert.equal(
+    evaluateConsumerGoApproval({ ...baseGo, repository: 'Jamula/SoftwareFactory' }).reason,
+    'INVALID_CONSUMER_POLICY'
+  );
+  assert.equal(
+    evaluateConsumerGoApproval({ ...baseGo, repositoryId: FACTORY_REPOSITORY_ID }).reason,
+    'INVALID_CONSUMER_POLICY'
+  );
+  assert.equal(
+    evaluateConsumerGoApproval({ ...baseGo, executionRepository: 'Jamula/SoftwareFactory' }).reason,
+    'FACTORY_EXECUTION_CONTEXT_FORBIDDEN'
+  );
+  assert.equal(
+    evaluateConsumerGoApproval({ ...baseGo, executionRepository: 'example/family-tree' }).reason,
+    'TARGET_REPO_EXECUTION_REQUIRED'
+  );
+  assert.equal(
+    evaluateConsumerGoApproval({ ...baseGo, billedAccountScope: 'softwarefactory-central-account' }).reason,
+    'UNSUPPORTED_BILLED_ACCOUNT_SCOPE'
+  );
+  assert.equal(
+    evaluateConsumerGoApproval({
+      ...baseGo,
+      perProductAttribution: {
+        actionsComputeAndStorageRepoAttributed: false,
+        copilotAndAiCreditsRepoAttributedByPlatform: false
+      }
+    }).reason,
+    'UNVERIFIED_PLATFORM_REPO_BILLING_CLAIM'
+  );
+  assert.equal(
+    evaluateConsumerGoApproval({
+      ...baseGo,
+      perProductAttribution: {
+        actionsComputeAndStorageRepoAttributed: true,
+        copilotAndAiCreditsRepoAttributedByPlatform: true
+      }
+    }).reason,
+    'UNVERIFIED_PLATFORM_REPO_BILLING_CLAIM'
+  );
+
+  const liveGoCandidate = {
+    repository: 'example/spellbook',
+    repositoryId: 900202,
+    executionRepository: 'example/spellbook',
+    billedAccountScope: 'consumer-repo-owner-account',
+    perProductAttribution: {
+      actionsComputeAndStorageRepoAttributed: true,
+      copilotAndAiCreditsRepoAttributedByPlatform: false
+    },
+    targetStage: 'live-autonomous-delivery',
+    approvalChannel: 'github-reviewed-pr',
+    approvalCommitSha: head,
+    stage1ShadowPrMerged: true,
+    prioritizedPlanAgreed: true,
+    m01AutonomousAccepted: true,
+    ownerRepoScopedAuthorization: true,
+    zeroDollarOverageHardStopVerified: true,
+    killSwitchActive: false
+  };
+
+  for (const [override, expectedReason] of [
+    [{ targetStage: 'unknown-stage' }, 'GO_APPROVAL_INPUT_INVALID'],
+    [{ executionRepository: 'invalid-slug' }, 'GO_APPROVAL_INPUT_INVALID'],
+    [{ billedAccountScope: '' }, 'GO_APPROVAL_INPUT_INVALID'],
+    [{ perProductAttribution: null }, 'GO_APPROVAL_INPUT_INVALID'],
+    [{ perProductAttribution: { actionsComputeAndStorageRepoAttributed: 'yes', copilotAndAiCreditsRepoAttributedByPlatform: false } }, 'GO_APPROVAL_INPUT_INVALID'],
+    [{ perProductAttribution: { actionsComputeAndStorageRepoAttributed: true, copilotAndAiCreditsRepoAttributedByPlatform: 'no' } }, 'GO_APPROVAL_INPUT_INVALID'],
+    [{ approvalCommitSha: 123 }, 'GO_APPROVAL_INPUT_INVALID'],
+    [{ approvalChannel: 'chat-message' }, 'CHAT_GO_APPROVAL_NOT_DURABLE'],
+    [{ approvalChannel: 'chat-plan-confirmation' }, 'CHAT_GO_APPROVAL_NOT_DURABLE'],
+    [{ approvalChannel: 'slack-dm' }, 'UNSUPPORTED_APPROVAL_CHANNEL'],
+    [{ approvalCommitSha: null }, 'PIN_REF_NOT_IMMUTABLE_SHA'],
+    [{ approvalCommitSha: 'main' }, 'PIN_REF_NOT_IMMUTABLE_SHA'],
+    [{ killSwitchActive: true }, 'STOPPED'],
+    [{ stage1ShadowPrMerged: false }, 'STAGE_1_SHADOW_PR_REQUIRED'],
+    [{ m01AutonomousAccepted: false }, 'UPSTREAM_M01_NOT_ACCEPTED'],
+    [{ ownerRepoScopedAuthorization: false }, 'ENROLLMENT_NOT_AUTHORIZED'],
+    [{ zeroDollarOverageHardStopVerified: false }, 'AI_CREDIT_HARD_STOP_REQUIRED'],
+    [{}, 'LIVE_GO_TRANSITION_UNIMPLEMENTED']
+  ]) {
+    const out = evaluateConsumerGoApproval({ ...liveGoCandidate, ...override });
+    assert.equal(out.valid, false);
+    assert.equal(out.liveTransitionImplemented, false);
+    assert.equal(out.hostedConsumerSessionVerified, false);
+    assert.equal(out.reason, expectedReason);
+  }
+  assert.equal(evaluateConsumerGoApproval(null).reason, 'GO_APPROVAL_INPUT_INVALID');
+});
+
+test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dependencies, ungrounded-ETA rejection, and baseline/revised/target drift math', () => {
+  assert.equal(MIN_FORECAST_VELOCITY_SAMPLES, 5);
+
+  const validMilestones = [
+    {
+      number: 2,
+      title: 'Phase2 0.2.x — Offline Deck Sync',
+      valueOutcome: 'Players can edit and sync spell decks offline with conflict-safe merge.',
+      cohesiveValueVerified: true,
+      acceptanceCriteria: ['Offline edits persist across reload', 'WebKit smoke passes'],
+      issueNumbers: [21, 22],
+      dependsOnMilestones: [1],
+      priorityOrder: 2,
+      expectations: {
+        ownerTargetMs: 1_800_000_000_000,
+        baselineForecastMs: 1_799_500_000_000,
+        baselineLocked: true,
+        revisedForecastMs: 1_799_800_000_000,
+        verifiedCompletedMs: null,
+        velocitySampleCount: 6
+      }
+    },
+    {
+      number: 3,
+      title: 'Phase3 0.3.x — Shared Rules Reference',
+      valueOutcome: 'Instant rules lookup with zero network round-trips.',
+      cohesiveValueVerified: true,
+      acceptanceCriteria: ['Sub-50ms search latency'],
+      issueNumbers: [31],
+      dependsOnMilestones: [1, 2],
+      priorityOrder: 2,
+      expectations: {
+        ownerTargetMs: 1_801_000_000_000,
+        baselineForecastMs: null,
+        baselineLocked: false,
+        revisedForecastMs: null,
+        verifiedCompletedMs: null,
+        velocitySampleCount: 2
+      }
+    },
+    {
+      number: 1,
+      title: 'Phase1 0.1.x — Core Card Search',
+      valueOutcome: 'Playable Spellbook card search and filter MVP.',
+      cohesiveValueVerified: true,
+      acceptanceCriteria: ['97% line and 90% branch coverage', 'Exact-head WebKit gate'],
+      issueNumbers: [17, 18],
+      dependsOnMilestones: [],
+      priorityOrder: 1,
+      expectations: {
+        ownerTargetMs: 1_798_000_000_000,
+        baselineForecastMs: 1_797_900_000_000,
+        baselineLocked: true,
+        revisedForecastMs: 1_798_050_000_000,
+        verifiedCompletedMs: 1_798_100_000_000,
+        velocitySampleCount: 8
+      }
+    }
+  ];
+
+  const evaluated = evaluateValueMilestonePlan({
+    ownerAgreed: true,
+    mutateConsumerMilestones: false,
+    milestones: validMilestones
+  });
+  assert.equal(evaluated.valid, true);
+  assert.equal(evaluated.reason, 'VALUE_MILESTONE_PLAN_READY');
+  assert.equal(evaluated.readOnly, true);
+  assert.equal(evaluated.mutatesConsumerMilestones, false);
+  assert.equal(evaluated.ownerAgreed, true);
+  assert.equal(evaluated.readyForStage1Approval, true);
+  assert.deepEqual(evaluated.milestones.map(m => m.number), [1, 2, 3]);
+
+  // Completed milestone drift: actual vs baseline, actual vs revised, actual vs ownerTarget, revised vs baseline
+  assert.equal(evaluated.milestones[0].forecastStatus, 'completed-verified');
+  assert.deepEqual(evaluated.milestones[0].drift, {
+    forecastRevisionDeltaMs: 150_000_000,
+    baselineForecastDriftMs: 200_000_000,
+    revisedForecastDriftMs: 50_000_000,
+    ownerTargetDriftMs: 100_000_000
+  });
+
+  // Active milestone with >=5 velocity samples has forecastRevisionDeltaMs, null completion drifts
+  assert.equal(evaluated.milestones[1].forecastStatus, 'forecast-active');
+  assert.deepEqual(evaluated.milestones[1].drift, {
+    forecastRevisionDeltaMs: 300_000_000,
+    baselineForecastDriftMs: null,
+    revisedForecastDriftMs: null,
+    ownerTargetDriftMs: null
+  });
+
+  // Milestone with <5 velocity samples keeps TBD forecast without inventing dates
+  assert.equal(evaluated.milestones[2].forecastStatus, 'tbd-insufficient-history');
+  assert.deepEqual(evaluated.milestones[2].drift, {
+    forecastRevisionDeltaMs: null,
+    baselineForecastDriftMs: null,
+    revisedForecastDriftMs: null,
+    ownerTargetDriftMs: null
+  });
+
+  // Also test completed milestone when ownerTargetMs and baseline/revised forecasts were null (0 history)
+  const completedNoTarget = evaluateValueMilestonePlan({
+    ownerAgreed: false,
+    mutateConsumerMilestones: false,
+    milestones: [
+      {
+        ...validMilestones[2],
+        dependsOnMilestones: [],
+        expectations: {
+          ownerTargetMs: null,
+          baselineForecastMs: null,
+          baselineLocked: false,
+          revisedForecastMs: null,
+          verifiedCompletedMs: 1_798_500_000_000,
+          velocitySampleCount: 0
+        }
+      }
+    ]
+  });
+  assert.equal(completedNoTarget.valid, true);
+  assert.equal(completedNoTarget.readyForStage1Approval, false);
+  assert.equal(completedNoTarget.milestones[0].forecastStatus, 'completed-verified');
+  assert.deepEqual(completedNoTarget.milestones[0].drift, {
+    forecastRevisionDeltaMs: null,
+    baselineForecastDriftMs: null,
+    revisedForecastDriftMs: null,
+    ownerTargetDriftMs: null
+  });
+
+  // Negative cases: unapproved milestone mutation, arbitrary grouping, empty criteria/issues, duplicate issue, ungrounded ETA, unlocked baseline, revised without baseline, dependency cycle/unknown
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: true,
+      milestones: [validMilestones[2]]
+    }).reason,
+    'UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [{ ...validMilestones[0], dependsOnMilestones: [], valueOutcome: '' }]
+    }).reason,
+    'ARBITRARY_MILESTONE_GROUPING_REJECTED'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [{ ...validMilestones[0], dependsOnMilestones: [], cohesiveValueVerified: false }]
+    }).reason,
+    'ARBITRARY_MILESTONE_GROUPING_REJECTED'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [{ ...validMilestones[0], dependsOnMilestones: [], acceptanceCriteria: [] }]
+    }).reason,
+    'ACCEPTANCE_CRITERIA_REQUIRED'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [{ ...validMilestones[0], dependsOnMilestones: [], issueNumbers: [] }]
+    }).reason,
+    'EMPTY_VALUE_MILESTONE_FORBIDDEN'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [
+        validMilestones[2],
+        { ...validMilestones[0], dependsOnMilestones: [], issueNumbers: [17] }
+      ]
+    }).reason,
+    'DUPLICATE_MILESTONE_ISSUE_ASSIGNMENT'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [
+        {
+          ...validMilestones[0],
+          dependsOnMilestones: [],
+          expectations: { ...validMilestones[0].expectations, velocitySampleCount: 4 }
+        }
+      ]
+    }).reason,
+    'UNGROUNDED_ETA_FORECAST_FORBIDDEN'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [
+        {
+          ...validMilestones[0],
+          dependsOnMilestones: [],
+          expectations: {
+            ...validMilestones[0].expectations,
+            baselineForecastMs: null,
+            baselineLocked: false,
+            revisedForecastMs: 1_799_000_000_000,
+            velocitySampleCount: 3
+          }
+        }
+      ]
+    }).reason,
+    'UNGROUNDED_ETA_FORECAST_FORBIDDEN'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [
+        {
+          ...validMilestones[0],
+          dependsOnMilestones: [],
+          expectations: { ...validMilestones[0].expectations, baselineLocked: false }
+        }
+      ]
+    }).reason,
+    'BASELINE_FORECAST_NOT_IMMUTABLE'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [
+        {
+          ...validMilestones[0],
+          dependsOnMilestones: [],
+          expectations: {
+            ...validMilestones[0].expectations,
+            baselineForecastMs: null,
+            baselineLocked: false,
+            revisedForecastMs: 1_799_800_000_000,
+            velocitySampleCount: 6
+          }
+        }
+      ]
+    }).reason,
+    'REVISED_WITHOUT_BASELINE_FORECAST'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [{ ...validMilestones[0], dependsOnMilestones: [999] }]
+    }).reason,
+    'MILESTONE_DEPENDENCY_INVALID'
+  );
+  assert.equal(
+    evaluateValueMilestonePlan({
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [
+        { ...validMilestones[2], dependsOnMilestones: [2] },
+        { ...validMilestones[0], dependsOnMilestones: [1] }
+      ]
+    }).reason,
+    'MILESTONE_DEPENDENCY_INVALID'
+  );
+
+  for (const badInput of [
+    null,
+    { ownerAgreed: true, mutateConsumerMilestones: false, milestones: [] },
+    { ownerAgreed: 'yes', mutateConsumerMilestones: false, milestones: [validMilestones[2]] },
+    { ownerAgreed: true, mutateConsumerMilestones: 'no', milestones: [validMilestones[2]] },
+    {
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [validMilestones[2], { ...validMilestones[2], issueNumbers: [99] }]
+    },
+    {
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [{ ...validMilestones[2], valueOutcome: 123 }]
+    },
+    {
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [{ ...validMilestones[2], expectations: { ...validMilestones[2].expectations, velocitySampleCount: -1 } }]
+    },
+    {
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: [{ ...validMilestones[2], expectations: { ...validMilestones[2].expectations, ownerTargetMs: 'bad' } }]
+    }
+  ]) {
+    assert.equal(evaluateValueMilestonePlan(badInput).reason, 'VALUE_MILESTONE_PLAN_INVALID');
+  }
+
+  // Integration with buildReadOnlyOnboardingPlan
+  const baseDiscovery = {
+    repository: 'example/spellbook',
+    repositoryId: 900202,
+    pinnedFactorySha: reviewedWorkflowSha,
+    stackProfile: 'ios-webkit-97-90'
+  };
+  const planWithMilestones = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    valueMilestonePlan: {
+      ownerAgreed: true,
+      mutateConsumerMilestones: false,
+      milestones: validMilestones
+    }
+  });
+  assert.equal(planWithMilestones.valid, true);
+  assert.equal(planWithMilestones.milestoneExpectationPlan.milestones.length, 3);
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...baseDiscovery,
+      valueMilestonePlan: {
+        ownerAgreed: true,
+        mutateConsumerMilestones: true,
+        milestones: [validMilestones[2]]
+      }
+    }).reason,
+    'UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN'
+  );
+});
+
+
+

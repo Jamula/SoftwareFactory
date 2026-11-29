@@ -151,6 +151,88 @@ export const CONSUMER_COMPONENT_CATALOG = Object.freeze([
   })
 ]);
 
+const COPILOT_SETUP_STEPS_PATH = '.github/workflows/copilot-setup-steps.yml';
+const DEPENDABOT_FILE_PATH = '.github/dependabot.yml';
+const PINNED_ACTIONS_CHECKOUT_STEP = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
+
+export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
+  Object.freeze({
+    id: 'copilot-setup-steps',
+    kind: 'repo-local-workflow',
+    targetPath: COPILOT_SETUP_STEPS_PATH,
+    upstreamWorkflow: null,
+    upstreamIssue: null,
+    callerOwnedByConsumer: true,
+    upstreamAvailabilityDependency: false,
+    contractReady: true,
+    zeroCopy: true,
+    mutatesGitHub: false,
+    requiresConsumerSecrets: false
+  }),
+  Object.freeze({
+    id: 'reusable-automode-enqueue',
+    kind: 'reusable-workflow-caller',
+    targetPath: '.github/workflows/softwarefactory-automode-enqueue.yml',
+    upstreamWorkflow: 'Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml',
+    upstreamIssue: 195,
+    callerOwnedByConsumer: true,
+    upstreamAvailabilityDependency: true,
+    contractReady: false,
+    zeroCopy: true,
+    mutatesGitHub: false,
+    requiresConsumerSecrets: false
+  }),
+  Object.freeze({
+    id: 'reusable-kpi-telemetry',
+    kind: 'reusable-workflow-caller',
+    targetPath: '.github/workflows/softwarefactory-kpi-telemetry.yml',
+    upstreamWorkflow: 'Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml',
+    upstreamIssue: 195,
+    callerOwnedByConsumer: true,
+    upstreamAvailabilityDependency: true,
+    contractReady: false,
+    zeroCopy: true,
+    mutatesGitHub: false,
+    requiresConsumerSecrets: false
+  }),
+  Object.freeze({
+    id: 'reusable-board-pages',
+    kind: 'reusable-workflow-caller',
+    targetPath: '.github/workflows/softwarefactory-board-pages.yml',
+    upstreamWorkflow: 'Jamula/SoftwareFactory/.github/workflows/reusable-board-pages.yml',
+    upstreamIssue: 195,
+    callerOwnedByConsumer: true,
+    upstreamAvailabilityDependency: true,
+    contractReady: false,
+    zeroCopy: true,
+    mutatesGitHub: false,
+    requiresConsumerSecrets: false
+  }),
+  Object.freeze({
+    id: 'remote-mcp',
+    kind: 'mcp-client-config',
+    targetPath: '.vscode/mcp.json',
+    upstreamWorkflow: null,
+    upstreamIssue: 197,
+    callerOwnedByConsumer: true,
+    upstreamAvailabilityDependency: false,
+    contractReady: false,
+    zeroCopy: true,
+    mutatesGitHub: false,
+    requiresConsumerSecrets: false
+  })
+]);
+
+const OPT_IN_BY_ID = new Map(ONBOARDING_OPT_IN_COMPONENTS.map(item => [item.id, item]));
+const AVAILABLE_OPT_IN_COMPONENT_IDS = Object.freeze(
+  ONBOARDING_OPT_IN_COMPONENTS.filter(item => item.contractReady).map(item => item.id)
+);
+const BLOCKED_OPT_IN_COMPONENTS = Object.freeze(
+  ONBOARDING_OPT_IN_COMPONENTS.filter(item => !item.contractReady).map(item =>
+    Object.freeze({ id: item.id, upstreamIssue: item.upstreamIssue })
+  )
+);
+
 const ownData = (obj, key) => {
   const desc = Object.getOwnPropertyDescriptor(obj, key);
   return Boolean(
@@ -566,6 +648,11 @@ const DISCOVERY_INPUT_KEYS = new Set([
   'observedCheckoutRef',
   'stackProfile',
   'stricterCoverageThresholds',
+  'optInComponents',
+  'includeDependabot',
+  'backlogDiscovery',
+  'valueMilestonePlan',
+  'telemetryOptIn',
   'mandatorySettings',
   'defaultEnabled',
   'implicitActivation',
@@ -677,6 +764,82 @@ const renderShadowReplayWorkflow = pinnedWorkflowSha => [
   `    uses: ${REUSABLE_WORKFLOW_PREFIX}${pinnedWorkflowSha}`,
   ''
 ].join('\n');
+
+const renderCopilotSetupStepsWorkflow = () => [
+  'name: "Copilot Setup Steps"',
+  'on:',
+  '  workflow_dispatch:',
+  '  push:',
+  '    paths:',
+  `      - '${COPILOT_SETUP_STEPS_PATH}'`,
+  '  pull_request:',
+  '    paths:',
+  `      - '${COPILOT_SETUP_STEPS_PATH}'`,
+  'permissions:',
+  '  contents: read',
+  'jobs:',
+  '  copilot-setup-steps:',
+  '    runs-on: ubuntu-latest',
+  '    timeout-minutes: 15',
+  '    permissions:',
+  '      contents: read',
+  '    steps:',
+  '      - name: Checkout repository',
+  `        uses: ${PINNED_ACTIONS_CHECKOUT_STEP}`,
+  '        with:',
+  '          persist-credentials: false',
+  ''
+].join('\n');
+
+const renderDependabotActionsConfig = () => [
+  'version: 2',
+  'updates:',
+  '  - package-ecosystem: "github-actions"',
+  '    directory: "/"',
+  '    schedule:',
+  '      interval: "weekly"',
+  ''
+].join('\n');
+
+const parseOptInSelection = source => {
+  const hasComponents = Object.hasOwn(source, 'optInComponents');
+  const hasDependabot = Object.hasOwn(source, 'includeDependabot');
+  if (hasDependabot && typeof source.includeDependabot !== 'boolean') {
+    return { ok: false, kind: 'invalid' };
+  }
+  let selectedComponents = [];
+  if (hasComponents) {
+    const raw = source.optInComponents;
+    if (!dense(raw, 16) || !raw.every(item => text(item, 80)) || !unique(raw.map(identity))) {
+      return { ok: false, kind: 'invalid' };
+    }
+    const unsupported = raw.filter(id => !OPT_IN_BY_ID.has(id));
+    if (unsupported.length > 0) {
+      return {
+        ok: false,
+        kind: 'unsupported',
+        blockers: Object.freeze(unsupported.map(id => `unsupported-opt-in-component:${id}`))
+      };
+    }
+    const unavailable = raw.map(id => OPT_IN_BY_ID.get(id)).filter(comp => !comp.contractReady);
+    if (unavailable.length > 0) {
+      return {
+        ok: false,
+        kind: 'unavailable',
+        blockers: Object.freeze(
+          unavailable.map(comp => `component-contract-unavailable:${comp.id}:#${comp.upstreamIssue}`)
+        )
+      };
+    }
+    selectedComponents = [...raw];
+  }
+  return {
+    ok: true,
+    configured: hasComponents || hasDependabot,
+    selectedComponents: Object.freeze(selectedComponents),
+    includeDependabot: hasDependabot ? source.includeDependabot : false
+  };
+};
 
 const renderPolicyJson = policy => `${serializeHookFreeJson(policy)}\n`;
 
@@ -921,6 +1084,47 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     }
   }
 
+  const optIn = parseOptInSelection(discoveryInput);
+  if (!optIn.ok) {
+    if (optIn.kind === 'invalid') return denyDiscovery('DISCOVERY_INPUT_INVALID');
+    if (optIn.kind === 'unsupported') {
+      return denyDiscovery('UNSUPPORTED_OPT_IN_COMPONENT', { blockers: optIn.blockers });
+    }
+    return denyDiscovery('COMPONENT_CONTRACT_UNAVAILABLE', { blockers: optIn.blockers });
+  }
+
+  let telemetryConsent = null;
+  if (Object.hasOwn(discoveryInput, 'telemetryOptIn')) {
+    const consentCheck = evaluateCrossRepoLearningConsent(discoveryInput.telemetryOptIn);
+    if (!consentCheck.valid) {
+      return denyDiscovery(
+        consentCheck.reason,
+        consentCheck.reason === 'CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE'
+          ? { blockers: Object.freeze(['telemetry-contract-unavailable:reusable-kpi-telemetry:#195']) }
+          : {}
+      );
+    }
+    telemetryConsent = consentCheck;
+  }
+
+  let backlogPlan = null;
+  if (Object.hasOwn(discoveryInput, 'backlogDiscovery')) {
+    const prioritized = prioritizeConsumerOnboardingBacklog(discoveryInput.backlogDiscovery);
+    if (!prioritized.valid) {
+      return denyDiscovery(prioritized.reason);
+    }
+    backlogPlan = prioritized;
+  }
+
+  let milestoneExpectationPlan = null;
+  if (Object.hasOwn(discoveryInput, 'valueMilestonePlan')) {
+    const evaluatedMilestones = evaluateValueMilestonePlan(discoveryInput.valueMilestonePlan);
+    if (!evaluatedMilestones.valid) {
+      return denyDiscovery(evaluatedMilestones.reason);
+    }
+    milestoneExpectationPlan = evaluatedMilestones;
+  }
+
   if (mode === 'existing-repository' && !hasDiscovered) {
     return denyDiscovery('DISCOVERY_INVENTORY_INCOMPLETE', {
       blockers: Object.freeze(REQUIRED_DISCOVERED_REPO_FIELDS.map(f => `missing-discovered-${f}`))
@@ -1084,7 +1288,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     riskClasses: Object.freeze(['low', 'high'])
   });
 
-  const plannedFiles = Object.freeze([
+  const plannedEntries = [
     Object.freeze({
       path: WORKFLOW_FILE_PATH,
       content: renderShadowReplayWorkflow(pinnedFactorySha)
@@ -1093,7 +1297,24 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       path: POLICY_FILE_PATH,
       content: renderPolicyJson(frozenPolicy)
     })
-  ]);
+  ];
+  if (optIn.selectedComponents.includes('copilot-setup-steps')) {
+    plannedEntries.push(
+      Object.freeze({
+        path: COPILOT_SETUP_STEPS_PATH,
+        content: renderCopilotSetupStepsWorkflow()
+      })
+    );
+  }
+  if (optIn.includeDependabot) {
+    plannedEntries.push(
+      Object.freeze({
+        path: DEPENDABOT_FILE_PATH,
+        content: renderDependabotActionsConfig()
+      })
+    );
+  }
+  const plannedFiles = Object.freeze(plannedEntries);
 
   const normalizedExisting = existingPaths.map(identity);
   const conflicts = [];
@@ -1201,7 +1422,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       strategy: 'single-commit-revert',
       commitsToRevert: 1,
       singleCommitRevert: true,
-      revertPaths: Object.freeze([WORKFLOW_FILE_PATH, POLICY_FILE_PATH]),
+      revertPaths: Object.freeze(plannedFiles.map(file => file.path)),
       disableMode: 'disabled',
       killSwitch: true,
       revokeCredentialId: credentialId,
@@ -1209,6 +1430,21 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       queuedLiveMutations: 0,
       affectsPeerConsumers: false
     }),
+    ...(optIn.configured
+      ? {
+          optInSelection: Object.freeze({
+            selectedComponents: optIn.selectedComponents,
+            includeDependabot: optIn.includeDependabot,
+            copiedMjsFiles: 0,
+            universalIssueClaimLockPreserved: true,
+            availableComponents: AVAILABLE_OPT_IN_COMPONENT_IDS,
+            blockedComponents: BLOCKED_OPT_IN_COMPONENTS
+          })
+        }
+      : {}),
+    ...(telemetryConsent !== null ? { telemetryConsent } : {}),
+    ...(backlogPlan !== null ? { backlogPlan } : {}),
+    ...(milestoneExpectationPlan !== null ? { milestoneExpectationPlan } : {}),
     plannedFiles,
     prerequisites: Object.freeze([
       'm01-autonomous-pilot-accepted',
@@ -1231,6 +1467,8 @@ const SUCCESS_REQUIRED_KEYS = Object.freeze([
 ]);
 const SUCCESS_INPUT_KEYS = new Set([
   ...SUCCESS_REQUIRED_KEYS,
+  'optInComponents',
+  'includeDependabot',
   'peerRegistry',
   'requireAutonomousAcceptance',
   'autonomousProof'
@@ -1362,6 +1600,13 @@ export function evaluateConsumerOnboardingSuccess(input) {
     return denyBeforeStage1('SUCCESS_INPUT_INVALID');
   }
 
+  const optIn = parseOptInSelection(input);
+  if (!optIn.ok) {
+    if (optIn.kind === 'invalid') return denyBeforeStage1('SUCCESS_INPUT_INVALID');
+    if (optIn.kind === 'unsupported') return denyBeforeStage1('UNSUPPORTED_OPT_IN_COMPONENT');
+    return denyBeforeStage1('COMPONENT_CONTRACT_UNAVAILABLE');
+  }
+
   const u = input.usability;
   const g = input.governance;
   const eg = input.existingGates;
@@ -1370,7 +1615,11 @@ export function evaluateConsumerOnboardingSuccess(input) {
   if (u.mandatorySettingsCount > ONBOARDING_SUCCESS_THRESHOLDS.maxMandatorySettings) {
     return denyBeforeStage1('MANDATORY_SETTINGS_LIMIT_EXCEEDED');
   }
-  if (u.generatedFileCount !== ONBOARDING_SUCCESS_THRESHOLDS.requiredGeneratedFileCount) {
+  const expectedGeneratedFiles =
+    ONBOARDING_SUCCESS_THRESHOLDS.requiredGeneratedFileCount +
+    optIn.selectedComponents.length +
+    (optIn.includeDependabot ? 1 : 0);
+  if (u.generatedFileCount !== expectedGeneratedFiles) {
     return denyBeforeStage1('GENERATED_FILES_COUNT_INVALID');
   }
   if (u.discoveryAndPlanDurationMs > ONBOARDING_SUCCESS_THRESHOLDS.maxDiscoveryAndPlanDurationMs) {
@@ -1574,5 +1823,617 @@ export function evaluateConsumerOnboardingSuccess(input) {
       productionDeployments: 0,
       incrementalBilledUsdCents: 0
     })
+  });
+}
+
+export const ACTIVE_ISSUE_CLAIM_LABELS = Object.freeze([
+  'in-progress',
+  'claimed',
+  'agent-working'
+]);
+const ACTIVE_CLAIM_LABEL_SET = new Set(ACTIVE_ISSUE_CLAIM_LABELS);
+
+export const ONBOARDING_LIFECYCLE_PHASES = Object.freeze([
+  'stage-0-repo-and-backlog-discovery',
+  'stage-0-user-agreed-prioritization',
+  'stage-1-disabled-shadow-wiring',
+  'stage-2-repo-board-and-opt-in-telemetry',
+  'stage-3-durable-go-and-autonomous-delivery'
+]);
+
+const BACKLOG_INPUT_KEYS = new Set([
+  'milestones',
+  'issues',
+  'priorReadinessIssues',
+  'userAgreedPriorityIssueNumbers'
+]);
+const MILESTONE_KEYS = new Set(['number', 'title', 'state', 'openIssues', 'closedIssues', 'dueOn']);
+const ISSUE_KEYS = new Set([
+  'number',
+  'title',
+  'state',
+  'milestoneNumber',
+  'priorityRank',
+  'assignees',
+  'labels',
+  'hasOpenLinkedPr',
+  'boundedScope',
+  'touchesProtectedControlPlane',
+  'unacceptedDependencyIssues'
+]);
+const PRIORITY_LABEL_PATTERN = /^(?:priority\s*:\s*)?p([0-9])$/i;
+const STAGE_1_PLAN_CHANNELS = new Set([
+  'chat-plan-confirmation',
+  'github-reviewed-pr',
+  'github-issue-approval'
+]);
+const DURABLE_GO_CHANNELS = new Set(['github-reviewed-pr', 'github-issue-approval']);
+
+const deriveIssuePriorityRank = issue => {
+  if (Object.hasOwn(issue, 'priorityRank')) return issue.priorityRank;
+  let best = Number.MAX_SAFE_INTEGER;
+  for (const label of issue.labels) {
+    const match = PRIORITY_LABEL_PATTERN.exec(label);
+    if (match !== null) {
+      best = Math.min(best, Number(match[1]));
+    }
+  }
+  return best;
+};
+
+const validMilestoneEntry = item =>
+  plainAllowed(item, MILESTONE_KEYS) &&
+  Object.hasOwn(item, 'number') &&
+  posInt(item.number) &&
+  Object.hasOwn(item, 'title') &&
+  text(item.title, 200) &&
+  Object.hasOwn(item, 'state') &&
+  (item.state === 'open' || item.state === 'closed') &&
+  Object.hasOwn(item, 'openIssues') &&
+  nonNegInt(item.openIssues) &&
+  Object.hasOwn(item, 'closedIssues') &&
+  nonNegInt(item.closedIssues) &&
+  (!Object.hasOwn(item, 'dueOn') || text(item.dueOn, 40));
+
+const validIssueEntry = item =>
+  plainAllowed(item, ISSUE_KEYS) &&
+  Object.hasOwn(item, 'number') &&
+  posInt(item.number) &&
+  Object.hasOwn(item, 'title') &&
+  text(item.title, 200) &&
+  Object.hasOwn(item, 'state') &&
+  (item.state === 'open' || item.state === 'closed') &&
+  (!Object.hasOwn(item, 'milestoneNumber') || posInt(item.milestoneNumber)) &&
+  (!Object.hasOwn(item, 'priorityRank') || nonNegInt(item.priorityRank)) &&
+  Object.hasOwn(item, 'assignees') &&
+  dense(item.assignees, 32) &&
+  item.assignees.every(a => text(a, 80)) &&
+  Object.hasOwn(item, 'labels') &&
+  dense(item.labels, 32) &&
+  item.labels.every(l => text(l, 80)) &&
+  Object.hasOwn(item, 'hasOpenLinkedPr') &&
+  typeof item.hasOpenLinkedPr === 'boolean' &&
+  Object.hasOwn(item, 'boundedScope') &&
+  typeof item.boundedScope === 'boolean' &&
+  (!Object.hasOwn(item, 'touchesProtectedControlPlane') ||
+    typeof item.touchesProtectedControlPlane === 'boolean') &&
+  (!Object.hasOwn(item, 'unacceptedDependencyIssues') ||
+    (dense(item.unacceptedDependencyIssues, 32) &&
+      item.unacceptedDependencyIssues.every(dep => posInt(dep) && dep !== item.number)));
+
+export function prioritizeConsumerOnboardingBacklog(backlogInput) {
+  const denyBacklog = reason =>
+    Object.freeze({
+      valid: false,
+      reason,
+      readOnly: true,
+      liveDispatch: false,
+      telemetryPermissionInferred: false
+    });
+
+  if (!plainAllowed(backlogInput, BACKLOG_INPUT_KEYS) ||
+      !Object.hasOwn(backlogInput, 'milestones') ||
+      !Object.hasOwn(backlogInput, 'issues') ||
+      !dense(backlogInput.milestones, 64) ||
+      !backlogInput.milestones.every(validMilestoneEntry) ||
+      !unique(backlogInput.milestones.map(m => m.number)) ||
+      !dense(backlogInput.issues, 256) ||
+      !backlogInput.issues.every(validIssueEntry) ||
+      !unique(backlogInput.issues.map(i => i.number))) {
+    return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+  }
+
+  let unmetReadiness = [];
+  if (Object.hasOwn(backlogInput, 'priorReadinessIssues')) {
+    const rawReadiness = backlogInput.priorReadinessIssues;
+    if (!dense(rawReadiness, 32) ||
+        !rawReadiness.every(r => exact(r, ['issue', 'ready']) && posInt(r.issue) && typeof r.ready === 'boolean') ||
+        !unique(rawReadiness.map(r => r.issue))) {
+      return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+    }
+    unmetReadiness = rawReadiness.filter(r => !r.ready).map(r => r.issue);
+  }
+
+  const hasUserAgreed = Object.hasOwn(backlogInput, 'userAgreedPriorityIssueNumbers');
+  let agreedList = [];
+  if (hasUserAgreed) {
+    const rawAgreed = backlogInput.userAgreedPriorityIssueNumbers;
+    if (!dense(rawAgreed, 256) || !rawAgreed.every(posInt) || !unique(rawAgreed)) {
+      return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+    }
+    agreedList = [...rawAgreed];
+  }
+
+  const issueNumberSet = new Set(backlogInput.issues.map(i => i.number));
+  if (agreedList.some(num => !issueNumberSet.has(num))) {
+    return denyBacklog('UNKNOWN_PRIORITIZED_ISSUE');
+  }
+
+  const eligibleRaw = [];
+  const deferred = [];
+  for (const issue of backlogInput.issues) {
+    let skipReason = null;
+    if (issue.state === 'closed') {
+      skipReason = 'ISSUE_CLOSED';
+    } else if (issue.assignees.length > 0) {
+      skipReason = 'ISSUE_ALREADY_ASSIGNED';
+    } else if (issue.labels.some(label => ACTIVE_CLAIM_LABEL_SET.has(identity(label)))) {
+      skipReason = 'ISSUE_CLAIM_LABEL_ACTIVE';
+    } else if (issue.hasOpenLinkedPr) {
+      skipReason = 'ACTIVE_LINKED_PR_EXISTS';
+    } else if (Object.hasOwn(issue, 'touchesProtectedControlPlane') && issue.touchesProtectedControlPlane) {
+      skipReason = 'PROTECTED_CONTROL_PLANE_ISSUE';
+    } else if (!issue.boundedScope) {
+      skipReason = 'UNBOUNDED_ISSUE_SCOPE';
+    } else if (Object.hasOwn(issue, 'unacceptedDependencyIssues') &&
+               issue.unacceptedDependencyIssues.length > 0) {
+      skipReason = 'ISSUE_DEPENDENCIES_UNRESOLVED';
+    }
+
+    if (skipReason !== null) {
+      deferred.push(Object.freeze({ number: issue.number, title: issue.title, reason: skipReason }));
+    } else {
+      eligibleRaw.push(issue);
+    }
+  }
+
+  const eligibleSet = new Set(eligibleRaw.map(i => i.number));
+  if (agreedList.some(num => !eligibleSet.has(num))) {
+    return denyBacklog('PRIORITIZED_ISSUE_NOT_ELIGIBLE');
+  }
+
+  const agreedOrder = new Map(agreedList.map((num, idx) => [num, idx]));
+  eligibleRaw.sort((left, right) => {
+    const leftAgreed = agreedOrder.has(left.number) ? agreedOrder.get(left.number) : Number.MAX_SAFE_INTEGER;
+    const rightAgreed = agreedOrder.has(right.number) ? agreedOrder.get(right.number) : Number.MAX_SAFE_INTEGER;
+    if (leftAgreed !== rightAgreed) return leftAgreed - rightAgreed;
+    const leftRank = deriveIssuePriorityRank(left);
+    const rightRank = deriveIssuePriorityRank(right);
+    if (leftRank !== rightRank) return leftRank - rightRank;
+    return left.number - right.number;
+  });
+
+  const milestoneBucket = m => (m.state === 'closed' ? 2 : (m.openIssues > 0 ? 0 : 1));
+  const sortedMilestones = [...backlogInput.milestones].sort((left, right) => {
+    const bucketDiff = milestoneBucket(left) - milestoneBucket(right);
+    if (bucketDiff !== 0) return bucketDiff;
+    const leftDue = Object.hasOwn(left, 'dueOn') ? left.dueOn : '\uffff';
+    const rightDue = Object.hasOwn(right, 'dueOn') ? right.dueOn : '\uffff';
+    if (leftDue !== rightDue) return leftDue < rightDue ? -1 : 1;
+    return left.number - right.number;
+  });
+
+  return Object.freeze({
+    valid: true,
+    reason: 'BACKLOG_PRIORITIZED',
+    readOnly: true,
+    liveDispatch: false,
+    telemetryPermissionInferred: false,
+    userPriorityConfirmed: hasUserAgreed,
+    planApprovalReady: hasUserAgreed && unmetReadiness.length === 0,
+    unmetReadinessIssues: Object.freeze(unmetReadiness),
+    prioritizedMilestones: Object.freeze(
+      sortedMilestones.map(m =>
+        Object.freeze({
+          number: m.number,
+          title: m.title,
+          state: m.state,
+          openIssues: m.openIssues,
+          closedIssues: m.closedIssues,
+          ...(Object.hasOwn(m, 'dueOn') ? { dueOn: m.dueOn } : {})
+        })
+      )
+    ),
+    eligibleIssues: Object.freeze(
+      eligibleRaw.map((issue, idx) =>
+        Object.freeze({
+          order: idx + 1,
+          number: issue.number,
+          title: issue.title,
+          ...(Object.hasOwn(issue, 'milestoneNumber') ? { milestoneNumber: issue.milestoneNumber } : {})
+        })
+      )
+    ),
+    deferredIssues: Object.freeze(deferred),
+    lifecyclePhases: ONBOARDING_LIFECYCLE_PHASES
+  });
+}
+
+export function evaluateCrossRepoLearningConsent(consentInput) {
+  const denyConsent = reason =>
+    Object.freeze({
+      valid: false,
+      reason,
+      enabled: false,
+      exportEnabled: false,
+      loopbackOnlyToday: true,
+      centralLearningControlsConsumer: false,
+      permissionInferred: false,
+      modifiesSharedPolicySchema: false
+    });
+
+  if (!exact(consentInput, [
+    'enabled',
+    'explicitOwnerConsent',
+    'consentSeparateFromDeliveryGo',
+    'singleCommitRevocable',
+    'centralLearningControlsConsumer',
+    'sanitizedAggregateMetricsOnly',
+    'includePrivateRepoData',
+    'assumedAuthenticatedTransport',
+    'provisionCredentials'
+  ]) ||
+      typeof consentInput.enabled !== 'boolean' ||
+      typeof consentInput.explicitOwnerConsent !== 'boolean' ||
+      typeof consentInput.consentSeparateFromDeliveryGo !== 'boolean' ||
+      typeof consentInput.singleCommitRevocable !== 'boolean' ||
+      typeof consentInput.centralLearningControlsConsumer !== 'boolean' ||
+      typeof consentInput.sanitizedAggregateMetricsOnly !== 'boolean' ||
+      typeof consentInput.includePrivateRepoData !== 'boolean' ||
+      typeof consentInput.assumedAuthenticatedTransport !== 'boolean' ||
+      typeof consentInput.provisionCredentials !== 'boolean') {
+    return denyConsent('DISCOVERY_INPUT_INVALID');
+  }
+  if (consentInput.centralLearningControlsConsumer !== false) {
+    return denyConsent('CENTRAL_CONTROL_OF_CONSUMER_FORBIDDEN');
+  }
+  if (consentInput.includePrivateRepoData !== false || !consentInput.sanitizedAggregateMetricsOnly) {
+    return denyConsent('UNSAFE_TELEMETRY_OPT_IN');
+  }
+  if (!consentInput.consentSeparateFromDeliveryGo) {
+    return denyConsent('CONSENT_SEPARATE_FROM_GO_REQUIRED');
+  }
+  if (!consentInput.singleCommitRevocable) {
+    return denyConsent('REVOCABLE_CONSENT_REQUIRED');
+  }
+  if (consentInput.assumedAuthenticatedTransport || consentInput.provisionCredentials) {
+    return denyConsent('UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN');
+  }
+  if (consentInput.enabled && !consentInput.explicitOwnerConsent) {
+    return denyConsent('TELEMETRY_CONSENT_REQUIRED');
+  }
+  if (consentInput.enabled) {
+    return denyConsent('CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE');
+  }
+
+  return Object.freeze({
+    valid: true,
+    reason: 'TELEMETRY_CONSENT_DEFAULT_OFF_VERIFIED',
+    enabled: false,
+    exportEnabled: false,
+    loopbackOnlyToday: true,
+    explicitOwnerConsent: consentInput.explicitOwnerConsent,
+    consentSeparateFromDeliveryGo: true,
+    singleCommitRevocable: true,
+    centralLearningControlsConsumer: false,
+    sanitizedAggregateMetricsOnly: true,
+    includePrivateRepoData: false,
+    permissionInferred: false,
+    modifiesSharedPolicySchema: false
+  });
+}
+
+const BILLED_ACCOUNT_SCOPES = new Set(['consumer-repo-owner-account']);
+
+export function evaluateConsumerGoApproval(input) {
+  const denyGo = reason =>
+    Object.freeze({
+      valid: false,
+      reason,
+      shadow: true,
+      liveTransitionImplemented: false,
+      hostedConsumerSessionVerified: false,
+      liveDispatchExecuted: false,
+      telemetryExportAuthorized: false
+    });
+
+  if (!exact(input, [
+    'repository',
+    'repositoryId',
+    'executionRepository',
+    'billedAccountScope',
+    'perProductAttribution',
+    'targetStage',
+    'approvalChannel',
+    'approvalCommitSha',
+    'stage1ShadowPrMerged',
+    'prioritizedPlanAgreed',
+    'm01AutonomousAccepted',
+    'ownerRepoScopedAuthorization',
+    'zeroDollarOverageHardStopVerified',
+    'killSwitchActive'
+  ]) ||
+      !repoSlug(input.repository) ||
+      !posInt(input.repositoryId) ||
+      !repoSlug(input.executionRepository) ||
+      !text(input.billedAccountScope, 64) ||
+      !exact(input.perProductAttribution, [
+        'actionsComputeAndStorageRepoAttributed',
+        'copilotAndAiCreditsRepoAttributedByPlatform'
+      ]) ||
+      typeof input.perProductAttribution.actionsComputeAndStorageRepoAttributed !== 'boolean' ||
+      typeof input.perProductAttribution.copilotAndAiCreditsRepoAttributedByPlatform !== 'boolean' ||
+      !text(input.targetStage, 64) ||
+      !text(input.approvalChannel, 64) ||
+      (input.approvalCommitSha !== null && typeof input.approvalCommitSha !== 'string') ||
+      typeof input.stage1ShadowPrMerged !== 'boolean' ||
+      typeof input.prioritizedPlanAgreed !== 'boolean' ||
+      typeof input.m01AutonomousAccepted !== 'boolean' ||
+      typeof input.ownerRepoScopedAuthorization !== 'boolean' ||
+      typeof input.zeroDollarOverageHardStopVerified !== 'boolean' ||
+      typeof input.killSwitchActive !== 'boolean') {
+    return denyGo('GO_APPROVAL_INPUT_INVALID');
+  }
+
+  if (identity(input.repository) === identity(FACTORY_REPOSITORY) ||
+      input.repositoryId === FACTORY_REPOSITORY_ID) {
+    return denyGo('INVALID_CONSUMER_POLICY');
+  }
+  if (identity(input.executionRepository) === identity(FACTORY_REPOSITORY)) {
+    return denyGo('FACTORY_EXECUTION_CONTEXT_FORBIDDEN');
+  }
+  if (identity(input.executionRepository) !== identity(input.repository)) {
+    return denyGo('TARGET_REPO_EXECUTION_REQUIRED');
+  }
+  if (!BILLED_ACCOUNT_SCOPES.has(input.billedAccountScope)) {
+    return denyGo('UNSUPPORTED_BILLED_ACCOUNT_SCOPE');
+  }
+  if (!input.perProductAttribution.actionsComputeAndStorageRepoAttributed ||
+      input.perProductAttribution.copilotAndAiCreditsRepoAttributedByPlatform) {
+    return denyGo('UNVERIFIED_PLATFORM_REPO_BILLING_CLAIM');
+  }
+  if (!input.prioritizedPlanAgreed) {
+    return denyGo('PRIORITIZED_PLAN_AGREEMENT_REQUIRED');
+  }
+
+  if (input.targetStage === 'stage-1-shadow-pr') {
+    if (!STAGE_1_PLAN_CHANNELS.has(input.approvalChannel)) {
+      return denyGo('UNSUPPORTED_APPROVAL_CHANNEL');
+    }
+    return Object.freeze({
+      valid: true,
+      reason: 'STAGE_1_PLAN_APPROVAL_READY',
+      targetStage: 'stage-1-shadow-pr',
+      shadow: true,
+      liveTransitionImplemented: false,
+      hostedConsumerSessionVerified: false,
+      liveDispatchExecuted: false,
+      telemetryExportAuthorized: false,
+      repository: input.repository,
+      repositoryId: input.repositoryId,
+      executionRepository: input.executionRepository,
+      billedAccountScope: input.billedAccountScope,
+      perProductAttribution: Object.freeze({
+        actionsComputeAndStorageRepoAttributed: true,
+        copilotAndAiCreditsRepoAttributedByPlatform: false
+      }),
+      approvalChannel: input.approvalChannel
+    });
+  }
+
+  if (input.targetStage !== 'live-autonomous-delivery') {
+    return denyGo('GO_APPROVAL_INPUT_INVALID');
+  }
+  if (input.approvalChannel === 'chat-message' || input.approvalChannel === 'chat-plan-confirmation') {
+    return denyGo('CHAT_GO_APPROVAL_NOT_DURABLE');
+  }
+  if (!DURABLE_GO_CHANNELS.has(input.approvalChannel)) {
+    return denyGo('UNSUPPORTED_APPROVAL_CHANNEL');
+  }
+  if (input.approvalCommitSha === null || !sha40(input.approvalCommitSha)) {
+    return denyGo('PIN_REF_NOT_IMMUTABLE_SHA');
+  }
+  if (input.killSwitchActive) {
+    return denyGo('STOPPED');
+  }
+  if (!input.stage1ShadowPrMerged) {
+    return denyGo('STAGE_1_SHADOW_PR_REQUIRED');
+  }
+  if (!input.m01AutonomousAccepted) {
+    return denyGo('UPSTREAM_M01_NOT_ACCEPTED');
+  }
+  if (!input.ownerRepoScopedAuthorization) {
+    return denyGo('ENROLLMENT_NOT_AUTHORIZED');
+  }
+  if (!input.zeroDollarOverageHardStopVerified) {
+    return denyGo('AI_CREDIT_HARD_STOP_REQUIRED');
+  }
+
+  // Honest fail-closed boundary: core.mjs currently models ['disabled', 'shadow'] only
+  // and consumer live owner-go transition / hosted dispatch is not yet implemented.
+  return denyGo('LIVE_GO_TRANSITION_UNIMPLEMENTED');
+}
+
+export const MIN_FORECAST_VELOCITY_SAMPLES = 5;
+
+const VALUE_MILESTONE_KEYS = [
+  'number',
+  'title',
+  'valueOutcome',
+  'cohesiveValueVerified',
+  'acceptanceCriteria',
+  'issueNumbers',
+  'dependsOnMilestones',
+  'priorityOrder',
+  'expectations'
+];
+const EXPECTATION_KEYS = [
+  'ownerTargetMs',
+  'baselineForecastMs',
+  'baselineLocked',
+  'revisedForecastMs',
+  'verifiedCompletedMs',
+  'velocitySampleCount'
+];
+const nullableTimestamp = v => v === null || nonNegInt(v);
+
+export function evaluateValueMilestonePlan(planInput) {
+  const denyPlan = reason =>
+    Object.freeze({
+      valid: false,
+      reason,
+      readOnly: true,
+      mutatesConsumerMilestones: false
+    });
+
+  if (!exact(planInput, ['ownerAgreed', 'mutateConsumerMilestones', 'milestones']) ||
+      typeof planInput.ownerAgreed !== 'boolean' ||
+      typeof planInput.mutateConsumerMilestones !== 'boolean' ||
+      !dense(planInput.milestones, 64) ||
+      planInput.milestones.length === 0) {
+    return denyPlan('VALUE_MILESTONE_PLAN_INVALID');
+  }
+  if (planInput.mutateConsumerMilestones) {
+    return denyPlan('UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN');
+  }
+
+  const seenMilestones = new Set();
+  const seenIssues = new Set();
+  for (const m of planInput.milestones) {
+    if (!exact(m, VALUE_MILESTONE_KEYS) ||
+        !posInt(m.number) ||
+        !text(m.title, 200) ||
+        typeof m.valueOutcome !== 'string' ||
+        typeof m.cohesiveValueVerified !== 'boolean' ||
+        !dense(m.acceptanceCriteria, 32) ||
+        !m.acceptanceCriteria.every(c => text(c, 300)) ||
+        !dense(m.issueNumbers, 256) ||
+        !m.issueNumbers.every(posInt) ||
+        !unique(m.issueNumbers) ||
+        !dense(m.dependsOnMilestones, 32) ||
+        !m.dependsOnMilestones.every(posInt) ||
+        !unique(m.dependsOnMilestones) ||
+        !posInt(m.priorityOrder) ||
+        !exact(m.expectations, EXPECTATION_KEYS) ||
+        !nullableTimestamp(m.expectations.ownerTargetMs) ||
+        !nullableTimestamp(m.expectations.baselineForecastMs) ||
+        typeof m.expectations.baselineLocked !== 'boolean' ||
+        !nullableTimestamp(m.expectations.revisedForecastMs) ||
+        !nullableTimestamp(m.expectations.verifiedCompletedMs) ||
+        !nonNegInt(m.expectations.velocitySampleCount)) {
+      return denyPlan('VALUE_MILESTONE_PLAN_INVALID');
+    }
+    if (seenMilestones.has(m.number)) {
+      return denyPlan('VALUE_MILESTONE_PLAN_INVALID');
+    }
+    seenMilestones.add(m.number);
+    if (!text(m.valueOutcome, 500) || !m.cohesiveValueVerified) {
+      return denyPlan('ARBITRARY_MILESTONE_GROUPING_REJECTED');
+    }
+    if (m.acceptanceCriteria.length === 0) {
+      return denyPlan('ACCEPTANCE_CRITERIA_REQUIRED');
+    }
+    if (m.issueNumbers.length === 0) {
+      return denyPlan('EMPTY_VALUE_MILESTONE_FORBIDDEN');
+    }
+    for (const issueNum of m.issueNumbers) {
+      if (seenIssues.has(issueNum)) {
+        return denyPlan('DUPLICATE_MILESTONE_ISSUE_ASSIGNMENT');
+      }
+      seenIssues.add(issueNum);
+    }
+
+    const exp = m.expectations;
+    if (exp.velocitySampleCount < MIN_FORECAST_VELOCITY_SAMPLES &&
+        (exp.baselineForecastMs !== null || exp.revisedForecastMs !== null)) {
+      return denyPlan('UNGROUNDED_ETA_FORECAST_FORBIDDEN');
+    }
+    if (exp.baselineForecastMs !== null && !exp.baselineLocked) {
+      return denyPlan('BASELINE_FORECAST_NOT_IMMUTABLE');
+    }
+    if (exp.revisedForecastMs !== null && exp.baselineForecastMs === null) {
+      return denyPlan('REVISED_WITHOUT_BASELINE_FORECAST');
+    }
+  }
+
+  const byNumber = new Map(planInput.milestones.map(m => [m.number, m]));
+  const visitState = new Map();
+  const hasCycleOrUnknown = num => {
+    const state = visitState.get(num);
+    if (state === 1) return true;
+    if (state === 2) return false;
+    visitState.set(num, 1);
+    const item = byNumber.get(num);
+    for (const dep of item.dependsOnMilestones) {
+      if (!byNumber.has(dep) || hasCycleOrUnknown(dep)) return true;
+    }
+    visitState.set(num, 2);
+    return false;
+  };
+  for (const m of planInput.milestones) {
+    if (hasCycleOrUnknown(m.number)) {
+      return denyPlan('MILESTONE_DEPENDENCY_INVALID');
+    }
+  }
+
+  const ordered = [...planInput.milestones].sort(
+    (left, right) => left.priorityOrder - right.priorityOrder || left.number - right.number
+  );
+
+  return Object.freeze({
+    valid: true,
+    reason: 'VALUE_MILESTONE_PLAN_READY',
+    readOnly: true,
+    mutatesConsumerMilestones: false,
+    ownerAgreed: planInput.ownerAgreed,
+    readyForStage1Approval: planInput.ownerAgreed,
+    milestones: Object.freeze(
+      ordered.map(m => {
+        const exp = m.expectations;
+        const forecastStatus =
+          exp.verifiedCompletedMs !== null
+            ? 'completed-verified'
+            : (exp.baselineForecastMs !== null ? 'forecast-active' : 'tbd-insufficient-history');
+        return Object.freeze({
+          number: m.number,
+          title: m.title,
+          valueOutcome: m.valueOutcome,
+          acceptanceCriteria: Object.freeze([...m.acceptanceCriteria]),
+          issueNumbers: Object.freeze([...m.issueNumbers]),
+          dependsOnMilestones: Object.freeze([...m.dependsOnMilestones]),
+          priorityOrder: m.priorityOrder,
+          forecastStatus,
+          expectations: Object.freeze({ ...exp }),
+          drift: Object.freeze({
+            forecastRevisionDeltaMs:
+              exp.baselineForecastMs !== null && exp.revisedForecastMs !== null
+                ? exp.revisedForecastMs - exp.baselineForecastMs
+                : null,
+            baselineForecastDriftMs:
+              exp.baselineForecastMs !== null && exp.verifiedCompletedMs !== null
+                ? exp.verifiedCompletedMs - exp.baselineForecastMs
+                : null,
+            revisedForecastDriftMs:
+              exp.revisedForecastMs !== null && exp.verifiedCompletedMs !== null
+                ? exp.verifiedCompletedMs - exp.revisedForecastMs
+                : null,
+            ownerTargetDriftMs:
+              exp.ownerTargetMs !== null && exp.verifiedCompletedMs !== null
+                ? exp.verifiedCompletedMs - exp.ownerTargetMs
+                : null
+          })
+        });
+      })
+    )
   });
 }
