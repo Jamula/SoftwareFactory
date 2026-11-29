@@ -1703,6 +1703,18 @@ const MAX_STDIO_HEADER_PREFIX_LEN = 15;
 const CRLF_CRLF = Buffer.from('\r\n\r\n');
 const MAX_STDIO_HEADER_BYTES = 256;
 const BOARD_QUEUES_BY_MAP = new WeakMap();
+const BOARD_RATE_LIMITS_BY_TRANSPORT = new WeakMap();
+
+function resolveBoardRateLimitsMap(explicitMap, transport, validTransport) {
+  if (explicitMap !== undefined) return explicitMap;
+  if (!validTransport) return new Map();
+  let cached = BOARD_RATE_LIMITS_BY_TRANSPORT.get(transport);
+  if (cached === undefined) {
+    cached = new Map();
+    BOARD_RATE_LIMITS_BY_TRANSPORT.set(transport, cached);
+  }
+  return cached;
+}
 
 const matchesPrefixIgnoreCase = (buf, prefix) => {
   const limit = Math.min(buf.length, prefix.length);
@@ -2544,7 +2556,7 @@ async function processMcpHttpExchange({
       requestContext,
       transport,
       validTransport,
-      boardRateLimits: options.boardRateLimits ?? new Map()
+      boardRateLimits: resolveBoardRateLimitsMap(options.boardRateLimits, transport, validTransport)
     });
     if (rpcResponse === null) {
       return {

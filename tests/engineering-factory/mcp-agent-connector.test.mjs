@@ -3906,29 +3906,31 @@ test('createMcpHttpServer and runMcpCli bind exclusively to loopback, enforce ra
   }
 
   // Subprocess SIGTERM shutdown verification on bin/softwarefactory-mcp.mjs --transport http
-  const sub = spawn(process.execPath, ['bin/softwarefactory-mcp.mjs', '--transport', 'http', '--host', '127.0.0.1', '--port', '0'], {
-    stdio: ['ignore', 'pipe', 'pipe']
-  });
-  let subOut = '';
-  let subErr = '';
-  sub.stdout.on('data', d => { subOut += d.toString(); });
-  const listeningEvent = await new Promise((resolve, reject) => {
-    sub.once('error', reject);
-    sub.stderr.on('data', d => {
-      subErr += d.toString();
-      const nl = subErr.indexOf('\n');
-      if (nl >= 0) resolve(JSON.parse(subErr.slice(0, nl)));
+  if (process.platform !== 'win32') {
+    const sub = spawn(process.execPath, ['bin/softwarefactory-mcp.mjs', '--transport', 'http', '--host', '127.0.0.1', '--port', '0'], {
+      stdio: ['ignore', 'pipe', 'pipe']
     });
-  });
-  const subHealth = await fetch(listeningEvent.healthzUrl);
-  assert.equal(subHealth.status, 200);
-  const subExited = new Promise((resolve, reject) => {
-    sub.once('error', reject);
-    sub.once('close', resolve);
-  });
-  sub.kill('SIGTERM');
-  assert.equal(await subExited, 0);
-  assert.equal(subOut, '');
+    let subOut = '';
+    let subErr = '';
+    sub.stdout.on('data', d => { subOut += d.toString(); });
+    const listeningEvent = await new Promise((resolve, reject) => {
+      sub.once('error', reject);
+      sub.stderr.on('data', d => {
+        subErr += d.toString();
+        const nl = subErr.indexOf('\n');
+        if (nl >= 0) resolve(JSON.parse(subErr.slice(0, nl)));
+      });
+    });
+    const subHealth = await fetch(listeningEvent.healthzUrl);
+    assert.equal(subHealth.status, 200);
+    const subExited = new Promise((resolve, reject) => {
+      sub.once('error', reject);
+      sub.once('close', resolve);
+    });
+    sub.kill('SIGTERM');
+    assert.equal(await subExited, 0);
+    assert.equal(subOut, '');
+  }
 
   // Validate .vscode/mcp.json dual stdio + loopback HTTP entries without secrets
   const vscodeMcp = JSON.parse(readFileSync(new URL('../../.vscode/mcp.json', import.meta.url), 'utf8'));
@@ -4019,6 +4021,21 @@ test('review regressions: Content-Type-first framing, serialized board cooldowns
   });
   assert.equal((await res3.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
   assert.equal(upstreamCalls, 1);
+
+  // Repeated Fetch calls with an injected boardTransport and no explicit boardRateLimits still share cooldown state
+  let implicitMapCalls = 0;
+  const implicitTransport = {
+    request: async () => {
+      implicitMapCalls += 1;
+      return new Response('rate limited', { status: 429, headers: { 'retry-after': '60' } });
+    }
+  };
+  const implicitCtx = { ...authorizedContext(), boardTransport: implicitTransport };
+  const imp1 = await handleMcpFetchRequest(makeBoardFetchReq('imp-1'), { context: implicitCtx });
+  const imp2 = await handleMcpFetchRequest(makeBoardFetchReq('imp-2'), { context: implicitCtx });
+  assert.equal((await imp1.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal((await imp2.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal(implicitMapCalls, 1);
 
   // 3. Rejecting or double-invoking observer never drops HTTP responses, duplicates tool execution, or crashes node:http
   let boardEvalCount = 0;
