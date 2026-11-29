@@ -1,4 +1,4 @@
 #!/usr/bin/env node
-import { runMcpStdioCli } from '../tools/engineering-factory/mcp-agent-connector.mjs';
+import { runMcpCli } from '../tools/engineering-factory/mcp-agent-connector.mjs';
 
-process.exitCode = await runMcpStdioCli();
+process.exitCode = await runMcpCli();

@@ -664,6 +664,26 @@ test('verifyMafSourceManifests fails closed on malformed inputs, retired GitHub 
       );
     },
     m => {
+      // Missing WithExplicitStart() or altered transport on softwarefactory-mcp-http must fail closed.
+      m.appHostSource = m.appHostSource.replace(
+        'builder.AddNodeApp("softwarefactory-mcp-http", ".", "./bin/softwarefactory-mcp.mjs")\n    .WithArgs("--transport", "http")\n    .WithExplicitStart();',
+        'builder.AddNodeApp("softwarefactory-mcp-http", ".", "./bin/softwarefactory-mcp.mjs")\n    .WithArgs("--transport", "http");'
+      );
+    },
+    m => {
+      m.appHostSource = m.appHostSource.replace(
+        '.WithArgs("--transport", "http")',
+        '.WithArgs("--transport", "stdio")'
+      );
+    },
+    m => {
+      // Duplicate resource statement replacing softwarefactory-mcp-http must fail closed.
+      m.appHostSource = m.appHostSource.replace(
+        'builder.AddNodeApp("softwarefactory-mcp-http", ".", "./bin/softwarefactory-mcp.mjs")\n    .WithArgs("--transport", "http")\n    .WithExplicitStart();',
+        'builder.AddNodeApp("synthetic-shadow", "./tools/engineering-factory", "aspire-telemetry-smoke.mjs")\n    .WithExplicitStart();'
+      );
+    },
+    m => {
       // Premature builder.Build().Run(); before resource registrations must fail closed.
       m.appHostSource = m.appHostSource
         .replace('builder.Build().Run();', '')

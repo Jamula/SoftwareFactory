@@ -134,6 +134,15 @@ const APPHOST_MAF_TOKENS_JSON = JSON.stringify([
   {k: 'p', v: '.'}, {k: 'id', v: 'WithArgs'}, {k: 'p', v: '('}, {k: 'str', v: '--smoke'}, {k: 'p', v: ')'},
   {k: 'p', v: '.'}, {k: 'id', v: 'WithExplicitStart'}, {k: 'p', v: '('}, {k: 'p', v: ')'}
 ]);
+const APPHOST_MCP_HTTP_TOKENS_JSON = JSON.stringify([
+  {k: 'id', v: 'builder'}, {k: 'p', v: '.'}, {k: 'id', v: 'AddNodeApp'},
+  {k: 'p', v: '('}, {k: 'str', v: 'softwarefactory-mcp-http'}, {k: 'p', v: ','},
+  {k: 'str', v: '.'}, {k: 'p', v: ','},
+  {k: 'str', v: './bin/softwarefactory-mcp.mjs'}, {k: 'p', v: ')'},
+  {k: 'p', v: '.'}, {k: 'id', v: 'WithArgs'},
+  {k: 'p', v: '('}, {k: 'str', v: '--transport'}, {k: 'p', v: ','}, {k: 'str', v: 'http'}, {k: 'p', v: ')'},
+  {k: 'p', v: '.'}, {k: 'id', v: 'WithExplicitStart'}, {k: 'p', v: '('}, {k: 'p', v: ')'}
+]);
 const APPHOST_RUN_TOKENS_JSON = JSON.stringify([
   {k: 'id', v: 'builder'}, {k: 'p', v: '.'}, {k: 'id', v: 'Build'}, {k: 'p', v: '('}, {k: 'p', v: ')'},
   {k: 'p', v: '.'}, {k: 'id', v: 'Run'}, {k: 'p', v: '('}, {k: 'p', v: ')'}
@@ -940,13 +949,16 @@ function validateAppHostTokens(tokens) {
       current.push(tok);
     }
   }
-  if (statements.length !== 4 ||
+  if (statements.length !== 5 ||
       statements[0] !== APPHOST_BUILDER_TOKENS_JSON ||
-      statements[3] !== APPHOST_RUN_TOKENS_JSON) {
+      statements[4] !== APPHOST_RUN_TOKENS_JSON) {
     return false;
   }
-  const middle = [statements[1], statements[2]];
-  return middle.includes(APPHOST_NODE_TOKENS_JSON) && middle.includes(APPHOST_MAF_TOKENS_JSON);
+  const middle = [statements[1], statements[2], statements[3]];
+  return new Set(middle).size === 3 &&
+    middle.includes(APPHOST_NODE_TOKENS_JSON) &&
+    middle.includes(APPHOST_MAF_TOKENS_JSON) &&
+    middle.includes(APPHOST_MCP_HTTP_TOKENS_JSON);
 }
 
 function hasForbiddenFrameworkInActiveCode(scanResult) {
