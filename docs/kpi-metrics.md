@@ -23,7 +23,7 @@ Every opted-in repository evaluates the same canonical KPI dictionary against it
 | **First-Pass Yield & Candidate Rework** | `prIterations` (`pr-iterations.mjs`) & `buildVelocityScorecard` | `1–2` candidate rounds (`maxReworkRateBps <= 1500` in `ai-credit-scorecard.mjs`) | `1` candidate round (`reworkRounds === 0`) | Counts distinct candidate `head` SHAs (`reworkRounds = candidateRounds - 1`) plus verified issue reopenings; separates same-head `infrastructureRetries` and `queueRevalidations`; `firstPass` (`heads.size === 1`) is reported on complete merged PRs only (`null` when open/censored) |
 | **Exact-Head Line & Branch Coverage** | `coverageEvidence` (`coverage-evidence.mjs`) & `quality` | **SF:** `>= 98%` line / `>= 95%` branch; **Opted-in repo:** `>= 95%` / `>= 90%` or stricter local floor (e.g., `Spellbook >= 97% / >= 90%`) | Zero regressions; `100%` where profile-mandated | Exact `head` SHA match across every expected executable component **and** summed aggregate counts (never averaged percentages); `0` gate bypasses |
 | **Routine Human Interventions** | `humanInterventions` (`outcome-measurement.mjs`) | `routineCount === 0` (`zeroRoutineVerified: true`) | `routineCount === 0` | Tracks `routineCount` separately from explicit owner `governanceCount`; missing or incomplete tracking sets `status: "unknown"` and `zeroRoutineVerified: false` (never `0`) |
-| **Attributable Incremental Spend** | `cost` (`outcome-measurement.mjs`), `telemetry.mjs` & `#105` hard-stops | `$0.00` (`verified-zero`, `amountMicros: 0`) | `$0.00` (`overageHardStopUsdCents === 0`) | Requires verified `USD` receipt per accepted unit + provider-level `$0` overage hard-stops (`1 AI credit = $0.01`); missing receipts or `accepted === 0` evaluate to `status: "unknown"` (`null`) |
+| **Attributable Incremental Spend & Repo Usage** | `cost` (`outcome-measurement.mjs`), `telemetry.mjs`, `ai-credit-scorecard.mjs` & `#105` hard-stops | `$0.00` (`verified-zero`, `amountMicros: 0`) | `$0.00` (`overageHardStopUsdCents === 0`) | Runs in the executing repo's context so usage (`aiCreditsTotal`, runner/sandbox minutes) attributes to that `repositoryId` (not `SoftwareFactory`); GitHub billing & `$0` overage hard-stops operate at the **account/org** level (never assume repo-level invoicing without provider proof; missing/estimated data is `unknown`/`null`, never `0`) |
 
 ### Onboarding & portfolio usability KPIs (`customer-one-usability-scorecard.mjs`)
 
@@ -97,9 +97,9 @@ SoftwareFactory verifies whether engine improvements improve KPIs across reposit
 - **Planned remote transport & status aliases ([#197](https://github.com/Jamula/SoftwareFactory/issues/197)):**
   - Issue `#197` tracks adding stateless **Streamable HTTP** server-hosted MCP support (`POST /mcp`, `GET /healthz`) alongside `stdio` (with external edge deployment separately owner-gated); coordinate with `#197` before referencing remote HTTP endpoints or any new status tool aliases beyond the 8 shipped `stdio` tools above.
 
-### Layer E — Sanitized Telemetry Feedback & Kaizen Learning Loop (`optimistic-improver.mjs`)
+### Layer E — Centralized, Cumulative Sanitized Learning Loop (`optimistic-improver.mjs`)
 
-SoftwareFactory improves its shared engine from measured bottlenecks **without** centralizing private repository code or auto-mutating policies:
+While workflows, policies, approvals, and execution remain independent per repository, SoftwareFactory's target learning model **accumulates sanitized, de-identified learnings centrally in `Jamula/SoftwareFactory`** so verified improvements compound across projects—without centralizing private repository code or auto-mutating policies:
 
 - **Shipped today (offline evaluators & Customer One cohort in [`anti-rogue-and-optimistic-improvement.md`](anti-rogue-and-optimistic-improvement.md)):**
   - `queryCausalAuditTrail(chains, filter)` (`tools/engineering-factory/optimistic-improver.mjs`) indexes verified 9-link W3C `traceparent` causal chains with mandatory per-`repositoryId` isolation so peer repositories never blend or cross-block.

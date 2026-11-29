@@ -24,7 +24,11 @@ SoftwareFactory is an Apache-2.0, policy-driven autonomous software delivery eng
 
 ## Product direction
 
-SoftwareFactory is a **decentralized, opt-in, zero-copy engineering pattern**—never a centralized orchestrator, mandatory SoftwareFactory-hosted service, separate issue tracker, external database, or laptop daemon. Each repository drives its own workflow on GitHub, brings its own authorized compute and `$0` billing hard-stops, adopts capabilities via immutable 40-hex SHA-pinned `workflow_call` workflows and local `.github/softwarefactory-policy.json`, and keeps GitHub Issues, pull requests, rulesets, and Merge Queue as its sole authoritative backlog and merge authority.
+SoftwareFactory pairs **independent repository ownership and execution** with **centralized, cumulative sanitized learning**—never a centralized runtime orchestrator, mandatory SoftwareFactory-hosted service, separate issue tracker, external database, or laptop daemon:
+
+- **Independent per-repository ownership:** Each repository maintains its own caller workflows, immutable 40-hex shared-workflow SHA pins (retaining a read-only availability dependency on pinned `Jamula/SoftwareFactory` workflow commits), local `.github/softwarefactory-policy.json`, approvals (`"go"` gate), Live Dashboard, logical budget limits, and `1`-commit rollback—keeping GitHub Issues, pull requests, rulesets, and Merge Queue as its sole authoritative backlog and merge authority.
+- **Repo-context execution & account-scoped billing guardrails:** Workflows and AI tasks run in the adopting repository's own GitHub context so usage attributes to that `repositoryId` rather than `Jamula/SoftwareFactory`, while `$0` paid-overage hard-stops ([#105](https://github.com/Jamula/SoftwareFactory/issues/105)) are enforced at the owning GitHub account/organization billing boundary alongside repo-local credit/concurrency caps.
+- **Centralized, cumulative learning (*target goal — cross-repo aggregation planned*):** Separately owner-approved, prose-free, secret-free KPI and bottleneck receipts accumulate into `Jamula/SoftwareFactory`'s Kaizen loop so improvements compound for every project without sharing source code or private data.
 
 **Customer One is `Jamula/SoftwareFactory` itself (`M01` / `M02`), while tracked external pilot repositories retain independent per-repository authorization and local gates (`CONSUMER_ROLLOUT_ORDER`):**
 

@@ -1,6 +1,9 @@
 # Decentralized Repository Onboarding Guide
 
-SoftwareFactory is an **opt-in, repository-local, zero-copy engineering pattern** orchestrated natively on GitHub. Each repository owns its authoritative GitHub Issues backlog, branch rulesets, local CI checks, credentials, `$0` billing hard-stops, and kill switch—with **zero centralized orchestrator, zero shared admin tokens, and zero copied evaluator `.mjs` files**.
+SoftwareFactory is an **independent-repository, cumulative-learning engineering pattern** orchestrated natively on GitHub:
+
+- **Independent repositories (owned & executed in-repo):** Every adopting repository maintains its **own caller workflows, immutable version pins, policies, approvals (`"go"` gate), backlog, Live Dashboard, logical budget limits, and `1`-commit rollback**, executing inside that repository's own GitHub context rather than as a `Jamula/SoftwareFactory` project run.
+- **Centralized, cumulative learnings (*target goal — planned across repos*):** De-identified, sanitized KPI, bottleneck, and engineering-pattern learnings are intended to accumulate centrally in `Jamula/SoftwareFactory` so verified improvements compound across projects and flow back out via consumer-selected immutable SHA upgrades—without centralizing code, prompts, prose, credentials, or private domain data.
 
 > **Activation, telemetry & governance boundary:** This documentation is **neither live activation nor telemetry authorization**. Offline planning and disabled-at-rest shadow verification never grant live dispatch, merge, deployment, or cross-repository telemetry export authority. Live consumer execution requires verified `M01` ([#10](https://github.com/Jamula/SoftwareFactory/issues/10)) Customer One exit receipts, explicit repository-scoped owner `"go"` authorization (`ownerAuthorized: true`), verified `$0` overage hard-stops ([#105](https://github.com/Jamula/SoftwareFactory/issues/105)), and every repository-specific security, coverage, review, freeze, and release gate. Cross-repository telemetry sharing requires separate explicit owner approval. For low-level verifier schemas and denial reason codes, see [consumer onboarding reference](consumer-onboarding.md) and [consumer adoption contract](consumer-adoption-contract.md).
 
@@ -24,21 +27,22 @@ SoftwareFactory is designed around a **7-step repository-context lifecycle** (il
 
 ---
 
-## 2. Core Principles of the Decentralized Opt-In Model
+## 2. Ownership, Pinning, Billing Attribution & Cumulative-Learning Boundaries
 
-1. **Repository sovereignty (zero central orchestrator):**
-   - GitHub Issues, pull requests, branch rulesets, and Merge Queue inside the target repository remain the **sole authoritative backlog and merge authority** (`competingBacklogsCreated === 0`, `mandatoryExternalServices === 0`).
-   - Repository names never grant authorization; enrollment binds to an immutable numeric `repositoryId` (never SoftwareFactory's `1471342715`) and explicit `ownerAuthorized: true`.
-2. **Zero-copy reuse via immutable 40-hex SHA pins:**
-   - Repositories consume SoftwareFactory surfaces through thin `workflow_call` callers pinned to reviewed 40-lowercase-hex commit SHAs plus a local `.github/softwarefactory-policy.json`—never by copying `tools/engineering-factory/*.mjs` into consumer repositories.
-   - Branch or tag refs (`@main`, `@v1.0.0`), short/uppercase SHAs, and mismatched internal `checkoutRef` SHAs fail closed immediately (`PIN_REF_NOT_IMMUTABLE_SHA`, `PIN_SHA_MISMATCH` in `verifyWorkflowPin`).
+1. **Independent consumer ownership of workflows, policies, approvals & rollback:**
+   - All caller workflows (`.github/workflows/*.yml`), repository policies (`.github/softwarefactory-policy.json`), branch rulesets, owner `"go"` approvals, logical credit/concurrency budgets, and `1`-commit rollback decisions are **owned and maintained inside the consumer repository** by its maintainers (`competingBacklogsCreated === 0`, `mandatoryExternalServices === 0`).
+   - GitHub Issues, pull requests, rulesets, and Merge Queue inside the target repository remain the **sole authoritative backlog and merge authority**; repository names never grant authorization (`repositoryId` + explicit `ownerAuthorized: true` required).
+2. **Independent shared-workflow pinning & technical availability dependency:**
+   - Consumer maintainers may call shared `Jamula/SoftwareFactory` `workflow_call` definitions from their repo-owned caller workflows and **independently choose, review, hold, upgrade, or revert their immutable 40-lowercase-hex commit SHA pin** (`@<40-hex-sha>` + internal `checkoutRef` SHA verified by `verifyWorkflowPin`; `@main` and `@v1.0.0` fail closed with `PIN_REF_NOT_IMMUTABLE_SHA`).
+   - **Technical dependency disclosure:** While governance, policy, and pin selection are completely independent per repository, any repo-owned caller referencing `uses: Jamula/SoftwareFactory/.github/workflows/<name>.yml@<40-hex-sha>` retains a **runtime workflow-resolution availability dependency** on `Jamula/SoftwareFactory` at that pinned commit. Today only `.github/workflows/shadow-tests.yml` is implemented; operational shared `workflow_call` workflows (`#195`) are **Planned**.
 3. **Stronger local gates always win:**
    - The shared consumer floor is `>= 95%` source-line and `>= 90%` branch coverage per executable component and overall (`SoftwareFactory` itself enforces `>= 98%` / `>= 95%`).
    - Any stricter local coverage floor, required check producer (`appId`), concurrency cap (`maxActive <= maxConcurrency`), strict base-freshness rule, migration-freeze gate (`migrationFreezeClear`), or formal exact-head `APPROVED` review rule is preserved intact; lowering any local gate fails closed (`LOCAL_GATE_WEAKENED`).
-4. **Per-repository credential, failure, and `$0` spend isolation:**
-   - Shadow metadata access uses a repository-scoped `repo-read-only-shadow` credential (`sharedAdminToken: false`, `persistedInCheckout: false`, unique `credentialId` per repository) and zero personal PATs in Actions secrets.
-   - Every repository enforces independent provider-level `$0` overage hard-stops (`paidOverageAllowed: false`, `incrementalBilledUsdCents === 0`) across AI Credits (`1 AI credit = $0.01`), Copilot Premium Requests, and Cloud Sandboxes/Actions ([#105](https://github.com/Jamula/SoftwareFactory/issues/105)).
-   - Tripping a `killSwitch` or rolling back one repository in `1` commit leaves `Jamula/SoftwareFactory` and all peer repositories untouched (`SINGLE_REPO_ROLLBACK_VERIFIED`).
+4. **Repo-context usage attribution vs. GitHub account/org billing reality (`$0` unapproved spend):**
+   - Workflows, Actions jobs, and `@copilot` tasks execute **in the context of the consumer repository where the workflow runs** (never inside `Jamula/SoftwareFactory` `1471342715`), using repository-isolated credentials (`scope: "repo-read-only-shadow"`, `sharedAdminToken: false`, zero personal PATs). Usage receipts (`telemetry.mjs`, `outcome-measurement.mjs`, `ai-credit-scorecard.mjs`) attribute Actions minutes, Cloud Sandbox minutes, and AI Credits to that executing `repositoryId`.
+   - **Account/org billing boundary (do not assume direct repo-level invoicing):** GitHub meters included entitlements and enforces `$0` paid-overage spending limits (`paidOverageAllowed: false`, [#105](https://github.com/Jamula/SoftwareFactory/issues/105)) at the **owning GitHub user/organization account (or verified enterprise cost-center) level**, not as an isolated per-repository invoice by default. Never assume GitHub bills directly to a repository rather than its account without verified provider evidence; combine account-level `$0` overage hard-stops with repo-maintained logical `creditLimit` / `maxActive` caps and fail-closed `null`/`unknown` accounting (`AI_CREDIT_ANOMALY` / `cloud-agent-admission.mjs`).
+5. **Centralized, cumulative learnings (*target goal — planned across repos*):**
+   - While execution and governance stay independent per repository, sanitized KPI, bottleneck, and de-identified pattern learnings are designed to accumulate centrally in `Jamula/SoftwareFactory` (`optimistic-improver.mjs`, `curated-lessons.mjs`) behind separate default-off owner consent—currently **implemented for single-repository cohorts only** and **Planned** for cross-repository aggregation.
 
 ---
 
@@ -201,8 +205,8 @@ Any opted-in repository can pause immediately or roll back completely without to
 
 | Visibility | `gh-aw` `.lock.yml` + `@copilot` (`copilot-swe-agent[bot]`) + GitHub Actions Automode / `@microsoft/copilot-sdk` `2.0.3` | Repository Cloud Automations | Mandatory Billing & Credential Controls |
 | --- | --- | --- | --- |
-| `public` | Supported (`copilotCloudAgentSupported: true`) | Not available (`copilotCloudAutomationsSupported: false`) | Per-repo `$0` overage hard-stops (`paidOverageAllowed: false`), isolated `repo-read-only-shadow` credential (`sharedAdminToken: false`), zero personal PATs |
-| `private` / `internal` | Supported (`copilotCloudAgentSupported: true`) | Supported (`copilotCloudAutomationsSupported: true`) | Per-repo `$0` overage hard-stops (`paidOverageAllowed: false`), isolated `repo-read-only-shadow` credential (`sharedAdminToken: false`), zero personal PATs |
+| `public` | Supported (`copilotCloudAgentSupported: true`) | Not available (`copilotCloudAutomationsSupported: false`) | Account/org-level `$0` overage hard-stops (`paidOverageAllowed: false`) + repo-maintained `creditLimit`/`maxActive` caps, isolated `repo-read-only-shadow` credential (`sharedAdminToken: false`), zero personal PATs |
+| `private` / `internal` | Supported (`copilotCloudAgentSupported: true`) | Supported (`copilotCloudAutomationsSupported: true`) | Account/org-level `$0` overage hard-stops (`paidOverageAllowed: false`) + repo-maintained `creditLimit`/`maxActive` caps, isolated `repo-read-only-shadow` credential (`sharedAdminToken: false`), zero personal PATs |
 
 ### Preserved per-consumer pilot gates (`M03` → `M04` → `M05`)
 
