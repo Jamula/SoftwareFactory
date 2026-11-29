@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import {
   FACTORY_REPOSITORY_ID
@@ -10,11 +11,15 @@ import {
   FAMILYHUB_MIN_COVERAGE,
   FAMILYHUB_READINESS_ISSUE_NUMBER,
   FAMILYHUB_REQUIRED_CHECK_CONTEXTS,
+  UPSTREAM_FAMILYTREE_ISSUE_NUMBER,
   UPSTREAM_M01_ISSUE_NUMBER,
   UPSTREAM_ONBOARDING_ISSUE_NUMBER,
   UPSTREAM_SPELLBOOK_ISSUE_NUMBER,
   evaluateFamilyHubShadowReadiness
 } from '../../tools/engineering-factory/familyhub-pilot-readiness.mjs';
+
+const HISTORICAL_EVIDENCE_SHA256 =
+  'b0520ac1cecce36741489c349ceddc57f5809caae70395ad1558460c639e3ab1';
 
 const evidenceRaw = await readFile(
   new URL('../../docs/evidence/m05-01-familyhub-shadow-readiness.json', import.meta.url),
@@ -40,12 +45,20 @@ function makeReadyFixture() {
   f.authoritativeRepoConfirmed = true;
   f.m01AutonomousAccepted = true;
   f.spellbookPilotAccepted = true;
-  f.familyTreePilotAccepted = false;
+  f.familyTreePilotAccepted = true;
   f.m02SpeedAccepted = false;
   f.authorization.separateScopedOwnerAuth = true;
   f.authorization.familyHubReadiness81Verified = true;
   f.onboardingPackage.ownerAuthorized = true;
   f.onboardingPackage.migrationFreezeClear = true;
+  f.aiCreditQuota = {
+    accountingSource: 'verified',
+    isEstimated: false,
+    remainingAiCredits: f.candidate.snapshot.remainingCredits,
+    runAiCreditsRequired: 5,
+    paidOverageEnabled: false,
+    overageHardStopUsdCents: 0
+  };
   return f;
 }
 
@@ -56,6 +69,7 @@ test('M05.01 FamilyHub constants and outputs are frozen and strictly read-only',
   assert.equal(UPSTREAM_M01_ISSUE_NUMBER, 10);
   assert.equal(UPSTREAM_ONBOARDING_ISSUE_NUMBER, 13);
   assert.equal(UPSTREAM_SPELLBOOK_ISSUE_NUMBER, 11);
+  assert.equal(UPSTREAM_FAMILYTREE_ISSUE_NUMBER, 36);
   assert.equal(Object.isFrozen(FAMILYHUB_REQUIRED_CHECK_CONTEXTS), true);
   assert.deepEqual(FAMILYHUB_REQUIRED_CHECK_CONTEXTS, ['copilot-review', 'validate']);
   assert.equal(Object.isFrozen(FAMILYHUB_MIN_COVERAGE), true);
@@ -65,10 +79,14 @@ test('M05.01 FamilyHub constants and outputs are frozen and strictly read-only',
   assert.equal(Object.isFrozen(blocked), true);
   const ready = evaluateFamilyHubShadowReadiness(makeReadyFixture());
   assert.equal(Object.isFrozen(ready), true);
-  assert.equal( Object.isFrozen(ready.unaffectedPeers), true);
+  assert.equal(Object.isFrozen(ready.unaffectedPeers), true);
 });
 
-test('recorded M05.01 evidence JSON reproduces CONSUMER_FROZEN and all synthetic shadow scenarios', () => {
+test('untouched historical M05.01 evidence JSON reproduces CONSUMER_FROZEN and never bypasses current rollout or AI-credit gates', () => {
+  assert.equal(
+    createHash('sha256').update(evidenceRaw, 'utf8').digest('hex'),
+    HISTORICAL_EVIDENCE_SHA256
+  );
   assert.equal(evidence.milestone, 'M05.01');
   assert.equal(evidence.issue, 12);
   assert.equal(evidence.syntheticOnly, true);
@@ -135,17 +153,44 @@ test('recorded M05.01 evidence JSON reproduces CONSUMER_FROZEN and all synthetic
       f.liveProductionDeployAllowed = true;
       return f;
     },
-    'hypothetical-shadow-ready-independent-of-familytree-and-m02': () => makeReadyFixture()
+    'hypothetical-shadow-ready-independent-of-familytree-and-m02': () => {
+      const f = structuredClone(evidence.syntheticFixture);
+      f.migrationCompleteVerified = true;
+      f.ownerFreezeLiftedVerified = true;
+      f.authoritativeRepoConfirmed = true;
+      f.m01AutonomousAccepted = true;
+      f.spellbookPilotAccepted = true;
+      f.familyTreePilotAccepted = false;
+      f.m02SpeedAccepted = false;
+      f.authorization.separateScopedOwnerAuth = true;
+      f.authorization.familyHubReadiness81Verified = true;
+      f.onboardingPackage.ownerAuthorized = true;
+      f.onboardingPackage.migrationFreezeClear = true;
+      return f;
+    }
   };
 
   for (const item of evidence.verifiedShadowScenarios) {
     const decision = evaluateFamilyHubShadowReadiness(scenarioInputs[item.scenario]());
-    assert.equal(decision.reason, item.expectedReason, item.scenario);
-    assert.equal(decision.ready, item.ready, item.scenario);
     assert.equal(decision.liveActivation, false, item.scenario);
     assert.equal(decision.liveProductionDeployAllowed, false, item.scenario);
     assert.equal(decision.mutatesGitHub, false, item.scenario);
+    if (item.scenario === 'hypothetical-shadow-ready-independent-of-familytree-and-m02') {
+      // Historical receipt predated M03->M04->M05 FamilyTree gate & AI-credit gate; current evaluator must reject without bypass.
+      assert.equal(decision.ready, false, item.scenario);
+      assert.equal(decision.reason, 'FAMILYTREE_PILOT_NOT_ACCEPTED', item.scenario);
+    } else {
+      assert.equal(decision.reason, item.expectedReason, item.scenario);
+      assert.equal(decision.ready, item.ready, item.scenario);
+    }
   }
+
+  // Even when familyTreePilotAccepted=true is added to the historical fixture, omitting verified aiCreditQuota still fails closed.
+  const historicalWithoutQuota = scenarioInputs['hypothetical-shadow-ready-independent-of-familytree-and-m02']();
+  historicalWithoutQuota.familyTreePilotAccepted = true;
+  const missingQuotaDecision = evaluateFamilyHubShadowReadiness(historicalWithoutQuota);
+  assert.equal(missingQuotaDecision.ready, false);
+  assert.equal(missingQuotaDecision.reason, 'AI_CREDIT_QUOTA_MISSING_OR_ESTIMATED');
 });
 
 test('strictly rejects proxies, custom prototypes, accessors, non-enumerable keys, sparse arrays, and bad types', () => {
@@ -155,6 +200,9 @@ test('strictly rejects proxies, custom prototypes, accessors, non-enumerable key
 
   const nonEnumInput = { ...valid };
   Object.defineProperty(nonEnumInput, 'stop', { value: false, enumerable: false });
+
+  const missingRequiredInput = { ...valid };
+  delete missingRequiredInput.stop;
 
   const sparsePeers = [];
   sparsePeers.length = 1;
@@ -200,9 +248,21 @@ test('strictly rejects proxies, custom prototypes, accessors, non-enumerable key
     Object.create(null),
     new Proxy(structuredClone(valid), {}),
     { ...valid, extraKey: true },
+    missingRequiredInput,
     getterInput,
     nonEnumInput,
     { ...valid, stop: 'false' },
+    { ...valid, aiCreditQuota: 'bad' },
+    { ...valid, aiCreditQuota: [] },
+    { ...valid, aiCreditQuota: new Proxy(structuredClone(valid.aiCreditQuota), {}) },
+    { ...valid, aiCreditQuota: { ...valid.aiCreditQuota, extra: 1 } },
+    { ...valid, aiCreditQuota: { ...valid.aiCreditQuota, accountingSource: '' } },
+    { ...valid, aiCreditQuota: { ...valid.aiCreditQuota, isEstimated: 'false' } },
+    { ...valid, aiCreditQuota: { ...valid.aiCreditQuota, remainingAiCredits: '25' } },
+    { ...valid, aiCreditQuota: { ...valid.aiCreditQuota, remainingAiCredits: 1.5 } },
+    { ...valid, aiCreditQuota: { ...valid.aiCreditQuota, runAiCreditsRequired: '5' } },
+    { ...valid, aiCreditQuota: { ...valid.aiCreditQuota, paidOverageEnabled: 'false' } },
+    { ...valid, aiCreditQuota: { ...valid.aiCreditQuota, overageHardStopUsdCents: '0' } },
     { ...valid, authorization: new Proxy(structuredClone(valid.authorization), {}) },
     { ...valid, authorization: { ...valid.authorization, separateScopedOwnerAuth: 'true' } },
     { ...valid, authorization: { ...valid.authorization, authorizedRepository: 123 } },
@@ -416,7 +476,7 @@ test('enforces emergency stop and Hard Freeze Gate (CONSUMER_FROZEN) across all 
   }
 });
 
-test('requires M01 #10 and Spellbook #11 acceptance while remaining independent of FamilyTree #36 and M02', () => {
+test('enforces M01 #10 -> M03 Spellbook #11 -> M04 FamilyTree #36 -> M05 FamilyHub #12 rollout order while remaining independent of M02', () => {
   const missingM01 = makeReadyFixture();
   missingM01.m01AutonomousAccepted = false;
   assert.equal(evaluateFamilyHubShadowReadiness(missingM01).reason, 'M01_UPSTREAM_NOT_ACCEPTED');
@@ -425,17 +485,59 @@ test('requires M01 #10 and Spellbook #11 acceptance while remaining independent 
   missingSpellbook.spellbookPilotAccepted = false;
   assert.equal(evaluateFamilyHubShadowReadiness(missingSpellbook).reason, 'SPELLBOOK_PILOT_NOT_ACCEPTED');
 
-  const independentFalse = makeReadyFixture();
-  independentFalse.familyTreePilotAccepted = false;
-  independentFalse.m02SpeedAccepted = false;
-  const readyFalse = evaluateFamilyHubShadowReadiness(independentFalse);
-  assert.equal(readyFalse.reason, 'FAMILYHUB_SHADOW_READY_ONLY');
-  assert.equal(readyFalse.independentOfFamilyTreeAndM02, true);
+  const missingFamilyTree = makeReadyFixture();
+  missingFamilyTree.familyTreePilotAccepted = false;
+  const blockedOnFamilyTree = evaluateFamilyHubShadowReadiness(missingFamilyTree);
+  assert.equal(blockedOnFamilyTree.reason, 'FAMILYTREE_PILOT_NOT_ACCEPTED');
+  assert.equal(blockedOnFamilyTree.ready, false);
+  assert.equal(blockedOnFamilyTree.liveActivation, false);
 
-  const independentTrue = makeReadyFixture();
-  independentTrue.familyTreePilotAccepted = true;
-  independentTrue.m02SpeedAccepted = true;
-  assert.equal(evaluateFamilyHubShadowReadiness(independentTrue).reason, 'FAMILYHUB_SHADOW_READY_ONLY');
+  const m02False = makeReadyFixture();
+  m02False.m02SpeedAccepted = false;
+  const readyM02False = evaluateFamilyHubShadowReadiness(m02False);
+  assert.equal(readyM02False.reason, 'FAMILYHUB_SHADOW_READY_ONLY');
+  assert.equal(readyM02False.independentOfM02, true);
+
+  const m02True = makeReadyFixture();
+  m02True.m02SpeedAccepted = true;
+  assert.equal(evaluateFamilyHubShadowReadiness(m02True).reason, 'FAMILYHUB_SHADOW_READY_ONLY');
+});
+
+test('rejects missing, estimated, insufficient, mismatched, or paid-overage AI-credit accounting fail-closed', () => {
+  for (const mutate of [
+    f => { delete f.aiCreditQuota; },
+    f => { f.aiCreditQuota = null; },
+    f => { f.aiCreditQuota.accountingSource = 'gh-aw-estimate'; },
+    f => { f.aiCreditQuota.accountingSource = 'unknown'; },
+    f => { f.aiCreditQuota.isEstimated = true; },
+    f => { f.aiCreditQuota.runAiCreditsRequired = 0; },
+    f => { f.aiCreditQuota.runAiCreditsRequired = -1; },
+    f => { f.aiCreditQuota.remainingAiCredits = null; },
+    f => { f.aiCreditQuota.remainingAiCredits = 0; },
+    f => { f.aiCreditQuota.remainingAiCredits = -5; },
+    f => {
+      f.aiCreditQuota.remainingAiCredits = 4;
+      f.aiCreditQuota.runAiCreditsRequired = 5;
+      f.candidate.snapshot.remainingCredits = 4;
+    },
+    f => {
+      f.aiCreditQuota.remainingAiCredits = 101;
+      f.candidate.snapshot.remainingCredits = 101;
+    },
+    f => { f.aiCreditQuota.remainingAiCredits = 20; },
+    f => { f.aiCreditQuota.paidOverageEnabled = true; },
+    f => { f.aiCreditQuota.overageHardStopUsdCents = 1; },
+    f => { f.aiCreditQuota.overageHardStopUsdCents = -1; },
+    f => { f.aiCreditQuota.overageHardStopUsdCents = -0; }
+  ]) {
+    const candidate = makeReadyFixture();
+    mutate(candidate);
+    const res = evaluateFamilyHubShadowReadiness(candidate);
+    assert.equal(res.reason, 'AI_CREDIT_QUOTA_MISSING_OR_ESTIMATED');
+    assert.equal(res.ready, false);
+    assert.equal(res.eligible, false);
+    assert.equal(res.liveActivation, false);
+  }
 });
 
 test('enforces production deployment isolation and separate FamilyHub-scoped owner authorization', () => {
@@ -795,7 +897,7 @@ test('enforces stronger consumer component coverage, core shadow gates, denial s
     liveActivation: false,
     liveProductionDeployAllowed: false,
     mutatesGitHub: false,
-    independentOfFamilyTreeAndM02: true,
+    independentOfM02: true,
     state: 'shadow-ready',
     reason: 'FAMILYHUB_SHADOW_READY_ONLY',
     repository: 'example/family-hub',
