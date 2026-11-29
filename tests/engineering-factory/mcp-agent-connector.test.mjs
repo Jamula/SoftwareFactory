@@ -4123,12 +4123,18 @@ test('review regressions: Content-Type-first framing, serialized board cooldowns
     ['application/json;q=1, application/json;q=0', 406],
     ['*/*;q=0, application/json;q=0.5', 200],
     ['application/json;profile="other";q=0, application/json;q=1', 200],
+    ['application/json;profile="other;version,v2";q=0, application/json;q=1', 200],
+    ['application/json;profile="escaped\\"quote;semi";q=0, application/json;q=1', 200],
     ['application/json;charset=utf-8;q=1, application/json;q=0', 200],
     ['application/json;q=0, application/json;charset="UTF-8";q=1;ext=1', 200],
     ['application/json;charset=utf-8;q=0, application/json;q=1', 406],
     ['application/json;charset=iso-8859-1;q=1', 406],
     ['application/json;malformedparam', 406],
-    ['application/json;charset=', 406]
+    ['application/json;charset=', 406],
+    ['application/json;profile="unclosed, application/json;q=1', 406],
+    ['application/json;profile="a"b;q=1', 406],
+    ['application/json;profile=bad"quote;q=1', 406],
+    ['application/json;q="1"', 406]
   ]) {
     const accRes = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
       method: 'POST',
