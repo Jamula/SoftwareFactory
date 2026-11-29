@@ -184,10 +184,11 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   consumer identity, trusted per-consumer `requiredCoverage` floors (`CONSUMER_COVERAGE_GATE_WEAKENED`
   if a receipt attempts to lower the consumer's policy coverage gate), `consentBinding.policyCommitSha`,
   freshness/retention (`1..90` days), allowlisted 40-hex `pinnedWorkflowSha`, exact-head W3C
-  `traceparent`, `telemetry.mjs` `receiptStageRows`, dual deduplication across both outer
-  `receiptId` (`DUPLICATE_RECEIPT_ID`) and inner `executionReceipt.receiptId` / `(traceId, spanId)`
-  (`DUPLICATE_EXECUTION_RECEIPT`), per-category `allowedCategories` enforcement across all
-  populated fields (`stage-latency`, `gate-outcomes`, `coverage-counts`, `rework-counts`, and
+  `traceparent`, `telemetry.mjs` `receiptStageRows`,   dual deduplication across both outer `receiptId` (`DUPLICATE_RECEIPT_ID`) and inner
+  `executionReceipt.receiptId` / `(traceId, spanId)` (`DUPLICATE_EXECUTION_RECEIPT`),
+  per-category `allowedCategories` enforcement across all populated fields (including raw
+  `executionReceipt.durationMs` and `stages` timings on unprojected `queue`, `normalize`, and
+  `evaluate` stages alongside `gate-outcomes`, `coverage-counts`, `rework-counts`, and
   `milestone-eta-drift` via `CATEGORY_NOT_CONSENTED`), optional `milestone-eta-drift`
   `forecastDriftSummary` (requiring explicit `milestoneState` and `scopeChanged` fields,
   preserving verified individual signed `actual - forecast` arithmetic drift even with `< 5`
@@ -224,8 +225,9 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   repositories so single-repo skew cannot trigger factory changes, returns
   `INSUFFICIENT_MEASURED_SLO_EVIDENCE` (`NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS`) rather than
   claiming `ALL_SLOS_WITHIN_TARGET` whenever CI/merge durations, rework, or coverage remain
-  unmeasured, reports detected bottlenecks lacking a matching scope lane under `unmappedSignals`
-  (`BOTTLENECKS_UNMAPPED_TO_LANES`), and restricts target lanes strictly to
+  unmeasured (and `NO_RECURRING_CROSS_CONSUMER_BOTTLENECKS` when an isolated single-repository
+  breach stays below the cross-consumer recurrence threshold), reports detected bottlenecks
+  lacking a matching scope lane under `unmappedSignals` (`BOTTLENECKS_UNMAPPED_TO_LANES`), and restricts target lanes strictly to
   `Jamula/SoftwareFactory` (`1471342715`) `"factory-velocity"` and `"knowledge-map"` advisory
   PR proposals (`advisoryOnly: true`, `directMainMutation: false`, `autoPolicyMutation: false`,
   `consumerPolicyMutation: false`, `requiresHumanApproval: true` on governed paths).
