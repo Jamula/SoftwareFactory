@@ -25,7 +25,7 @@ Every opted-in repository evaluates the same canonical KPI dictionary against it
 | **Routine Human Interventions** | `humanInterventions` (`outcome-measurement.mjs`) | `routineCount === 0` (`zeroRoutineVerified: true`) | `routineCount === 0` | Tracks `routineCount` separately from explicit owner `governanceCount`; missing or incomplete tracking sets `status: "unknown"` and `zeroRoutineVerified: false` (never `0`) |
 | **Attributable Incremental Spend & Per-Meter Attribution** | `cost` (`outcome-measurement.mjs`), `telemetry.mjs`, `ai-credit-scorecard.mjs` & `#105` hard-stops | `$0.00` (`verified-zero`, `amountMicros: 0`) | `$0.00` (`overageHardStopUsdCents === 0`) | Repo-level attribution across Actions, Cloud Sandboxes, and AI meters is a **desired contract verified per meter** ([#205](https://github.com/Jamula/SoftwareFactory/issues/205))—never assumed as a GitHub billing fact merely from workflow context; unavailable/estimated attribution stays `unknown` (`null`, never `0`), while `#105` `$0` paid-overage hard-stops operate at the **account/org** level |
 
-### Onboarding & portfolio usability KPIs (`customer-one-usability-scorecard.mjs`)
+### Onboarding, value-milestone forecast & portfolio usability KPIs (`customer-one-usability-scorecard.mjs` & `#193`)
 
 `evaluateCustomerOneUsabilityAndPortfolio(input)` tracks decentralized adoption overhead per authorized repository without a central telemetry service:
 
@@ -33,6 +33,7 @@ Every opted-in repository evaluates the same canonical KPI dictionary against it
 - **Stage 1 shadow integration (`basicIntegrationMs`):** `<= 900,000 ms` (`<= 15 min` after prerequisites).
 - **Mandatory user-supplied settings (`mandatoryUserSettingsCount`):** `<= 5`.
 - **Routine manual interventions / extra services / mandatory local installs / attributable spend:** `=== 0` each (`null` / `'unknown'` whenever incomplete; `'failed'` immediately on any observed breach).
+- **Value-milestone forecast vs. actual drift (planned in [#193](https://github.com/Jamula/SoftwareFactory/issues/193) `evaluateValueMilestonePlan`):** Requires cohesive `valueOutcome`, `acceptanceCriteria`, and acyclic DAG dependencies before `"go"`, gates velocity forecasts on `MIN_FORECAST_VELOCITY_SAMPLES = 5` comparable completed samples (`null` / unforecasted below `5`—never invented ETAs), and tracks `ownerTargetMs`, immutable `baselineForecastMs`, `revisedForecastMs`, and `verifiedCompletedMs` separately so forecast accuracy and schedule drift remain auditable.
 
 ---
 
@@ -60,8 +61,8 @@ SoftwareFactory verifies whether engine improvements improve KPIs across reposit
   - `createExecutionReceipt(input)` emits a schema-validated, hook-free JSON receipt (`schemaVersion: 1`, `shadow: true`, `liveDispatch: false`, `liveMerge: false`, `source`, `repositoryId`, `receiptId`, `observedMs`, `stage`, `outcome`, `reason`, `durationMs`, `stages`, `quota`, `cost`, `humanTouches`, `correlation`) and rejects any extra keys, ES `Proxy` instances, getters, prompts, titles, actor names, or credentials.
   - `receiptStageRows(receipt)` projects non-overlapping stage durations (`reconcile`, `dispatch`, `ci`, `review`, `merge`, `verify-main`, `acceptance`) into `stage-aggregate.mjs` and `outcome-measurement.mjs` while preserving exact `source` provenance.
   - Across autonomous runs, `tools/engineering-factory/anti-rogue-audit.mjs` verifies the unbroken 9-link W3C `traceparent` provenance chain from trusted GitHub `eventDelivery` through `verifiedMain`.
-- **Planned zero-copy workflow packaging ([#195](https://github.com/Jamula/SoftwareFactory/issues/195)):**
-  - Issue `#195` tracks packaging per-repository KPI scorecard and stage-latency JSON receipt emission as an opt-in SHA-pinned `workflow_call` workflow (`reusable-kpi-telemetry.yml`) driven by each repository's own `.github/softwarefactory-policy.json`. Do not add `reusable-kpi-telemetry.yml` caller YAML until `#195` lands and its workflow commit SHA is verified on `main`.
+- **Planned zero-copy workflow packaging ([#195](https://github.com/Jamula/SoftwareFactory/issues/195), pending merge):**
+  - Issue `#195` tracks packaging per-repository KPI scorecard and stage-latency JSON receipt emission as an opt-in SHA-pinned `workflow_call` workflow (`reusable-kpi-telemetry.yml`: `factory_ref`, `policy_path`, `enabled: false` default -> `DISABLED_BY_POLICY` pre-`"go"`, `window_days`, `share_with_software_factory: false` default, `milestone_bucket`, `artifact_name`, emitting `CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1` caller-local artifacts with `aiCreditsUsed: null` and `incrementalBilledUsdCents: null` unless repo-scoped billing/quota is verified via `quotaEvidenceRef`). Do not add `reusable-kpi-telemetry.yml` caller YAML until `#195` merges to `main` and its workflow commit SHA is verified.
 
 ![Nine-link W3C traceparent causal provenance and external anti-rogue circuit breaker flow](images/diagrams/architecture-traceparent-provenance.svg)
 
@@ -85,17 +86,17 @@ SoftwareFactory verifies whether engine improvements improve KPIs across reposit
 
 - **Shipped today (`stdio` transport, `MCP_PROTOCOL_VERSION = "2025-06-18"`):**
   - Run `node bin/softwarefactory-mcp.mjs` (or `npm run --silent mcp`; see [MCP server & multi-agent connector](mcp-multi-agent-connector.md)). Every tool is strictly read-only (`readOnlyHint: true`, `externalMergeAuthorityOnly: true`, `allowDirectMergeOrPolicyWrite: false`) and scoped to explicit `authorizedRepositories` entries (`perRepository` isolation, zero embedded tokens).
-  - The **8 currently shipped read-only MCP tools** are:
-    1. `get_factory_board_snapshot` — read-only milestone, issue, PR, check, and Merge Queue snapshot inspection (requires an explicitly injected read-only `boardTransport`; default CLI makes zero live network calls).
+  - The **8 canonical read-only MCP tools** (`get_factory_board_snapshot` is the canonical board/status tool—there is no `get_factory_status` tool; repository names never grant access without numeric `repositoryId` enrollment, and MCP never executes owner `"go"` activation):
+    1. `get_factory_board_snapshot` — read-only milestone, issue, PR, check, and Merge Queue snapshot inspection (`{ repositoryId, repository? }`; requires an explicitly injected read-only `boardTransport`, defaulting to `BOARD_TRANSPORT_REQUIRED` with `0` live network calls).
     2. `evaluate_gate_status` — deterministic candidate (`core.mjs`) and `protected-squash` (`protected-squash.mjs`) gate evaluation under the repository's enforced coverage floors.
     3. `get_repo_knowledge_map` — lane ownership, component boundaries, and immutable architecture invariants.
     4. `get_bounded_work_item_context` — W3C `traceparent`-validated, secret-scrubbed lane context.
     5. `validate_provider_isolation` — fail-closed Copilot/Codex/Claude provider and `$0` spend isolation check.
     6. `plan_disjoint_lanes` — conflict-free file-ownership DAG planning (`planner.mjs`).
     7. `build_consumer_onboarding_plan` — read-only `<= 5`-setting onboarding plan & Stage 1/2 success scorecard evaluation.
-    8. `select_scoped_guidance_and_lessons` — provenance-bound curated lesson selection (`curated-lessons.mjs`).
-- **Planned remote transport & status aliases ([#197](https://github.com/Jamula/SoftwareFactory/issues/197)):**
-  - Issue `#197` tracks adding stateless **Streamable HTTP** server-hosted MCP support (`POST /mcp`, `GET /healthz`) alongside `stdio` (with external edge deployment separately owner-gated); coordinate with `#197` before referencing remote HTTP endpoints or any new status tool aliases beyond the 8 shipped `stdio` tools above.
+    8. `select_scoped_guidance_and_lessons` — provenance-bound curated lesson selection isolated per `repositoryId` (`curated-lessons.mjs`; `CROSS_REPO_DATA_REJECTED` / `CROSS_REPO_PRIVATE_DATA_REJECTED` on cross-repo access).
+- **Planned loopback Streamable HTTP transport ([#197](https://github.com/Jamula/SoftwareFactory/issues/197)) & incomplete external hosting:**
+  - Issue `#197` tracks adding **loopback-only** Streamable HTTP MCP support (`POST /mcp`, stateless `405` on `GET`/`DELETE /mcp`, `GET /healthz` reporting `loopbackOnly: true` and `remoteHostingAccepted: false`, plus an explicit-start Aspire `17.0.0` `softwarefactory-mcp-http` resource exporting loopback OTLP `factory.evaluate`) alongside `stdio` (`--transport stdio`). Non-loopback binds/hosts/origins and `Authorization` headers fail closed; external remote MCP hosting remains incomplete pending separate owner approval, and cross-repo KPI/Kaizen telemetry ingestion does not run over MCP (tracked in [#205](https://github.com/Jamula/SoftwareFactory/issues/205) and [#195](https://github.com/Jamula/SoftwareFactory/issues/195)).
 
 ### Layer E — Centralized, Cumulative Sanitized Learning Loop (`optimistic-improver.mjs`)
 
