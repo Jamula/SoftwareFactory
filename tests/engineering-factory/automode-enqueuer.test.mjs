@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {
   EXACT_PROTECTED_CONTROL_PLANE_PATHS
 } from '../../tools/engineering-factory/anti-rogue-audit.mjs';
@@ -160,6 +162,19 @@ test('exports frozen protected control-plane prefixes and enforces kill-switch, 
     'tools/engineering-factory/anti-rogue-audit.mjs',
     'tools/engineering-factory/cloud-agent-admission.mjs',
     'tools/engineering-factory/gh-aw-lock-verifier.mjs',
+    '.github/softwarefactory-policy.json',
+    '.github/github-app.yml',
+    'CODEOWNERS',
+    '.github/CODEOWNERS',
+    'docs/CODEOWNERS',
+    'package.json',
+    'package-lock.json',
+    'global.json',
+    'apphost.cs',
+    'tools/engineering-factory/review-history.mjs',
+    'tools/engineering-factory/pull-signals.mjs',
+    'tools/engineering-factory/no-python-guard.mjs',
+    'tests/engineering-factory/coverage-reporter.mjs',
     'tools/engineering-factory/review-batch.mjs',
     'tools/engineering-factory/automode-enqueuer.mjs',
     'tools/engineering-factory/main-health-audit.mjs'
@@ -368,6 +383,24 @@ test('enforces anti-rogue protected control-plane circuit breaker across all pre
   for (const extraProtected of [
     'Docs/Engineering-Standards.md',
     'security.md',
+    '.github/SoftwareFactory-Policy.json',
+    '.GitHub/CODEOWNERS',
+    'codeowners',
+    'Package.JSON',
+    'Package-Lock.json',
+    'GLOBAL.JSON',
+    'AppHost.CS',
+    'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj',
+    'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.CSPROJ',
+    'Directory.Build.props',
+    'Directory.Packages.PROPS',
+    'Directory.Build.targets',
+    'src/SoftwareFactory.Agents/Directory.Build.TARGETS',
+    'nuget.config',
+    'NuGet.Config',
+    'src/sub/NUGET.CONFIG',
+    'packages.lock.json',
+    'tests/SoftwareFactory.Agents.Tests/PACKAGES.LOCK.JSON',
     '.github/aw/dispatcher.lock.yml',
     '.github/aw/dispatcher.LOCK.YML',
     'ops/rulesets/main.json',
@@ -376,6 +409,23 @@ test('enforces anti-rogue protected control-plane circuit breaker across all pre
     const blocked = evaluateAutomodePullRequests(makeInput([makeEligiblePr({files: [extraProtected]})]));
     assert.equal(blocked.enqueue.length, 0);
     assert.equal(blocked.decisions[0].reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  }
+
+  // Kaizen-only governed paths, partial filename lookalikes, and ordinary .cs implementation/test files remain eligible
+  for (const unaffectedFiles of [
+    ['tools/engineering-factory/consumer-onboarding.mjs'],
+    [
+      'src/SoftwareFactory.Agents/MafCli.cs',
+      'src/SoftwareFactory.Agents/Workflows/SpecialistWorkflow.cs',
+      'tests/SoftwareFactory.Agents.Tests/SpecialistWorkflowAndCliTests.cs',
+      'src/custom-nuget.config',
+      'src/custom-packages.lock.json'
+    ]
+  ]) {
+    const nonControlPlaneModule = evaluateAutomodePullRequests(
+      makeInput([makeEligiblePr({files: unaffectedFiles})])
+    );
+    assert.equal(nonControlPlaneModule.enqueue.length, 1);
   }
 
   // Case-folded path & bot login regex even when authorIsBot is false
@@ -488,17 +538,115 @@ test('enforces anti-rogue protected control-plane circuit breaker across all pre
   );
   assert.equal(humanApprovedProtected.enqueue.length, 1);
 
-  // Human-authored PR touching protected path passes with clear independent Copilot review
-  const humanAuthorPr = evaluateAutomodePullRequests(
+  // Human-authored (including Cloud Agent / Copilot worktree) PR touching protected path cannot bypass human approval
+  for (const protectedFile of [
+    'tools/engineering-factory/automode-enqueuer.mjs',
+    '.github/workflows/factory-automode-enqueue.yml'
+  ]) {
+    const humanAuthorCopilotOnly = evaluateAutomodePullRequests(
+      makeInput([
+        makeEligiblePr({
+          authorLogin: 'cyrusjamula',
+          authorIsBot: false,
+          files: [protectedFile]
+        })
+      ])
+    );
+    assert.equal(humanAuthorCopilotOnly.enqueue.length, 0);
+    assert.equal(
+      humanAuthorCopilotOnly.decisions[0].reason,
+      'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+    );
+  }
+
+  // Self-approval or stale independent human approval on human-authored protected-path PR fails closed
+  const humanAuthorSelfApproved = evaluateAutomodePullRequests(
     makeInput([
       makeEligiblePr({
         authorLogin: 'cyrusjamula',
         authorIsBot: false,
-        files: ['tools/engineering-factory/automode-enqueuer.mjs']
+        files: ['tools/engineering-factory/automode-enqueuer.mjs'],
+        reviews: [
+          ...makeEligiblePr().reviews,
+          {
+            id: 6007,
+            reviewerLogin: 'CyrusJamula',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Self approval'
+          },
+          {
+            id: 6008,
+            reviewerLogin: 'independent-maintainer',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: OLD_SHA,
+            body: 'Approved older head'
+          }
+        ]
       })
     ])
   );
-  assert.equal(humanAuthorPr.enqueue.length, 1);
+  assert.equal(humanAuthorSelfApproved.enqueue.length, 0);
+  assert.equal(
+    humanAuthorSelfApproved.decisions[0].reason,
+    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+  );
+
+  // Human-authored protected-path PR passes only with an independent non-bot human APPROVED on exact headRefOid
+  const humanAuthorIndependentHumanApproved = evaluateAutomodePullRequests(
+    makeInput([
+      makeEligiblePr({
+        authorLogin: 'cyrusjamula',
+        authorIsBot: false,
+        files: ['tools/engineering-factory/automode-enqueuer.mjs'],
+        reviews: [
+          ...makeEligiblePr().reviews,
+          {
+            id: 6009,
+            reviewerLogin: 'independent-maintainer',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Independent human approved exact head'
+          }
+        ]
+      })
+    ])
+  );
+  assert.equal(humanAuthorIndependentHumanApproved.enqueue.length, 1);
+
+  // Even with independent human exact-head APPROVED, an actionable exact-head Copilot summary still blocks
+  const humanApprovedButActionableCopilot = evaluateAutomodePullRequests(
+    makeInput([
+      makeEligiblePr({
+        authorLogin: 'cyrusjamula',
+        authorIsBot: false,
+        files: ['tools/engineering-factory/automode-enqueuer.mjs'],
+        reviews: [
+          {
+            id: 6010,
+            reviewerLogin: 'copilot-pull-request-reviewer',
+            reviewerIsBot: true,
+            state: 'COMMENTED',
+            commitOid: HEAD_A,
+            body: ACTIONABLE_COPILOT_BODY
+          },
+          {
+            id: 6011,
+            reviewerLogin: 'independent-maintainer',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Premature approval while summary finding open'
+          }
+        ]
+      })
+    ])
+  );
+  assert.equal(humanApprovedButActionableCopilot.enqueue.length, 0);
+  assert.equal(humanApprovedButActionableCopilot.decisions[0].reason, 'COPILOT_SUMMARY_NOT_CLEAR');
 });
 
 test('enforces review threads, blocking/in-progress reviews, Copilot summary classification, and review_on_push:false rules', () => {
@@ -656,8 +804,43 @@ test('enforces review threads, blocking/in-progress reviews, Copilot summary cla
   });
   assert.equal(evaluateAutomodePullRequests(makeInput([priorCommitHumanDispositioned])).enqueue.length, 1);
 
-  // Clear prior-commit Copilot review (including superseding an earlier actionable review) carries forward cleanly
-  const priorCommitCopilotClear = makeEligiblePr({
+  // Clear prior-commit or null-commit Copilot review NEVER carries forward to a new headRefOid (including BEHIND)
+  for (const staleCommitOid of [HEAD_A, null]) {
+    const staleClearCopilot = makeEligiblePr({
+      headRefOid: HEAD_B,
+      checkRuns: makePassingChecks(HEAD_B),
+      reviews: [
+        {
+          id: 7025,
+          reviewerLogin: 'copilot-pull-request-reviewer',
+          reviewerIsBot: true,
+          state: 'COMMENTED',
+          commitOid: OLD_SHA,
+          body: ACTIONABLE_COPILOT_BODY
+        },
+        {
+          id: 7026,
+          reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+          reviewerIsBot: true,
+          state: 'COMMENTED',
+          commitOid: staleCommitOid,
+          body: CLEAR_COPILOT_BODY
+        }
+      ]
+    });
+    const staleRes = evaluateAutomodePullRequests(makeInput([staleClearCopilot]));
+    assert.equal(staleRes.enqueue.length, 0);
+    assert.equal(staleRes.decisions[0].reason, 'INDEPENDENT_REVIEW_REQUIRED');
+
+    const staleBehindRes = evaluateAutomodePullRequests(
+      makeInput([{...staleClearCopilot, mergeStateStatus: 'BEHIND'}])
+    );
+    assert.equal(staleBehindRes.updateBranch.length, 0);
+    assert.equal(staleBehindRes.decisions[0].reason, 'INDEPENDENT_REVIEW_REQUIRED');
+  }
+
+  // Re-review on exact HEAD_B (COMMENTED or APPROVED with clear summary) satisfies exact-head independent review
+  const exactHeadCopilotSupersedesPrior = makeEligiblePr({
     headRefOid: HEAD_B,
     checkRuns: makePassingChecks(HEAD_B),
     reviews: [
@@ -666,11 +849,105 @@ test('enforces review threads, blocking/in-progress reviews, Copilot summary cla
         reviewerLogin: 'copilot-pull-request-reviewer',
         reviewerIsBot: true,
         state: 'COMMENTED',
-        commitOid: OLD_SHA,
+        commitOid: HEAD_A,
         body: ACTIONABLE_COPILOT_BODY
       },
       {
-        id: 7026,
+        id: 7027,
+        reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+        reviewerIsBot: true,
+        state: 'APPROVED',
+        commitOid: HEAD_B,
+        body: CLEAR_COPILOT_BODY
+      }
+    ]
+  });
+  assert.equal(evaluateAutomodePullRequests(makeInput([exactHeadCopilotSupersedesPrior])).enqueue.length, 1);
+
+  // Dismissed Copilot review after an exact-head clear Copilot review (or lone DISMISSED) invalidates favorable review
+  const loneDismissedCopilot = makeEligiblePr({
+    reviews: [
+      {
+        id: 7027,
+        reviewerLogin: 'copilot-pull-request-reviewer',
+        reviewerIsBot: true,
+        state: 'DISMISSED',
+        commitOid: HEAD_A,
+        body: ''
+      }
+    ]
+  });
+  assert.equal(
+    evaluateAutomodePullRequests(makeInput([loneDismissedCopilot])).decisions[0].reason,
+    'INDEPENDENT_REVIEW_REQUIRED'
+  );
+
+  const dismissedCopilotExact = makeEligiblePr({
+    reviews: [
+      {
+        id: 7028,
+        reviewerLogin: 'copilot-pull-request-reviewer',
+        reviewerIsBot: true,
+        state: 'COMMENTED',
+        commitOid: HEAD_A,
+        body: CLEAR_COPILOT_BODY
+      },
+      {
+        id: 7029,
+        reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+        reviewerIsBot: true,
+        state: 'DISMISSED',
+        commitOid: HEAD_A,
+        body: ''
+      }
+    ]
+  });
+  assert.equal(
+    evaluateAutomodePullRequests(makeInput([dismissedCopilotExact])).decisions[0].reason,
+    'INDEPENDENT_REVIEW_REQUIRED'
+  );
+
+  // Distinct DISMISSED Copilot review does NOT erase an active actionable exact-head Copilot summary even with human APPROVED
+  const actionableThenDismissedPlusHumanApproved = makeEligiblePr({
+    reviews: [
+      {
+        id: 7031,
+        reviewerLogin: 'copilot-pull-request-reviewer',
+        reviewerIsBot: true,
+        state: 'COMMENTED',
+        commitOid: HEAD_A,
+        body: ACTIONABLE_COPILOT_BODY
+      },
+      {
+        id: 7032,
+        reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+        reviewerIsBot: true,
+        state: 'DISMISSED',
+        commitOid: HEAD_A,
+        body: ''
+      },
+      {
+        id: 7033,
+        reviewerLogin: 'cyrusjamula',
+        reviewerIsBot: false,
+        state: 'APPROVED',
+        commitOid: HEAD_A,
+        body: 'Human approved while exact-head actionable summary remained open'
+      }
+    ]
+  });
+  assert.equal(
+    evaluateAutomodePullRequests(makeInput([actionableThenDismissedPlusHumanApproved])).decisions[0].reason,
+    'COPILOT_SUMMARY_NOT_CLEAR'
+  );
+
+  // Bot login [bot] suffix normalization prevents self-review across GraphQL/REST bot login variants
+  const botSelfReviewVariant = makeEligiblePr({
+    authorLogin: 'copilot-pull-request-reviewer',
+    authorIsBot: true,
+    reviews: [
+      {
+        id: 7030,
         reviewerLogin: 'copilot-pull-request-reviewer[bot]',
         reviewerIsBot: true,
         state: 'COMMENTED',
@@ -679,7 +956,10 @@ test('enforces review threads, blocking/in-progress reviews, Copilot summary cla
       }
     ]
   });
-  assert.equal(evaluateAutomodePullRequests(makeInput([priorCommitCopilotClear])).enqueue.length, 1);
+  assert.equal(
+    evaluateAutomodePullRequests(makeInput([botSelfReviewVariant])).decisions[0].reason,
+    'INDEPENDENT_REVIEW_REQUIRED'
+  );
 
   // Prior-commit human-only COMMENTED or stale human APPROVED without Copilot review blocks
   const staleHumanOnly = makeEligiblePr({
@@ -979,5 +1259,461 @@ test('verifies factory-automode-enqueue.yml privilege separation, SHA pinning, a
   assert.ok(runMatches.length >= 2);
   for (const [, scriptBody] of runMatches) {
     assert.doesNotMatch(scriptBody, /\$\{\{/);
+  }
+});
+
+test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scripts fail-closed with mocked gh', () => {
+  const yaml = readFileSync(workflowPath, 'utf8');
+  const evalMatch = /node --input-type=module <<'EOF'\n([\s\S]*?)\n {10}EOF/.exec(yaml);
+  const applyMatch = /node -e '\n([\s\S]*?)\n {10}'/.exec(yaml);
+  assert.ok(evalMatch, 'evaluate script block present');
+  assert.ok(applyMatch, 'apply-queue-actions script block present');
+  const evaluateScript = evalMatch[1];
+  const applyScript = applyMatch[1];
+
+  const mainOid = 'd'.repeat(40);
+  const mainCheckNames = [
+    'build-test',
+    'upload-coverage-javascript',
+    'windows-aspire-runtime',
+    'linux-aspire-runtime',
+    'test-coverage',
+    'pinned-synthetic-replay / replay',
+    'linux-dotnet-agents',
+    'windows-dotnet-agents',
+    'CodeQL'
+  ];
+  const prCheckNames = [
+    'build-test',
+    'upload-coverage-javascript',
+    'windows-aspire-runtime',
+    'copilot-pull-request-reviewer',
+    'CodeQL'
+  ];
+
+  const tempDir = mkdtempSync(join(tmpdir(), 'sf-automode-gh-'));
+  try {
+    const preloadPath = join(tempDir, 'mock-gh-preload.mjs');
+    const preloadHref = pathToFileURL(preloadPath).href;
+    writeFileSync(
+      preloadPath,
+      [
+        'import childProcess from "node:child_process";',
+        'import fs from "node:fs";',
+        'import {syncBuiltinESMExports} from "node:module";',
+        'const origExecFileSync = childProcess.execFileSync;',
+        'childProcess.execFileSync = function mockedExecFileSync(file, args = [], options) {',
+        '  if (file !== "gh") return origExecFileSync.call(this, file, args, options);',
+        '  const state = JSON.parse(fs.readFileSync(process.env.MOCK_GH_STATE_FILE, "utf8"));',
+        '  fs.appendFileSync(process.env.MOCK_GH_LOG_FILE, JSON.stringify(args) + "\\n");',
+        '  const joined = args.join(" ");',
+        '  if (joined.includes("enqueuePullRequest")) {',
+        '    return JSON.stringify({data: {enqueuePullRequest: {mergeQueueEntry: {id: "MQE_1", position: 1, state: "QUEUED"}}}});',
+        '  }',
+        '  if (joined.includes("mainRef") && joined.includes("defaultBranchRef")) {',
+        '    return JSON.stringify({data: {repository: {',
+        '      databaseId: 1471342715,',
+        '      mainRef: {target: {oid: state.mainOid}},',
+        '      defaultBranchRef: {',
+        '        name: "main",',
+        '        refUpdateRule: {allowsDeletions: false, allowsForcePushes: false},',
+        '        target: {oid: state.mainOid, statusCheckRollup: {state: "SUCCESS"}}',
+        '      },',
+        '      rulesets: {nodes: [{enforcement: "ACTIVE", target: "BRANCH"}]}',
+        '    }}});',
+        '  }',
+        '  if (joined.includes("pullRequests(")) {',
+        '    return JSON.stringify({data: {repository: {',
+        '      databaseId: 1471342715,',
+        '      pullRequests: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: state.openPrNodes}',
+        '    }}});',
+        '  }',
+        '  if (joined.includes("pullRequest(number:")) {',
+        '    return JSON.stringify({data: {repository: {',
+        '      databaseId: 1471342715,',
+        '      pullRequest: state.candidatePr',
+        '    }}});',
+        '  }',
+        '  if (joined.includes("/pulls/") && joined.includes("/files")) {',
+        '    return JSON.stringify(state.files.map(filename => ({filename})));',
+        '  }',
+        '  if (joined.includes(`/commits/${state.mainOid}/check-runs`)) {',
+        '    return JSON.stringify({incomplete_results: false, total_count: state.mainChecks.length, check_runs: state.mainChecks});',
+        '  }',
+        '  if (joined.includes("/check-runs")) {',
+        '    return JSON.stringify({incomplete_results: false, total_count: state.prChecks.length, check_runs: state.prChecks});',
+        '  }',
+        '  throw new Error("Unexpected gh call: " + joined);',
+        '};',
+        'syncBuiltinESMExports();'
+      ].join('\n'),
+      'utf8'
+    );
+
+    const buildChecks = (names, sha) =>
+      names.map(name => ({
+        name,
+        head_sha: sha,
+        status: 'completed',
+        conclusion: 'success',
+        app: {id: name === 'CodeQL' ? GITHUB_CODE_SCANNING_APP_ID : GITHUB_ACTIONS_APP_ID},
+        details_url: 'https://github.com/Jamula/SoftwareFactory/actions/runs/100/job/200'
+      }));
+
+    const buildPrNode = (overrides = {}) => ({
+      id: 'PR_kwDOV7Loe88AAAA000180',
+      number: 180,
+      state: 'OPEN',
+      isDraft: false,
+      baseRefName: 'main',
+      headRefOid: HEAD_A,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+      mergeQueueEntry: null,
+      author: {__typename: 'User', login: 'cyrusjamula'},
+      headRepository: {databaseId: SOFTWARE_FACTORY_REPO_ID},
+      commits: {nodes: [{commit: {oid: HEAD_A, statusCheckRollup: {state: 'SUCCESS'}}}]},
+      reviewThreads: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: []},
+      reviews: {
+        pageInfo: {hasNextPage: false, endCursor: null},
+        nodes: [
+          {
+            databaseId: 8001,
+            state: 'COMMENTED',
+            body: CLEAR_COPILOT_BODY,
+            commit: {oid: HEAD_A},
+            author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+          }
+        ]
+      },
+      ...overrides
+    });
+
+    const stateFile = join(tempDir, 'state.json');
+    const logFile = join(tempDir, 'calls.jsonl');
+    const ghOutputFile = join(tempDir, 'gh-output.txt');
+
+    const baseEnv = {
+      ...process.env,
+      GH_TOKEN: 'mock-non-secret-test-value',
+      REPO_SLUG: SOFTWARE_FACTORY_REPO,
+      REPO_ID: String(SOFTWARE_FACTORY_REPO_ID),
+      RUN_ID: '999',
+      KILL_SWITCH: 'false',
+      AUTOMODE_ENABLED: 'true',
+      BRANCH_UPDATE_SUPPORTED: 'false',
+      MOCK_GH_STATE_FILE: stateFile,
+      MOCK_GH_LOG_FILE: logFile
+    };
+
+    function runApplyReplay(candidateOverrides, files) {
+      writeFileSync(logFile, '', 'utf8');
+      writeFileSync(
+        stateFile,
+        JSON.stringify({
+          mainOid,
+          mainChecks: buildChecks(mainCheckNames, mainOid),
+          prChecks: buildChecks(prCheckNames, HEAD_A),
+          candidatePr: buildPrNode(candidateOverrides),
+          files
+        }),
+        'utf8'
+      );
+      const stdout = execFileSync(process.execPath, ['--import', preloadHref, '-e', applyScript], {
+        cwd: join(here, '..', '..'),
+        encoding: 'utf8',
+        env: {
+          ...baseEnv,
+          ACTIONS_JSON: JSON.stringify({
+            enqueue: [
+              {
+                number: 180,
+                pullRequestId: 'PR_kwDOV7Loe88AAAA000180',
+                expectedHeadOid: HEAD_A
+              }
+            ],
+            updateBranch: []
+          })
+        }
+      });
+      const calls = readFileSync(logFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line));
+      const enqueueCalls = calls.filter(args => args.join(' ').includes('enqueuePullRequest'));
+      return {stdout: stdout.trim(), enqueueCalls};
+    }
+
+    // 1. Write job rejects prior-commit clear Copilot review (no carry-forward)
+    const staleReplay = runApplyReplay(
+      {
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8002,
+              state: 'COMMENTED',
+              body: CLEAR_COPILOT_BODY,
+              commit: {oid: OLD_SHA},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            }
+          ]
+        }
+      },
+      ['tools/engineering-factory/curated-lessons.mjs']
+    );
+    assert.equal(staleReplay.enqueueCalls.length, 0);
+    assert.deepEqual(JSON.parse(staleReplay.stdout), {
+      action: 'SKIP',
+      number: 180,
+      reason: 'INDEPENDENT_REVIEW_REQUIRED'
+    });
+
+    // 2. Write job rejects dismissed exact-head Copilot review, and preserves active actionable Copilot summary across DISMISSED
+    const dismissedReplay = runApplyReplay(
+      {
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8003,
+              state: 'COMMENTED',
+              body: CLEAR_COPILOT_BODY,
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8004,
+              state: 'DISMISSED',
+              body: '',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            }
+          ]
+        }
+      },
+      ['tools/engineering-factory/curated-lessons.mjs']
+    );
+    assert.equal(dismissedReplay.enqueueCalls.length, 0);
+    assert.deepEqual(JSON.parse(dismissedReplay.stdout), {
+      action: 'SKIP',
+      number: 180,
+      reason: 'INDEPENDENT_REVIEW_REQUIRED'
+    });
+
+    const actionableThenDismissedReplay = runApplyReplay(
+      {
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8007,
+              state: 'COMMENTED',
+              body: ACTIONABLE_COPILOT_BODY,
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8008,
+              state: 'DISMISSED',
+              body: '',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8009,
+              state: 'APPROVED',
+              body: 'Human approved while actionable summary remained open',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'User', login: 'independent-maintainer'}
+            }
+          ]
+        }
+      },
+      ['tools/engineering-factory/curated-lessons.mjs']
+    );
+    assert.equal(actionableThenDismissedReplay.enqueueCalls.length, 0);
+    assert.deepEqual(JSON.parse(actionableThenDismissedReplay.stdout), {
+      action: 'SKIP',
+      number: 180,
+      reason: 'COPILOT_SUMMARY_NOT_CLEAR'
+    });
+
+    const malformedApprovalReplay = runApplyReplay(
+      {
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8012,
+              state: ['APPROVED'],
+              body: null,
+              commit: {oid: HEAD_A},
+              author: {__typename: 'User', login: 'independent-maintainer'}
+            }
+          ]
+        }
+      },
+      ['tools/engineering-factory/curated-lessons.mjs']
+    );
+    assert.equal(malformedApprovalReplay.enqueueCalls.length, 0);
+    assert.deepEqual(JSON.parse(malformedApprovalReplay.stdout), {
+      action: 'SKIP',
+      number: 180,
+      reason: 'REVIEWS_INCOMPLETE'
+    });
+
+    // 3. Write job rejects human-authored (Cloud Agent / worktree) PR touching protected paths without independent human APPROVED
+    for (const protectedFile of [
+      '.github/workflows/factory-automode-enqueue.yml',
+      '.github/softwarefactory-policy.json',
+      '.github/github-app.yml',
+      'CODEOWNERS',
+      '.github/CODEOWNERS',
+      'docs/CODEOWNERS',
+      'package.json',
+      'package-lock.json',
+      'global.json',
+      'GLOBAL.JSON',
+      'apphost.cs',
+      'AppHost.CS',
+      'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj',
+      'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.CSPROJ',
+      'Directory.Build.props',
+      'src/Directory.Packages.PROPS',
+      'Directory.Build.targets',
+      'tests/Directory.Build.TARGETS',
+      'NuGet.Config',
+      'src/sub/NUGET.CONFIG',
+      'packages.lock.json',
+      'src/SoftwareFactory.Agents/PACKAGES.LOCK.JSON',
+      'tools/engineering-factory/review-history.mjs',
+      'tools/engineering-factory/pull-signals.mjs',
+      'tools/engineering-factory/no-python-guard.mjs',
+      'tests/engineering-factory/coverage-reporter.mjs'
+    ]) {
+      const humanProtectedReplay = runApplyReplay(
+        {author: {__typename: 'User', login: 'cyrusjamula'}},
+        [protectedFile]
+      );
+      assert.equal(humanProtectedReplay.enqueueCalls.length, 0);
+      assert.deepEqual(JSON.parse(humanProtectedReplay.stdout), {
+        action: 'SKIP',
+        number: 180,
+        reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+      });
+    }
+
+    // 3b. Write job leaves ordinary .cs implementation/test files unaffected when exact-head Copilot review is clear
+    const ordinaryCsReplay = runApplyReplay(
+      {author: {__typename: 'User', login: 'cyrusjamula'}},
+      [
+        'src/SoftwareFactory.Agents/MafCli.cs',
+        'tests/SoftwareFactory.Agents.Tests/SpecialistWorkflowAndCliTests.cs'
+      ]
+    );
+    assert.equal(ordinaryCsReplay.enqueueCalls.length, 1);
+
+    // 4. Write job admits protected-path PR when an independent non-bot human APPROVED exact headRefOid
+    const approvedProtectedReplay = runApplyReplay(
+      {
+        author: {__typename: 'User', login: 'cyrusjamula'},
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8005,
+              state: 'COMMENTED',
+              body: CLEAR_COPILOT_BODY,
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8006,
+              state: 'APPROVED',
+              body: 'Independent owner review on exact head',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'User', login: 'independent-maintainer'}
+            }
+          ]
+        }
+      },
+      ['.github/workflows/factory-automode-enqueue.yml']
+    );
+    assert.equal(approvedProtectedReplay.enqueueCalls.length, 1);
+
+    // 5. Evaluate job fails closed per-PR on stale review, human-authored protected path, and unverifiable review metadata
+    writeFileSync(logFile, '', 'utf8');
+    writeFileSync(ghOutputFile, '', 'utf8');
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        mainOid,
+        mainChecks: buildChecks(mainCheckNames, mainOid),
+        prChecks: buildChecks(prCheckNames, HEAD_A),
+        openPrNodes: [
+          buildPrNode({
+            number: 181,
+            id: 'PR_kwDOV7Loe88AAAA000181',
+            reviews: {
+              pageInfo: {hasNextPage: false, endCursor: null},
+              nodes: [
+                {
+                  databaseId: 8010,
+                  state: 'COMMENTED',
+                  body: CLEAR_COPILOT_BODY,
+                  commit: {oid: OLD_SHA},
+                  author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+                }
+              ]
+            }
+          }),
+          buildPrNode({
+            number: 182,
+            id: 'PR_kwDOV7Loe88AAAA000182',
+            reviews: {
+              pageInfo: {hasNextPage: false, endCursor: null},
+              nodes: [
+                {
+                  databaseId: 8011,
+                  state: ['APPROVED'],
+                  body: null,
+                  commit: {oid: HEAD_A},
+                  author: {__typename: 'User', login: 'independent-maintainer'}
+                }
+              ]
+            }
+          }),
+          buildPrNode({
+            number: 183,
+            id: 'PR_kwDOV7Loe88AAAA000183',
+            author: null
+          })
+        ],
+        files: ['tools/engineering-factory/curated-lessons.mjs']
+      }),
+      'utf8'
+    );
+    const evalStdout = execFileSync(
+      process.execPath,
+      ['--import', preloadHref, '--input-type=module', '-e', evaluateScript],
+      {
+        cwd: join(here, '..', '..'),
+        encoding: 'utf8',
+        env: {...baseEnv, GITHUB_OUTPUT: ghOutputFile}
+      }
+    );
+    const evalSummary = JSON.parse(evalStdout.trim());
+    assert.equal(evalSummary.active, true);
+    assert.equal(evalSummary.enqueueCount, 0);
+    assert.deepEqual(evalSummary.decisions, [
+      {number: 181, action: 'SKIP', reason: 'INDEPENDENT_REVIEW_REQUIRED'},
+      {number: 182, action: 'SKIP', reason: 'REVIEWS_INCOMPLETE'},
+      {number: 183, action: 'SKIP', reason: 'INVALID_PR_IDENTITY'}
+    ]);
+    assert.match(readFileSync(ghOutputFile, 'utf8'), /^has_actions=false\n/);
+  } finally {
+    rmSync(tempDir, {recursive: true, force: true});
   }
 });
