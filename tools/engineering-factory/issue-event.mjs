@@ -36,6 +36,8 @@ const issueOptionKeys = [
   'clock',
   'request',
   'readIdentity',
+  'readLinkedPullRequests',
+  'readActiveLeases',
   'openLinkedPullRequests',
   'activeLeases',
   'candidateLane',
@@ -43,7 +45,8 @@ const issueOptionKeys = [
   'candidateGeneration',
   'harness',
   'expiredBotLease',
-  'onboardingConsent'
+  'onboardingConsent',
+  'enforceUniversalClaim'
 ];
 const claimLabelSet = new Set(ACTIVE_ISSUE_CLAIM_LABELS);
 const validLogin = value => typeof value === 'string' && !value.includes('..') &&
@@ -128,8 +131,19 @@ export async function readIssueIdentity(number, request = fetch, scope = {}) {
   return identity;
 }
 
+export async function reconcileAutonomousIssueTrigger(env, options = {}) {
+  if (!ownOptional(options, issueOptionKeys)) {
+    return blockedTrigger('TRUST_UNKNOWN');
+  }
+  return reconcileIssueTrigger(env, {...options, enforceUniversalClaim: true});
+}
+
 export async function reconcileIssueTrigger(env, options = {}) {
   if (!ownOptional(options, issueOptionKeys) || !ownOptional(env, ['GITHUB_EVENT_NAME'])) {
+    return blockedTrigger('TRUST_UNKNOWN');
+  }
+  const enforceUniversalClaim = readOwn(options, 'enforceUniversalClaim', false);
+  if (typeof enforceUniversalClaim !== 'boolean') {
     return blockedTrigger('TRUST_UNKNOWN');
   }
   const resolved = resolveTrustedScope(options);
@@ -146,7 +160,16 @@ export async function reconcileIssueTrigger(env, options = {}) {
   const {repositoryId} = resolved;
 
   const onboardingConsent = readOwn(options, 'onboardingConsent');
-  if (onboardingConsent !== undefined) {
+  const openLinkedPullRequests = readOwn(options, 'openLinkedPullRequests');
+  const activeLeases = readOwn(options, 'activeLeases');
+  const readLinkedPullRequests = readOwn(options, 'readLinkedPullRequests');
+  const readActiveLeases = readOwn(options, 'readActiveLeases');
+  const strictMode = enforceUniversalClaim ||
+    onboardingConsent !== undefined ||
+    readLinkedPullRequests !== undefined ||
+    readActiveLeases !== undefined;
+
+  if (strictMode) {
     const consentCheck = validateOnboardingConsent(
       onboardingConsent,
       resolved.repository,
@@ -159,8 +182,6 @@ export async function reconcileIssueTrigger(env, options = {}) {
   const clock = readOwn(options, 'clock', Date.now);
   const request = readOwn(options, 'request', fetch);
   const readIdentity = readOwn(options, 'readIdentity');
-  const openLinkedPullRequests = readOwn(options, 'openLinkedPullRequests');
-  const activeLeases = readOwn(options, 'activeLeases');
   const candidateLane = readOwn(options, 'candidateLane');
   const candidatePaths = readOwn(options, 'candidatePaths');
   const candidateGeneration = readOwn(options, 'candidateGeneration');
@@ -177,6 +198,8 @@ export async function reconcileIssueTrigger(env, options = {}) {
   if (!observed.accepted) return blockedTrigger(observed.reason);
 
   let current;
+  let resolvedLinkedPrs = openLinkedPullRequests;
+  let resolvedActiveLeases = activeLeases;
   try {
     current = await (readIdentity
       ? readIdentity(number)
@@ -184,6 +207,12 @@ export async function reconcileIssueTrigger(env, options = {}) {
         repository: resolved.repository, repositoryId,
         branch: resolved.branch, workflowPath: resolved.workflowPath
       }));
+    if (resolvedLinkedPrs === undefined && typeof readLinkedPullRequests === 'function') {
+      resolvedLinkedPrs = await readLinkedPullRequests(number);
+    }
+    if (resolvedActiveLeases === undefined && typeof readActiveLeases === 'function') {
+      resolvedActiveLeases = await readActiveLeases();
+    }
   } catch {
     return blockedTrigger('READ_FAILED');
   }
@@ -208,23 +237,26 @@ export async function reconcileIssueTrigger(env, options = {}) {
     return blockedTrigger('IDENTITY_UNKNOWN');
   }
 
-  const hasClaimInputs = assignees.length > 0 ||
+  const hasClaimInputs = strictMode ||
+    assignees.length > 0 ||
     claimLabels.length > 0 ||
-    openLinkedPullRequests !== undefined ||
-    activeLeases !== undefined ||
+    resolvedLinkedPrs !== undefined ||
+    resolvedActiveLeases !== undefined ||
     expiredBotLease !== undefined;
 
   if (current.state === 'open' && hasClaimInputs) {
+    if (enforceUniversalClaim) {
+      if (resolvedLinkedPrs === undefined) return blockedTrigger('LINKED_PR_INVENTORY_REQUIRED');
+      if (resolvedActiveLeases === undefined) return blockedTrigger('ACTIVE_LEASES_REQUIRED');
+    }
     const githubIssue = {
       number,
       state: current.state,
       assignees,
-      labels: claimLabels
+      labels: claimLabels,
+      openLinkedPullRequests: resolvedLinkedPrs ?? []
     };
-    if (openLinkedPullRequests !== undefined) {
-      githubIssue.openLinkedPullRequests = openLinkedPullRequests;
-    }
-    if (activeLeases !== undefined) {
+    if (resolvedActiveLeases !== undefined) {
       const claimInput = {
         repository: resolved.repository,
         repositoryId,
@@ -236,7 +268,8 @@ export async function reconcileIssueTrigger(env, options = {}) {
         },
         githubIssue,
         nowMs: finishedAt,
-        activeLeases
+        activeLeases: resolvedActiveLeases,
+        onboardingConsent
       };
       if (harness !== undefined) claimInput.harness = harness;
       if (expiredBotLease !== undefined) claimInput.expiredBotLease = expiredBotLease;

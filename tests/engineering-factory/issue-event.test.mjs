@@ -10,6 +10,7 @@ import {
   buildIssueClaimStampPayload,
   evaluateUniversalIssueClaim,
   readIssueIdentity,
+  reconcileAutonomousIssueTrigger,
   reconcileIssueTrigger
 } from '../../tools/engineering-factory/issue-event.mjs';
 
@@ -301,7 +302,9 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   leaseTtlMs: 60_000,
   leaseExpiresAtMs: 60_100,
   maxExecutionMs: 120_000,
-  executionDeadlineMs: 120_100
+  executionDeadlineMs: 120_100,
+  harness: 'copilot-cloud-agent',
+  agentLogin: 'copilot-swe-agent[bot]'
  };
  deny(await reconcileIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
@@ -324,6 +327,44 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   candidatePaths: ['ios/Other.swift'],
   candidateGeneration: 2
  }), 'PATH_CONFLICT');
+
+ // reconcileAutonomousIssueTrigger requires onboardingConsent, linked-PR inventory, and active CAS leases
+ deny(await reconcileAutonomousIssueTrigger(spellbookEnv, null), 'TRUST_UNKNOWN');
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  enforceUniversalClaim: 'yes'
+ }), 'TRUST_UNKNOWN');
+ deny(await reconcileAutonomousIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: countingIdentity
+ }), 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+ deny(await reconcileAutonomousIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => identity,
+  onboardingConsent: validSpellbookConsent
+ }), 'LINKED_PR_INVENTORY_REQUIRED');
+ deny(await reconcileAutonomousIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => identity,
+  onboardingConsent: validSpellbookConsent,
+  readLinkedPullRequests: async () => []
+ }), 'ACTIVE_LEASES_REQUIRED');
+ const autonomousMatched = await reconcileAutonomousIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => identity,
+  onboardingConsent: validSpellbookConsent,
+  readLinkedPullRequests: async () => [],
+  readActiveLeases: async () => [],
+  candidateLane: 'src',
+  candidatePaths: ['src/main.ts'],
+  candidateGeneration: 1
+ });
+ assert.equal(autonomousMatched.reconciled, true);
+ assert.equal(autonomousMatched.reason, 'ISSUE_IDENTITY_MATCHED');
 
  // Custom readIdentity returning non-claim label, sparse array, proxy, or invalid assignees fails closed with IDENTITY_UNKNOWN
  const sparseArr = [];

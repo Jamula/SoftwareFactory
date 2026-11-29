@@ -569,6 +569,7 @@ test('telemetrySummary maps Wave 2/3 deterministic denials cleanly to canonical 
   ['PATH_CONFLICT','LEASE'],
   ['OWNED_PATHS_OVERLAP','LEASE'],
   ['LANE_RESERVED','LEASE'],
+  ['ACTIVE_LEASES_REQUIRED','LEASE'],
   ['LEASE','LEASE'],
   // POLICY
   ['PILOT_ENTRY_BLOCKED','POLICY'],
@@ -627,6 +628,7 @@ test('telemetrySummary maps Wave 2/3 deterministic denials cleanly to canonical 
   ['ISSUE_NOT_OPEN','INVALID_EVIDENCE'],
   ['INVALID_UNIVERSAL_CLAIM_INPUT','INVALID_EVIDENCE'],
   ['INVALID_CLAIM_STAMP_REQUEST','INVALID_EVIDENCE'],
+  ['LINKED_PR_INVENTORY_REQUIRED','INVALID_EVIDENCE'],
   ['INVALID_EVIDENCE','INVALID_EVIDENCE']
  ];
  for(const [code,expectedReason] of wave2And3Denials){

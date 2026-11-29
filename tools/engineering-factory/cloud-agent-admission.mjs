@@ -55,7 +55,8 @@ const TOP_LEVEL_KEYS = new Set([
   'workerPool',
   'candidate',
   'onboardingConsent',
-  'workQueueLeases'
+  'workQueueLeases',
+  'enforceUniversalClaim'
 ]);
 const MODEL_KEYS = new Set(['id', 'allowlist', 'verifiedAvailable', 'provider']);
 const HARNESS_KEYS = new Set(['kind', 'verified', 'sdkVersion', 'agentLogin']);
@@ -133,7 +134,8 @@ const WORK_QUEUE_LEASE_KEYS = new Set([
   'generation',
   'leaseExpiresAtMs',
   'executionDeadlineMs',
-  'harness'
+  'harness',
+  'agentLogin'
 ]);
 const WORK_QUEUE_STATUSES = new Set(['leased', 'requeued', 'completed', 'cancelled', 'exhausted']);
 const TERMINAL_WORK_QUEUE_STATUSES = new Set(['completed', 'cancelled', 'exhausted']);
@@ -278,7 +280,7 @@ function evaluateModelCapability(model) {
   return null;
 }
 
-function evaluateBillingAndCredits(billing, nowMs, expectedRepositoryId) {
+function evaluateBillingAndCredits(billing, nowMs, expectedRepositoryId, requireRepoAttribution) {
   if (billing === undefined || billing === null) {
     return {error: deny('BUDGET_UNKNOWN', 'ACCOUNTING_ESTIMATED_OR_MISSING')};
   }
@@ -292,6 +294,8 @@ function evaluateBillingAndCredits(billing, nowMs, expectedRepositoryId) {
     if (billing.attributedRepositoryId !== expectedRepositoryId) {
       return {error: deny('PROVENANCE_MISMATCH', 'BILLING_REPO_ATTRIBUTION_MISMATCH')};
     }
+  } else if (requireRepoAttribution) {
+    return {error: deny('BUDGET_UNKNOWN', 'BILLING_REPO_ATTRIBUTION_MISSING')};
   }
   let maxQuotaAgeMs = DEFAULT_MAX_QUOTA_AGE_MS;
   if (Object.hasOwn(billing, 'maxQuotaAgeMs')) {
@@ -390,8 +394,21 @@ function evaluateOnboardingConsentForAdmission(onboardingConsent, expectedReposi
   return deny('EVIDENCE_UNKNOWN', 'ONBOARDING_CONSENT_INVALID');
 }
 
-function evaluateWorkQueueLeasesForAdmission(workQueueLeases, candidate, expectedRepositoryId, harnessKind, nowMs, actualWorkerMax) {
-  if (workQueueLeases === undefined) return {error: null, casEntryReclaimAuthorized: false};
+function evaluateWorkQueueLeasesForAdmission(
+  workQueueLeases,
+  candidate,
+  expectedRepositoryId,
+  harnessKind,
+  nowMs,
+  actualWorkerMax,
+  requireUniversalBundle
+) {
+  if (workQueueLeases === undefined) {
+    if (requireUniversalBundle) {
+      return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_REQUIRED', actualWorkerMax)};
+    }
+    return {error: null, casEntryReclaimAuthorized: false};
+  }
   if (!denseArray(workQueueLeases, 250)) {
     return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_INVALID', actualWorkerMax)};
   }
@@ -411,7 +428,9 @@ function evaluateWorkQueueLeasesForAdmission(workQueueLeases, candidate, expecte
         !positive(entry.generation) ||
         !nonneg(entry.leaseExpiresAtMs) ||
         !nonneg(entry.executionDeadlineMs) ||
-        (Object.hasOwn(entry, 'harness') && !SUPPORTED_HARNESSES.includes(entry.harness))) {
+        (Object.hasOwn(entry, 'harness') && !SUPPORTED_HARNESSES.includes(entry.harness)) ||
+        (Object.hasOwn(entry, 'agentLogin') &&
+          (!Object.hasOwn(entry, 'harness') || typeof entry.agentLogin !== 'string'))) {
       return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_INVALID', actualWorkerMax)};
     }
     seenWorkIds.add(entry.workId);
@@ -436,7 +455,9 @@ function evaluateWorkQueueLeasesForAdmission(workQueueLeases, candidate, expecte
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
       }
       if (!TERMINAL_WORK_QUEUE_STATUSES.has(entry.status) &&
-          (!Object.hasOwn(entry, 'harness') || entry.harness === harnessKind)) {
+          entry.leaseExpiresAtMs <= nowMs &&
+          Object.hasOwn(entry, 'harness') && entry.harness === harnessKind &&
+          Object.hasOwn(entry, 'agentLogin') && entry.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN) {
         casEntryReclaimAuthorized = true;
       }
     }
@@ -452,7 +473,8 @@ function evaluateCandidateAndPool(
   ghAwCaps,
   expectedRepositoryId,
   harnessKind,
-  workQueueLeases
+  workQueueLeases,
+  requireUniversalBundle
 ) {
   if (!plainObject(candidate, CANDIDATE_KEYS) || !positive(candidate.issue) ||
       !validOptionalPr(candidate) || !validLane(candidate.lane) ||
@@ -498,8 +520,12 @@ function evaluateCandidateAndPool(
         (Object.hasOwn(r, 'agentLogin') && typeof r.agentLogin !== 'string')) {
       return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORKER_POOL_OR_RESERVATIONS_INVALID')};
     }
-    if (Object.hasOwn(r, 'repositoryId') && r.repositoryId !== expectedRepositoryId) {
-      return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_WORKER_RESERVATION')};
+    if (Object.hasOwn(r, 'repositoryId')) {
+      if (r.repositoryId !== expectedRepositoryId) {
+        return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_WORKER_RESERVATION')};
+      }
+    } else if (requireUniversalBundle) {
+      return {error: deny('WORK_RESERVATION_UNKNOWN', 'RESERVATION_REPO_ATTRIBUTION_MISSING')};
     }
     const hasReservedCredits = Object.hasOwn(r, 'reservedAiCredits');
     const hasReservedRequests = Object.hasOwn(r, 'reservedPremiumRequests');
@@ -513,8 +539,9 @@ function evaluateCandidateAndPool(
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION')};
       }
       if (r.issue === candidate.issue &&
+          Object.hasOwn(r, 'repositoryId') && r.repositoryId === expectedRepositoryId &&
           Object.hasOwn(r, 'harness') && r.harness === harnessKind &&
-          (!Object.hasOwn(r, 'agentLogin') || r.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN)) {
+          Object.hasOwn(r, 'agentLogin') && r.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN) {
         sameHarnessExpiredPoolLease = true;
       }
       continue;
@@ -582,7 +609,8 @@ function evaluateCandidateAndPool(
     expectedRepositoryId,
     harnessKind,
     nowMs,
-    actualWorkerMax
+    actualWorkerMax,
+    requireUniversalBundle
   );
   if (casCheck.error) return {error: casCheck.error};
 
@@ -614,6 +642,8 @@ function evaluateCandidateAndPool(
       }
       return {error: deny('LANE_OR_PATH_RESERVED', signalRes.reason, actualWorkerMax)};
     }
+  } else if (requireUniversalBundle) {
+    return {error: deny('INVALID_CANDIDATE', 'ISSUE_CLAIM_SNAPSHOT_REQUIRED', actualWorkerMax)};
   }
 
   if (invalidActiveCommitments) {
@@ -675,9 +705,17 @@ function evaluateCandidateAndPool(
  * Deterministic, read-only, fail-closed admission & capability evaluator for
  * GitHub Copilot Cloud Agent, Cloud Automations, and @microsoft/copilot-sdk v2.0.3.
  */
+export function evaluateAutonomousCloudAgentAdmission(input) {
+  if (!plainObject(input, TOP_LEVEL_KEYS)) {
+    return deny('EVIDENCE_UNKNOWN', 'ADMISSION_INPUT_INVALID');
+  }
+  return evaluateCloudAgentAdmission({...input, enforceUniversalClaim: true});
+}
+
 export function evaluateCloudAgentAdmission(input) {
   if (!plainObject(input, TOP_LEVEL_KEYS) || !Object.hasOwn(input, 'stop') ||
-      typeof input.stop !== 'boolean') {
+      typeof input.stop !== 'boolean' ||
+      (Object.hasOwn(input, 'enforceUniversalClaim') && typeof input.enforceUniversalClaim !== 'boolean')) {
     return deny('EVIDENCE_UNKNOWN', 'ADMISSION_INPUT_INVALID');
   }
   if (input.stop) {
@@ -706,14 +744,21 @@ export function evaluateCloudAgentAdmission(input) {
   const modelDenial = evaluateModelCapability(input.model);
   if (modelDenial) return modelDenial;
 
-  const billingCheck = evaluateBillingAndCredits(input.billingEntitlement, input.nowMs, input.repositoryId);
+  const requireUniversalBundle = input.enforceUniversalClaim === true;
+
+  const billingCheck = evaluateBillingAndCredits(
+    input.billingEntitlement,
+    input.nowMs,
+    input.repositoryId,
+    requireUniversalBundle
+  );
   if (billingCheck.error) return billingCheck.error;
 
   const candidateObj = input.candidate;
   const candidateIssueNum = plainObject(candidateObj, CANDIDATE_KEYS) && positive(candidateObj.issue)
     ? candidateObj.issue
     : null;
-  if (Object.hasOwn(input, 'onboardingConsent')) {
+  if (requireUniversalBundle || Object.hasOwn(input, 'onboardingConsent')) {
     const consentDenial = evaluateOnboardingConsentForAdmission(
       input.onboardingConsent,
       input.repositoryId,
@@ -731,7 +776,8 @@ export function evaluateCloudAgentAdmission(input) {
     billingCheck.ghAwCaps,
     input.repositoryId,
     input.harness.kind,
-    workQueueLeases
+    workQueueLeases,
+    requireUniversalBundle
   );
   if (poolCheck.error) return poolCheck.error;
 

@@ -19,6 +19,7 @@ import {
   WORKER_LADDER,
   aiCreditsToUsdCents,
   buildIssueClaimStampPayload,
+  evaluateAutonomousCloudAgentAdmission,
   evaluateCloudAgentAdmission,
   evaluateUniversalIssueClaim
 } from '../../tools/engineering-factory/cloud-agent-admission.mjs';
@@ -1365,11 +1366,33 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     approvedIssues: [7, 11]
   };
   const makeSpellbookFixture = (overrides = {}) => {
+    const defaultPool = makeFixture().workerPool;
+    const scopedPool = {
+      ...defaultPool,
+      reservations: defaultPool.reservations.map(r => ({...r, repositoryId: spellbookRepoId}))
+    };
     const base = makeFixture({
       repositoryId: spellbookRepoId,
       approvedRepositoryId: spellbookRepoId,
       repositoryVisibility: 'private',
       onboardingConsent: spellbookConsent,
+      workerPool: scopedPool,
+      workQueueLeases: [],
+      candidate: {
+        issue: 7,
+        pr: null,
+        lane: 'admission',
+        paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+        leaseGeneration: 3,
+        leaseExpiresAtMs: nowMs + 300_000,
+        githubIssue: {
+          number: 7,
+          state: 'open',
+          assignees: [],
+          labels: ['P0'],
+          openLinkedPullRequests: []
+        }
+      },
       ...overrides
     });
     base.billingEntitlement = {
@@ -1380,22 +1403,51 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     return base;
   };
 
-  // Independent consumer repo admits with repo-attributed billing, repo-scoped reservations, and unclaimed open issue
-  const cleanConsumerRes = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  // Strict evaluateAutonomousCloudAgentAdmission requires consent, billing attribution, reservation repositoryId, githubIssue, and workQueueLeases
+  assert.equal(evaluateAutonomousCloudAgentAdmission(null).admissionCode, 'ADMISSION_INPUT_INVALID');
+  assert.equal(
+    evaluateCloudAgentAdmission({...makeFixture(), enforceUniversalClaim: 'yes'}).admissionCode,
+    'ADMISSION_INPUT_INVALID'
+  );
+  assert.equal(
+    evaluateAutonomousCloudAgentAdmission(makeFixture()).admissionCode,
+    'BILLING_REPO_ATTRIBUTION_MISSING'
+  );
+  const withBillingAttr = makeFixture({
+    billingEntitlement: {...makeFixture().billingEntitlement, attributedRepositoryId: 1471342715}
+  });
+  assert.equal(
+    evaluateAutonomousCloudAgentAdmission(withBillingAttr).admissionCode,
+    'PRE_GO_ONBOARDING_CONSENT_REQUIRED'
+  );
+  const missingResRepo = makeSpellbookFixture({workerPool: makeFixture().workerPool});
+  assert.equal(
+    evaluateAutonomousCloudAgentAdmission(missingResRepo).admissionCode,
+    'RESERVATION_REPO_ATTRIBUTION_MISSING'
+  );
+  const missingLeases = makeSpellbookFixture();
+  delete missingLeases.workQueueLeases;
+  assert.equal(
+    evaluateAutonomousCloudAgentAdmission(missingLeases).admissionCode,
+    'WORK_QUEUE_LEASES_REQUIRED'
+  );
+  const missingIssueSnap = makeSpellbookFixture({
     candidate: {
       issue: 7,
       pr: null,
       lane: 'admission',
       paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
       leaseGeneration: 3,
-      leaseExpiresAtMs: nowMs + 300_000,
-      githubIssue: {
-        number: 7,
-        state: 'open',
-        assignees: [],
-        labels: ['P0']
-      }
-    },
+      leaseExpiresAtMs: nowMs + 300_000
+    }
+  });
+  assert.equal(
+    evaluateAutonomousCloudAgentAdmission(missingIssueSnap).admissionCode,
+    'ISSUE_CLAIM_SNAPSHOT_REQUIRED'
+  );
+
+  // Independent consumer repo admits via evaluateAutonomousCloudAgentAdmission with complete repo-scoped bundle
+  const cleanConsumerRes = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     workQueueLeases: [
       {
         workId: '3030:pr:90:a',
@@ -1409,7 +1461,8 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
         generation: 1,
         leaseExpiresAtMs: nowMs + 60_000,
         executionDeadlineMs: nowMs + 120_000,
-        harness: 'copilot-cloud-agent'
+        harness: 'copilot-cloud-agent',
+        agentLogin: 'copilot-swe-agent[bot]'
       }
     ]
   }));
@@ -1418,14 +1471,14 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   assertCleanTelemetry(cleanConsumerRes, 'eligible', 'NONE');
 
   // Billing attribution to SoftwareFactory (1471342715) from consumer (3030) or invalid ID fails closed
-  const wrongBillingRepo = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const wrongBillingRepo = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     billingEntitlement: {attributedRepositoryId: 1471342715}
   }));
   assert.equal(wrongBillingRepo.admitted, false);
   assert.equal(wrongBillingRepo.admissionCode, 'BILLING_REPO_ATTRIBUTION_MISMATCH');
   assertCleanTelemetry(wrongBillingRepo, 'blocked', 'SECURITY');
 
-  const invalidBillingRepo = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const invalidBillingRepo = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     billingEntitlement: {attributedRepositoryId: 0}
   }));
   assert.equal(invalidBillingRepo.admissionCode, 'BILLING_CAPABILITY_INVALID');
@@ -1433,7 +1486,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
 
   // Pre-go / discovery / unavailable shared workflow / unapproved issue / wrong repo consent fail closed
   // Even if @copilot is already assigned on the GitHub issue, pre-go consent blocks admission!
-  const preGoAssigned = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const preGoAssigned = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     onboardingConsent: {...spellbookConsent, stage: 'DISCOVERY', userGoApproved: false},
     candidate: {
       issue: 7,
@@ -1446,7 +1499,8 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
         number: 7,
         state: 'open',
         assignees: ['copilot-swe-agent[bot]'],
-        labels: ['in-progress']
+        labels: ['in-progress'],
+        openLinkedPullRequests: []
       }
     }
   }));
@@ -1454,25 +1508,25 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   assert.equal(preGoAssigned.admissionCode, 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
   assertCleanTelemetry(preGoAssigned, 'blocked', 'SECURITY');
 
-  const sharedUnavailable = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const sharedUnavailable = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     onboardingConsent: {...spellbookConsent, sharedWorkflowAvailable: false}
   }));
   assert.equal(sharedUnavailable.admissionCode, 'SHARED_WORKFLOW_UNAVAILABLE');
   assertCleanTelemetry(sharedUnavailable, 'blocked', 'QUOTA');
 
-  const wrongConsentRepo = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const wrongConsentRepo = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     onboardingConsent: {...spellbookConsent, repositoryId: 1471342715}
   }));
   assert.equal(wrongConsentRepo.admissionCode, 'ONBOARDING_REPO_MISMATCH');
   assertCleanTelemetry(wrongConsentRepo, 'blocked', 'SECURITY');
 
-  const unapprovedIssue = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const unapprovedIssue = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     onboardingConsent: {...spellbookConsent, approvedIssues: [11]}
   }));
   assert.equal(unapprovedIssue.admissionCode, 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE');
   assertCleanTelemetry(unapprovedIssue, 'blocked', 'POLICY');
 
-  const malformedConsent = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const malformedConsent = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     onboardingConsent: null,
     candidate: {invalid: true}
   }));
@@ -1480,7 +1534,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   assertCleanTelemetry(malformedConsent, 'blocked', 'INVALID_EVIDENCE');
 
   // Cross-repo worker reservation & invalid reservation optional fields fail closed
-  const crossRepoReservation = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const crossRepoReservation = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     workerPool: {
       ...makeFixture().workerPool,
       reservations: [
@@ -1499,21 +1553,21 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     {harness: 'unknown'},
     {agentLogin: 123}
   ]) {
-    const badPool = evaluateCloudAgentAdmission(makeSpellbookFixture({
+    const badPool = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
       workerPool: {
         ...makeFixture().workerPool,
-        reservations: [{...makeFixture().workerPool.reservations[0], ...badResField}]
+        reservations: [{...makeFixture().workerPool.reservations[0], repositoryId: spellbookRepoId, ...badResField}]
       }
     }));
     assert.equal(badPool.admissionCode, 'WORKER_POOL_OR_RESERVATIONS_INVALID');
   }
 
-  // GitHub-native claim lock rejections: ISSUE_ALREADY_ASSIGNED, ISSUE_CLAIM_LABEL_ACTIVE, ACTIVE_LINKED_PR_EXISTS
+  // GitHub-native claim lock rejections: ISSUE_ALREADY_ASSIGNED, ISSUE_CLAIM_LABEL_ACTIVE, ACTIVE_LINKED_PR_EXISTS, missing openLinkedPullRequests
   for (const [githubIssue, expectedAdmissionCode, expectedCategory] of [
-    [{number: 7, state: 'open', assignees: ['cyrusjamula'], labels: []}, 'ISSUE_ALREADY_ASSIGNED', 'LEASE'],
-    [{number: 7, state: 'open', assignees: [], labels: ['in-progress']}, 'ISSUE_CLAIM_LABEL_ACTIVE', 'LEASE'],
-    [{number: 7, state: 'open', assignees: [], labels: ['claimed']}, 'ISSUE_CLAIM_LABEL_ACTIVE', 'LEASE'],
-    [{number: 7, state: 'open', assignees: [], labels: ['agent-working']}, 'ISSUE_CLAIM_LABEL_ACTIVE', 'LEASE'],
+    [{number: 7, state: 'open', assignees: ['cyrusjamula'], labels: [], openLinkedPullRequests: []}, 'ISSUE_ALREADY_ASSIGNED', 'LEASE'],
+    [{number: 7, state: 'open', assignees: [], labels: ['in-progress'], openLinkedPullRequests: []}, 'ISSUE_CLAIM_LABEL_ACTIVE', 'LEASE'],
+    [{number: 7, state: 'open', assignees: [], labels: ['claimed'], openLinkedPullRequests: []}, 'ISSUE_CLAIM_LABEL_ACTIVE', 'LEASE'],
+    [{number: 7, state: 'open', assignees: [], labels: ['agent-working'], openLinkedPullRequests: []}, 'ISSUE_CLAIM_LABEL_ACTIVE', 'LEASE'],
     [{
       number: 7,
       state: 'open',
@@ -1521,10 +1575,11 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
       labels: [],
       openLinkedPullRequests: [{number: 301, isDraft: true}]
     }, 'ACTIVE_LINKED_PR_EXISTS', 'LEASE'],
-    [{number: 7, state: 'closed', assignees: [], labels: []}, 'ISSUE_NOT_OPEN', 'INVALID_EVIDENCE'],
-    [{number: 999, state: 'open', assignees: [], labels: []}, 'INVALID_ISSUE_CLAIM_STATE', 'INVALID_EVIDENCE']
+    [{number: 7, state: 'closed', assignees: [], labels: [], openLinkedPullRequests: []}, 'ISSUE_NOT_OPEN', 'INVALID_EVIDENCE'],
+    [{number: 7, state: 'open', assignees: [], labels: []}, 'INVALID_ISSUE_CLAIM_STATE', 'INVALID_EVIDENCE'],
+    [{number: 999, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}, 'INVALID_ISSUE_CLAIM_STATE', 'INVALID_EVIDENCE']
   ]) {
-    const denied = evaluateCloudAgentAdmission(makeSpellbookFixture({
+    const denied = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
       candidate: {
         issue: 7,
         pr: null,
@@ -1541,7 +1596,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   }
 
   // expiredBotLease without githubIssue or cross-repo expiredBotLease fails closed
-  const orphanExpiredField = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const orphanExpiredField = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     candidate: {
       issue: 7,
       pr: null,
@@ -1554,7 +1609,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   }));
   assert.equal(orphanExpiredField.admissionCode, 'CANDIDATE_INVALID');
 
-  const crossRepoExpiredBot = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  const crossRepoExpiredBot = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     candidate: {
       issue: 7,
       pr: null,
@@ -1562,7 +1617,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
       paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
       leaseGeneration: 3,
       leaseExpiresAtMs: nowMs + 300_000,
-      githubIssue: {number: 7, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress']},
+      githubIssue: {number: 7, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
       expiredBotLease: {
         repositoryId: 1471342715,
         issueNumber: 7,
@@ -1576,12 +1631,49 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   assert.equal(crossRepoExpiredBot.admissionCode, 'CROSS_REPO_CANDIDATE_REJECTED');
   assertCleanTelemetry(crossRepoExpiredBot, 'blocked', 'SECURITY');
 
-  // Reclaims expired same-harness bot lease via pool reservation OR workQueueLeases
-  const reclaimedPool = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  // Expired pool reservation WITHOUT agentLogin MUST NOT authorize bot-claim reclamation!
+  const missingAgentLoginPool = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     workerPool: {
       ...makeFixture().workerPool,
       reservations: [
-        makeFixture().workerPool.reservations[0],
+        {...makeFixture().workerPool.reservations[0], repositoryId: spellbookRepoId},
+        {
+          reservationId: 'res-expired-no-login-7',
+          repositoryId: spellbookRepoId,
+          issue: 7,
+          pr: null,
+          lane: 'admission',
+          paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+          leaseGeneration: 2,
+          expiresAtMs: nowMs,
+          harness: 'copilot-cloud-agent'
+        }
+      ]
+    },
+    candidate: {
+      issue: 7,
+      pr: null,
+      lane: 'admission',
+      paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+      leaseGeneration: 3,
+      leaseExpiresAtMs: nowMs + 300_000,
+      githubIssue: {
+        number: 7,
+        state: 'open',
+        assignees: ['copilot-swe-agent[bot]'],
+        labels: ['in-progress'],
+        openLinkedPullRequests: []
+      }
+    }
+  }));
+  assert.equal(missingAgentLoginPool.admissionCode, 'ISSUE_ALREADY_ASSIGNED');
+
+  // Reclaims expired same-harness bot lease via pool reservation (with repositoryId + harness + agentLogin) OR workQueueLeases
+  const reclaimedPool = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
+    workerPool: {
+      ...makeFixture().workerPool,
+      reservations: [
+        {...makeFixture().workerPool.reservations[0], repositoryId: spellbookRepoId},
         {
           reservationId: 'res-expired-bot-7',
           repositoryId: spellbookRepoId,
@@ -1607,13 +1699,14 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
         number: 7,
         state: 'open',
         assignees: ['copilot-swe-agent[bot]'],
-        labels: ['in-progress']
+        labels: ['in-progress'],
+        openLinkedPullRequests: []
       }
     }
   }));
   assert.equal(reclaimedPool.admitted, true);
 
-  // workQueueLeases: DUPLICATE_ISSUE_CLAIM, PATH_CONFLICT, STALE_FENCED_GENERATION, CROSS_REPO_WORK_QUEUE_LEASE, reclamation, and invalid
+  // workQueueLeases: DUPLICATE_ISSUE_CLAIM, PATH_CONFLICT, STALE_FENCED_GENERATION, CROSS_REPO_WORK_QUEUE_LEASE, future requeued / missing harness denial, reclamation, and invalid
   const baseWorkLease = {
     workId: '3030:issue:7',
     targetType: 'issue',
@@ -1626,13 +1719,14 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     generation: 2,
     leaseExpiresAtMs: nowMs + 60_000,
     executionDeadlineMs: nowMs + 120_000,
-    harness: 'copilot-cloud-agent'
+    harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]'
   };
-  assert.equal(evaluateCloudAgentAdmission(makeSpellbookFixture({
+  assert.equal(evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     workQueueLeases: [baseWorkLease]
   })).admissionCode, 'DUPLICATE_ISSUE_CLAIM');
 
-  assert.equal(evaluateCloudAgentAdmission(makeSpellbookFixture({
+  assert.equal(evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     workQueueLeases: [{
       ...baseWorkLease,
       workId: '3030:issue:11',
@@ -1641,7 +1735,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     }]
   })).admissionCode, 'PATH_CONFLICT');
 
-  assert.equal(evaluateCloudAgentAdmission(makeSpellbookFixture({
+  assert.equal(evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     workQueueLeases: [{
       ...baseWorkLease,
       status: 'requeued',
@@ -1650,11 +1744,36 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     }]
   })).admissionCode, 'STALE_FENCED_GENERATION');
 
-  assert.equal(evaluateCloudAgentAdmission(makeSpellbookFixture({
+  assert.equal(evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     workQueueLeases: [{...baseWorkLease, repositoryId: 1471342715}]
   })).admissionCode, 'CROSS_REPO_WORK_QUEUE_LEASE');
 
-  const reclaimedViaWorkQueue = evaluateCloudAgentAdmission(makeSpellbookFixture({
+  // Requeued entry with future leaseExpiresAtMs > nowMs or missing harness/agentLogin MUST NOT authorize reclamation
+  assert.equal(evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
+    workQueueLeases: [{
+      ...baseWorkLease,
+      status: 'requeued',
+      generation: 2,
+      leaseExpiresAtMs: nowMs + 1_000
+    }],
+    candidate: {
+      issue: 7,
+      pr: null,
+      lane: 'admission',
+      paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+      leaseGeneration: 3,
+      leaseExpiresAtMs: nowMs + 300_000,
+      githubIssue: {
+        number: 7,
+        state: 'open',
+        assignees: ['copilot-swe-agent[bot]'],
+        labels: ['in-progress'],
+        openLinkedPullRequests: []
+      }
+    }
+  })).admissionCode, 'ISSUE_ALREADY_ASSIGNED');
+
+  const reclaimedViaWorkQueue = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
     workQueueLeases: [{
       ...baseWorkLease,
       status: 'requeued',
@@ -1672,7 +1791,8 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
         number: 7,
         state: 'open',
         assignees: ['copilot-swe-agent[bot]'],
-        labels: ['in-progress']
+        labels: ['in-progress'],
+        openLinkedPullRequests: []
       }
     }
   }));
@@ -1681,11 +1801,12 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   for (const invalidLeases of [
     'not-an-array',
     [{...baseWorkLease, status: 'invalid'}],
+    [{...baseWorkLease, harness: undefined, agentLogin: 'copilot-swe-agent[bot]'}],
     [{...baseWorkLease, targetType: 'pull_request', issueNumber: 7, pullNumber: 10}],
     [baseWorkLease, baseWorkLease]
   ]) {
     assert.equal(
-      evaluateCloudAgentAdmission(makeSpellbookFixture({workQueueLeases: invalidLeases})).admissionCode,
+      evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({workQueueLeases: invalidLeases})).admissionCode,
       'WORK_QUEUE_LEASES_INVALID'
     );
   }
