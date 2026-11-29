@@ -14,6 +14,19 @@ export const PROTECTED_CONTROL_PLANE_PREFIXES = Object.freeze([
     '.github/workflows/',
     'config/',
     ...EXACT_PROTECTED_CONTROL_PLANE_PATHS,
+    '.github/softwarefactory-policy.json',
+    '.github/github-app.yml',
+    'CODEOWNERS',
+    '.github/CODEOWNERS',
+    'docs/CODEOWNERS',
+    'package.json',
+    'package-lock.json',
+    'global.json',
+    'apphost.cs',
+    'tools/engineering-factory/review-history.mjs',
+    'tools/engineering-factory/pull-signals.mjs',
+    'tools/engineering-factory/no-python-guard.mjs',
+    'tests/engineering-factory/coverage-reporter.mjs',
     'tools/engineering-factory/review-batch.mjs',
     'tools/engineering-factory/automode-enqueuer.mjs',
     'tools/engineering-factory/main-health-audit.mjs',
@@ -59,10 +72,16 @@ const COPILOT_REVIEW_CHECKS = new Set(['copilot-pull-request-reviewer', 'running
 const isCopilotReviewCheck = name => COPILOT_REVIEW_CHECKS.has(name.toLowerCase());
 const isCopilotReviewer = (login, isBot) =>
   isBot === true && /^copilot-pull-request-reviewer(?:\[bot\])?$/i.test(login);
+const normalizeActorLogin = (login, isBot) => {
+  const lower = login.toLowerCase();
+  return isBot && lower.endsWith('[bot]') ? lower.slice(0, -5) : lower;
+};
 const isSummaryClear = rev => classifyReviewSummary(rev.id, rev.body).summaryDisposition === 'clear';
+const DOTNET_PROTECTED_RE = /(?:^|\/)(?:packages\.lock\.json|nuget\.config)$|\.(?:csproj|props|targets)$/;
 const isProtectedPath = f => {
   const lower = f.toLowerCase();
   return isProtectedControlPlanePath(f) || isProtectedControlPlanePath(lower) ||
+    DOTNET_PROTECTED_RE.test(lower) ||
     PROTECTED_ENTRIES.some(e => (e.isPrefix ? lower.startsWith(e.lower) : lower === e.lower));
 };
 const isPlainObject = v =>
@@ -147,8 +166,8 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
     return {kind: 'SKIP', reason: 'CHANGED_FILES_INCOMPLETE'};
   }
 
-  const authorLower = pr.authorLogin.toLowerCase();
   const authorIsBot = pr.authorIsBot || BOT_LOGIN_RE.test(pr.authorLogin);
+  const authorKey = normalizeActorLogin(pr.authorLogin, authorIsBot);
   const touchesProtected = pr.files.some(isProtectedPath);
   const latestStateByReviewer = new Map();
   let hasPendingReview = false;
@@ -158,16 +177,19 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
   if (pr.reviewsComplete) {
     for (const rev of pr.reviews) {
       if (rev.state === 'PENDING') hasPendingReview = true;
-      const revLower = rev.reviewerLogin.toLowerCase();
-      const independent = revLower !== authorLower;
       const revIsBot = rev.reviewerIsBot || BOT_LOGIN_RE.test(rev.reviewerLogin);
+      const revKey = normalizeActorLogin(rev.reviewerLogin, revIsBot);
+      const independent = revKey !== authorKey;
       if (DECISION_REVIEW_STATES.has(rev.state)) {
-        latestStateByReviewer.set(revLower, {state: rev.state, commitOid: rev.commitOid, independent, revIsBot});
+        latestStateByReviewer.set(revKey, {state: rev.state, commitOid: rev.commitOid, independent, revIsBot});
       }
-      if (independent && (rev.state === 'APPROVED' || rev.state === 'COMMENTED') &&
-          isCopilotReviewer(rev.reviewerLogin, rev.reviewerIsBot)) {
-        latestCopilotReview = rev;
-        if (rev.commitOid === pr.headRefOid) latestCopilotExact = rev;
+      if (independent && isCopilotReviewer(rev.reviewerLogin, rev.reviewerIsBot)) {
+        if (rev.state === 'APPROVED' || rev.state === 'COMMENTED') {
+          latestCopilotReview = rev;
+          if (rev.commitOid === pr.headRefOid) latestCopilotExact = rev;
+        } else if (latestCopilotExact !== null && isSummaryClear(latestCopilotExact)) {
+          latestCopilotExact = null;
+        }
       }
     }
   }
@@ -181,7 +203,7 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
     }
   }
 
-  if (touchesProtected && authorIsBot && !humanApprovedExactHead) {
+  if (touchesProtected && !humanApprovedExactHead) {
     return {kind: 'SKIP', reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'};
   }
   if (!pr.reviewThreadsComplete) return {kind: 'SKIP', reason: 'REVIEW_THREADS_INCOMPLETE'};
@@ -194,12 +216,12 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
   if (latestCopilotExact !== null && !isSummaryClear(latestCopilotExact)) {
     return {kind: 'SKIP', reason: 'COPILOT_SUMMARY_NOT_CLEAR'};
   }
-  const copilotCarryForwardClear =
-    latestCopilotExact !== null || (latestCopilotReview !== null && isSummaryClear(latestCopilotReview));
-  if (!humanApprovedExactHead && !copilotCarryForwardClear) {
+  if (!humanApprovedExactHead && latestCopilotExact === null) {
     return {
       kind: 'SKIP',
-      reason: latestCopilotReview !== null ? 'COPILOT_SUMMARY_NOT_CLEAR' : 'INDEPENDENT_REVIEW_REQUIRED'
+      reason: latestCopilotReview !== null && !isSummaryClear(latestCopilotReview)
+        ? 'COPILOT_SUMMARY_NOT_CLEAR'
+        : 'INDEPENDENT_REVIEW_REQUIRED'
     };
   }
   if (pr.mergeStateStatus === 'BEHIND') {
