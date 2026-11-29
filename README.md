@@ -24,26 +24,27 @@ SoftwareFactory is an Apache-2.0, policy-driven autonomous software delivery eng
 
 ## Product direction
 
-SoftwareFactory is a lightweight, cloud-native, AI-first engineering framework—never a mandatory SoftwareFactory-hosted service, separate issue tracker, external database, or laptop daemon. Bring your own AI and authorized GitHub compute; GitHub Issues, pull requests, rulesets, and trusted events remain the sole authoritative backlog and control plane.
+SoftwareFactory is a **decentralized, opt-in, zero-copy engineering pattern**—never a centralized orchestrator, mandatory SoftwareFactory-hosted service, separate issue tracker, external database, or laptop daemon. Each repository drives its own workflow on GitHub, brings its own authorized compute and `$0` billing hard-stops, adopts capabilities via immutable 40-hex SHA-pinned `workflow_call` workflows and local `.github/softwarefactory-policy.json`, and keeps GitHub Issues, pull requests, rulesets, and Merge Queue as its sole authoritative backlog and merge authority.
 
-**Customer One is `Jamula/SoftwareFactory` itself (`M01` / `M02`), followed in strict order by:**
+**Customer One is `Jamula/SoftwareFactory` itself (`M01` / `M02`), while tracked external pilot repositories retain independent per-repository authorization and local gates:**
 
-1. **`M03` — Consumer #1 `Jamula/Spellbook` ([#11](https://github.com/Jamula/SoftwareFactory/issues/11), `M03.02 P0`)**: shared onboarding contract ([#13](https://github.com/Jamula/SoftwareFactory/issues/13), closed) + first external consumer pilot preserving `>=97%` app line / `>=90%` branch coverage, WebKit/iOS/release gates, formal `APPROVED` review, and a `2`-agent concurrency cap.
-2. **`M04` — Consumer #2 `Jamula/FamilyTree` ([#36](https://github.com/Jamula/SoftwareFactory/issues/36), `M04.01 P1`)**: follows `M01` (`#10`), `#13`, and `#11` Spellbook acceptance under `>=95%` line / `>=90%` branch coverage and strict genealogy private-data isolation.
-3. **`M05` — Consumer #3 `FamilyHub` ([#12](https://github.com/Jamula/SoftwareFactory/issues/12), `M05.01 P1`)**: gated on `M01` (`#10`), `#13`, `#11` Spellbook, explicit migration-freeze clearance, formal exact-head `APPROVED` review, strict base freshness, and production isolation.
+1. **`M03` — Pilot #1 `Jamula/Spellbook` ([#11](https://github.com/Jamula/SoftwareFactory/issues/11), `M03.02 P0`)**: shared onboarding contract ([#13](https://github.com/Jamula/SoftwareFactory/issues/13), closed) + external pilot preserving `>=97%` app line / `>=90%` branch coverage, WebKit/iOS/release gates, formal `APPROVED` review, and a `2`-agent concurrency cap (gated on `M01` `#10` proof and explicit Spellbook owner authorization).
+2. **`M04` — Pilot #2 `Jamula/FamilyTree` ([#36](https://github.com/Jamula/SoftwareFactory/issues/36), `M04.01 P1`)**: preserves `>=95%` line / `>=90%` branch coverage, `1`-agent cap, and strict genealogy private-data isolation under separate owner authorization after `M01` (`#10`), `#13`, and `#11`.
+3. **`M05` — Pilot #3 `FamilyHub` ([#12](https://github.com/Jamula/SoftwareFactory/issues/12), `M05.01 P1`)**: preserves explicit migration-freeze clearance (`migrationFreezeClear: true`), formal exact-head `APPROVED` review, strict `trunk` base freshness, and production isolation under separate owner authorization.
 
-New and existing repositories onboard from a single natural-language request (`<=5` mandatory settings, `<=5 min` read-only discovery plan, `<=15 min` disabled-at-rest 2-file Stage 1 shadow PR with `6` single-mutation shadow denials and `1`-commit independent rollback) before separately authorized Stage 2 unattended `@copilot` acceptance. See [consumer onboarding](docs/consumer-onboarding.md).
+New and existing repositories plan onboarding from a single read-only request (`<=5` mandatory settings, `<=5 min` discovery plan, `<=15 min` disabled-at-rest 2-file Stage 1 shadow PR with `6` single-mutation shadow denials, Dependabot `github-actions` SHA upgrades, and `1`-commit independent rollback) and verify impact through standardized, privacy-preserving KPI receipts (`$0` incremental spend, zero centralized code or private data). Start with the [decentralized onboarding guide](docs/onboarding.md) and [KPI & telemetry specification](docs/kpi-metrics.md).
 
 ## Start here
 
 | I want to… | Read |
 | --- | --- |
+| Opt a new or existing repository into SoftwareFactory (zero-copy) | [Decentralized onboarding guide](docs/onboarding.md), [Consumer onboarding reference](docs/consumer-onboarding.md), [Consumer adoption contract](docs/consumer-adoption-contract.md) |
+| Track delivery KPIs, SLOs, and decentralized telemetry receipts | [KPI & telemetry specification](docs/kpi-metrics.md), [Engineering metric contract](docs/engineering-metric-contract.md), [Verified outcome reporting](docs/verified-outcome-reporting.md) |
 | Full documentation index across all guides | [Documentation index](docs/readme.md) |
 | Run the Node `26.13.1` and `.NET 10.0.404` suites locally | [Quickstart](docs/quickstart.md), [Contributing](CONTRIBUTING.md) |
 | Aspire `17.0.0` local development and OpenTelemetry | [Local development and observability](docs/local-development.md) |
 | Understand module boundaries and inner/outer orchestration | [Architecture](docs/architecture.md), [MAF inner orchestration](docs/maf-inner-orchestration.md), [gh-aw orchestration](docs/gh-aw-orchestration.md) |
 | Follow the issue-to-merge state machine | [Delivery lifecycle](docs/delivery-lifecycle.md), [Operations](docs/operations.md) |
-| Onboard a consumer repository safely | [Consumer onboarding](docs/consumer-onboarding.md), [Consumer adoption contract](docs/consumer-adoption-contract.md) |
 | Inspect GitHub workflows, rulesets, and Merge Queue | [Workflow guide](docs/workflows.md) |
 | Understand policy, provenance, and anti-rogue guardrails | [Policy guide](docs/policy.md), [Anti-rogue & Kaizen loop](docs/anti-rogue-and-optimistic-improvement.md) |
 | Report a security issue or review trust boundaries | [Security policy](SECURITY.md), [Threat model](docs/threat-model.md) |
@@ -60,7 +61,7 @@ New and existing repositories onboard from a single natural-language request (`<
 | Small PR turnaround | `p50 <= 10 minutes` creation to merge; `<= 2 minutes` merge to verified `main` |
 | Security bypass / duplicate dispatch / unapproved spend | `0` (`$0` overage hard-stops verified across AI Credits, Copilot Premium Requests, and Cloud Sandboxes/Actions per [#105](https://github.com/Jamula/SoftwareFactory/issues/105)) |
 
-See [Engineering standards](docs/engineering-standards.md) for mandatory merge gates versus velocity SLOs.
+See [Engineering standards](docs/engineering-standards.md) and [KPI & telemetry specification](docs/kpi-metrics.md) for mandatory merge gates versus velocity SLOs and provenance-isolated telemetry receipts.
 
 ## Delivery milestones (`M01`–`M05`)
 
