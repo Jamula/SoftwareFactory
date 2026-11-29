@@ -50,7 +50,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary (`ready->firstPr`, `ciEvent->lastRequiredCheck`, `eligible->merge`, `creation->merge`, throughput, rework, coverage, `0` routine interventions, `$0` spend) and zero-centralization telemetry verification across receipts, loopback OTLP/Aspire, Live Board, and shipped `stdio` MCP tools |
+| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary (`ready->firstPr`, `ciEvent->lastRequiredCheck`, `eligible->merge`, `creation->merge`, throughput, rework, coverage, `0` routine interventions, `$0` spend), per-repo Live Board & `stdio` MCP surfaces, and separately owner-approved sanitized Kaizen telemetry feedback (shipped vs. planned) |
 | [Local development and observability](local-development.md) | Developers / operators | Aspire `17.0.0` AppHost (`apphost.cs`), loopback OTLP traces/metrics/logs, and zero-Python verification |
 | [Local Aspire synthetic smoke](aspire-synthetic-smoke.md) | Developers | Step-by-step local Aspire AppHost launch, `STOPPED` + `LOCAL_SDK_SHUTDOWN_COMPLETE` markers, and clean stop |
 | [Local telemetry acceptance](aspire-telemetry-acceptance.md) | Platform engineers | `#17` / `#118` Linux ZIP export, Windows HTTPS API readback, and `Run`-mode SQLite metric persistence verification |
@@ -70,7 +70,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door zero-copy opt-in guide: decentralized ownership model, shipped vs. planned à-la-carte menu, 3-stage onboarding journey, SHA-pinned `workflow_call` + Dependabot upgrades, and `1`-commit independent rollback |
+| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step target lifecycle (shipped vs. planned): repo-context issue/milestone discovery & prioritization, disabled-at-rest zero-copy wiring, durable scoped owner `"go"` gate, per-repo Live Board, Dependabot SHA upgrades, and `1`-commit rollback |
 | [Consumer onboarding reference](consumer-onboarding.md) | Repository owners / maintainers | `#13` 3-stage onboarding rubric (`Discovery <=5 min` → `Stage 1 Shadow PR <=15 min` → `Stage 2 @copilot Merge`), public/private matrix, and `M03` Spellbook / `M04` FamilyTree / `M05` FamilyHub pilot gates |
 | [Consumer adoption contract](consumer-adoption-contract.md) | Security / consumer leads | Version-1 onboarding package verification, dual 40-hex SHA pins (`consumer-shadow-tests.yml`), 6 shadow denials, and `1`-commit independent rollback |
 

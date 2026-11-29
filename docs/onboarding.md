@@ -2,13 +2,29 @@
 
 SoftwareFactory is an **opt-in, repository-local, zero-copy engineering pattern** orchestrated natively on GitHub. Each repository owns its authoritative GitHub Issues backlog, branch rulesets, local CI checks, credentials, `$0` billing hard-stops, and kill switch—with **zero centralized orchestrator, zero shared admin tokens, and zero copied evaluator `.mjs` files**.
 
-> **Activation & governance boundary:** Offline planning and disabled-at-rest shadow verification never grant live dispatch, merge, or deployment authority. Live consumer adoption remains gated on verified `M01` ([#10](https://github.com/Jamula/SoftwareFactory/issues/10)) Customer One proof, explicit per-repository owner authorization (`ownerAuthorized: true`), verified `$0` overage hard-stops ([#105](https://github.com/Jamula/SoftwareFactory/issues/105)), and every repository-specific security, coverage, review, and release gate. For low-level verifier schemas and denial reason codes, see [consumer onboarding reference](consumer-onboarding.md) and [consumer adoption contract](consumer-adoption-contract.md).
+> **Activation, telemetry & governance boundary:** This documentation is **neither live activation nor telemetry authorization**. Offline planning and disabled-at-rest shadow verification never grant live dispatch, merge, deployment, or cross-repository telemetry export authority. Live consumer execution requires verified `M01` ([#10](https://github.com/Jamula/SoftwareFactory/issues/10)) Customer One exit receipts, explicit repository-scoped owner `"go"` authorization (`ownerAuthorized: true`), verified `$0` overage hard-stops ([#105](https://github.com/Jamula/SoftwareFactory/issues/105)), and every repository-specific security, coverage, review, freeze, and release gate. Cross-repository telemetry sharing requires separate explicit owner approval. For low-level verifier schemas and denial reason codes, see [consumer onboarding reference](consumer-onboarding.md) and [consumer adoption contract](consumer-adoption-contract.md).
 
 ![Shared versioned SoftwareFactory core and isolated consumer repository boundaries](images/architecture.svg)
 
 ---
 
-## 1. Core Principles of the Decentralized Opt-In Model
+## 1. End-to-End Target Onboarding & Continuous-Learning Lifecycle (Shipped vs. Planned)
+
+SoftwareFactory is designed around a **7-step repository-context lifecycle** (illustrated using `Jamula/Spellbook` as Pilot #1). Every step below explicitly distinguishes **shipped code on `main`** from **planned capabilities or current operational blockers**—unimplemented stages are **Planned**, not active today:
+
+| Step | Target Repository Experience (e.g., `Jamula/Spellbook`) | Current Status on `main` | Authoritative Evidence & Open Dependencies |
+| --- | --- | --- | --- |
+| **1. Repo-context agent session** | AI agent session runs directly inside the target repository's own checkout/context (never via a central multi-repo admin bot) | **Planned ([#193](https://github.com/Jamula/SoftwareFactory/issues/193)) / Host-Blocked** | Portable `.github/{skills,agents,prompts}/softwarefactory-onboard*` package is **Planned (`#193`)**. On the current remote Linux host, launching a live `Jamula/Spellbook`-context session is also **blocked by the host catalogue** (`SoftwareFactory` is `remote_only: true` while `Spellbook` is mapped to Windows path `C:\repos\Spellbook`). Today, offline planning runs via `buildReadOnlyOnboardingPlan` or `stdio` MCP `build_consumer_onboarding_plan`. |
+| **2. Issue, milestone & gate discovery** | Inspects the repo's live GitHub Issues, milestones, open PRs, branch rulesets, required status checks, and coverage gates (`0` mutations, `$0` spend) | **Partial — Evaluators Shipped; Interactive Skill Planned (`#193`, `#194`, `#197`)** | **Shipped:** `buildReadOnlyOnboardingPlan` / `planConsumerBootstrap` (`consumer-onboarding.mjs`), `fetchFactoryBoardSnapshot` (`factory-board.mjs`), `issue-event.mjs`. **Planned:** interactive repo-context inspection (`#193`), universal GitHub-native claim checks across `assignees`/labels/linked PRs ([#194](https://github.com/Jamula/SoftwareFactory/issues/194)), and Streamable HTTP `/mcp` ([#197](https://github.com/Jamula/SoftwareFactory/issues/197)). |
+| **3. Collaborative prioritization & selection** | Works with the user to prioritize GitHub Issues/milestones and choose à-la-carte components (`<= 5` mandatory settings; GitHub Issues remain sole backlog) | **Partial — Planner Shipped; Interactive Picker Planned (`#193`)** | **Shipped:** `buildReadOnlyOnboardingPlan` (`<= 5` settings, `competingBacklogsCreated === 0`, `LOCAL_GATE_WEAKENED` guard) and `planLanes` (`tools/engineering-coordinator/planner.mjs` priority/DAG/disjoint-path scheduler). **Planned:** interactive prioritization & component picker (`copilot-setup-steps`, `reusable-automode-enqueue`, `reusable-kpi-telemetry`, `reusable-board-pages`, `remote-mcp`) in `#193`. |
+| **4. Disabled-at-rest workflow installation** | Opens a reviewable Stage 1 PR installing thin 40-hex SHA-pinned `workflow_call` callers and `.github/softwarefactory-policy.json` with `mode: "disabled"` and `killSwitch: true` | **Partial — Stage 1 Replay Shipped; Autonomous Workflows Planned ([#195](https://github.com/Jamula/SoftwareFactory/issues/195))** | **Shipped:** `shadow-tests.yml` (`workflow_call`) + disabled-at-rest policy (`STAGE_1_SHADOW_ONBOARDED`, already merged disabled-at-rest in `Jamula/Spellbook#107` @ `72fd9e0e`, `repositoryId: 1448979947`). **Planned:** parameterized `reusable-automode-enqueue.yml`, `reusable-kpi-telemetry.yml`, and `reusable-board-pages.yml` (`#195`). |
+| **5. Durable scoped owner `"go"` gate** | Nothing dispatches or merges autonomously until the repo owner explicitly approves (`"go"`), recorded as a durable repository-scoped gate | **Verifier Gates Shipped; Live Transition Workflow Planned (`#193`–`#195`)** | **Shipped:** fail-closed checks requiring `ownerAuthorized: true` bound to `repositoryId`, human-reviewed commit (`humanOwnerSignOffVerified: true` in `anti-rogue-audit.mjs`) flipping `mode`/`killSwitch` + default-off repo vars, `$0` billing hard-stops (`#105`), and checked-in `M01` + local readiness gates. **Planned:** guided `"go"` activation flow (`#193`/`#195`) + universal claim stamping (`#194`). |
+| **6. Per-repository Live Dashboard** | Target repository gets its own `$0.00` Live Board (`https://<owner>.github.io/<repo>/` + local Copilot Canvas) tracking its milestones, prioritized issues, PRs, and KPIs | **Partial — Engine Shipped; Zero-Copy Workflow & KPI Cards Planned (`#195`, [#201](https://github.com/Jamula/SoftwareFactory/issues/201)–[#203](https://github.com/Jamula/SoftwareFactory/issues/203))** | **Shipped:** `factory-board.mjs` + `scripts/build-factory-board-pages.mjs` (`FACTORY_BOARD_REPO` / `repo: "owner/name"`, live for `Jamula/SoftwareFactory`). **Planned:** zero-copy `reusable-board-pages.yml` (`#195`), drawer/ETA layout (`#201`), top-row `#kpi-grid` KPI/SLO cards (`#203`), and board AI chat (`#202`). |
+| **7. Sanitized telemetry & Kaizen learning** | Separately approved, sanitized KPI/stage-latency receipts feed SoftwareFactory's Kaizen loop so verified engine improvements propagate back via Dependabot SHA PRs | **Partial — Offline Kaizen Engine Shipped; Cross-Repo Ingestion Planned (`#195`)** | **Shipped:** `createExecutionReceipt` (`telemetry.mjs`), `ai-credit-scorecard.mjs`, `customer-one-usability-scorecard.mjs`, and `optimistic-improver.mjs` (`proposeOptimisticImprovements`, `verifyCohortImprovementOrRollback`, `buildAutomaticRevertCandidateSpec` on `SoftwareFactory` Wave 5 cohort). **Planned:** `reusable-kpi-telemetry.yml` (`#195`) and opt-in, separately owner-authorized cross-repo sanitized receipt ingestion (disabled by default; zero code/prompts/prose/PII). |
+
+---
+
+## 2. Core Principles of the Decentralized Opt-In Model
 
 1. **Repository sovereignty (zero central orchestrator):**
    - GitHub Issues, pull requests, branch rulesets, and Merge Queue inside the target repository remain the **sole authoritative backlog and merge authority** (`competingBacklogsCreated === 0`, `mandatoryExternalServices === 0`).
@@ -26,7 +42,7 @@ SoftwareFactory is an **opt-in, repository-local, zero-copy engineering pattern*
 
 ---
 
-## 2. À-la-Carte Component Menu (Shipped vs. Planned)
+## 3. À-la-Carte Component Menu (Shipped vs. Planned)
 
 Repositories adopt only the surfaces they need. The table below distinguishes **shipped, verified interfaces on `main`** from **planned capabilities** currently tracked in open issues—do not wire unmerged workflows or speculative inputs before their interfaces and commit SHAs land on `main`.
 
@@ -43,9 +59,9 @@ Repositories adopt only the surfaces they need. The table below distinguishes **
 
 ---
 
-## 3. 3-Stage Onboarding Journey (Discovery → Shadow PR → Unattended Acceptance)
+## 4. 3-Stage Onboarding, Durable Owner `"Go"` Gate & Per-Repo Dashboard
 
-Onboarding separates read-only planning (`Stage 0`) and disabled-at-rest wiring (`Stage 1`) from real unattended autonomous delivery (`Stage 2`), scored deterministically by `evaluateConsumerOnboardingSuccess(input)` in `tools/engineering-factory/consumer-onboarding.mjs`.
+Onboarding separates read-only repo-context discovery (`Stage 0`) and disabled-at-rest wiring (`Stage 1`) from durable owner `"go"` approval and unattended autonomous delivery (`Stage 2`), scored deterministically by `evaluateConsumerOnboardingSuccess(input)` in `tools/engineering-factory/consumer-onboarding.mjs`.
 
 ![Three-stage consumer onboarding and independent 1-commit rollback sequence diagram](images/diagrams/consumer-onboarding-3stage-sequence.svg)
 
@@ -95,7 +111,7 @@ const plan = buildReadOnlyOnboardingPlan({
 // + .github/softwarefactory-policy.json)
 ```
 
-> **Note on interactive onboarding (`#193`, planned):** Once [#193](https://github.com/Jamula/SoftwareFactory/issues/193) lands and is verified on `main`, teams will also be able to invoke the portable `softwarefactory-onboard` skill/agent/prompt directly inside a target repository to gather `discoveredRepository` metadata via read-only inspection and emit the same zero-copy files. Today, invoke `buildReadOnlyOnboardingPlan` directly or through the shipped `stdio` MCP tool `build_consumer_onboarding_plan`.
+> **Repo-context discovery & prioritization (`#193` / `#194` / `#197`, planned):** In the target UX tracked by [#193](https://github.com/Jamula/SoftwareFactory/issues/193), an agent session running inside the target repository's own checkout inspects live GitHub Issues, milestones, open PRs, branch rulesets, and CI checks in read-only mode, collaborates with the user to prioritize onboarding issues (`planLanes` in `tools/engineering-coordinator/planner.mjs` orders approved tasks by priority, acyclic dependencies, and disjoint `ownedPaths` without creating a competing backlog), and lets the owner pick à-la-carte components (`copilot-setup-steps`, `reusable-automode-enqueue`, `reusable-kpi-telemetry`, `reusable-board-pages`, `remote-mcp`). Until `#193` (and `#194` claim locking / `#197` HTTP MCP) land on `main`—and whenever a remote host catalogue does not mount the target repository—run `buildReadOnlyOnboardingPlan` directly or via the shipped `stdio` MCP tool `build_consumer_onboarding_plan`.
 
 ### Stage 1 — Disabled-at-Rest Shadow PR (`<= 15 min`, `STAGE_1_SHADOW_ONBOARDED`)
 
@@ -125,16 +141,29 @@ Before Stage 1 is scored `STAGE_1_SHADOW_ONBOARDED`, `verifyConsumerOnboardingPa
 - All **`6` single-mutation negative shadow denials** proven (`staleReview`, `dismissedReview`, `commentedBotReview`, `wrongRepository`, `missingQuota`, and `killSwitchPolicy`).
 - Verified **`1`-commit independent rollback** (`commitsToRevert === 1`).
 
-### Stage 2 — Autonomous Acceptance (`STAGE_2_AUTONOMOUS_ACCEPTED`)
+### Durable Scoped Owner `"Go"` Gate, Per-Repo Live Dashboard & Stage 2 Acceptance
 
-Merging a disabled shadow PR never counts as full autonomous acceptance. `evaluateConsumerOnboardingSuccess` grants `STAGE_2_AUTONOMOUS_ACCEPTED` (`accepted: true`, `autonomousAccepted: true`, `liveActivation: false`) **only** when all Stage 0 + Stage 1 gates pass **and** a non-synthetic (`synthetic === false`) receipt bound to the exact `repository` and `repositoryId` (`AUTONOMOUS_PROOF_REPO_MISMATCH` on cross-repo reuse; `SYNTHETIC_RUN_CANNOT_ACCEPT_STAGE_2` on synthetic fixtures) proves:
+A conversational `"go"` in chat is **never** sufficient on its own to start live autonomous dispatch, merge PRs, or export telemetry. Transitioning a repository beyond disabled-at-rest Stage 1 requires a **durable, auditable, repository-scoped `"go"` gate**:
 
-- `unattendedCopilotIssuesLanded >= 1` by `@copilot` (`copilot-swe-agent[bot]`) onto the healthy protected `defaultBranch` with bounded scope and exact-head `APPROVED` review.
-- `humanInterventions === 0`, `unauthorizedWrites === 0`, `productionDeployments === 0`, and `incrementalBilledUsdCents === 0` (`$0.00`).
+1. **Repository-scoped owner sign-off (`ownerAuthorized: true` + `humanOwnerSignOffVerified: true`):**
+   - Bound strictly to the target repository's immutable numeric `repositoryId` (`ENROLLMENT_NOT_AUTHORIZED` otherwise; approvals never carry across repositories).
+   - Recorded via a human-reviewed PR/commit on the target repository (`anti-rogue-audit.mjs` blocks autonomous edits or self-merges on `.github/softwarefactory-policy.json` and `.github/workflows/**` with `PROTECTED_CONTROL_PLANE_TOUCH`) alongside explicit default-off repository variables (`FACTORY_GHAW_ENABLED`, `FACTORY_AUTOMODE_ENABLED`).
+2. **Verified `$0` billing hard-stops & non-estimated quota:**
+   - Provider-level `$0` overage hard-stops verified on the target billing scope (`paidOverageAllowed: false`, [#105](https://github.com/Jamula/SoftwareFactory/issues/105)) and non-estimated included AI-credit capacity verified before every admission (`cloud-agent-admission.mjs`).
+3. **Upstream `M01` exit receipts & local readiness gates green:**
+   - Checked-in `M01` deterministic exit evidence passing `evaluateConsolidatedM01ExitGate` (`tools/engineering-factory/pilot-readiness.mjs`; note that while [#10](https://github.com/Jamula/SoftwareFactory/issues/10) was closed by the owner on `2026-11-28`, checked-in `docs/evidence/m01-08-readiness-audit.json` and `m01-08-cloud-agent-acceptance.json` still record `accepted: false` / `PARTIAL_COHORT_IN_PROGRESS` until a consolidated 3-cycle unattended receipt is committed) plus every stricter local coverage, check-producer, ruleset, migration-freeze, and production-isolation gate.
+4. **Per-repository Live Dashboard (engine shipped; zero-copy workflow, custom milestones & KPI header planned in `#195` / `#201` / `#203`):**
+   - Each onboarded repository tracks its own milestones, prioritized issues, active PR checks/reviews, and Merge Queue on its **own** isolated Live Board (`FACTORY_BOARD_REPO="<owner>/<repo>"` / `data-repo` in `scripts/build-factory-board-pages.mjs` and `tools/engineering-factory/factory-board.mjs`; `extractReferencedIssueNumbers(..., repo)` quarantines foreign `#N` links and `createBoardInstanceManager` guards Canvas `repo_conflict` so issue/PR titles, branches, and milestones remain inside that repository).
+   - **Visibility boundary:** Browser-direct unauthenticated `https://api.github.com/repos/<owner>/<repo>/...` refresh works on **public** repositories only; private/internal repositories rely on authenticated local `gh api graphql` Copilot Canvas or Actions-baked `./snapshot.json` (subject to GitHub Pages plan/visibility support).
+   - **Planned surfaces:** Zero-copy Pages publishing (`reusable-board-pages.yml` in [#195](https://github.com/Jamula/SoftwareFactory/issues/195), gated behind owner `"go"` `vars.FACTORY_BOARD_ENABLED == 'true' && vars.FACTORY_KILL_SWITCH != 'true'`), consumer-native non-`M01`–`M05` milestone rendering ([#201](https://github.com/Jamula/SoftwareFactory/issues/201)), and contract-derived fail-closed `#kpi-grid` summary cards ([#203](https://github.com/Jamula/SoftwareFactory/issues/203)) are **Planned**.
+5. **Stage 2 autonomous acceptance (`STAGE_2_AUTONOMOUS_ACCEPTED`):**
+   - `evaluateConsumerOnboardingSuccess` grants `STAGE_2_AUTONOMOUS_ACCEPTED` (`accepted: true`, `autonomousAccepted: true`, `liveActivation: false`) **only** when Stage 0 + Stage 1 pass **and** a non-synthetic (`synthetic === false`) receipt bound to the exact `repository` and `repositoryId` (`AUTONOMOUS_PROOF_REPO_MISMATCH` on cross-repo reuse; `SYNTHETIC_RUN_CANNOT_ACCEPT_STAGE_2` on synthetic fixtures) proves `unattendedCopilotIssuesLanded >= 1` by `@copilot` (`copilot-swe-agent[bot]`) onto the healthy protected `defaultBranch` with exact-head `APPROVED` review, `humanInterventions === 0`, `unauthorizedWrites === 0`, `productionDeployments === 0`, and `incrementalBilledUsdCents === 0` (`$0.00`).
+6. **Separately approved sanitized telemetry & Kaizen feedback loop (offline single-repo evaluators shipped; cross-repo consent, ingestion & portfolio learning planned):**
+   - Sanitized KPI/stage-latency receipts feed SoftwareFactory's Kaizen learning loop **only** when separately approved via a default-off, `1`-commit-revocable consent policy (not yet in `consumer-onboarding.mjs` `strictPolicyShape`); cross-repo receipt emission (`#195`), read-only pull/attestation ingestion, and cross-repo `optimistic-improver.mjs` / `curated-lessons.mjs` aggregation are **Planned** and disabled by default (see [KPI & decentralized telemetry specification](kpi-metrics.md)).
 
 ---
 
-## 4. Upstream Propagation via SHA-Pinned `workflow_call` + Dependabot
+## 5. Upstream Propagation via SHA-Pinned `workflow_call` + Dependabot
 
 Because opted-in repositories reference `Jamula/SoftwareFactory` workflows by immutable 40-hex commit SHA instead of copying code, upstream engine improvements propagate cleanly through standard GitHub pull requests:
 
@@ -154,7 +183,7 @@ Because opted-in repositories reference `Jamula/SoftwareFactory` workflows by im
 
 ---
 
-## 5. Independent `1`-Commit Rollback
+## 6. Independent `1`-Commit Rollback
 
 Any opted-in repository can pause immediately or roll back completely without touching `Jamula/SoftwareFactory` or peer repositories:
 
@@ -168,7 +197,7 @@ Any opted-in repository can pause immediately or roll back completely without to
 
 ---
 
-## 6. Public vs. Private Repository Execution & Rollout Guardrails
+## 7. Public vs. Private Repository Execution & Rollout Guardrails
 
 | Visibility | `gh-aw` `.lock.yml` + `@copilot` (`copilot-swe-agent[bot]`) + GitHub Actions Automode / `@microsoft/copilot-sdk` `2.0.3` | Repository Cloud Automations | Mandatory Billing & Credential Controls |
 | --- | --- | --- | --- |
@@ -177,15 +206,17 @@ Any opted-in repository can pause immediately or roll back completely without to
 
 ### Preserved per-consumer pilot gates (`M03` → `M04` → `M05`)
 
-While any repository can evaluate offline readiness independently, live rollout across tracked pilots preserves explicit repository-specific requirements (`CONSUMER_ROLLOUT_ORDER`):
+While any repository can evaluate offline readiness independently, live rollout across tracked pilots follows `CONSUMER_ROLLOUT_ORDER` and preserves explicit repository-specific requirements:
 
-- **1st Pilot — `Jamula/Spellbook` (`M03.02 P0`, [#11](https://github.com/Jamula/SoftwareFactory/issues/11); offline profile `ios-webkit-97-90`):** Gated on `M01` (`#10`), closed contract [#13](https://github.com/Jamula/SoftwareFactory/issues/13), and `Jamula/Spellbook#103`; retains `>= 97%` app line / `>= 90%` branch coverage, WebKit/iOS/release check producers, formal `APPROVED` review, `maxActive: 2` concurrency cap, and zero production release.
-- **2nd Pilot — `Jamula/FamilyTree` (`M04.01 P1`, [#36](https://github.com/Jamula/SoftwareFactory/issues/36); offline profile `web-genealogy-95-90`):** Gated on `M01` (`#10`), `#13`, `#11` Spellbook acceptance, and `Jamula/FamilyTree#128`/`#120`; retains `>= 95%` / `>= 90%` coverage, `maxActive: 1`, strict genealogy private-data isolation (synthetic fixtures only), independent auth/persistence review, and zero production deploy.
-- **3rd Pilot — `FamilyHub` (`M05.01 P1`, [#12](https://github.com/Jamula/SoftwareFactory/issues/12); offline profile `strict-up-to-date-migration-gated`):** Gated on `M01` (`#10`), `#13`, `#11` Spellbook acceptance, verified repository identity, and explicit owner migration-freeze clearance (`migrationFreezeClear: true`); retains `trunk` strict up-to-date base freshness, formal exact-head `APPROVED` review, and production isolation.
+- **1st Pilot — `Jamula/Spellbook` (`M03.02 P0`, [#11](https://github.com/Jamula/SoftwareFactory/issues/11); offline synthetic profile `example/spellbook` / `ios-webkit-97-90`):** Stage 1 disabled-at-rest files merged in `Jamula/Spellbook#107` (`repositoryId: 1448979947`, `mode: "disabled"`, `killSwitch: true`). Stage 2 remains gated on verified `M01` (`#10`) exit receipts, closed contract [#13](https://github.com/Jamula/SoftwareFactory/issues/13), `Jamula/Spellbook#103` (`>= 90%` branch coverage enforcement alongside `>= 97%` app line coverage), WebKit/iOS/release required check coverage, ruleset/exact-head `APPROVED` review alignment (`#195`/`#194`), `maxActive: 2` concurrency cap, zero production release (`productionReleaseEnabled: false`), and explicit Spellbook-scoped owner `"go"` authorization.
+- **2nd Pilot — `Jamula/FamilyTree` (`M04.01 P1`, [#36](https://github.com/Jamula/SoftwareFactory/issues/36); offline synthetic profile `example/family-tree` / `web-genealogy-95-90`):** Gated on verified `M01` (`#10`), `#13`, `#11` Spellbook Stage 2 acceptance, and `Jamula/FamilyTree#128`/`#120`; retains `>= 95%` / `>= 90%` coverage, `maxActive: 1`, strict genealogy private-data isolation (synthetic fixtures only), formal `APPROVED` + independent auth/persistence review, and zero production deploy.
+- **3rd Pilot — `Jamula/FamilyHub` (`M05.01 P1`, [#12](https://github.com/Jamula/SoftwareFactory/issues/12); offline synthetic fixture `example/family-hub` / `strict-up-to-date-migration-gated`):**
+  - **Live repository vs. synthetic fixture distinction:** The public `Jamula/FamilyHub` repository (`repositoryId: 1431589772`, `visibility: public`) uses **`default_branch: "main"` and `squash`-only merge** (`Default-Ruleset` `25757630`) and is currently **`CONSUMER_FROZEN`** pending post-transfer migration completion (`Jamula/FamilyHub#104`), explicit owner freeze lift (`migrationFreezeClear: true`), `Jamula/FamilyHub#81` exact-head `APPROVED` & required-check (`validate` + `copilot-review`) alignment, strict up-to-date base freshness, production-deployment isolation (`liveProductionDeployAllowed: false` on production-connected `main`), `$0` hard-stop verification (`Jamula/FamilyHub#38`), and upstream `M01` (`#10`) + `#13` + `M03` `Spellbook` (`#11`) + `M04` `FamilyTree` (`#36`) Stage 2 acceptance (`CONSUMER_ROLLOUT_ORDER`).
+  - **Synthetic contract fixture (`do not treat as live metadata or weaken`):** `ONBOARDING_STACK_PROFILES['strict-up-to-date-migration-gated']` (`defaultBranch: "trunk"`, `mergeMethod: "merge"`, `100%/100%` profile floor) and the immutable historical receipt `docs/evidence/m05-01-familyhub-shadow-readiness.json` (`example/family-hub`, `96%/92%` local gate fixture) are **synthetic offline test fixtures** proving `LOCAL_GATE_WEAKENED`, `CONSUMER_FROZEN`, and `PRODUCTION_ISOLATION_VIOLATION` fail-closed behavior—never live `Jamula/FamilyHub` branch settings, and never a license to weaken stricter profile or repository gates.
 
 ---
 
-## 7. Verify Onboarding Contracts Locally (`$0` Spend, Zero Network)
+## 8. Verify Onboarding Contracts Locally (`$0` Spend, Zero Network)
 
 ```bash
 node --test \
