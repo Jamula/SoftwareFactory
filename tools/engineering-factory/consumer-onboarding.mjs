@@ -1993,15 +1993,16 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
       skipReason = 'ISSUE_CLAIM_LABEL_ACTIVE';
     } else if (issue.hasOpenLinkedPr) {
       skipReason = 'ACTIVE_LINKED_PR_EXISTS';
-    } else if (!Object.hasOwn(issue, 'touchesProtectedControlPlane') ||
-               !Object.hasOwn(issue, 'unacceptedDependencyIssues')) {
-      skipReason = 'ISSUE_EVIDENCE_INCOMPLETE';
-    } else if (issue.touchesProtectedControlPlane) {
+    } else if (Object.hasOwn(issue, 'touchesProtectedControlPlane') && issue.touchesProtectedControlPlane) {
       skipReason = 'PROTECTED_CONTROL_PLANE_ISSUE';
     } else if (!issue.boundedScope) {
       skipReason = 'UNBOUNDED_ISSUE_SCOPE';
-    } else if (issue.unacceptedDependencyIssues.length > 0) {
+    } else if (Object.hasOwn(issue, 'unacceptedDependencyIssues') &&
+               issue.unacceptedDependencyIssues.length > 0) {
       skipReason = 'ISSUE_DEPENDENCIES_UNRESOLVED';
+    } else if (!Object.hasOwn(issue, 'touchesProtectedControlPlane') ||
+               !Object.hasOwn(issue, 'unacceptedDependencyIssues')) {
+      skipReason = 'ISSUE_EVIDENCE_INCOMPLETE';
     }
 
     if (skipReason !== null) {

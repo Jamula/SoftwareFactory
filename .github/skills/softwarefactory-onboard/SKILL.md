@@ -47,20 +47,22 @@ gh api repos/{owner}/{repo} --jq '{
   allowRebaseMerge: .allow_rebase_merge
 }'
 
-# 2. Active default-branch rulesets AND classic branch protection (combine stricter gates across both;
-#    treat HTTP 401/403 permission failures on either endpoint as unknown/incomplete evidence — never as unprotected)
-gh api repos/{owner}/{repo}/rules/branches/{defaultBranch}
+# 2. Active default-branch rulesets AND classic branch protection (combine stricter gates + required check
+#    appId unions across both; on /protection, ONLY HTTP 404 "Branch not protected" means no classic rule —
+#    treat HTTP 401/403 or generic 404/errors on either endpoint as unknown -> DISCOVERY_INVENTORY_INCOMPLETE)
+gh api --paginate repos/{owner}/{repo}/rules/branches/{defaultBranch}
 gh api repos/{owner}/{repo}/branches/{defaultBranch}/protection
 
-# 3. Existing workflow, policy, CODEOWNERS (root, .github/, and docs/), and Dependabot (.yml/.yaml) paths
+# 3. Existing non-tree workflow, policy, CODEOWNERS (.github/CODEOWNERS > CODEOWNERS > docs/CODEOWNERS), and Dependabot (.yml/.yaml) paths
 #    Require .truncated == false; if truncated, fail closed with DISCOVERY_INVENTORY_INCOMPLETE
-gh api repos/{owner}/{repo}/git/trees/{defaultBranch}?recursive=1 --jq '{
+gh api 'repos/{owner}/{repo}/git/trees/{defaultBranch}?recursive=1' --jq '{
   truncated: .truncated,
-  paths: [.tree[].path | select(startswith(".github/") or startswith(".vscode/") or . == "CODEOWNERS" or . == "docs/CODEOWNERS")]
+  paths: [.tree[] | select(.type != "tree") | .path | select(. == ".github" or startswith(".github/") or . == ".vscode" or startswith(".vscode/") or . == "CODEOWNERS" or . == "docs/CODEOWNERS")]
 }'
 
-# 4. Paginated consumer-native milestones, open issues, and open PR collisions (omit null due_on;
-#    if full pagination cannot complete within Stage 0, pass inventoryComplete: false -> BACKLOG_INVENTORY_INCOMPLETE)
+# 4. Paginated consumer-native milestones, open issues, and open PR collisions (omit null due_on; inspect
+#    nested pageInfo.hasNextPage too — if outer or inner pagination cannot complete within Stage 0, pass
+#    inventoryComplete: false -> BACKLOG_INVENTORY_INCOMPLETE or defer incomplete candidates)
 gh api --paginate 'repos/{owner}/{repo}/milestones?state=all&per_page=100' --jq '.[] | {number, title, state, openIssues: .open_issues, closedIssues: .closed_issues} + (if .due_on != null then {dueOn: .due_on} else {} end)'
 gh api graphql --paginate -f query='
   query($owner: String!, $repo: String!, $endCursor: String) {
@@ -70,9 +72,12 @@ gh api graphql --paginate -f query='
         nodes {
           number title state
           milestone { number }
-          assignees(first: 20) { nodes { login } }
-          labels(first: 20) { nodes { name } }
-          closedByPullRequestsReferences(first: 20, includeClosedPrs: false) { nodes { number isDraft state } }
+          assignees(first: 20) { pageInfo { hasNextPage } nodes { login } }
+          labels(first: 20) { pageInfo { hasNextPage } nodes { name } }
+          closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
+            pageInfo { hasNextPage }
+            nodes { number isDraft state repository { nameWithOwner } }
+          }
         }
       }
     }
@@ -84,16 +89,19 @@ gh api graphql --paginate -f query='
         pageInfo { hasNextPage endCursor }
         nodes {
           number title isDraft headRefName
-          closingIssuesReferences(first: 20) { nodes { number } }
+          closingIssuesReferences(first: 20) {
+            pageInfo { hasNextPage }
+            nodes { number repository { nameWithOwner } }
+          }
         }
       }
     }
   }' -F owner="{owner}" -F repo="{repo}"
 ```
 
-Verify all `8` required `discoveredRepository` fields before planning (`defaultBranch`, `mergeMethod`, `checks`, `reviewers`, `owners`, `coverage`, `maxConcurrency`, `existingFiles`; missing fields, unreadable branch-protection permissions, or truncated trees fail closed with `DISCOVERY_INVENTORY_INCOMPLETE`), and triage the consumer's backlog via `prioritizeConsumerOnboardingBacklog`:
+Verify all `8` required `discoveredRepository` fields before planning (`defaultBranch`, `mergeMethod`, `checks`, `reviewers`, `owners`, `coverage`, `maxConcurrency`, `existingFiles`; resolve active `CODEOWNERS` using GitHub's `.github/CODEOWNERS` → `CODEOWNERS` → `docs/CODEOWNERS` precedence, combine rulesets with classic branch protection, and fail closed with `DISCOVERY_INVENTORY_INCOMPLETE` on missing fields, `401`/`403` or non-`"Branch not protected"` protection errors, or truncated trees), and triage the consumer's backlog via `prioritizeConsumerOnboardingBacklog`:
 - Preserve the consumer repository's own milestone taxonomy (for example `Phase1`–`Phase4` rather than forcing SoftwareFactory's `M01`–`M05`) and priority labels (`priority:P0`–`priority:P3` as well as `P0`–`P3`).
-- Require `inventoryComplete: true` (`BACKLOG_INVENTORY_INCOMPLETE` when paginated discovery cannot complete) and explicit per-issue `touchesProtectedControlPlane: false` + `unacceptedDependencyIssues: []` evidence before marking any issue eligible (missing fields defer with `ISSUE_EVIDENCE_INCOMPLETE`). Automatically defer closed issues (`ISSUE_CLOSED`), assigned issues (`ISSUE_ALREADY_ASSIGNED`), claim-labeled issues (`in-progress`, `claimed`, `agent-working` -> `ISSUE_CLAIM_LABEL_ACTIVE`), open-PR-linked issues (`ACTIVE_LINKED_PR_EXISTS`), control-plane issues (`PROTECTED_CONTROL_PLANE_ISSUE`), unbounded issues (`UNBOUNDED_ISSUE_SCOPE`), and unresolved dependencies (`ISSUE_DEPENDENCIES_UNRESOLVED`), while surfacing unmet readiness prerequisites (for example `Jamula/Spellbook#103`).
+- Require `inventoryComplete: true` (`BACKLOG_INVENTORY_INCOMPLETE` whenever milestone/issue/PR pagination or any open PR's `closingIssuesReferences` `pageInfo.hasNextPage` cannot be resolved completely within Stage 0) and explicit per-issue `touchesProtectedControlPlane: false` + `unacceptedDependencyIssues: []` evidence before marking any issue eligible (if a candidate's nested `labels` or `closedByPullRequestsReferences` `pageInfo.hasNextPage` is `true` and cannot be paginated within Stage 0, defer it fail-closed with `ISSUE_EVIDENCE_INCOMPLETE` or mark `inventoryComplete: false`—never treat missing pages as unclaimed). Automatically defer closed issues (`ISSUE_CLOSED`), assigned issues (`ISSUE_ALREADY_ASSIGNED`), claim-labeled issues (`in-progress`, `claimed`, `agent-working` -> `ISSUE_CLAIM_LABEL_ACTIVE`), open-PR-linked issues (`ACTIVE_LINKED_PR_EXISTS`, matching `{owner}/{repo}` across both `closedByPullRequestsReferences` and open PRs' `closingIssuesReferences`), control-plane issues (`PROTECTED_CONTROL_PLANE_ISSUE`), unbounded issues (`UNBOUNDED_ISSUE_SCOPE`), and unresolved dependencies (`ISSUE_DEPENDENCIES_UNRESOLVED`), while surfacing unmet readiness prerequisites (for example `Jamula/Spellbook#103`).
 - Present the eligible candidate list and phased rollout plan to the user, ask the user to confirm or reorder `userAgreedPriorityIssueNumbers` (`userPriorityConfirmed: true`), and never assume plan approval without explicit user confirmation.
 - **Value-based milestone planning & expectation management (`evaluateValueMilestonePlan`):**
   - Before `"go"`, collaborate with the target repository owner to group work into **cohesive value-delivering milestones** (`cohesiveValueVerified: true`, explicit `valueOutcome`, measurable `acceptanceCriteria`, acyclic `dependsOnMilestones`, and `priorityOrder`), preserving repo-native milestones (such as `Phase1`–`Phase4`) rather than arbitrary buckets (`ARBITRARY_MILESTONE_GROUPING_REJECTED`) and never mutating GitHub milestones without approval (`UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN`).

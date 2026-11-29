@@ -2746,11 +2746,11 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
   );
 
   // Existing-file collision checks protect copilot-setup-steps.yml and dependabot.yml/.yaml without overwriting
-  for (const existingPath of [
-    '.github/workflows/copilot-setup-steps.yml',
-    '.GITHUB/dependabot.yml',
-    '.github/dependabot.yaml',
-    '.GITHUB/DEPENDABOT.YAML'
+  for (const [existingPath, expectedConflict] of [
+    ['.github/workflows/copilot-setup-steps.yml', '.github/workflows/copilot-setup-steps.yml'],
+    ['.GITHUB/dependabot.yml', '.github/dependabot.yml'],
+    ['.github/dependabot.yaml', '.github/dependabot.yml'],
+    ['.GITHUB/DEPENDABOT.YAML', '.github/dependabot.yml']
   ]) {
     const collision = buildReadOnlyOnboardingPlan({
       ...baseDiscovery,
@@ -2760,7 +2760,34 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     });
     assert.equal(collision.valid, false);
     assert.equal(collision.reason, 'EXISTING_FILE_CONFLICT');
+    assert.deepEqual(collision.conflicts, [expectedConflict]);
   }
+  const existingRepoDependabotYamlCollision = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    mode: 'existing-repository',
+    includeDependabot: true,
+    discoveredRepository: {
+      defaultBranch: 'main',
+      mergeMethod: 'squash',
+      checks: [{ name: 'build-test', appId: 12345 }],
+      reviewers: ['synthetic-reviewer'],
+      owners: [{ prefix: 'src/', owner: 'synthetic-owner' }],
+      coverage: { line: 95, branch: 90 },
+      maxConcurrency: 1,
+      existingFiles: [{ path: '.github/dependabot.yaml', content: 'version: 2\n' }]
+    }
+  });
+  assert.equal(existingRepoDependabotYamlCollision.valid, false);
+  assert.equal(existingRepoDependabotYamlCollision.reason, 'EXISTING_FILE_CONFLICT');
+  assert.deepEqual(existingRepoDependabotYamlCollision.conflicts, ['.github/dependabot.yml']);
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...baseDiscovery,
+      includeDependabot: false,
+      existingFiles: ['.github/dependabot.yaml']
+    }).valid,
+    true
+  );
 
   // Unavailable #195 workflow callers and #197 remote-mcp fail closed with exact upstream blockers
   for (const [requested, expectedBlockers] of [
@@ -2977,11 +3004,12 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       { number: 11, title: 'Assigned issue', state: 'open', assignees: ['synthetic-dev'], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 12, title: 'Claimed issue', state: 'open', assignees: [], labels: ['Claimed'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 13, title: 'Linked PR issue', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: true, boundedScope: true },
-      { number: 14, title: 'Workflow control-plane edit', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: true, unacceptedDependencyIssues: [] },
-      { number: 15, title: 'Broad unbounded epic', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: false, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
-      { number: 16, title: 'Blocked on prerequisite', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [103] },
+      { number: 14, title: 'Workflow control-plane edit', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: true },
+      { number: 15, title: 'Broad unbounded epic', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: false },
+      { number: 16, title: 'Blocked on prerequisite', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: true, unacceptedDependencyIssues: [103] },
       { number: 19, title: 'Missing control-plane and dependency evidence', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 21, title: 'Missing dependency evidence only', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false },
+      { number: 22, title: 'Missing control-plane evidence only', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, unacceptedDependencyIssues: [] },
       { number: 25, title: 'Unlabeled polish task', state: 'open', assignees: [], labels: ['enhancement'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
       { number: 20, title: 'Secondary P1 item', state: 'open', milestoneNumber: 2, assignees: [], labels: ['priority:P1', 'priority:P2'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
       { number: 18, title: 'Primary P1 item', state: 'open', milestoneNumber: 1, assignees: [], labels: ['P1'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
@@ -3020,9 +3048,21 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       [15, 'UNBOUNDED_ISSUE_SCOPE'],
       [16, 'ISSUE_DEPENDENCIES_UNRESOLVED'],
       [19, 'ISSUE_EVIDENCE_INCOMPLETE'],
-      [21, 'ISSUE_EVIDENCE_INCOMPLETE']
+      [21, 'ISSUE_EVIDENCE_INCOMPLETE'],
+      [22, 'ISSUE_EVIDENCE_INCOMPLETE']
     ]
   );
+
+  // Prototype pollution cannot synthesize missing issue evidence fields
+  try {
+    Object.defineProperty(Object.prototype, 'touchesProtectedControlPlane', { value: false, configurable: true });
+    Object.defineProperty(Object.prototype, 'unacceptedDependencyIssues', { value: [], configurable: true });
+    const underProto = prioritizeConsumerOnboardingBacklog(spellbookBacklog);
+    assert.deepEqual(underProto.eligibleIssues.map(i => i.number), [17, 18, 20, 25]);
+  } finally {
+    delete Object.prototype.touchesProtectedControlPlane;
+    delete Object.prototype.unacceptedDependencyIssues;
+  }
 
   // Explicit user-agreed priority reordering + resolved readiness -> planApprovalReady === true
   const confirmed = prioritizeConsumerOnboardingBacklog({
@@ -3064,13 +3104,15 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     }).reason,
     'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
   );
-  assert.equal(
-    prioritizeConsumerOnboardingBacklog({
-      ...spellbookBacklog,
-      userAgreedPriorityIssueNumbers: [19]
-    }).reason,
-    'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
-  );
+  for (const incompleteIssue of [19, 21, 22]) {
+    assert.equal(
+      prioritizeConsumerOnboardingBacklog({
+        ...spellbookBacklog,
+        userAgreedPriorityIssueNumbers: [incompleteIssue]
+      }).reason,
+      'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
+    );
+  }
   assert.equal(
     prioritizeConsumerOnboardingBacklog({
       ...spellbookBacklog,
