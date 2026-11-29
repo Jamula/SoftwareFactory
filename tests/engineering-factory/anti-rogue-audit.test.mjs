@@ -7,9 +7,12 @@ import {
   DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS,
   DEFAULT_FACTORY_REQUIRED_CHECKS,
   EXACT_PROTECTED_CONTROL_PLANE_PATHS,
+  GITHUB_ACTIONS_APP_ID,
+  GITHUB_CODE_SCANNING_APP_ID,
   SOFTWARE_FACTORY_REPOSITORY,
   SOFTWARE_FACTORY_REPOSITORY_ID,
   evaluateAntiRogueCircuitBreaker,
+  evaluateShadowPullRequestsForPolicy,
   isProtectedControlPlanePath,
   isProtectedPathForPolicy,
   isSafeRepoRelativePath,
@@ -1405,6 +1408,7 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     assert.match(wf, /repository: Jamula\/SoftwareFactory/, name);
     assert.match(wf, /persist-credentials: false/, name);
     assert.match(wf, /test "\$\(git -C softwarefactory rev-parse HEAD\)" = "\$FACTORY_REF"/, name);
+    assert.match(wf, /\?ref=\$\{defaultBranchOid\}/, `${name} must read policy at immutable defaultBranchOid`);
     assert.match(wf, /DISABLED_BY_POLICY/, name);
 
     const usesLines = wf
@@ -1423,13 +1427,407 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     }
   }
 
+  const automodeWf = readFileSync(new URL('../../.github/workflows/reusable-automode-enqueue.yml', import.meta.url), 'utf8');
+  assert.match(automodeWf, /previous_filename/);
+  assert.match(automodeWf, /evaluateShadowPullRequestsForPolicy/);
+
   const kpiWf = readFileSync(new URL('../../.github/workflows/reusable-kpi-telemetry.yml', import.meta.url), 'utf8');
   assert.match(kpiWf, /share_with_software_factory:\n[\s\S]*?default: false/);
+  assert.match(kpiWf, /const learningConsentGranted = shareInput && policy\.telemetryLearning\.enabled === true;/);
+  assert.match(kpiWf, /TELEMETRY_PR_WINDOW_TRUNCATED/);
+  assert.match(kpiWf, /TELEMETRY_ISSUE_WINDOW_TRUNCATED/);
+  assert.match(kpiWf, /accountHardStopStatus: 'unknown'/);
+  assert.doesNotMatch(kpiWf, /durationMs:\s*p50Ms/);
   assert.match(kpiWf, /billingAccountingStatus: 'unverified'/);
   assert.match(kpiWf, /incrementalBilledUsdCents: null/);
   assert.match(kpiWf, /externalExportPerformed: false/);
 
   const boardWf = readFileSync(new URL('../../.github/workflows/reusable-board-pages.yml', import.meta.url), 'utf8');
   assert.match(boardWf, /FACTORY_BOARD_REPO/);
+});
+
+test('rejects nested accessors/proxies in core envelopes and enforces reviewers, owners, main health, BEHIND, renames, rollup, CodeQL, and exact-head coverage in evaluateShadowPullRequestsForPolicy', () => {
+  const sfPolicy = JSON.parse(readFileSync(new URL('../../.github/softwarefactory-policy.json', import.meta.url), 'utf8'));
+
+  // Nested getter/proxy traps inside legacy core-envelope fields never execute
+  let getterTraps = 0;
+  const trap = () => {
+    getterTraps += 1;
+    throw new Error('nested trap invoked');
+  };
+  const getterCoverage = {...sfPolicy, coverage: {}};
+  Object.defineProperty(getterCoverage.coverage, 'line', {get: trap, enumerable: true});
+  Object.defineProperty(getterCoverage.coverage, 'branch', {value: 95, enumerable: true});
+  assert.equal(validateRepositoryGatePolicy(getterCoverage).reason, 'INVALID_GATE_POLICY_SCHEMA');
+
+  const proxyChecks = {...sfPolicy, checks: new Proxy(sfPolicy.checks, {get: trap})};
+  assert.equal(validateRepositoryGatePolicy(proxyChecks).reason, 'INVALID_GATE_POLICY_SCHEMA');
+
+  const getterOwnerItem = {...sfPolicy, owners: [{}]};
+  Object.defineProperty(getterOwnerItem.owners[0], 'prefix', {get: trap, enumerable: true});
+  Object.defineProperty(getterOwnerItem.owners[0], 'owner', {value: 'cyrusjamula', enumerable: true});
+  assert.equal(validateRepositoryGatePolicy(getterOwnerItem).reason, 'INVALID_GATE_POLICY_SCHEMA');
+
+  const sparseReviewers = {...sfPolicy, reviewers: new Array(1)};
+  assert.equal(validateRepositoryGatePolicy(sparseReviewers).reason, 'INVALID_GATE_POLICY_SCHEMA');
+
+  const proxyRisk = {...sfPolicy, riskClasses: new Proxy(['low'], {get: trap})};
+  assert.equal(validateRepositoryGatePolicy(proxyRisk).reason, 'INVALID_GATE_POLICY_SCHEMA');
+  assert.equal(getterTraps, 0);
+
+  // Reviewers and owners preserved and validated on compact envelopes too
+  const baseCompact = {
+    version: 1,
+    repository: 'Jamula/Spellbook',
+    repositoryId: CONSUMER_REPO_ID,
+    baseBranch: 'main',
+    coveragePolicy: {profile: 'consumer', minLinePercent: 97, minBranchPercent: 90},
+    requiredChecks: [{name: 'build', appId: GITHUB_ACTIONS_APP_ID}],
+    protectedPaths: ['Spellbook/Signing']
+  };
+  for (const badRev of [[], ['bad user!'], ['Alice', 'alice']]) {
+    assert.equal(validateRepositoryGatePolicy({...baseCompact, reviewers: badRev}).reason, 'INVALID_REVIEWERS');
+  }
+  for (const badOwn of [
+    [],
+    [{prefix: 123, owner: 'alice'}],
+    [{prefix: '../bad', owner: 'alice'}],
+    [{prefix: 'src/', owner: 'alice'}, {prefix: 'src', owner: 'bob'}]
+  ]) {
+    assert.equal(validateRepositoryGatePolicy({...baseCompact, owners: badOwn}).reason, 'INVALID_OWNERS');
+  }
+
+  const CLEAR_SUMMARY = '<!-- ccr-overview-v2 -->\n### 🟢 Approval recommended\n\n**No open issues** 🎉';
+  const ACTIONABLE_SUMMARY =
+    '<!-- ccr-overview-v2 -->\n### 🟡 Changes recommended\n\n<details><summary><strong>1 open issue</strong></summary>Fix</details>';
+  const MAIN_HEAD = '9'.repeat(40);
+
+  function makeMainHealth(policyChecks = DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS, overrides = {}) {
+    return {
+      headOid: MAIN_HEAD,
+      rollupState: 'SUCCESS',
+      checksComplete: true,
+      checkRuns: [
+        ...policyChecks.map(c => ({
+          name: c.name,
+          status: 'completed',
+          conclusion: 'success',
+          appId: c.appId,
+          headSha: MAIN_HEAD
+        })),
+        {
+          name: 'CodeQL',
+          status: 'completed',
+          conclusion: 'success',
+          appId: GITHUB_CODE_SCANNING_APP_ID,
+          headSha: MAIN_HEAD
+        }
+      ],
+      ...overrides
+    };
+  }
+
+  function makePr(overrides = {}) {
+    return {
+      number: 208,
+      headRefOid: COMMIT_SHA,
+      isDraft: false,
+      baseRefName: 'main',
+      headRepositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
+      mergeQueueEntry: null,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+      authorLogin: 'copilot-swe-agent',
+      authorIsBot: true,
+      changedFilesComplete: true,
+      files: ['tools/engineering-factory/stage-latency.mjs'],
+      reviewThreadsComplete: true,
+      unresolvedThreadCount: 0,
+      reviewsComplete: true,
+      reviews: [
+        {
+          id: 101,
+          reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+          reviewerIsBot: true,
+          state: 'COMMENTED',
+          commitOid: COMMIT_SHA,
+          body: CLEAR_SUMMARY
+        }
+      ],
+      statusCheckRollupState: 'SUCCESS',
+      checkRunsComplete: true,
+      checkRuns: [
+        ...DEFAULT_FACTORY_REQUIRED_CHECKS.map(c => ({
+          name: c.name,
+          status: 'completed',
+          conclusion: 'success',
+          appId: c.appId,
+          headSha: COMMIT_SHA
+        })),
+        {
+          name: 'Analyze (javascript-typescript)',
+          status: 'completed',
+          conclusion: 'success',
+          appId: GITHUB_ACTIONS_APP_ID,
+          headSha: COMMIT_SHA
+        },
+        {
+          name: 'Analyze (actions)',
+          status: 'completed',
+          conclusion: 'success',
+          appId: GITHUB_ACTIONS_APP_ID,
+          headSha: COMMIT_SHA
+        }
+      ],
+      ...overrides
+    };
+  }
+
+  function makeCov(prNumber = 208, headSha = COMMIT_SHA, lines = 99, branches = 96) {
+    return [
+      {
+        prNumber,
+        headSha,
+        expectedComponents: ['comp.a'],
+        coverageReports: [{component: 'comp.a', head: headSha, lines, lineTotal: 100, branches, branchTotal: 100}]
+      }
+    ];
+  }
+
+  // Clean SoftwareFactory shadow evaluation passes all 16 gates
+  const cleanSf = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr()],
+    coverageByPr: makeCov()
+  });
+  assert.equal(cleanSf.valid, true);
+  assert.equal(cleanSf.status, 'SHADOW_EVALUATED');
+  assert.equal(cleanSf.shadowEligibleCount, 1);
+  assert.deepEqual(cleanSf.enqueue, []);
+  assert.deepEqual(cleanSf.decisions, [{number: 208, action: 'SHADOW_ELIGIBLE', reason: 'EXACT_HEAD_GATES_SATISFIED'}]);
+
+  // Disabled policy exits inertly
+  const disabledEval = evaluateShadowPullRequestsForPolicy({
+    policy: {...sfPolicy, mode: 'disabled'},
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr()]
+  });
+  assert.equal(disabledEval.valid, true);
+  assert.equal(disabledEval.status, 'DISABLED_BY_POLICY');
+
+  // Unhealthy default branch blocks before candidate eligibility
+  for (const badMain of [
+    makeMainHealth(DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS, {rollupState: 'FAILURE'}),
+    makeMainHealth(DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS, {checksComplete: false}),
+    makeMainHealth(DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS.slice(1)),
+    makeMainHealth(DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS, {
+      checkRuns: makeMainHealth().checkRuns.map(c => (c.name === 'build-test' ? {...c, conclusion: 'failure'} : c))
+    }),
+    makeMainHealth(DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS, {
+      checkRuns: makeMainHealth().checkRuns.map(c => (c.name === 'CodeQL' ? {...c, appId: 999} : c))
+    }),
+    makeMainHealth(DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS, {
+      checkRuns: makeMainHealth().checkRuns.map(c => (c.name === 'build-test' ? {...c, headSha: OTHER_SHA} : c))
+    })
+  ]) {
+    const blockedMain = evaluateShadowPullRequestsForPolicy({
+      policy: sfPolicy,
+      mainHealth: badMain,
+      pullRequests: [makePr()],
+      coverageByPr: makeCov()
+    });
+    assert.equal(blockedMain.status, 'SHADOW_BLOCKED_MAIN_UNHEALTHY');
+    assert.equal(blockedMain.shadowEligibleCount, 0);
+  }
+
+  // Per-PR rejection gates: BEHIND, rename of protected file, unowned path, unlisted reviewer, non-owner human approval,
+  // non-clear Copilot summary despite human approval, rollup/check completeness, missing CodeQL, and coverage floor
+  const skipCases = [
+    [{headRefOid: 'bad'}, 'INVALID_PR_IDENTITY'],
+    [{isDraft: true}, 'DRAFT_PR'],
+    [{baseRefName: 'develop'}, 'NON_TARGET_BASE'],
+    [{headRepositoryId: 999}, 'UNTRUSTED_HEAD_REPOSITORY'],
+    [{mergeQueueEntry: {id: 'MQE_1'}}, 'ALREADY_IN_MERGE_QUEUE'],
+    [{mergeStateStatus: 'BEHIND'}, 'BEHIND_BASE_BRANCH'],
+    [{mergeable: 'CONFLICTING'}, 'MERGE_STATE_NOT_CLEAN'],
+    [{changedFilesComplete: false}, 'CHANGED_FILES_INCOMPLETE'],
+    [{files: ['unowned/file.txt']}, 'PATH_OWNERSHIP_UNKNOWN'],
+    [{unresolvedThreadCount: 1}, 'UNRESOLVED_REVIEW_THREADS'],
+    [{reviewsComplete: false}, 'REVIEWS_INCOMPLETE'],
+    [
+      {
+        checkRuns: [
+          ...makePr().checkRuns,
+          {
+            name: 'Copilot Code Review',
+            status: 'in_progress',
+            conclusion: null,
+            appId: GITHUB_ACTIONS_APP_ID,
+            headSha: COMMIT_SHA
+          }
+        ]
+      },
+      'COPILOT_REVIEW_IN_PROGRESS'
+    ],
+    [
+      {
+        reviews: [
+          ...makePr().reviews,
+          {id: 102, reviewerLogin: 'cyrusjamula', reviewerIsBot: false, state: 'DISMISSED', commitOid: COMMIT_SHA, body: ''}
+        ]
+      },
+      'CHANGES_REQUESTED'
+    ],
+    [
+      {
+        reviews: [
+          {
+            id: 103,
+            reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+            reviewerIsBot: true,
+            state: 'COMMENTED',
+            commitOid: COMMIT_SHA,
+            body: ACTIONABLE_SUMMARY
+          },
+          {
+            id: 104,
+            reviewerLogin: 'cyrusjamula',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: COMMIT_SHA,
+            body: 'Human approval does not override unresolved Copilot summary'
+          }
+        ]
+      },
+      'COPILOT_SUMMARY_NOT_CLEAR'
+    ],
+    [
+      {
+        // Rename from protected .github/workflows/ci.yml -> docs/ordinary.md requires owner human approval
+        files: ['.github/workflows/ci.yml', 'docs/ordinary.md']
+      },
+      'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+    ],
+    [
+      {
+        reviews: [
+          {
+            id: 105,
+            reviewerLogin: 'unlisted-human',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: COMMIT_SHA,
+            body: 'Not in policy.reviewers'
+          }
+        ]
+      },
+      'EXACT_HEAD_INDEPENDENT_REVIEW_REQUIRED'
+    ],
+    [{checkRunsComplete: false}, 'CHECK_RUNS_INCOMPLETE'],
+    [{statusCheckRollupState: 'FAILURE'}, 'STATUS_ROLLUP_NOT_SUCCESS'],
+    [
+      {
+        checkRuns: makePr().checkRuns.map(c => (c.name === 'build-test' ? {...c, appId: 99999} : c))
+      },
+      'UNTRUSTED_CHECK_APP'
+    ],
+    [
+      {
+        checkRuns: makePr().checkRuns.map(c => (c.name === 'Analyze (actions)' ? {...c, appId: 99999} : c))
+      },
+      'UNTRUSTED_CHECK_APP'
+    ],
+    [
+      {
+        checkRuns: makePr().checkRuns.map(c => (c.name === 'build-test' ? {...c, conclusion: 'failure'} : c))
+      },
+      'REQUIRED_CHECKS_INCOMPLETE'
+    ],
+    [
+      {
+        checkRuns: makePr().checkRuns.filter(c => !c.name.startsWith('Analyze ('))
+      },
+      'CODEQL_CHECKS_INCOMPLETE'
+    ],
+    [
+      {
+        checkRuns: makePr().checkRuns.map(c =>
+          c.name === 'Analyze (actions)' ? {...c, conclusion: 'failure'} : c
+        )
+      },
+      'CODEQL_CHECKS_INCOMPLETE'
+    ]
+  ];
+  for (const [patch, expectedReason] of skipCases) {
+    const res = evaluateShadowPullRequestsForPolicy({
+      policy: sfPolicy,
+      mainHealth: makeMainHealth(),
+      pullRequests: [makePr(patch)],
+      coverageByPr: makeCov()
+    });
+    assert.equal(res.decisions[0].reason, expectedReason, expectedReason);
+  }
+
+  // Protected rename passes when the listed path owner ('cyrusjamula') approves exact head
+  const ownerApprovedRename = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [
+      makePr({
+        files: ['.github/workflows/ci.yml', 'docs/ordinary.md'],
+        reviews: [
+          ...makePr().reviews,
+          {
+            id: 106,
+            reviewerLogin: 'cyrusjamula',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: COMMIT_SHA,
+            body: 'Owner approved workflow rename on exact head'
+          }
+        ]
+      })
+    ],
+    coverageByPr: makeCov()
+  });
+  assert.equal(ownerApprovedRename.shadowEligibleCount, 1);
+
+  // Missing coverage evidence vs below-threshold coverage vs branchless justification
+  const noCov = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr()]
+  });
+  assert.equal(noCov.decisions[0].reason, 'COVERAGE_EVIDENCE_UNVERIFIED');
+
+  const belowCov = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr()],
+    coverageByPr: makeCov(208, COMMIT_SHA, 97, 95)
+  });
+  assert.equal(belowCov.decisions[0].reason, 'COVERAGE_BELOW_THRESHOLD');
+
+  const badCovReport = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr()],
+    coverageByPr: [{prNumber: 208, headSha: COMMIT_SHA, expectedComponents: ['comp.a'], coverageReports: []}]
+  });
+  assert.equal(badCovReport.decisions[0].reason, 'COVERAGE_EVIDENCE_UNVERIFIED');
+
+  // Invalid inputs fail closed
+  for (const badInput of [
+    null,
+    {policy: {bad: 1}, mainHealth: makeMainHealth(), pullRequests: []},
+    {policy: sfPolicy, mainHealth: {bad: 1}, pullRequests: []},
+    {policy: sfPolicy, mainHealth: makeMainHealth(), pullRequests: 'bad'},
+    {policy: sfPolicy, mainHealth: makeMainHealth(), pullRequests: [makePr(), makePr()]},
+    {policy: sfPolicy, mainHealth: makeMainHealth(), pullRequests: [], coverageByPr: 'bad'},
+    {policy: sfPolicy, mainHealth: makeMainHealth(), pullRequests: [], coverageByPr: [{bad: 1}]}
+  ]) {
+    assert.equal(evaluateShadowPullRequestsForPolicy(badInput).valid, false);
+  }
 });
 

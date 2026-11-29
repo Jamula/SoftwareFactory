@@ -180,7 +180,7 @@ jobs:
           const encodedPolicyPath = policyPath.split('/').map(encodeURIComponent).join('/');
           const contentRes = ghJson([
             'api',
-            `repos/${owner}/${name}/contents/${encodedPolicyPath}?ref=${encodeURIComponent(defaultBranch)}`
+            `repos/${owner}/${name}/contents/${encodedPolicyPath}?ref=${defaultBranchOid}`
           ]);
           if (contentRes?.type !== 'file' || contentRes?.encoding !== 'base64' || typeof contentRes?.content !== 'string') {
             throw new Error('MISSING_DEFAULT_BRANCH_GATE_POLICY');
@@ -195,7 +195,8 @@ jobs:
             throw new Error('POLICY_CALLER_SCOPE_MISMATCH');
           }
 
-          const telemetryActive = policy.telemetry.enabled || policy.telemetryLearning.enabled;
+          const learningConsentGranted = shareInput && policy.telemetryLearning.enabled === true;
+          const telemetryActive = policy.telemetry.enabled === true || learningConsentGranted;
           if (!callerEnabled || killSwitchEnv || policy.effectivelyDisabled || !telemetryActive) {
             const disabledReceipt = {
               schemaVersion: 1,
@@ -224,38 +225,84 @@ jobs:
           const fromMs = nowMs - windowDays * 86_400_000;
           const cohort = `rolling-${windowDays}d`;
 
-          const TELEMETRY_QUERY = `
-            query($owner: String!, $name: String!, $base: String!) {
+          const MERGED_PRS_PAGE_QUERY = `
+            query($owner: String!, $name: String!, $base: String!, $cursor: String) {
               repository(owner: $owner, name: $name) {
-                pullRequests(states: [MERGED], baseRefName: $base, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                pullRequests(states: [MERGED], baseRefName: $base, first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                  pageInfo { hasNextPage endCursor }
                   nodes {
                     number
                     createdAt
                     mergedAt
+                    updatedAt
                     mergeCommit { oid }
-                  }
-                }
-                issues(states: [CLOSED], first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
-                  nodes {
-                    number
-                    createdAt
-                    closedAt
                   }
                 }
               }
             }
           `;
-          const rawData = ghJson([
-            'api', 'graphql',
-            '-f', `query=${TELEMETRY_QUERY}`,
-            '-f', `owner=${owner}`,
-            '-f', `name=${name}`,
-            '-f', `base=${policy.baseBranch}`
-          ])?.data?.repository;
+          const CLOSED_ISSUES_PAGE_QUERY = `
+            query($owner: String!, $name: String!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                issues(states: [CLOSED], first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number
+                    createdAt
+                    closedAt
+                    updatedAt
+                  }
+                }
+              }
+            }
+          `;
+
+          const mergedPrNodes = [];
+          let prCursor = null;
+          for (let page = 0; page < 10; page++) {
+            const qArgs = [
+              'api', 'graphql',
+              '-f', `query=${MERGED_PRS_PAGE_QUERY}`,
+              '-f', `owner=${owner}`,
+              '-f', `name=${name}`,
+              '-f', `base=${policy.baseBranch}`
+            ];
+            if (prCursor !== null) qArgs.push('-f', `cursor=${prCursor}`);
+            const conn = ghJson(qArgs)?.data?.repository?.pullRequests;
+            const nodes = Array.isArray(conn?.nodes) ? conn.nodes.filter(Boolean) : null;
+            if (nodes === null) throw new Error('TELEMETRY_PR_QUERY_INCOMPLETE');
+            mergedPrNodes.push(...nodes);
+            const oldestUpdatedMs = nodes.length > 0 ? Date.parse(String(nodes[nodes.length - 1]?.updatedAt ?? '')) : -1;
+            const windowExhausted = nodes.length === 0 || (Number.isFinite(oldestUpdatedMs) && oldestUpdatedMs < fromMs);
+            if (!conn?.pageInfo?.hasNextPage || windowExhausted) break;
+            if (page === 9) throw new Error('TELEMETRY_PR_WINDOW_TRUNCATED');
+            prCursor = conn.pageInfo.endCursor;
+          }
+
+          const closedIssueNodes = [];
+          let issueCursor = null;
+          for (let page = 0; page < 10; page++) {
+            const qArgs = [
+              'api', 'graphql',
+              '-f', `query=${CLOSED_ISSUES_PAGE_QUERY}`,
+              '-f', `owner=${owner}`,
+              '-f', `name=${name}`
+            ];
+            if (issueCursor !== null) qArgs.push('-f', `cursor=${issueCursor}`);
+            const conn = ghJson(qArgs)?.data?.repository?.issues;
+            const nodes = Array.isArray(conn?.nodes) ? conn.nodes.filter(Boolean) : null;
+            if (nodes === null) throw new Error('TELEMETRY_ISSUE_QUERY_INCOMPLETE');
+            closedIssueNodes.push(...nodes);
+            const oldestUpdatedMs = nodes.length > 0 ? Date.parse(String(nodes[nodes.length - 1]?.updatedAt ?? '')) : -1;
+            const windowExhausted = nodes.length === 0 || (Number.isFinite(oldestUpdatedMs) && oldestUpdatedMs < fromMs);
+            if (!conn?.pageInfo?.hasNextPage || windowExhausted) break;
+            if (page === 9) throw new Error('TELEMETRY_ISSUE_WINDOW_TRUNCATED');
+            issueCursor = conn.pageInfo.endCursor;
+          }
 
           const proxyRecords = [];
           const stageLatencies = [];
-          for (const pr of rawData?.pullRequests?.nodes ?? []) {
+          for (const pr of mergedPrNodes) {
             const createdMs = Date.parse(String(pr?.createdAt ?? ''));
             const mergedMs = Date.parse(String(pr?.mergedAt ?? ''));
             const mergeOid = String(pr?.mergeCommit?.oid ?? '');
@@ -287,7 +334,7 @@ jobs:
             }
           }
 
-          for (const issue of rawData?.issues?.nodes ?? []) {
+          for (const issue of closedIssueNodes) {
             const createdMs = Date.parse(String(issue?.createdAt ?? ''));
             const closedMs = Date.parse(String(issue?.closedAt ?? ''));
             if (!Number.isFinite(createdMs) || !Number.isFinite(closedMs) || closedMs < createdMs || closedMs < fromMs || closedMs >= nowMs) {
@@ -322,8 +369,6 @@ jobs:
 
           const mergedCount = scorecard.historicalProxySummary.prCreatedToMerge.sampleCount;
           const p50Ms = scorecard.historicalProxySummary.prCreatedToMerge.p50;
-          const consentGranted =
-            shareInput && (policy.telemetryLearning.enabled || policy.telemetry.shareSanitizedMetadataWithFactory);
           const traceId = randomBytes(16).toString('hex');
           const spanId = randomBytes(8).toString('hex');
           const receiptId = `rcpt-${policy.repositoryId}-${runId}`.slice(0, 64);
@@ -335,13 +380,12 @@ jobs:
             stage: 'reconcile',
             outcome: 'eligible',
             reason: 'NONE',
-            durationMs: p50Ms ?? 0,
             correlation: {traceId, spanId}
           });
 
-          // Matches #205 CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1 exact plain-object envelope when consented;
-          // remains strictly in caller repository Actions storage (externalExportPerformed: false).
-          const consumerLearningReceipt = consentGranted
+          // Matches #205 CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1 exact plain-object envelope when
+          // repository-scoped telemetryLearning consent is explicitly enabled; remains in caller Actions storage only.
+          const consumerLearningReceipt = learningConsentGranted
             ? {
                 schemaVersion: 1,
                 receiptId,
@@ -382,9 +426,7 @@ jobs:
                     aiCreditsUsed: null,
                     incrementalBilledUsdCents: null
                   },
-                  accountHardStopStatus: policy.billingAttribution.zeroOverageHardStopVerified
-                    ? 'verified-enforced'
-                    : 'unknown'
+                  accountHardStopStatus: 'unknown'
                 },
                 executionReceipt,
                 gateSummary: null
@@ -398,6 +440,7 @@ jobs:
                 externalExportPerformed: false,
                 status: 'KPI_RECEIPT_EMITTED',
                 repositoryId: policy.repositoryId,
+                policyCommitSha: defaultBranchOid,
                 windowDays,
                 stageLatencySampleCount: stageLatencies.length,
                 historicalProxySummary: scorecard.historicalProxySummary,

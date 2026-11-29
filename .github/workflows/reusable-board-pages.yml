@@ -144,19 +144,20 @@ jobs:
 
           const repoMeta = ghJson([
             'api', 'graphql',
-            '-f', 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){databaseId defaultBranchRef{name}}}',
+            '-f', 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){databaseId defaultBranchRef{name target{oid}}}}',
             '-f', `owner=${owner}`,
             '-f', `name=${name}`
           ])?.data?.repository;
           const defaultBranch = String(repoMeta?.defaultBranchRef?.name ?? '');
-          if (repoMeta?.databaseId !== repoId || !defaultBranch) {
+          const defaultBranchOid = String(repoMeta?.defaultBranchRef?.target?.oid ?? '');
+          if (repoMeta?.databaseId !== repoId || !defaultBranch || !/^[0-9a-f]{40}$/.test(defaultBranchOid)) {
             throw new Error('UNTRUSTED_CALLER_REPOSITORY_METADATA');
           }
 
           const encodedPolicyPath = policyPath.split('/').map(encodeURIComponent).join('/');
           const contentRes = ghJson([
             'api',
-            `repos/${owner}/${name}/contents/${encodedPolicyPath}?ref=${encodeURIComponent(defaultBranch)}`
+            `repos/${owner}/${name}/contents/${encodedPolicyPath}?ref=${defaultBranchOid}`
           ]);
           if (contentRes?.type !== 'file' || contentRes?.encoding !== 'base64' || typeof contentRes?.content !== 'string') {
             throw new Error('MISSING_DEFAULT_BRANCH_GATE_POLICY');
