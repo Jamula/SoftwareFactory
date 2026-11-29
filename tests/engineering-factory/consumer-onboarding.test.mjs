@@ -2869,6 +2869,7 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
   });
   const stage1WithOptIn = evaluateConsumerOnboardingSuccess({
     ...baseSuccess,
+    discoveryPlan: fullReadyOptIn,
     optInComponents: ['copilot-setup-steps'],
     includeDependabot: true,
     usability: { ...baseSuccess.usability, generatedFileCount: 4 }
@@ -2880,10 +2881,35 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
   assert.equal(
     evaluateConsumerOnboardingSuccess({
       ...baseSuccess,
+      discoveryPlan: defaultPlan,
       optInComponents: [],
       includeDependabot: false
     }).stage,
     'STAGE_1_SHADOW_ONBOARDED'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: fullReadyOptIn
+    }).reason,
+    'PLAN_SUCCESS_SELECTION_MISMATCH'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: { ...fullReadyOptIn, repository: 'example/other' },
+      optInComponents: ['copilot-setup-steps'],
+      includeDependabot: true,
+      usability: { ...baseSuccess.usability, generatedFileCount: 4 }
+    }).reason,
+    'PLAN_SUCCESS_SELECTION_MISMATCH'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: { valid: false }
+    }).reason,
+    'SUCCESS_INPUT_INVALID'
   );
   assert.equal(
     evaluateConsumerOnboardingSuccess({
@@ -2993,6 +3019,12 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
 
   const spellbookBacklog = {
     inventoryComplete: true,
+    workQueueLeases: {
+      repository: 'example/spellbook',
+      repositoryId: 900202,
+      state: 'verified',
+      activeIssueNumbers: [23]
+    },
     milestones: [
       { number: 4, title: 'Phase4 0.4.x', state: 'open', openIssues: 0, closedIssues: 2, dueOn: null },
       { number: 3, title: 'Historical 0.0.x', state: 'closed', openIssues: 0, closedIssues: 10 },
@@ -3005,6 +3037,7 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       { number: 11, title: 'Assigned issue', state: 'open', assignees: ['synthetic-dev'], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 12, title: 'Claimed issue', state: 'open', assignees: [], labels: ['Claimed'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 13, title: 'Linked PR issue', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: true, boundedScope: true },
+      { number: 23, title: 'Active work-queue CAS lease issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
       { number: 14, title: 'Workflow control-plane edit', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: true },
       { number: 15, title: 'Broad unbounded epic', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: false },
       { number: 16, title: 'Blocked on prerequisite', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: true, unacceptedDependencyIssues: [103] },
@@ -3045,6 +3078,7 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       [11, 'ISSUE_ALREADY_ASSIGNED'],
       [12, 'ISSUE_CLAIM_LABEL_ACTIVE'],
       [13, 'ACTIVE_LINKED_PR_EXISTS'],
+      [23, 'ACTIVE_WORK_QUEUE_LEASE'],
       [14, 'PROTECTED_CONTROL_PLANE_ISSUE'],
       [15, 'UNBOUNDED_ISSUE_SCOPE'],
       [16, 'ISSUE_DEPENDENCIES_UNRESOLVED'],
@@ -3052,6 +3086,39 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       [21, 'ISSUE_EVIDENCE_INCOMPLETE'],
       [22, 'ISSUE_EVIDENCE_INCOMPLETE']
     ]
+  );
+
+  // Missing or unknown workQueueLeases defers candidates with WORK_QUEUE_LEASE_UNKNOWN and keeps planApprovalReady === false
+  const missingLeaseEvidence = { ...spellbookBacklog, priorReadinessIssues: [], userAgreedPriorityIssueNumbers: [] };
+  delete missingLeaseEvidence.workQueueLeases;
+  const unknownLeasesResult = prioritizeConsumerOnboardingBacklog(missingLeaseEvidence);
+  assert.equal(unknownLeasesResult.valid, true);
+  assert.equal(unknownLeasesResult.planApprovalReady, false);
+  assert.deepEqual(unknownLeasesResult.eligibleIssues, []);
+  assert.equal(
+    unknownLeasesResult.deferredIssues.find(d => d.number === 17)?.reason,
+    'WORK_QUEUE_LEASE_UNKNOWN'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      workQueueLeases: { repository: 'Jamula/SoftwareFactory', repositoryId: 900202, state: 'absent', activeIssueNumbers: [] }
+    }).reason,
+    'INVALID_CONSUMER_POLICY'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      workQueueLeases: { repository: 'example/spellbook', repositoryId: FACTORY_REPOSITORY_ID, state: 'absent', activeIssueNumbers: [] }
+    }).reason,
+    'INVALID_CONSUMER_POLICY'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      workQueueLeases: { repository: 'example/spellbook', repositoryId: 900202, state: 'absent', activeIssueNumbers: [17] }
+    }).reason,
+    'BACKLOG_DISCOVERY_INVALID'
   );
 
   // Prototype pollution cannot synthesize missing issue evidence fields
@@ -3235,6 +3302,12 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
     telemetryOptIn: validDefaultOffConsent,
     backlogDiscovery: {
       inventoryComplete: true,
+      workQueueLeases: {
+        repository: 'example/spellbook',
+        repositoryId: 900202,
+        state: 'absent',
+        activeIssueNumbers: []
+      },
       milestones: [{ number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 1, closedIssues: 0 }],
       issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] }],
       userAgreedPriorityIssueNumbers: [17]
@@ -3244,6 +3317,23 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
   assert.equal(withLifecycle.telemetryConsent.exportEnabled, false);
   assert.equal(withLifecycle.backlogPlan.planApprovalReady, true);
   assert.equal(Object.keys(withLifecycle.policy).length, 13);
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...baseDiscovery,
+      backlogDiscovery: {
+        inventoryComplete: true,
+        workQueueLeases: {
+          repository: 'example/family-tree',
+          repositoryId: 900101,
+          state: 'absent',
+          activeIssueNumbers: []
+        },
+        milestones: [],
+        issues: []
+      }
+    }).reason,
+    'BACKLOG_REPO_SCOPE_MISMATCH'
+  );
 
   // End-to-end MCP build_consumer_onboarding_plan wrapper accepts default-off telemetryOptIn, optInComponents, and backlogDiscovery without triggering secret-key filters
   const mcpOutcome = handleMcpConnectorRequest(
@@ -3262,6 +3352,12 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
             telemetryOptIn: validDefaultOffConsent,
             backlogDiscovery: {
               inventoryComplete: true,
+              workQueueLeases: {
+                repository: 'example/spellbook',
+                repositoryId: 900202,
+                state: 'absent',
+                activeIssueNumbers: []
+              },
               milestones: [{ number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 1, closedIssues: 0 }],
               issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] }],
               userAgreedPriorityIssueNumbers: [17]

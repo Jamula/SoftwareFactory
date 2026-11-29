@@ -1110,7 +1110,10 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
 
   let backlogPlan = null;
   if (Object.hasOwn(discoveryInput, 'backlogDiscovery')) {
-    const prioritized = prioritizeConsumerOnboardingBacklog(discoveryInput.backlogDiscovery);
+    const prioritized = prioritizeConsumerOnboardingBacklog(discoveryInput.backlogDiscovery, {
+      repository: discoveryInput.repository,
+      repositoryId: discoveryInput.repositoryId
+    });
     if (!prioritized.valid) {
       return denyDiscovery(prioritized.reason);
     }
@@ -1473,6 +1476,7 @@ const SUCCESS_REQUIRED_KEYS = Object.freeze([
 ]);
 const SUCCESS_INPUT_KEYS = new Set([
   ...SUCCESS_REQUIRED_KEYS,
+  'discoveryPlan',
   'optInComponents',
   'includeDependabot',
   'peerRegistry',
@@ -1627,6 +1631,36 @@ export function evaluateConsumerOnboardingSuccess(input) {
     (optIn.includeDependabot ? 1 : 0);
   if (u.generatedFileCount !== expectedGeneratedFiles) {
     return denyBeforeStage1('GENERATED_FILES_COUNT_INVALID');
+  }
+  if (Object.hasOwn(input, 'discoveryPlan')) {
+    const dp = input.discoveryPlan;
+    if (dp === null || typeof dp !== 'object' || types.isProxy(dp) ||
+        Object.getPrototypeOf(dp) !== Object.prototype ||
+        !ownData(dp, 'valid') || dp.valid !== true ||
+        !ownData(dp, 'plannedFiles') || !dense(dp.plannedFiles, 16) ||
+        !ownData(dp, 'repositoryId') || !ownData(dp, 'repository') ||
+        typeof dp.repository !== 'string') {
+      return denyBeforeStage1('SUCCESS_INPUT_INVALID');
+    }
+    const planSelected = Object.hasOwn(dp, 'optInSelection') &&
+      dp.optInSelection !== null && typeof dp.optInSelection === 'object' &&
+      !types.isProxy(dp.optInSelection) && ownData(dp.optInSelection, 'selectedComponents') &&
+      dense(dp.optInSelection.selectedComponents, 16)
+      ? dp.optInSelection.selectedComponents
+      : [];
+    const planDependabot = Object.hasOwn(dp, 'optInSelection') &&
+      dp.optInSelection !== null && typeof dp.optInSelection === 'object' &&
+      !types.isProxy(dp.optInSelection) && ownData(dp.optInSelection, 'includeDependabot')
+      ? dp.optInSelection.includeDependabot === true
+      : false;
+    if (dp.plannedFiles.length !== expectedGeneratedFiles ||
+        planDependabot !== optIn.includeDependabot ||
+        !sameData(planSelected, optIn.selectedComponents) ||
+        dp.repositoryId !== input.onboardingPackage?.repositoryId ||
+        (typeof input.onboardingPackage?.policy?.repository === 'string' &&
+          identity(dp.repository) !== identity(input.onboardingPackage.policy.repository))) {
+      return denyBeforeStage1('PLAN_SUCCESS_SELECTION_MISMATCH');
+    }
   }
   if (u.discoveryAndPlanDurationMs > ONBOARDING_SUCCESS_THRESHOLDS.maxDiscoveryAndPlanDurationMs) {
     return denyBeforeStage1('DISCOVERY_DURATION_EXCEEDED');
@@ -1849,11 +1883,13 @@ export const ONBOARDING_LIFECYCLE_PHASES = Object.freeze([
 
 const BACKLOG_INPUT_KEYS = new Set([
   'inventoryComplete',
+  'workQueueLeases',
   'milestones',
   'issues',
   'priorReadinessIssues',
   'userAgreedPriorityIssueNumbers'
 ]);
+const WORK_QUEUE_LEASE_STATES = new Set(['absent', 'verified', 'unknown']);
 const MILESTONE_KEYS = new Set(['number', 'title', 'state', 'openIssues', 'closedIssues', 'dueOn']);
 const ISSUE_KEYS = new Set([
   'number',
@@ -1928,7 +1964,7 @@ const validIssueEntry = item =>
     (dense(item.unacceptedDependencyIssues, 32) &&
       item.unacceptedDependencyIssues.every(dep => posInt(dep) && dep !== item.number)));
 
-export function prioritizeConsumerOnboardingBacklog(backlogInput) {
+export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope = null) {
   const denyBacklog = reason =>
     Object.freeze({
       valid: false,
@@ -1950,6 +1986,33 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
       !backlogInput.issues.every(validIssueEntry) ||
       !unique(backlogInput.issues.map(i => i.number))) {
     return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+  }
+
+  let queueLeaseState = 'unknown';
+  let activeQueueLeaseIssues = new Set();
+  if (Object.hasOwn(backlogInput, 'workQueueLeases')) {
+    const wq = backlogInput.workQueueLeases;
+    if (!exact(wq, ['repository', 'repositoryId', 'state', 'activeIssueNumbers']) ||
+        !repoSlug(wq.repository) ||
+        !posInt(wq.repositoryId) ||
+        !WORK_QUEUE_LEASE_STATES.has(wq.state) ||
+        !dense(wq.activeIssueNumbers, 256) ||
+        !wq.activeIssueNumbers.every(posInt) ||
+        !unique(wq.activeIssueNumbers) ||
+        (wq.state !== 'verified' && wq.activeIssueNumbers.length > 0)) {
+      return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+    }
+    if (identity(wq.repository) === identity(FACTORY_REPOSITORY) ||
+        wq.repositoryId === FACTORY_REPOSITORY_ID) {
+      return denyBacklog('INVALID_CONSUMER_POLICY');
+    }
+    if (expectedScope !== null &&
+        (identity(wq.repository) !== identity(expectedScope.repository) ||
+          wq.repositoryId !== expectedScope.repositoryId)) {
+      return denyBacklog('BACKLOG_REPO_SCOPE_MISMATCH');
+    }
+    queueLeaseState = wq.state;
+    activeQueueLeaseIssues = new Set(wq.activeIssueNumbers);
   }
 
   let unmetReadiness = [];
@@ -1982,6 +2045,7 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
     return denyBacklog('UNKNOWN_PRIORITIZED_ISSUE');
   }
 
+  const queueLeasesVerified = queueLeaseState === 'absent' || queueLeaseState === 'verified';
   const eligibleRaw = [];
   const deferred = [];
   for (const issue of backlogInput.issues) {
@@ -1994,6 +2058,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
       skipReason = 'ISSUE_CLAIM_LABEL_ACTIVE';
     } else if (issue.hasOpenLinkedPr) {
       skipReason = 'ACTIVE_LINKED_PR_EXISTS';
+    } else if (activeQueueLeaseIssues.has(issue.number)) {
+      skipReason = 'ACTIVE_WORK_QUEUE_LEASE';
     } else if (Object.hasOwn(issue, 'touchesProtectedControlPlane') && issue.touchesProtectedControlPlane) {
       skipReason = 'PROTECTED_CONTROL_PLANE_ISSUE';
     } else if (!issue.boundedScope) {
@@ -2004,6 +2070,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
     } else if (!Object.hasOwn(issue, 'touchesProtectedControlPlane') ||
                !Object.hasOwn(issue, 'unacceptedDependencyIssues')) {
       skipReason = 'ISSUE_EVIDENCE_INCOMPLETE';
+    } else if (!queueLeasesVerified) {
+      skipReason = 'WORK_QUEUE_LEASE_UNKNOWN';
     }
 
     if (skipReason !== null) {
@@ -2048,7 +2116,7 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
     liveDispatch: false,
     telemetryPermissionInferred: false,
     userPriorityConfirmed: hasUserAgreed,
-    planApprovalReady: hasUserAgreed && unmetReadiness.length === 0,
+    planApprovalReady: hasUserAgreed && unmetReadiness.length === 0 && queueLeasesVerified,
     unmetReadinessIssues: Object.freeze(unmetReadiness),
     prioritizedMilestones: Object.freeze(
       sortedMilestones.map(m =>
