@@ -814,7 +814,8 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
           number: 1,
           title: "Initial setup",
           state: "CLOSED",
-          updatedAt: "2026-11-20T18:00:00Z",
+          closedAt: "2026-11-20T18:00:00Z",
+          updatedAt: "2026-12-30T18:00:00Z",
           labels: ["priority:P1"],
           milestoneTitle: "Phase1",
         },
@@ -893,12 +894,29 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   // Insufficient velocity (<5 merges in 7d) fails closed to uncalibrated ETA: TBD
   assert.equal(phase2.eta.label, "ETA: TBD (uncalibrated — insufficient history)");
   assert.equal(phase2.eta.calibrated, false);
-  // Phase1 completed without closedAt uses latest closed issue / merged PR timestamp in PT with unverified-acceptance qualifier
+  // Phase1 completed without milestone.closedAt uses authoritative issue closedAt (never later updatedAt edits or PR mergedAt)
   const phase1 = spellbookSnap.milestones.find((m) => m.id === "phase1");
   assert.equal(phase1.completionPercent, 100);
   assert.match(
     phase1.eta.label,
-    /^Completed \(issues closed Nov 26, 2026, .* PT · unverified acceptance\)$/,
+    /^Completed \(issues closed Nov 20, 2026, .* PT · unverified acceptance\)$/,
+  );
+
+  // When milestone.closedAt and issue.closedAt are absent, omit date rather than fabricating from updatedAt/mergedAt
+  assert.equal(
+    computeMilestoneEta(
+      {
+        id: "open-all-closed",
+        state: "open",
+        openIssues: 0,
+        totalIssues: 1,
+        activePulls: 0,
+        completionPercent: 100,
+        issues: [{ number: 1, state: "CLOSED", closedAt: null, updatedAt: "2026-12-01T00:00:00Z" }],
+      },
+      { mergedPulls: [{ number: 10, milestoneId: "open-all-closed", mergedAt: "2026-12-02T00:00:00Z" }] },
+    ).label,
+    "Completed (issues closed · unverified acceptance)",
   );
 
   // Consumer repo with 0 configured GitHub milestones emits 0 milestone placeholders

@@ -54,8 +54,8 @@ const GRAPHQL_SNAPSHOT_QUERY = [
   "query($owner:String!,$name:String!){",
   "repository(owner:$owner,name:$name){",
   "milestones(first:100,states:[OPEN,CLOSED]){pageInfo{hasNextPage} nodes{number title state dueOn closedAt}}",
-  "openIssues:issues(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
-  "closedIssues:issues(first:100,states:[CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
+  "openIssues:issues(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
+  "closedIssues:issues(first:100,states:[CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
   "openPulls:pullRequests(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title isDraft url createdAt updatedAt headRefName headRefOid reviewDecision mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{position state} milestone{number title} closingIssuesReferences(first:10){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}",
   "mergedPulls:pullRequests(first:100,states:[MERGED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title url createdAt mergedAt headRefName milestone{number title} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}}}}",
   "}}",
@@ -66,7 +66,7 @@ const GRAPHQL_ISSUES_PAGE_QUERY = [
   "repository(owner:$owner,name:$name){",
   "issues(first:100,after:$cursor,states:[$state],orderBy:{field:UPDATED_AT,direction:DESC}){",
   "pageInfo{hasNextPage endCursor}",
-  "nodes{number title state url updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}",
+  "nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}",
   "}}}",
 ].join(" ");
 
@@ -389,23 +389,22 @@ export function computeMilestoneEta(
         ],
       };
     }
+    const closedIssues = milestone.issues.filter((iss) => iss.state === "CLOSED");
     let latestMs = -1;
     let latestIso = null;
-    for (const iss of milestone.issues) {
-      const ms = typeof iss.updatedAt === "string" ? Date.parse(iss.updatedAt) : Number.NaN;
-      if (iss.state === "CLOSED" && !Number.isNaN(ms) && ms > latestMs) {
+    let allClosedHaveTimestamp = closedIssues.length > 0;
+    for (const iss of closedIssues) {
+      const ms = typeof iss.closedAt === "string" ? Date.parse(iss.closedAt) : Number.NaN;
+      if (Number.isNaN(ms)) {
+        allClosedHaveTimestamp = false;
+        break;
+      }
+      if (ms > latestMs) {
         latestMs = ms;
-        latestIso = iss.updatedAt;
+        latestIso = iss.closedAt;
       }
     }
-    for (const pr of mergedPulls) {
-      const ms = typeof pr.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN;
-      if (pr.milestoneId === milestone.id && !Number.isNaN(ms) && ms > latestMs) {
-        latestMs = ms;
-        latestIso = pr.mergedAt;
-      }
-    }
-    if (latestIso) {
+    if (allClosedHaveTimestamp && latestIso) {
       return {
         status: "closed-unverified",
         calibrated: false,
@@ -793,6 +792,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       title: item.title,
       state,
       url: typeof item.url === "string" ? item.url : `https://github.com/${repo}/issues/${item.number}`,
+      closedAt: typeof item.closedAt === "string" ? item.closedAt : null,
       updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : null,
       assignees,
       labels,
@@ -1235,6 +1235,7 @@ function addGraphqlIssueNodes(issueMap, bucket) {
         title: node.title,
         state: node.state,
         url: node.url,
+        closedAt: node.closedAt ?? null,
         updatedAt: node.updatedAt,
         assignees: Array.isArray(node.assignees?.nodes)
           ? node.assignees.nodes
@@ -1688,6 +1689,7 @@ export async function fetchViaPublicRest({
       title: item.title,
       state: item.state,
       url: item.html_url,
+      closedAt: item.closed_at ?? null,
       updatedAt: item.updated_at,
       assignees: Array.isArray(item.assignees)
         ? item.assignees
@@ -3162,6 +3164,7 @@ export function createStaticPagesHost(
           title: it.title,
           state: it.state,
           url: it.html_url,
+          closedAt: it.closed_at || null,
           updatedAt: it.updated_at || null,
           assignees: (it.assignees || []).map((a) => (typeof a === "string" ? a : a.login)),
           labels: (it.labels || []).map((l) => (typeof l === "string" ? l : l.name)),
