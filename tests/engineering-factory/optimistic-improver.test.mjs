@@ -3618,6 +3618,9 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(verifiedConsent.liveExport, false);
   assert.equal(verifiedConsent.liveActivation, false);
 
+  const makeSpanId = idx => Number(idx).toString(16).padStart(16, '0');
+  const makeTraceparent = idx => `00-${TRACE_ID}-${makeSpanId(idx)}-01`;
+
   const makeExecReceipt = (repoId, idx, extra = {}) =>
     createExecutionReceipt({
       source: 'github-hosted',
@@ -3636,7 +3639,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       quota: {verified: false},
       cost: {verified: false},
       humanTouches: {verified: true, count: 0},
-      correlation: {traceId: TRACE_ID, spanId: SPAN_ID},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(idx)},
       ...extra
     });
 
@@ -3660,7 +3663,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       pinnedWorkflowSha: WORKFLOW_SHA,
       headCommitSha: HEAD_SHA,
       exactHeadVerified: true,
-      traceparent: TRACEPARENT
+      traceparent: makeTraceparent(idx)
     },
     billingAttribution: {
       actionsCompute: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account'},
@@ -3688,7 +3691,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     ...overrides
   });
 
-  // Invalid top-level ingestion inputs and duplicate/untrusted consumer registry entries
+  // Invalid top-level ingestion inputs, coverage floors, and duplicate/untrusted consumer registry entries
   assert.equal(verifyAndQuarantineConsumerReceipts(null).reason, 'INVALID_INGESTION_INPUT');
   assert.equal(
     verifyAndQuarantineConsumerReceipts({
@@ -3705,7 +3708,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       nowMs: NOW,
       maxAgeMs: 60_000,
       trustedWorkflowShas: [WORKFLOW_SHA],
-      consumers: [makeContext({policySource: 'fork-branch'})],
+      consumers: [{...makeContext({policySource: 'fork-branch'}), requiredCoverage: {minLinePct: 97, minBranchPct: 90}}],
       receipts: []
     }).reason,
     'UNTRUSTED_CONSENT_SOURCE'
@@ -3715,7 +3718,20 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       nowMs: NOW,
       maxAgeMs: 60_000,
       trustedWorkflowShas: [WORKFLOW_SHA],
-      consumers: [makeContext(), makeContext()],
+      consumers: [{...makeContext(), requiredCoverage: {minLinePct: 94, minBranchPct: 90}}],
+      receipts: []
+    }).reason,
+    'INVALID_CONSUMER_COVERAGE_POLICY'
+  );
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      nowMs: NOW,
+      maxAgeMs: 60_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [
+        {...makeContext(), requiredCoverage: {minLinePct: 97, minBranchPct: 90}},
+        {...makeContext(), requiredCoverage: {minLinePct: 97, minBranchPct: 90}}
+      ],
       receipts: []
     }).reason,
     'DUPLICATE_CONSUMER_REGISTRATION'
@@ -3731,20 +3747,31 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     }
   });
 
+  const DRIFT_ONLY_REPO_ID = 200099;
   const consumers = [
     {
       ...makeContext({repositoryId: SPELLBOOK_ID, repositorySlug: 'example/spellbook', policyCommitSha: POLICY_SHA_A}),
+      requiredCoverage: {minLinePct: 97, minBranchPct: 90},
       telemetryLearning: makeConsent({
         allowedCategories: ['stage-latency', 'gate-outcomes', 'coverage-counts', 'rework-counts']
       })
     },
     {
       ...makeContext({repositoryId: FAMILYTREE_ID, repositorySlug: 'example/family-tree', policyCommitSha: POLICY_SHA_B}),
+      requiredCoverage: {minLinePct: 95, minBranchPct: 90},
       telemetryLearning: makeConsent({revoked: true})
     },
     {
       ...makeContext({repositoryId: FAMILYHUB_ID, repositorySlug: 'example/family-hub', policyCommitSha: POLICY_SHA_B}),
+      requiredCoverage: {minLinePct: 100, minBranchPct: 100},
       autonomousDeliveryAuthorized: true
+    },
+    {
+      ...makeContext({repositoryId: DRIFT_ONLY_REPO_ID, repositorySlug: 'example/drift-only', policyCommitSha: POLICY_SHA_A}),
+      requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+      telemetryLearning: makeConsent({
+        allowedCategories: ['milestone-eta-drift']
+      })
     }
   ];
 
@@ -3771,6 +3798,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     receipts: [
       validVerified,
       validVerified,
+      {...validVerified, receiptId: 'rewrapped-exec-id'},
       syntheticReceipt,
       proxyReceipt,
       new Proxy(validVerified, {}),
@@ -3778,6 +3806,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       123,
       {...validVerified, receiptId: 'ui-leak', title: 'Secret issue title'},
       {...validVerified, receiptId: 'array-ui-leak', extraList: [{url: 'https://example.test'}]},
+      {...validVerified, receiptId: runtimePat},
       {...validVerified, receiptId: 'secret-leak', milestoneBucket: runtimePat},
       {...validVerified, receiptId: 'bad-schema', schemaVersion: 2},
       makeConsumerReceipt(999999, 2, POLICY_SHA_A),
@@ -3828,13 +3857,16 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
         executionReceipt: {...validVerified.executionReceipt, observedMs: NOW - 9_999}
       }),
       makeConsumerReceipt(SPELLBOOK_ID, 17, POLICY_SHA_A, {
-        provenance: {...validVerified.provenance, exactHeadVerified: false}
+        provenance: {...makeConsumerReceipt(SPELLBOOK_ID, 17, POLICY_SHA_A).provenance, exactHeadVerified: false}
       }),
       makeConsumerReceipt(SPELLBOOK_ID, 18, POLICY_SHA_A, {
         gateSummary: {...validVerified.gateSummary, headCommitSha: 'e'.repeat(40)}
       }),
       makeConsumerReceipt(SPELLBOOK_ID, 19, POLICY_SHA_A, {
         gateSummary: {...validVerified.gateSummary, minLinePct: 80}
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 190, POLICY_SHA_A, {
+        gateSummary: {...validVerified.gateSummary, minLinePct: 95, coveredLines: 960}
       }),
       makeConsumerReceipt(SPELLBOOK_ID, 20, POLICY_SHA_A, {
         gateSummary: {...validVerified.gateSummary, coveredLines: 10, totalLines: null}
@@ -3858,6 +3890,76 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
           revisedForecastDriftMs: 0,
           ownerTargetDriftMs: 0
         }
+      }),
+      // Partial consent enforcement on DRIFT_ONLY_REPO_ID (consented only to milestone-eta-drift)
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 401, POLICY_SHA_A),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 402, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 402, {
+          durationMs: null,
+          stages: {acceptance: null}
+        }),
+        gateSummary: null
+      }),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 403, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 403, {
+          outcome: 'unknown',
+          reason: 'NONE',
+          durationMs: null,
+          stages: {acceptance: null}
+        }),
+        gateSummary: {
+          headCommitSha: HEAD_SHA,
+          coveredLines: 960,
+          totalLines: 1000,
+          coveredBranches: 910,
+          totalBranches: 1000,
+          minLinePct: 95,
+          minBranchPct: 90,
+          requiredChecksPassed: null,
+          exactHeadApprovedReview: null,
+          securityClear: null,
+          gateBypasses: null,
+          candidateRounds: null,
+          reworkRounds: null
+        }
+      }),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 404, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 404, {
+          outcome: 'unknown',
+          reason: 'NONE',
+          durationMs: null,
+          stages: {acceptance: null}
+        }),
+        gateSummary: {
+          headCommitSha: HEAD_SHA,
+          coveredLines: null,
+          totalLines: null,
+          coveredBranches: null,
+          totalBranches: null,
+          minLinePct: 95,
+          minBranchPct: 90,
+          requiredChecksPassed: null,
+          exactHeadApprovedReview: null,
+          securityClear: null,
+          gateBypasses: null,
+          candidateRounds: 2,
+          reworkRounds: 1
+        }
+      }),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 405, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 405, {
+          outcome: 'unknown',
+          reason: 'NONE',
+          durationMs: null,
+          stages: {acceptance: null}
+        }),
+        gateSummary: null,
+        forecastDriftSummary: {
+          velocitySampleCount: 1,
+          baselineForecastDriftMs: -30_000,
+          revisedForecastDriftMs: -15_000,
+          ownerTargetDriftMs: -10_000
+        }
       })
     ]
   });
@@ -3865,12 +3967,24 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(quarantineRun.valid, true);
   assert.equal(quarantineRun.liveExport, false);
   assert.equal(quarantineRun.transportStatus, 'OFFLINE_SYNTHETIC_ONLY');
-  assert.equal(quarantineRun.acceptedVerified.length, 1);
+  assert.equal(quarantineRun.acceptedVerified.length, 2);
   assert.equal(quarantineRun.quarantinedSynthetic.length, 1);
   assert.equal(quarantineRun.quarantinedHistoricalProxy.length, 1);
+  // Ensure secret-like receiptId is scrubbed to null in quarantinedRejected
+  assert.equal(
+    quarantineRun.quarantinedRejected.some(r => r.receiptId === runtimePat),
+    false
+  );
+  assert.equal(
+    quarantineRun.quarantinedRejected
+      .filter(r => r.quarantineReason === 'PRIVACY_BOUNDARY_VIOLATION')
+      .every(r => r.receiptId === null),
+    true
+  );
   const rejectedReasons = new Set(quarantineRun.quarantinedRejected.map(r => r.quarantineReason));
   for (const code of [
     'DUPLICATE_RECEIPT_ID',
+    'DUPLICATE_EXECUTION_RECEIPT',
     'MALFORMED_RECEIPT',
     'PRIVACY_BOUNDARY_VIOLATION',
     'INVALID_RECEIPT_SCHEMA',
@@ -3888,6 +4002,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     'INVALID_EXECUTION_RECEIPT',
     'SOURCE_PROVENANCE_MISMATCH',
     'INVALID_GATE_SUMMARY',
+    'CONSUMER_COVERAGE_GATE_WEAKENED',
     'GATE_BYPASS_DETECTED',
     'CATEGORY_NOT_CONSENTED'
   ]) {
@@ -3976,8 +4091,16 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     maxAgeMs: 600_000,
     trustedWorkflowShas: [WORKFLOW_SHA],
     consumers: [
-      {...makeContext({repositoryId: SPELLBOOK_ID, repositorySlug: 'example/spellbook', policyCommitSha: POLICY_SHA_A}), telemetryLearning: makeConsent()},
-      {...makeContext({repositoryId: FAMILYTREE_ID, repositorySlug: 'example/family-tree', policyCommitSha: POLICY_SHA_B}), telemetryLearning: makeConsent()}
+      {
+        ...makeContext({repositoryId: SPELLBOOK_ID, repositorySlug: 'example/spellbook', policyCommitSha: POLICY_SHA_A}),
+        requiredCoverage: {minLinePct: 97, minBranchPct: 90},
+        telemetryLearning: makeConsent()
+      },
+      {
+        ...makeContext({repositoryId: FAMILYTREE_ID, repositorySlug: 'example/family-tree', policyCommitSha: POLICY_SHA_B}),
+        requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+        telemetryLearning: makeConsent()
+      }
     ],
     receipts: [1, 2, 3, 4, 5].map(n => makeConsumerReceipt(SPELLBOOK_ID, n, POLICY_SHA_A))
   };
@@ -4221,28 +4344,24 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(earlySb.forecastDrift.calibrationStatus, 'insufficient-sample-uncalibrated');
   assert.equal(earlySb.forecastDrift.calibratedAccuracyEstablished, false);
 
-  // Healthy multi-repo cohort within all SLOs produces NO_CROSS_CONSUMER_BOTTLENECKS (and single-repo skew is ignored)
-  const healthyExec = (repoId, idx, slowCiOnlyInOneRepo) =>
+  // verify-main health receipts alone do NOT count as accepted outcomes
+  const verifyMainExec = (repoId, idx) =>
     createExecutionReceipt({
       source: 'github-hosted',
       repositoryId: repoId,
-      receiptId: `healthy-${repoId}-${idx}`,
+      receiptId: `vmain-${repoId}-${idx}`,
       observedMs: NOW - 5_000,
       stage: 'verify-main',
       outcome: 'eligible',
       reason: 'NONE',
       durationMs: 5_000,
-      stages: {
-        ci: slowCiOnlyInOneRepo ? 95_000 : 30_000,
-        'merge-shadow': 40_000,
-        'verify-main': 5_000
-      },
+      stages: {ci: 30_000, 'merge-shadow': 40_000, 'verify-main': 5_000},
       quota: {verified: true, includedOnly: true, available: true},
       cost: {verified: true, currency: 'USD', amountMicros: 0},
       humanTouches: {verified: true, count: 0},
-      correlation: {traceId: TRACE_ID, spanId: SPAN_ID}
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(500 + idx)}
     });
-  const healthyResult = aggregateCrossConsumerFactoryLearning({
+  const verifyMainOnlyResult = aggregateCrossConsumerFactoryLearning({
     ingestionInput: {
       nowMs: NOW,
       maxAgeMs: 600_000,
@@ -4250,13 +4369,118 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       consumers: singleRepoIngestion.consumers,
       receipts: [
         ...[1, 2, 3].map(n =>
-          makeConsumerReceipt(SPELLBOOK_ID, n, POLICY_SHA_A, {
+          makeConsumerReceipt(SPELLBOOK_ID, 500 + n, POLICY_SHA_A, {
+            executionReceipt: verifyMainExec(SPELLBOOK_ID, n),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 500 + n, POLICY_SHA_B, {
+            executionReceipt: verifyMainExec(FAMILYTREE_ID, n),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: factoryLanes
+  });
+  assert.equal(verifyMainOnlyResult.status, 'INSUFFICIENT_CROSS_CONSUMER_COHORT');
+  assert.equal(verifyMainOnlyResult.observedAcceptedOutcomes, 0);
+
+  // Detected cross-consumer bottleneck without a matching scope lane reports BOTTLENECKS_UNMAPPED_TO_LANES
+  const unmappedExec = (repoId, idx) =>
+    createExecutionReceipt({
+      source: 'github-hosted',
+      repositoryId: repoId,
+      receiptId: `unmapped-${repoId}-${idx}`,
+      observedMs: NOW - 5_000,
+      stage: 'acceptance',
+      outcome: 'eligible',
+      reason: 'NONE',
+      durationMs: 5_000,
+      stages: {ci: 95_000, 'merge-shadow': 40_000, acceptance: 5_000},
+      quota: {verified: true, includedOnly: true, available: true},
+      cost: {verified: true, currency: 'USD', amountMicros: 0},
+      humanTouches: {verified: true, count: 0},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(600 + idx)}
+    });
+  const unmappedResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...[1, 2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 600 + n, POLICY_SHA_A, {
+            executionReceipt: unmappedExec(SPELLBOOK_ID, n),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 600 + n, POLICY_SHA_B, {
+            executionReceipt: unmappedExec(FAMILYTREE_ID, n),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(unmappedResult.status, 'BOTTLENECKS_UNMAPPED_TO_LANES');
+  assert.equal(unmappedResult.reason, 'NO_MATCHING_FACTORY_LANE');
+  assert.equal(unmappedResult.proposals.length, 0);
+  assert.deepEqual(unmappedResult.unmappedSignals, [
+    {
+      signalId: 'cross-consumer-ci-stage-latency',
+      suggestedScope: 'factory-velocity',
+      reason: 'NO_MATCHING_FACTORY_LANE'
+    }
+  ]);
+
+  // Healthy multi-repo cohort within all SLOs produces NO_CROSS_CONSUMER_BOTTLENECKS (and single-repo skew is ignored)
+  const healthyExec = (repoId, idx, slowCiOnlyInOneRepo) =>
+    createExecutionReceipt({
+      source: 'github-hosted',
+      repositoryId: repoId,
+      receiptId: `healthy-${repoId}-${idx}`,
+      observedMs: NOW - 5_000,
+      stage: 'acceptance',
+      outcome: 'eligible',
+      reason: 'NONE',
+      durationMs: 5_000,
+      stages: {
+        ci: slowCiOnlyInOneRepo ? 95_000 : 30_000,
+        'merge-shadow': 40_000,
+        acceptance: 5_000
+      },
+      quota: {verified: true, includedOnly: true, available: true},
+      cost: {verified: true, currency: 'USD', amountMicros: 0},
+      humanTouches: {verified: true, count: 0},
+      correlation: {traceId: TRACE_ID, spanId: makeSpanId(700 + idx)}
+    });
+  const healthyResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [
+        ...singleRepoIngestion.consumers,
+        {
+          ...makeContext({repositoryId: DRIFT_ONLY_REPO_ID, repositorySlug: 'example/drift-only', policyCommitSha: POLICY_SHA_A}),
+          requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+          telemetryLearning: makeConsent()
+        }
+      ],
+      receipts: [
+        ...[1, 2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 700 + n, POLICY_SHA_A, {
             executionReceipt: healthyExec(SPELLBOOK_ID, n, true),
             gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
           })
         ),
-        ...[1, 2, 3].map(n =>
-          makeConsumerReceipt(FAMILYTREE_ID, n, POLICY_SHA_B, {
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 700 + n, POLICY_SHA_B, {
             executionReceipt: healthyExec(FAMILYTREE_ID, n, false),
             gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
           })
@@ -4269,8 +4493,11 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(healthyResult.status, 'NO_CROSS_CONSUMER_BOTTLENECKS');
   assert.equal(healthyResult.reason, 'ALL_SLOS_WITHIN_TARGET');
   assert.equal(healthyResult.proposals.length, 0);
+  assert.equal(healthyResult.unmappedSignals.length, 0);
   assert.equal(
-    healthyResult.perRepository.every(r => r.coverageStatus === 'passed'),
+    healthyResult.perRepository
+      .filter(r => r.verifiedReceiptCount > 0)
+      .every(r => r.coverageStatus === 'passed'),
     true
   );
 });

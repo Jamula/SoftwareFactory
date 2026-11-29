@@ -299,6 +299,8 @@ function invalidResult(reason) {
   });
 }
 
+const MAX_CONSUMER_FILTER_MILESTONES = 64;
+
 function resolveFilters(rawFilters, authorizedSet, sortedAuthorizedIds, allowConsumerMilestones) {
   const defaultMilestones = allowConsumerMilestones ? null : [...PORTFOLIO_MILESTONES];
   if (rawFilters === undefined) {
@@ -329,7 +331,7 @@ function resolveFilters(rawFilters, authorizedSet, sortedAuthorizedIds, allowCon
   let milestones = defaultMilestones;
   if (hasOwnEnumerableData(rawFilters, 'milestones') && rawFilters.milestones !== undefined) {
     const rawMs = rawFilters.milestones;
-    const maxMilestones = allowConsumerMilestones ? 32 : 5;
+    const maxMilestones = allowConsumerMilestones ? MAX_CONSUMER_FILTER_MILESTONES : 5;
     if (!denseDataArray(rawMs, maxMilestones) || rawMs.length === 0 ||
         !rawMs.every(m => isMilestoneAllowed(m, allowConsumerMilestones)) || hasDuplicates(rawMs)) {
       return {ok: false, reason: 'INVALID_FILTERS'};
@@ -800,7 +802,7 @@ function validBaselineFreshnessAndPortfolio(s) {
 }
 
 function validBaselineSnapshot(s, allowConsumerMilestones) {
-  const maxMilestones = allowConsumerMilestones ? 32 : 5;
+  const maxMilestones = allowConsumerMilestones ? MAX_CONSUMER_FILTER_MILESTONES : 5;
   if (!exactRecord(s, SNAPSHOT_KEYS) || s.valid !== true ||
       typeof s.sourceComplete !== 'boolean' ||
       !nonnegInt(s.observationCount) ||
@@ -1018,6 +1020,9 @@ export function evaluateCustomerOneUsabilityAndPortfolio(input) {
   const effectiveMilestones = filtersResult.milestones !== null
     ? filtersResult.milestones
     : sortMilestones([...PORTFOLIO_MILESTONES, ...matchingRows.map(row => row.milestone)]);
+  if (effectiveMilestones.length > MAX_CONSUMER_FILTER_MILESTONES) {
+    return invalidResult('MILESTONE_CARDINALITY_EXCEEDED');
+  }
 
   const rowsByRepo = new Map(filtersResult.repositoryIds.map(id => [id, []]));
   const rowsByMilestone = new Map(effectiveMilestones.map(ms => [ms, []]));

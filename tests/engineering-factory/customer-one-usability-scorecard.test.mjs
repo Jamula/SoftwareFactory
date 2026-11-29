@@ -1235,4 +1235,66 @@ test('supports opt-in consumer milestone buckets and enforces spendAttributionSc
     }).reason,
     'INVALID_BASELINE'
   );
+
+  // 28 distinct consumer buckets (+ 5 canonical M01..M05 = 33 effective milestones) remain valid as a baseline
+  const twentyEightObs = Array.from({length: 28}, (_, i) =>
+    makeObservation(i + 1, {
+      repositoryId: SPELLBOOK_REPO_ID,
+      evidenceClass: 'synthetic',
+      milestone: `bucket-${String(i + 1).padStart(2, '0')}`,
+      observedAtMs: 11_000 + i * 100
+    })
+  );
+  const thirtyThreeMilestoneBase = evaluateCustomerOneUsabilityAndPortfolio({
+    authorizedRepositoryIds: [SPELLBOOK_REPO_ID],
+    allowConsumerMilestones: true,
+    evidenceClass: 'synthetic',
+    fromMs: 10_000,
+    toMs: 30_000,
+    nowMs: 35_000,
+    maxAgeMs: 25_000,
+    sourceComplete: true,
+    observations: twentyEightObs
+  });
+  assert.equal(thirtyThreeMilestoneBase.valid, true);
+  assert.equal(thirtyThreeMilestoneBase.filters.milestones.length, 33);
+
+  const thirtyThreeFollowUp = evaluateCustomerOneUsabilityAndPortfolio({
+    authorizedRepositoryIds: [SPELLBOOK_REPO_ID],
+    allowConsumerMilestones: true,
+    evidenceClass: 'synthetic',
+    fromMs: 30_000,
+    toMs: 50_000,
+    nowMs: 55_000,
+    maxAgeMs: 25_000,
+    sourceComplete: true,
+    baseline: thirtyThreeMilestoneBase,
+    observations: []
+  });
+  assert.equal(thirtyThreeFollowUp.valid, true);
+  assert.equal(thirtyThreeFollowUp.baselineComparison.reason, 'SCOPE_MISMATCH');
+
+  // >64 total effective milestones (60 custom + 5 canonical = 65) fails closed
+  const sixtyCustomObs = Array.from({length: 60}, (_, i) =>
+    makeObservation(i + 1, {
+      repositoryId: SPELLBOOK_REPO_ID,
+      evidenceClass: 'synthetic',
+      milestone: `over-${String(i + 1).padStart(2, '0')}`,
+      observedAtMs: 11_000 + i * 100
+    })
+  );
+  assert.equal(
+    evaluateCustomerOneUsabilityAndPortfolio({
+      authorizedRepositoryIds: [SPELLBOOK_REPO_ID],
+      allowConsumerMilestones: true,
+      evidenceClass: 'synthetic',
+      fromMs: 10_000,
+      toMs: 30_000,
+      nowMs: 35_000,
+      maxAgeMs: 25_000,
+      sourceComplete: true,
+      observations: sixtyCustomObs
+    }).reason,
+    'MILESTONE_CARDINALITY_EXCEEDED'
+  );
 });

@@ -180,21 +180,28 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   revokes ingestion in one commit (`CONSENT_REVOKED`) without affecting local workflows.
 - **Fail-closed receipt verification, privacy guard, & quarantine (`verifyAndQuarantineConsumerReceipts`):**
   Validates `CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1` envelopes against registered
-  consumer identity, `consentBinding.policyCommitSha`, freshness/retention (`1..90` days),
-  allowlisted 40-hex `pinnedWorkflowSha`, exact-head W3C `traceparent`, `telemetry.mjs`
-  `receiptStageRows`, optional `milestone-eta-drift` `forecastDriftSummary` (preserving verified
-  individual signed `actual - forecast` arithmetic drift even with `< 5` velocity samples while
-  rejecting manufactured drift on `open`, `overdue`, `cancelled`, `issue-closed-unaccepted`, or
-  `missing-evidence` states via `UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN`, isolating `scopeChanged`
-  observations from comparable-scope error distributions, reporting `ownerTargetDriftMs`
-  separately from original/latest forecast drift, and keeping `calibratedAccuracyEstablished: false`
-  so sample count alone never claims calibrated accuracy, coordinated with `#193`/`#211`), and
-  strict plain-object privacy rules (rejecting titles, bodies, diffs, paths, actors, URLs,
-  board UI snapshots, and secrets as `PRIVACY_BOUNDARY_VIOLATION`). Valid records partition
-  cleanly across `acceptedVerified` (`verified-autonomous-outcome`), `quarantinedSynthetic`
-  (`synthetic-fixture`), and `quarantinedHistoricalProxy` (`historical-github-proxy`, aligned
-  with `#195` `reusable-kpi-telemetry.yml`), while malformed, unconsented, revoked, or stale
-  receipts land in `quarantinedRejected`.
+  consumer identity, trusted per-consumer `requiredCoverage` floors (`CONSUMER_COVERAGE_GATE_WEAKENED`
+  if a receipt attempts to lower the consumer's policy coverage gate), `consentBinding.policyCommitSha`,
+  freshness/retention (`1..90` days), allowlisted 40-hex `pinnedWorkflowSha`, exact-head W3C
+  `traceparent`, `telemetry.mjs` `receiptStageRows`, dual deduplication across both outer
+  `receiptId` (`DUPLICATE_RECEIPT_ID`) and inner `executionReceipt.receiptId` / `(traceId, spanId)`
+  (`DUPLICATE_EXECUTION_RECEIPT`), per-category `allowedCategories` enforcement across all
+  populated fields (`stage-latency`, `gate-outcomes`, `coverage-counts`, `rework-counts`, and
+  `milestone-eta-drift` via `CATEGORY_NOT_CONSENTED`), optional `milestone-eta-drift`
+  `forecastDriftSummary` (preserving verified individual signed `actual - forecast` arithmetic
+  drift even with `< 5` velocity samples while rejecting manufactured drift on `open`,
+  `overdue`, `cancelled`, `issue-closed-unaccepted`, or `missing-evidence` states via
+  `UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN`, isolating `scopeChanged` observations from
+  comparable-scope error distributions, reporting `ownerTargetDriftMs` separately from
+  original/latest forecast drift, and keeping `calibratedAccuracyEstablished: false` so sample
+  count alone never claims calibrated accuracy, coordinated with `#193`/`#211`), and strict
+  plain-object privacy rules (rejecting titles, bodies, diffs, paths, actors, URLs, board UI
+  snapshots, and secrets as `PRIVACY_BOUNDARY_VIOLATION` while scrubbing rejected `receiptId`
+  values to `null`). Valid records partition cleanly across `acceptedVerified`
+  (`verified-autonomous-outcome`), `quarantinedSynthetic` (`synthetic-fixture`), and
+  `quarantinedHistoricalProxy` (`historical-github-proxy`, aligned with `#195`
+  `reusable-kpi-telemetry.yml`), while malformed, unconsented, revoked, or stale receipts land
+  in `quarantinedRejected`.
 - **Verified GitHub billing attribution & unknown preservation (`BILLING_ATTRIBUTION_SCOPES`):**
   Reusable `workflow_call` Actions compute and artifact/cache storage execute in the caller
   repository's context and carry `repository` attribution (billed to the caller repository's
@@ -209,12 +216,14 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   billing summaries are never summed across independent repositories or accounts.
 - **Cumulative advisory factory learning (`aggregateCrossConsumerFactoryLearning`):**
   Summarizes each consented repository independently before checking recurring bottlenecks across
-  peers, withholds proposals (`INSUFFICIENT_CROSS_CONSUMER_COHORT`) until `>= 2` active
-  consented repositories (`MIN_CROSS_CONSUMER_REPOSITORIES`) and `>= 5` verified accepted
-  outcomes (`MIN_COHORT_ACCEPTED_OUTCOMES`) are present, requires bottlenecks to recur across
-  `>= 2` repositories so single-repo skew cannot trigger factory changes, and restricts target
-  lanes strictly to `Jamula/SoftwareFactory` (`1471342715`) `"factory-velocity"` and
-  `"knowledge-map"` advisory PR proposals (`advisoryOnly: true`, `directMainMutation: false`,
+  peers, counts only explicit `stage === "acceptance"` outcomes toward `acceptedOutcomeCount`,
+  withholds proposals (`INSUFFICIENT_CROSS_CONSUMER_COHORT`) until `>= 2` active consented
+  repositories (`MIN_CROSS_CONSUMER_REPOSITORIES`) and `>= 5` verified accepted outcomes
+  (`MIN_COHORT_ACCEPTED_OUTCOMES`) are present, requires bottlenecks to recur across `>= 2`
+  repositories so single-repo skew cannot trigger factory changes, reports detected bottlenecks
+  lacking a matching scope lane under `unmappedSignals` (`BOTTLENECKS_UNMAPPED_TO_LANES`), and
+  restricts target lanes strictly to `Jamula/SoftwareFactory` (`1471342715`) `"factory-velocity"`
+  and `"knowledge-map"` advisory PR proposals (`advisoryOnly: true`, `directMainMutation: false`,
   `autoPolicyMutation: false`, `consumerPolicyMutation: false`, `requiresHumanApproval: true`
   on governed paths).
 - **Offline scope vs. blocked live cross-repository transport:** Only offline in-memory

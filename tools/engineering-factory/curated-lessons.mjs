@@ -2590,6 +2590,15 @@ export function validateDeidentifiedFactoryLessonCandidate(candidate, context) {
   );
   if (!contentCheck.ok) return blockedPromotion(contentCheck.reason);
 
+  const retainedStrings = [
+    candidate.patternId,
+    ...normalizedComponents,
+    ...(factoryPathPrefixes ?? [])
+  ];
+  if (retainedStrings.some(str => SECRET_PATTERNS.some(pattern => pattern.test(str)))) {
+    return blockedPromotion('SECRET_OR_CREDENTIAL_DETECTED');
+  }
+
   if (candidate.supportingRepositoryIds.length < MIN_PROMOTED_LESSON_REPOSITORIES ||
       candidate.supportingVerifiedOutcomeCount < MIN_COMPARABLE_COHORT_UNITS) {
     return Object.freeze({

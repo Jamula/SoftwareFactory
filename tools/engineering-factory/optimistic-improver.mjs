@@ -2216,19 +2216,35 @@ function validateBillingAttribution(billing) {
   return {ok: true};
 }
 
-function validateGateSummary(gateSummary, expectedHeadSha, repositoryId) {
+function validateRequiredCoverage(requiredCoverage, repositoryId) {
+  if (!exactRecord(requiredCoverage, ['minLinePct', 'minBranchPct'])) return false;
+  const lineFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 98 : 95;
+  const branchFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 95 : 90;
+  return Number.isFinite(requiredCoverage.minLinePct) &&
+    requiredCoverage.minLinePct >= lineFloor &&
+    requiredCoverage.minLinePct <= 100 &&
+    Number.isFinite(requiredCoverage.minBranchPct) &&
+    requiredCoverage.minBranchPct >= branchFloor &&
+    requiredCoverage.minBranchPct <= 100;
+}
+
+function validateGateSummary(gateSummary, expectedHeadSha, repositoryId, requiredCoverage) {
   if (gateSummary === null) return {ok: true};
   if (!exactRecord(gateSummary, GATE_SUMMARY_KEYS) ||
       gateSummary.headCommitSha !== expectedHeadSha) {
     return {ok: false, reason: 'INVALID_GATE_SUMMARY'};
   }
-  const lineFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 98 : 95;
-  const branchFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 95 : 90;
-  if (!Number.isFinite(gateSummary.minLinePct) || gateSummary.minLinePct < lineFloor ||
+  const baseLineFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 98 : 95;
+  const baseBranchFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 95 : 90;
+  if (!Number.isFinite(gateSummary.minLinePct) || gateSummary.minLinePct < baseLineFloor ||
       gateSummary.minLinePct > 100 ||
-      !Number.isFinite(gateSummary.minBranchPct) || gateSummary.minBranchPct < branchFloor ||
+      !Number.isFinite(gateSummary.minBranchPct) || gateSummary.minBranchPct < baseBranchFloor ||
       gateSummary.minBranchPct > 100) {
     return {ok: false, reason: 'INVALID_GATE_SUMMARY'};
+  }
+  if (gateSummary.minLinePct < requiredCoverage.minLinePct ||
+      gateSummary.minBranchPct < requiredCoverage.minBranchPct) {
+    return {ok: false, reason: 'CONSUMER_COVERAGE_GATE_WEAKENED'};
   }
   const coverageValues = [
     gateSummary.coveredLines,
@@ -2265,6 +2281,32 @@ function validateGateSummary(gateSummary, expectedHeadSha, repositoryId) {
   }
   if (gateSummary.gateBypasses !== null && gateSummary.gateBypasses > 0) {
     return {ok: false, reason: 'GATE_BYPASS_DETECTED'};
+  }
+  return {ok: true};
+}
+
+function validatePopulatedConsentCategories(raw, stageRows, allowedCategorySet) {
+  if (stageRows.rows.length > 0 && !allowedCategorySet.has('stage-latency')) {
+    return {ok: false, reason: 'CATEGORY_NOT_CONSENTED'};
+  }
+  const gs = raw.gateSummary;
+  const hasGateOutcomes =
+    raw.executionReceipt.outcome !== 'unknown' ||
+    raw.executionReceipt.reason !== 'NONE' ||
+    (gs !== null && (
+      gs.requiredChecksPassed !== null ||
+      gs.exactHeadApprovedReview !== null ||
+      gs.securityClear !== null ||
+      gs.gateBypasses !== null
+    ));
+  if (hasGateOutcomes && !allowedCategorySet.has('gate-outcomes')) {
+    return {ok: false, reason: 'CATEGORY_NOT_CONSENTED'};
+  }
+  if (gs !== null && gs.coveredLines !== null && !allowedCategorySet.has('coverage-counts')) {
+    return {ok: false, reason: 'CATEGORY_NOT_CONSENTED'};
+  }
+    if (gs !== null && gs.candidateRounds !== null && !allowedCategorySet.has('rework-counts')) {
+    return {ok: false, reason: 'CATEGORY_NOT_CONSENTED'};
   }
   return {ok: true};
 }
@@ -2356,7 +2398,7 @@ export function verifyAndQuarantineConsumerReceipts(input) {
   const consentedRepositoryIds = [];
 
   for (const rawConsumer of input.consumers) {
-    if (!exactRecord(rawConsumer, CONSENT_CONTEXT_REQUIRED_KEYS, [
+    if (!exactRecord(rawConsumer, [...CONSENT_CONTEXT_REQUIRED_KEYS, 'requiredCoverage'], [
       'autonomousDeliveryAuthorized',
       'telemetryLearning'
     ])) {
@@ -2376,6 +2418,9 @@ export function verifyAndQuarantineConsumerReceipts(input) {
     if (!consent.valid) {
       return invalidIngestionResult(consent.reason);
     }
+    if (!validateRequiredCoverage(rawConsumer.requiredCoverage, rawConsumer.repositoryId)) {
+      return invalidIngestionResult('INVALID_CONSUMER_COVERAGE_POLICY');
+    }
     const slugLower = rawConsumer.repositorySlug.toLowerCase();
     if (consumerMap.has(rawConsumer.repositoryId) || seenSlugs.has(slugLower)) {
       return invalidIngestionResult('DUPLICATE_CONSUMER_REGISTRATION');
@@ -2385,6 +2430,8 @@ export function verifyAndQuarantineConsumerReceipts(input) {
       repositoryId: rawConsumer.repositoryId,
       defaultBranch: rawConsumer.defaultBranch,
       policyCommitSha: rawConsumer.policyCommitSha,
+      requiredCoverage: Object.freeze({...rawConsumer.requiredCoverage}),
+      allowedCategorySet: consent.consented ? new Set(consent.allowedCategories) : new Set(),
       consent
     });
     if (consent.consented) {
@@ -2398,6 +2445,8 @@ export function verifyAndQuarantineConsumerReceipts(input) {
   const quarantinedHistoricalProxy = [];
   const quarantinedRejected = [];
   const seenReceiptKeys = new Set();
+  const seenExecutionReceiptKeys = new Set();
+  const seenSpanKeys = new Set();
 
   const rejectReceipt = (raw, quarantineReason) => {
     const safeRepoId = isPlainObject(raw) &&
@@ -2405,9 +2454,12 @@ export function verifyAndQuarantineConsumerReceipts(input) {
       positiveInt(raw.repositoryId)
       ? raw.repositoryId
       : null;
-    const safeReceiptId = isPlainObject(raw) &&
+    const safeReceiptId = quarantineReason !== 'PRIVACY_BOUNDARY_VIOLATION' &&
+      quarantineReason !== 'MALFORMED_RECEIPT' &&
+      isPlainObject(raw) &&
       hasOwnEnumerableData(raw, 'receiptId') &&
-      auditToken(raw.receiptId)
+      auditToken(raw.receiptId) &&
+      !RECEIPT_SECRET_PATTERN.test(raw.receiptId)
       ? raw.receiptId
       : null;
     quarantinedRejected.push(Object.freeze({
@@ -2522,9 +2574,24 @@ export function verifyAndQuarantineConsumerReceipts(input) {
       continue;
     }
 
-    const gateCheck = validateGateSummary(raw.gateSummary, prov.headCommitSha, raw.repositoryId);
+    const gateCheck = validateGateSummary(
+      raw.gateSummary,
+      prov.headCommitSha,
+      raw.repositoryId,
+      consumer.requiredCoverage
+    );
     if (!gateCheck.ok) {
       rejectReceipt(raw, gateCheck.reason);
+      continue;
+    }
+
+    const categoryCheck = validatePopulatedConsentCategories(
+      raw,
+      stageRows,
+      consumer.allowedCategorySet
+    );
+    if (!categoryCheck.ok) {
+      rejectReceipt(raw, categoryCheck.reason);
       continue;
     }
 
@@ -2545,7 +2612,15 @@ export function verifyAndQuarantineConsumerReceipts(input) {
       rejectReceipt(raw, 'DUPLICATE_RECEIPT_ID');
       continue;
     }
+    const execDedupKey = `${raw.repositoryId}:${raw.executionReceipt.receiptId}`;
+    const spanDedupKey = `${raw.repositoryId}:${tp.traceId}:${tp.spanId}`;
+    if (seenExecutionReceiptKeys.has(execDedupKey) || seenSpanKeys.has(spanDedupKey)) {
+      rejectReceipt(raw, 'DUPLICATE_EXECUTION_RECEIPT');
+      continue;
+    }
     seenReceiptKeys.add(dedupKey);
+    seenExecutionReceiptKeys.add(execDedupKey);
+    seenSpanKeys.add(spanDedupKey);
 
     const normalizedRecord = Object.freeze({
       receiptId: raw.receiptId,
@@ -2616,6 +2691,7 @@ function invalidCrossConsumerResult(reason) {
     reason,
     proposals: Object.freeze([]),
     deferredByOverlap: Object.freeze([]),
+    unmappedSignals: Object.freeze([]),
     crossConsumerSignals: Object.freeze([]),
     perRepository: Object.freeze([]),
     quarantineSummary: null
@@ -2698,7 +2774,7 @@ function summarizeConsentedRepository(repositoryId, records) {
     }
 
     if (rec.outcome === 'eligible' &&
-        (rec.stage === 'acceptance' || rec.stage === 'verify-main') &&
+        rec.stage === 'acceptance' &&
         gatesVerifiedPass) {
       acceptedOutcomeCount += 1;
     }
@@ -2850,6 +2926,7 @@ export function aggregateCrossConsumerFactoryLearning(input) {
       observedAcceptedOutcomes: totalAcceptedOutcomes,
       proposals: Object.freeze([]),
       deferredByOverlap: Object.freeze([]),
+      unmappedSignals: Object.freeze([]),
       crossConsumerSignals: Object.freeze([]),
       perRepository,
       quarantineSummary
@@ -2930,10 +3007,18 @@ export function aggregateCrossConsumerFactoryLearning(input) {
   const reservedPaths = [];
   const proposals = [];
   const deferredByOverlap = [];
+  const unmappedSignals = [];
 
   for (const sig of crossConsumerSignals) {
     const candidateLanes = laneList.filter(lane => lane.scope === sig.suggestedScope);
-    if (candidateLanes.length === 0) continue;
+    if (candidateLanes.length === 0) {
+      unmappedSignals.push(Object.freeze({
+        signalId: sig.signalId,
+        suggestedScope: sig.suggestedScope,
+        reason: 'NO_MATCHING_FACTORY_LANE'
+      }));
+      continue;
+    }
 
     let chosenLane = candidateLanes.find(
       lane => !reservedLaneIds.has(lane.laneId) &&
@@ -2994,6 +3079,17 @@ export function aggregateCrossConsumerFactoryLearning(input) {
     }));
   }
 
+  const status = crossConsumerSignals.length === 0
+    ? 'NO_CROSS_CONSUMER_BOTTLENECKS'
+    : proposals.length > 0
+      ? 'ADVISORY_PROPOSALS_GENERATED'
+      : 'BOTTLENECKS_UNMAPPED_TO_LANES';
+  const reason = crossConsumerSignals.length === 0
+    ? 'ALL_SLOS_WITHIN_TARGET'
+    : proposals.length > 0
+      ? 'CROSS_CONSUMER_LEARNING_AGGREGATED'
+      : 'NO_MATCHING_FACTORY_LANE';
+
   return Object.freeze({
     valid: true,
     shadow: true,
@@ -3005,10 +3101,11 @@ export function aggregateCrossConsumerFactoryLearning(input) {
     autoPolicyMutation: false,
     consumerPolicyMutation: false,
     gatePipelineRequired: REQUIRED_GATE_PIPELINE,
-    status: proposals.length > 0 ? 'ADVISORY_PROPOSALS_GENERATED' : 'NO_CROSS_CONSUMER_BOTTLENECKS',
-    reason: proposals.length > 0 ? 'CROSS_CONSUMER_LEARNING_AGGREGATED' : 'ALL_SLOS_WITHIN_TARGET',
+    status,
+    reason,
     proposals: Object.freeze(proposals),
     deferredByOverlap: Object.freeze(deferredByOverlap),
+    unmappedSignals: Object.freeze(unmappedSignals),
     crossConsumerSignals: Object.freeze(crossConsumerSignals),
     perRepository,
     quarantineSummary
