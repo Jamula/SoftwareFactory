@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,readdirSync} from 'node:fs';import {pilotReadiness as check,evaluateSelfPilotCycles as evaluate,verifyM01AutonomousExit as verifyExit,evaluateCustomerOnePilotReadinessDossier as evaluateDossier,evaluateConsolidatedM01ExitGate as evaluateExitGate,M01_STRUCTURAL_PREREQUISITES,M01_CUSTOMER_ONE_PREREQUISITES,M01_CUSTOMER_ONE_SLOS,M01_CONSOLIDATED_EXIT_CONTRACT} from '../../tools/engineering-factory/pilot-readiness.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';import {pilotReadiness as check,evaluateSelfPilotCycles as evaluate,verifyM01AutonomousExit as verifyExit,evaluateCustomerOnePilotReadinessDossier as evaluateDossier,evaluateConsolidatedM01ExitGate as evaluateExitGate,M01_STRUCTURAL_PREREQUISITES,M01_CUSTOMER_ONE_PREREQUISITES,M01_CUSTOMER_ONE_SLOS,M01_CONSOLIDATED_EXIT_CONTRACT} from '../../tools/engineering-factory/pilot-readiness.mjs';
 const p={repositoryId:1,pin:'a'.repeat(40),lineMin:97,branchMin:90,firstPilot:false};
 const e={repositoryId:1,pin:p.pin,enrolled:true,stop:false,upstreamAccepted:true,review:true,coverageLine:97,coverageBranch:90,requiredChecks:true,quotaVerified:true,rollbackVerified:true,securityClear:true};
 const m01Prereqs=Object.fromEntries(M01_STRUCTURAL_PREREQUISITES.map(k=>[k,true]));
@@ -256,15 +256,16 @@ test('Customer One readiness audit JSON matches deterministic dossier and consol
   audit.liveOperationalBlockers.filter(b=>b.prerequisite!==null).map(b=>b.prerequisite),
   ['repoScopedLiveAuthVerified']
  );
- const trackedComponents=['engineering-coordinator','engineering-factory'].flatMap(pkg=>
-  readdirSync(new URL(`../../tools/${pkg}`,import.meta.url))
-   .filter(f=>f.endsWith('.mjs'))
-   .map(f=>`${pkg}.${f.slice(0,-4)}`)
- ).sort();
- assert.ok(trackedComponents.length>=71);
- assert.equal(audit.dossierInput.expectedComponents.length,trackedComponents.length);
- assert.deepEqual(audit.dossierInput.expectedComponents,trackedComponents);
- assert.deepEqual(audit.consolidatedExitInput.expectedComponents,trackedComponents);
+ const receiptComponents=audit.dossierInput.expectedComponents;
+ assert.equal(receiptComponents.length,71);
+ assert.deepEqual(receiptComponents,[...new Set(receiptComponents)].sort());
+ assert.deepEqual(audit.consolidatedExitInput.expectedComponents,receiptComponents);
+ // The receipt includes this component even though it was absent at the audited commit.
+ const receiptOnly='engineering-factory.automode-enqueuer';
+ assert.equal(receiptComponents.filter(component=>component===receiptOnly).length,1);
+ const historicalComponents=receiptComponents.filter(component=>component!==receiptOnly);
+ assert.equal(createHash('sha256').update(JSON.stringify(historicalComponents),'utf8').digest('hex'),
+  '0774df4bd36a7a86de900ec11f7931233804792024ea3fe6c1529c9e9a006bcd');
  const actual=evaluateDossier(audit.dossierInput);
  assert.deepEqual(actual.blockingPrerequisites,['repoScopedLiveAuthVerified']);
  assert.deepEqual(actual,audit.dossierEvaluation);
