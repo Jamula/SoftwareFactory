@@ -1,13 +1,22 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {
+  ALLOWED_TELEMETRY_LEARNING_CATEGORIES,
   CANONICAL_PROVENANCE_STAGES,
+  DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS,
+  DEFAULT_FACTORY_REQUIRED_CHECKS,
   EXACT_PROTECTED_CONTROL_PLANE_PATHS,
+  SOFTWARE_FACTORY_REPOSITORY,
+  SOFTWARE_FACTORY_REPOSITORY_ID,
   evaluateAntiRogueCircuitBreaker,
   isProtectedControlPlanePath,
+  isProtectedPathForPolicy,
   isSafeRepoRelativePath,
   isWithinOwnedPaths,
+  parseRepositoryGatePolicyJson,
   parseTraceparent,
+  validateRepositoryGatePolicy,
   verifyCausalProvenanceChain
 } from '../../tools/engineering-factory/anti-rogue-audit.mjs';
 import {createExecutionReceipt} from '../../tools/engineering-factory/telemetry.mjs';
@@ -868,3 +877,559 @@ test('evaluateAntiRogueCircuitBreaker rejects proxies, non-enumerable/getter pro
   const dupPaths = {...valid, touchedPaths: ['docs/guides/a.md', 'docs/guides/a.md']};
   assert.equal(evaluateAntiRogueCircuitBreaker(dupPaths).primaryViolation, 'DUPLICATE_PATHS');
 });
+
+test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fail-closed non-weakening SoftwareFactory and consumer policies', () => {
+  assert.equal(SOFTWARE_FACTORY_REPOSITORY, 'Jamula/SoftwareFactory');
+  assert.equal(SOFTWARE_FACTORY_REPOSITORY_ID, 1471342715);
+  assert.equal(DEFAULT_FACTORY_REQUIRED_CHECKS.length, 3);
+  assert.equal(DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS.length, 8);
+  assert.equal(isProtectedControlPlanePath('.github/softwarefactory-policy.json'), true);
+  assert.equal(isProtectedControlPlanePath('.GitHub/SoftwareFactory-Policy.JSON'), true);
+
+  // Tracked Customer One .github/softwarefactory-policy.json validates with separate telemetry consent false
+  const trackedRaw = readFileSync(new URL('../../.github/softwarefactory-policy.json', import.meta.url), 'utf8');
+  const trackedParsed = parseRepositoryGatePolicyJson(trackedRaw, {expectedRepositoryId: 1471342715});
+  assert.equal(trackedParsed.valid, true);
+  assert.equal(trackedParsed.policy.isFactory, true);
+  assert.equal(trackedParsed.policy.repository, 'Jamula/SoftwareFactory');
+  assert.equal(trackedParsed.policy.baseBranch, 'main');
+  assert.equal(trackedParsed.policy.effectivelyDisabled, false);
+  assert.equal(trackedParsed.policy.requireFormalApproval, false);
+  assert.equal(trackedParsed.policy.requireExactHeadReview, true);
+  assert.equal(trackedParsed.policy.protectedPathsRequireHumanApprovalForAllAuthors, true);
+  assert.deepEqual(trackedParsed.policy.telemetry, {enabled: false, shareSanitizedMetadataWithFactory: false});
+  assert.equal(trackedParsed.policy.telemetryLearningConsentStatus, 'CONSENT_DEFAULT_OFF');
+  assert.deepEqual(trackedParsed.policy.telemetryLearning, {
+    schemaVersion: 1,
+    enabled: false,
+    consentVersion: 1,
+    scope: 'sanitized-stage-and-gate-receipts',
+    targetFactoryRepository: 'Jamula/SoftwareFactory',
+    targetFactoryRepositoryId: 1471342715,
+    retentionDays: 30,
+    allowedCategories: [...ALLOWED_TELEMETRY_LEARNING_CATEGORIES]
+  });
+  assert.deepEqual(trackedParsed.policy.billingAttribution, {
+    usageAttributedToRepository: true,
+    billedAccountIsolated: false,
+    perRepoQuotaVerified: true,
+    zeroOverageHardStopVerified: true,
+    quotaEvidenceRef: 'docs/evidence/m01-08-readiness-audit.json'
+  });
+
+  // Real-world Spellbook v1 core.mjs disabled onboarding policy (omitting repositoryId in JSON, bound via expectedRepositoryId)
+  const spellbookV1 = {
+    version: 1,
+    repository: 'Jamula/Spellbook',
+    defaultBranch: 'main',
+    mergeMethod: 'squash',
+    mode: 'disabled',
+    killSwitch: true,
+    checks: [
+      {name: 'build', appId: 15368},
+      {name: 'Test coverage', appId: 15368},
+      {name: 'CodeQL', appId: 57789}
+    ],
+    reviewers: ['cyrusjamula'],
+    coverage: {line: 97, branch: 90},
+    owners: [{prefix: 'Spellbook/', owner: 'cyrusjamula'}],
+    maxActive: 2,
+    creditLimit: 100,
+    riskClasses: ['low', 'high']
+  };
+  const sbBound = parseRepositoryGatePolicyJson(JSON.stringify(spellbookV1), {expectedRepositoryId: CONSUMER_REPO_ID});
+  assert.equal(sbBound.valid, true);
+  assert.equal(sbBound.policy.isFactory, false);
+  assert.equal(sbBound.policy.effectivelyDisabled, true);
+  assert.equal(sbBound.policy.requireFormalApproval, true);
+  assert.deepEqual(sbBound.policy.coveragePolicy, {profile: 'consumer', minLinePercent: 97, minBranchPercent: 90});
+  assert.deepEqual(sbBound.policy.telemetry, {enabled: false, shareSanitizedMetadataWithFactory: false});
+  assert.deepEqual(sbBound.policy.protectedPaths, []);
+
+  // Missing repositoryId when expectedRepositoryId is omitted fails closed
+  assert.equal(validateRepositoryGatePolicy(spellbookV1).reason, 'MISSING_REPOSITORY_ID');
+  assert.equal(
+    validateRepositoryGatePolicy({...spellbookV1, repositoryId: 999}, {expectedRepositoryId: CONSUMER_REPO_ID}).reason,
+    'REPOSITORY_IDENTITY_MISMATCH'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({...spellbookV1, unknownField: true}, {expectedRepositoryId: CONSUMER_REPO_ID}).reason,
+    'INVALID_GATE_POLICY_SCHEMA'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({...spellbookV1, version: 2}, {expectedRepositoryId: CONSUMER_REPO_ID}).reason,
+    'INVALID_GATE_POLICY_SCHEMA'
+  );
+  // Core envelope with SoftwareFactory repoId maps profile to software-factory and optional extensions
+  const coreWithExt = JSON.parse(trackedRaw);
+  coreWithExt.requireFormalApproval = true;
+  assert.equal(validateRepositoryGatePolicy(coreWithExt).policy.requireFormalApproval, true);
+
+  // Compact #195 gate-policy envelope for consumer repo
+  const consumerCompact = {
+    version: 1,
+    repository: 'example/family-hub',
+    repositoryId: CONSUMER_REPO_ID,
+    baseBranch: 'trunk',
+    mode: 'shadow',
+    killSwitch: false,
+    requireFormalApproval: true,
+    telemetry: {enabled: true, shareSanitizedMetadataWithFactory: true},
+    coveragePolicy: {profile: 'consumer', minLinePercent: 95, minBranchPercent: 90},
+    requiredChecks: [{name: 'hub-ci', appId: 15368}],
+    mainRequiredChecks: [{name: 'hub-main-ci', appId: 15368}],
+    protectedPaths: ['db/migrations', 'ops/release.json']
+  };
+  const compactRes = validateRepositoryGatePolicy(consumerCompact);
+  assert.equal(compactRes.valid, true);
+  assert.equal(compactRes.policy.effectivelyDisabled, false);
+  assert.deepEqual(compactRes.policy.telemetry, {enabled: true, shareSanitizedMetadataWithFactory: true});
+  assert.equal(isProtectedPathForPolicy('db/migrations/001_init.sql', compactRes.policy), true);
+  assert.equal(isProtectedPathForPolicy('ops/release.json', compactRes.policy), true);
+  assert.equal(isProtectedPathForPolicy('SECURITY.md', compactRes.policy), true);
+  assert.equal(isProtectedPathForPolicy('src/app.mjs', compactRes.policy), false);
+  assert.equal(isProtectedPathForPolicy('../bad', compactRes.policy), false);
+  assert.equal(isProtectedPathForPolicy('src/app.mjs', null), false);
+  assert.equal(isProtectedPathForPolicy('src/app.mjs', {protectedPaths: ['../bad']}), false);
+
+  // Disabled mode or killSwitch marks effectivelyDisabled: true
+  assert.equal(validateRepositoryGatePolicy({...consumerCompact, mode: 'disabled'}).policy.effectivelyDisabled, true);
+  assert.equal(validateRepositoryGatePolicy({...consumerCompact, killSwitch: true}).policy.effectivelyDisabled, true);
+
+  // Reject malformed JSON, options, schema, identity spoofing, and every weakening attempt
+  for (const badJson of [null, '', '{bad', 'x'.repeat(65537), '{"a":"\u0000"}']) {
+    assert.equal(parseRepositoryGatePolicyJson(badJson).reason, 'INVALID_GATE_POLICY_JSON');
+  }
+  for (const badOpt of [null, {extra: 1}, {expectedRepositoryId: 0}, {expectedRepositoryId: '1'}]) {
+    assert.equal(validateRepositoryGatePolicy(consumerCompact, badOpt).reason, 'INVALID_GATE_POLICY_OPTIONS');
+  }
+  assert.equal(
+    validateRepositoryGatePolicy(consumerCompact, {expectedRepositoryId: 9999}).reason,
+    'REPOSITORY_IDENTITY_MISMATCH'
+  );
+  for (const badSchema of [
+    null,
+    {...consumerCompact, version: 2},
+    {...consumerCompact, repository: 'bad slug'},
+    {...consumerCompact, repository: './repo'},
+    {...consumerCompact, repository: 'owner/..'},
+    {...consumerCompact, repository: 'a'.repeat(201)},
+    {...consumerCompact, repositoryId: 0},
+    {...consumerCompact, baseBranch: 'bad..branch'},
+    {...consumerCompact, baseBranch: 'main/'},
+    {...consumerCompact, mode: 'live'},
+    {...consumerCompact, killSwitch: 'true'},
+    {...consumerCompact, requireFormalApproval: 'true'}
+  ]) {
+    assert.equal(validateRepositoryGatePolicy(badSchema).reason, 'INVALID_GATE_POLICY_SCHEMA');
+  }
+
+  // Identity spoofing between Jamula/SoftwareFactory and repositoryId 1471342715
+  assert.equal(
+    validateRepositoryGatePolicy({...consumerCompact, repository: 'Jamula/SoftwareFactory'}).reason,
+    'REPOSITORY_IDENTITY_MISMATCH'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({...consumerCompact, repositoryId: 1471342715}).reason,
+    'REPOSITORY_IDENTITY_MISMATCH'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({
+      ...consumerCompact,
+      repository: 'jamula/softwarefactory',
+      repositoryId: 1471342715
+    }).reason,
+    'REPOSITORY_IDENTITY_MISMATCH'
+  );
+
+  const factoryCompact = {
+    version: 1,
+    repository: 'Jamula/SoftwareFactory',
+    repositoryId: 1471342715,
+    baseBranch: 'main',
+    coveragePolicy: {minLinePercent: 98, minBranchPercent: 95},
+    requiredChecks: [...DEFAULT_FACTORY_REQUIRED_CHECKS],
+    protectedPaths: ['config']
+  };
+  assert.equal(validateRepositoryGatePolicy(factoryCompact).valid, true);
+  assert.equal(validateRepositoryGatePolicy({...factoryCompact, baseBranch: 'develop'}).reason, 'WEAKENED_BASE_BRANCH');
+  assert.equal(
+    validateRepositoryGatePolicy({...consumerCompact, requireFormalApproval: false}).reason,
+    'WEAKENED_REVIEW_POLICY'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({
+      ...consumerCompact,
+      coveragePolicy: {profile: 'consumer', minLinePercent: 94, minBranchPercent: 90}
+    }).reason,
+    'WEAKENED_OR_INVALID_COVERAGE_POLICY'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({
+      ...factoryCompact,
+      requiredChecks: [{name: 'build-test', appId: 15368}]
+    }).reason,
+    'WEAKENED_REQUIRED_CHECKS'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({
+      ...factoryCompact,
+      mainRequiredChecks: [{name: 'build-test', appId: 15368}]
+    }).reason,
+    'WEAKENED_REQUIRED_CHECKS'
+  );
+  for (const badChecks of [
+    [],
+    [{name: '', appId: 15368}],
+    [{name: ' pad ', appId: 15368}],
+    [{name: 'bad\u0007', appId: 15368}],
+    [{name: 'dup', appId: 15368}, {name: 'dup', appId: 15368}],
+    [{name: 'ok', appId: 0}]
+  ]) {
+    assert.equal(
+      validateRepositoryGatePolicy({...consumerCompact, requiredChecks: badChecks}).reason,
+      'INVALID_REQUIRED_CHECKS'
+    );
+  }
+  assert.equal(
+    validateRepositoryGatePolicy({...consumerCompact, mainRequiredChecks: []}).reason,
+    'INVALID_REQUIRED_CHECKS'
+  );
+  for (const badProtected of ['not-array', ['../escape'], ['Docs/A.md', 'docs/a.md']]) {
+    assert.equal(
+      validateRepositoryGatePolicy({...consumerCompact, protectedPaths: badProtected}).reason,
+      'INVALID_PROTECTED_PATHS'
+    );
+  }
+  for (const badTelemetry of [
+    null,
+    {enabled: 'true', shareSanitizedMetadataWithFactory: false},
+    {enabled: true, shareSanitizedMetadataWithFactory: 'no'},
+    {enabled: false, shareSanitizedMetadataWithFactory: true}
+  ]) {
+    assert.equal(
+      validateRepositoryGatePolicy({...consumerCompact, telemetry: badTelemetry}).reason,
+      'INVALID_TELEMETRY_POLICY'
+    );
+  }
+});
+
+test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce caller policy scoping and additive protectedPaths', () => {
+  const sfPolicy = JSON.parse(readFileSync(new URL('../../.github/softwarefactory-policy.json', import.meta.url), 'utf8'));
+  const chainWithPolicy = buildValidChain();
+  chainWithPolicy.policy = sfPolicy;
+  chainWithPolicy.stages.eventDelivery.repository = 'Jamula/SoftwareFactory';
+  chainWithPolicy.stages.eventDelivery.baseBranch = 'main';
+  assert.equal(verifyCausalProvenanceChain(chainWithPolicy).valid, true);
+
+  // Policy requiring formal approval blocks COMMENTED bot review even on SoftwareFactory
+  const strictFormalChain = structuredClone(chainWithPolicy);
+  strictFormalChain.policy = {...sfPolicy, requireFormalApproval: true};
+  assert.equal(verifyCausalProvenanceChain(strictFormalChain).code, 'REVIEW_NOT_ACCEPTABLE');
+
+  // Policy disabled, invalid, repository/branch mismatch, malformed eventDelivery fields, or weaker coveragePolicy fails closed
+  assert.equal(
+    verifyCausalProvenanceChain({...structuredClone(chainWithPolicy), policy: {...sfPolicy, mode: 'disabled'}}).code,
+    'POLICY_DISABLED'
+  );
+  assert.equal(
+    verifyCausalProvenanceChain({...structuredClone(chainWithPolicy), policy: {bad: true}}).code,
+    'INVALID_GATE_POLICY_SCHEMA'
+  );
+  const wrongRepoChain = structuredClone(chainWithPolicy);
+  wrongRepoChain.stages.eventDelivery.repository = 'other/repo';
+  assert.equal(verifyCausalProvenanceChain(wrongRepoChain).code, 'POLICY_REPOSITORY_MISMATCH');
+
+  const wrongBranchChain = structuredClone(chainWithPolicy);
+  wrongBranchChain.stages.eventDelivery.baseBranch = 'develop';
+  assert.equal(verifyCausalProvenanceChain(wrongBranchChain).code, 'POLICY_REPOSITORY_MISMATCH');
+
+  const badSlugEvent = buildValidChain();
+  badSlugEvent.stages.eventDelivery.repository = 'invalid slug';
+  assert.equal(verifyCausalProvenanceChain(badSlugEvent).code, 'INVALID_EVENT_DELIVERY');
+
+  const badBranchEvent = buildValidChain();
+  badBranchEvent.stages.eventDelivery.baseBranch = 'bad..branch';
+  assert.equal(verifyCausalProvenanceChain(badBranchEvent).code, 'INVALID_EVENT_DELIVERY');
+
+  const weakerChainCov = structuredClone(chainWithPolicy);
+  weakerChainCov.policy = {...sfPolicy, coverage: {line: 99, branch: 96}};
+  weakerChainCov.coveragePolicy = {minLinePercent: 98, minBranchPercent: 95};
+  assert.equal(verifyCausalProvenanceChain(weakerChainCov).code, 'INVALID_COVERAGE_POLICY');
+
+  const stricterChainCov = structuredClone(chainWithPolicy);
+  stricterChainCov.coveragePolicy = {minLinePercent: 99, minBranchPercent: 96};
+  assert.equal(verifyCausalProvenanceChain(stricterChainCov).valid, true);
+
+  // Circuit breaker enforces caller policy additive protectedPaths, disabled posture, and repository/branch binding
+  const consumerPolicy = {
+    version: 1,
+    repository: 'Jamula/Spellbook',
+    repositoryId: CONSUMER_REPO_ID,
+    baseBranch: 'main',
+    coveragePolicy: {profile: 'consumer', minLinePercent: 97, minBranchPercent: 90},
+    requiredChecks: [{name: 'build', appId: 15368}],
+    protectedPaths: ['Spellbook/ReleaseSigning']
+  };
+  const cbAdditiveBlocked = evaluateAntiRogueCircuitBreaker({
+    ...buildValidCircuitBreakerInput(),
+    repositoryId: CONSUMER_REPO_ID,
+    repository: 'Jamula/Spellbook',
+    baseBranch: 'main',
+    policy: consumerPolicy,
+    ownedPaths: ['Spellbook/ReleaseSigning'],
+    touchedPaths: ['Spellbook/ReleaseSigning/cert.json']
+  });
+  assert.equal(cbAdditiveBlocked.allowed, false);
+  assert.equal(cbAdditiveBlocked.primaryViolation, 'PROTECTED_CONTROL_PLANE_TOUCH');
+
+  const cbAdditiveSigned = evaluateAntiRogueCircuitBreaker({
+    ...buildValidCircuitBreakerInput(),
+    repositoryId: CONSUMER_REPO_ID,
+    repository: 'Jamula/Spellbook',
+    baseBranch: 'main',
+    policy: consumerPolicy,
+    ownedPaths: ['Spellbook/ReleaseSigning'],
+    touchedPaths: ['Spellbook/ReleaseSigning/cert.json'],
+    humanOwnerSignOffVerified: true
+  });
+  assert.equal(cbAdditiveSigned.allowed, true);
+  assert.deepEqual(cbAdditiveSigned.protectedTouchedPaths, ['Spellbook/ReleaseSigning/cert.json']);
+
+  assert.equal(
+    evaluateAntiRogueCircuitBreaker({...buildValidCircuitBreakerInput(), policy: {bad: 1}}).primaryViolation,
+    'INVALID_GATE_POLICY_SCHEMA'
+  );
+  assert.equal(
+    evaluateAntiRogueCircuitBreaker({
+      ...buildValidCircuitBreakerInput(),
+      policy: {...sfPolicy, killSwitch: true}
+    }).primaryViolation,
+    'POLICY_DISABLED'
+  );
+  assert.equal(
+    evaluateAntiRogueCircuitBreaker({
+      ...buildValidCircuitBreakerInput(),
+      repositoryId: CONSUMER_REPO_ID,
+      policy: sfPolicy
+    }).primaryViolation,
+    'POLICY_REPOSITORY_MISMATCH'
+  );
+  assert.equal(
+    evaluateAntiRogueCircuitBreaker({
+      ...buildValidCircuitBreakerInput(),
+      repository: 'other/repo',
+      policy: sfPolicy
+    }).primaryViolation,
+    'POLICY_REPOSITORY_MISMATCH'
+  );
+  assert.equal(
+    evaluateAntiRogueCircuitBreaker({
+      ...buildValidCircuitBreakerInput(),
+      baseBranch: 'develop',
+      policy: sfPolicy
+    }).primaryViolation,
+    'POLICY_REPOSITORY_MISMATCH'
+  );
+  assert.equal(
+    evaluateAntiRogueCircuitBreaker({...buildValidCircuitBreakerInput(), repository: 'bad slug'}).primaryViolation,
+    'INVALID_CIRCUIT_BREAKER_INPUT'
+  );
+  assert.equal(
+    evaluateAntiRogueCircuitBreaker({...buildValidCircuitBreakerInput(), baseBranch: 'bad/'}).primaryViolation,
+    'INVALID_CIRCUIT_BREAKER_INPUT'
+  );
+});
+
+  test('enforces repo-attributed usage vs billed-account isolation and requires verified evidence for quota/overage claims', () => {
+  const baseConsumer = {
+    version: 1,
+    repository: 'Jamula/Spellbook',
+    repositoryId: CONSUMER_REPO_ID,
+    baseBranch: 'main',
+    coveragePolicy: {profile: 'consumer', minLinePercent: 97, minBranchPercent: 90},
+    requiredChecks: [{name: 'build', appId: 15368}],
+    protectedPaths: []
+  };
+
+  // Omitted billingAttribution defaults to repo-attributed usage with unverified billing isolation and quota/overage
+  const defaultBilling = validateRepositoryGatePolicy(baseConsumer);
+  assert.equal(defaultBilling.valid, true);
+  assert.deepEqual(defaultBilling.policy.billingAttribution, {
+    usageAttributedToRepository: true,
+    billedAccountIsolated: false,
+    perRepoQuotaVerified: false,
+    zeroOverageHardStopVerified: false,
+    quotaEvidenceRef: null
+  });
+
+  // Explicit unverified posture passes with quotaEvidenceRef omitted or null
+  assert.equal(
+    validateRepositoryGatePolicy({
+      ...baseConsumer,
+      billingAttribution: {
+        usageAttributedToRepository: true,
+        billedAccountIsolated: false,
+        perRepoQuotaVerified: false,
+        zeroOverageHardStopVerified: false
+      }
+    }).valid,
+    true
+  );
+
+  // Claiming billedAccountIsolated, perRepoQuotaVerified, or zeroOverageHardStopVerified without safe quotaEvidenceRef fails closed
+  for (const unverifiedClaim of [
+    {
+      usageAttributedToRepository: true,
+      billedAccountIsolated: true,
+      perRepoQuotaVerified: false,
+      zeroOverageHardStopVerified: false
+    },
+    {
+      usageAttributedToRepository: true,
+      billedAccountIsolated: false,
+      perRepoQuotaVerified: true,
+      zeroOverageHardStopVerified: false,
+      quotaEvidenceRef: null
+    },
+    {
+      usageAttributedToRepository: true,
+      billedAccountIsolated: false,
+      perRepoQuotaVerified: false,
+      zeroOverageHardStopVerified: true,
+      quotaEvidenceRef: '../escape.json'
+    }
+  ]) {
+    assert.equal(
+      validateRepositoryGatePolicy({...baseConsumer, billingAttribution: unverifiedClaim}).reason,
+      'UNVERIFIED_BILLING_OR_QUOTA_CLAIM'
+    );
+  }
+
+  // Rejects attributing consumer usage away from repository or malformed billingAttribution fields
+  for (const invalidBilling of [
+    null,
+    {
+      usageAttributedToRepository: false,
+      billedAccountIsolated: false,
+      perRepoQuotaVerified: false,
+      zeroOverageHardStopVerified: false
+    },
+    {
+      usageAttributedToRepository: true,
+      billedAccountIsolated: 'no',
+      perRepoQuotaVerified: false,
+      zeroOverageHardStopVerified: false
+    },
+    {
+      usageAttributedToRepository: true,
+      billedAccountIsolated: false,
+      perRepoQuotaVerified: 'no',
+      zeroOverageHardStopVerified: false
+    },
+    {
+      usageAttributedToRepository: true,
+      billedAccountIsolated: false,
+      perRepoQuotaVerified: false,
+      zeroOverageHardStopVerified: 'no'
+    },
+    {
+      usageAttributedToRepository: true,
+      billedAccountIsolated: false,
+      perRepoQuotaVerified: false,
+      zeroOverageHardStopVerified: false,
+      quotaEvidenceRef: 'docs/evidence/unused.json'
+    }
+  ]) {
+    assert.equal(
+      validateRepositoryGatePolicy({...baseConsumer, billingAttribution: invalidBilling}).reason,
+      'INVALID_BILLING_ATTRIBUTION_POLICY'
+    );
+  }
+
+  // Validates #205 telemetryLearning consent block (CONSENT_DEFAULT_OFF vs CONSENT_EXPLICIT_OPT_IN and fail-closed schema)
+  assert.equal(defaultBilling.policy.telemetryLearningConsentStatus, 'CONSENT_DEFAULT_OFF');
+  assert.deepEqual(defaultBilling.policy.telemetryLearning.allowedCategories, []);
+
+  const validOptInLearning = {
+    schemaVersion: 1,
+    enabled: true,
+    consentVersion: 1,
+    scope: 'sanitized-stage-and-gate-receipts',
+    targetFactoryRepository: 'Jamula/SoftwareFactory',
+    targetFactoryRepositoryId: 1471342715,
+    retentionDays: 14,
+    allowedCategories: ['stage-latency', 'gate-outcomes']
+  };
+  const optInRes = validateRepositoryGatePolicy({...baseConsumer, telemetryLearning: validOptInLearning});
+  assert.equal(optInRes.valid, true);
+  assert.equal(optInRes.policy.telemetryLearningConsentStatus, 'CONSENT_EXPLICIT_OPT_IN');
+  assert.equal(optInRes.policy.telemetryLearning.retentionDays, 14);
+
+  for (const badTl of [
+    null,
+    {...validOptInLearning, schemaVersion: 2},
+    {...validOptInLearning, enabled: 'yes'},
+    {...validOptInLearning, consentVersion: 2},
+    {...validOptInLearning, scope: 'raw-diffs'},
+    {...validOptInLearning, targetFactoryRepository: 'other/repo'},
+    {...validOptInLearning, targetFactoryRepositoryId: 999},
+    {...validOptInLearning, retentionDays: 0},
+    {...validOptInLearning, retentionDays: 91},
+    {...validOptInLearning, enabled: true, allowedCategories: []},
+    {...validOptInLearning, allowedCategories: ['unknown-category']},
+    {...validOptInLearning, allowedCategories: ['stage-latency', 'stage-latency']}
+  ]) {
+    assert.equal(
+      validateRepositoryGatePolicy({...baseConsumer, telemetryLearning: badTl}).reason,
+      'INVALID_TELEMETRY_LEARNING_POLICY'
+    );
+  }
+});
+
+test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permissions, disabled-by-default install, availability fail-closed checks, and expression safety', () => {
+  const workflowFiles = [
+    'reusable-automode-enqueue.yml',
+    'reusable-kpi-telemetry.yml',
+    'reusable-board-pages.yml'
+  ];
+  for (const name of workflowFiles) {
+    const wf = readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8');
+    assert.equal(wf.includes('\t'), false, name);
+    assert.equal(wf.includes('\r'), false, name);
+    assert.match(wf, /technical availability dependency/, name);
+    assert.match(wf, /\non:\n  workflow_call:\n/, name);
+    assert.match(wf, /\npermissions:\n  contents: read\n/, name);
+    assert.doesNotMatch(wf, /:\s*write\b/, `${name} must not declare any write permission`);
+    assert.match(wf, /enabled:\n[\s\S]*?default: false/, `${name} must default enabled to false`);
+    assert.match(wf, /repository: Jamula\/SoftwareFactory/, name);
+    assert.match(wf, /persist-credentials: false/, name);
+    assert.match(wf, /test "\$\(git -C softwarefactory rev-parse HEAD\)" = "\$FACTORY_REF"/, name);
+    assert.match(wf, /DISABLED_BY_POLICY/, name);
+
+    const usesLines = wf
+      .split('\n')
+      .map(l => l.trim())
+      .filter(l => /^(?:-\s+)?uses:\s+/.test(l));
+    assert.equal(usesLines.length, 3, name);
+    for (const line of usesLines) {
+      assert.match(line, /^(?:-\s+)?uses:\s+actions\/[a-z0-9-]+@[0-9a-f]{40}\s+#\s+v\d+\.\d+\.\d+$/, `${name}: ${line}`);
+    }
+
+    const runBlocks = [...wf.matchAll(/^ {8}run: \|\n((?: {10}.*\n|\n)+)/gm)];
+    assert.ok(runBlocks.length >= 2, name);
+    for (const [, body] of runBlocks) {
+      assert.doesNotMatch(body, /\$\{\{/, `${name} contains unsafe expression in run block`);
+    }
+  }
+
+  const kpiWf = readFileSync(new URL('../../.github/workflows/reusable-kpi-telemetry.yml', import.meta.url), 'utf8');
+  assert.match(kpiWf, /share_with_software_factory:\n[\s\S]*?default: false/);
+  assert.match(kpiWf, /billingAccountingStatus: 'unverified'/);
+  assert.match(kpiWf, /incrementalBilledUsdCents: null/);
+  assert.match(kpiWf, /externalExportPerformed: false/);
+
+  const boardWf = readFileSync(new URL('../../.github/workflows/reusable-board-pages.yml', import.meta.url), 'utf8');
+  assert.match(boardWf, /FACTORY_BOARD_REPO/);
+});
+

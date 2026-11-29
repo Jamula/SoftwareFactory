@@ -1,0 +1,228 @@
+# Ownership & availability contract:
+# - Consumer repositories maintain their own caller workflow, immutable 40-hex SHA pin,
+#   .github/softwarefactory-policy.json, Pages deployment authorization, and 1-commit rollback.
+# - Pinning Jamula/SoftwareFactory introduces a technical availability dependency on that pinned SHA; fails closed if unavailable.
+# - Runs in the caller repository's Actions context (usage attributed to caller repo, never Jamula/SoftwareFactory).
+# - Strictly read-only (zero write scopes or deploy mutations inside this shared workflow) and disabled by default.
+name: Reusable per-repository Live Board static bundle
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: Immutable 40-hex commit SHA of Jamula/SoftwareFactory to execute (fails closed if unavailable).
+        required: true
+        type: string
+      target_repo:
+        description: Optional owner/repo override for FACTORY_BOARD_REPO (must match caller repository).
+        required: false
+        default: ''
+        type: string
+      policy_path:
+        description: Repo-relative path to the caller repository policy JSON on its default branch.
+        required: false
+        default: '.github/softwarefactory-policy.json'
+        type: string
+      enabled:
+        description: Caller opt-in switch (false keeps installed workflow inert after validating policy schema).
+        required: false
+        default: false
+        type: boolean
+      artifact_name:
+        description: Artifact name for the verified static Live Board bundle.
+        required: false
+        default: 'softwarefactory-board-pages-bundle'
+        type: string
+    outputs:
+      status:
+        description: Bundle execution status (DISABLED_BY_POLICY or BUNDLE_READY).
+        value: ${{ jobs.build-board-bundle.outputs.status }}
+      bundle_ready:
+        description: Whether a verified static Live Board bundle artifact was built for the caller repository.
+        value: ${{ jobs.build-board-bundle.outputs.bundle_ready }}
+      target_repo:
+        description: Verified repository slug rendered into the static Live Board bundle.
+        value: ${{ jobs.build-board-bundle.outputs.target_repo }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-board-bundle:
+    name: build-board-bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    outputs:
+      status: ${{ steps.board.outputs.status }}
+      bundle_ready: ${{ steps.board.outputs.bundle_ready }}
+      target_repo: ${{ steps.board.outputs.target_repo }}
+    steps:
+      - name: Verify immutable 40-hex factory_ref and safe input bounds
+        shell: bash
+        env:
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+          CALLER_REPO: ${{ github.repository }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          if [ -n "$TARGET_REPO" ]; then
+            test "$TARGET_REPO" = "$CALLER_REPO"
+          fi
+          [[ "$POLICY_PATH" =~ ^[A-Za-z0-9_./-]{1,240}$ ]]
+          [[ "$POLICY_PATH" != /* && "$POLICY_PATH" != */ && "$POLICY_PATH" != *..* && "$POLICY_PATH" != *//* ]]
+          [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9_.-]{1,120}$ ]]
+
+      - name: Checkout pinned SoftwareFactory Live Board builder only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Jamula/SoftwareFactory
+          ref: ${{ inputs.factory_ref }}
+          path: softwarefactory
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+
+      - name: Validate caller policy and build repository-scoped Live Board bundle
+        id: board
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          CALLER_ENABLED: ${{ inputs.enabled }}
+          KILL_SWITCH: ${{ vars.FACTORY_KILL_SWITCH }}
+          BUNDLE_DIR: ${{ runner.temp }}/sf-board-pages
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v26.13.1"
+          test "$(git -C softwarefactory rev-parse HEAD)" = "$FACTORY_REF"
+          rm -rf "$BUNDLE_DIR"
+          mkdir -p "$BUNDLE_DIR"
+
+          node --input-type=module <<'EOF'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync, readFileSync, statSync, writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          import {
+            isSafeRepoRelativePath,
+            parseRepositoryGatePolicyJson
+          } from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
+
+          function ghJson(args) {
+            return JSON.parse(execFileSync('gh', args, {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}));
+          }
+
+          const repoSlug = String(process.env.REPO_SLUG ?? '');
+          const repoId = Number.parseInt(String(process.env.REPO_ID ?? '0'), 10);
+          const explicitTarget = String(process.env.TARGET_REPO ?? '');
+          const targetRepo = explicitTarget.length > 0 ? explicitTarget : repoSlug;
+          const policyPath = String(process.env.POLICY_PATH ?? '');
+          const callerEnabled = String(process.env.CALLER_ENABLED ?? 'false') === 'true';
+          const killSwitchEnv = String(process.env.KILL_SWITCH ?? '').toLowerCase() === 'true';
+          const bundleDir = String(process.env.BUNDLE_DIR ?? '');
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug) || targetRepo !== repoSlug ||
+              !Number.isSafeInteger(repoId) || repoId <= 0 || !isSafeRepoRelativePath(policyPath)) {
+            throw new Error('INVALID_BOARD_REPO_SCOPE');
+          }
+          const [owner, name] = repoSlug.split('/');
+
+          const repoMeta = ghJson([
+            'api', 'graphql',
+            '-f', 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){databaseId defaultBranchRef{name}}}',
+            '-f', `owner=${owner}`,
+            '-f', `name=${name}`
+          ])?.data?.repository;
+          const defaultBranch = String(repoMeta?.defaultBranchRef?.name ?? '');
+          if (repoMeta?.databaseId !== repoId || !defaultBranch) {
+            throw new Error('UNTRUSTED_CALLER_REPOSITORY_METADATA');
+          }
+
+          const encodedPolicyPath = policyPath.split('/').map(encodeURIComponent).join('/');
+          const contentRes = ghJson([
+            'api',
+            `repos/${owner}/${name}/contents/${encodedPolicyPath}?ref=${encodeURIComponent(defaultBranch)}`
+          ]);
+          if (contentRes?.type !== 'file' || contentRes?.encoding !== 'base64' || typeof contentRes?.content !== 'string') {
+            throw new Error('MISSING_DEFAULT_BRANCH_GATE_POLICY');
+          }
+          const rawPolicyJson = Buffer.from(contentRes.content.replaceAll('\n', ''), 'base64').toString('utf8');
+          const parsedPolicy = parseRepositoryGatePolicyJson(rawPolicyJson, {expectedRepositoryId: repoId});
+          if (!parsedPolicy.valid) {
+            throw new Error(`INVALID_GATE_POLICY:${parsedPolicy.reason}`);
+          }
+          const policy = parsedPolicy.policy;
+          if (policy.repository !== targetRepo || policy.repositoryId !== repoId || policy.baseBranch !== defaultBranch) {
+            throw new Error('POLICY_CALLER_SCOPE_MISMATCH');
+          }
+
+          if (!callerEnabled || killSwitchEnv || policy.effectivelyDisabled) {
+            writeFileSync(
+              join(bundleDir, 'board-status-receipt.json'),
+              `${JSON.stringify({
+                schemaVersion: '1.0.0',
+                shadow: true,
+                readOnly: true,
+                liveMutation: false,
+                status: 'DISABLED_BY_POLICY',
+                bundleReady: false,
+                repository: policy.repository,
+                repositoryId: policy.repositoryId,
+                billingAttribution: policy.billingAttribution
+              }, null, 2)}\n`,
+              'utf8'
+            );
+            appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `status=DISABLED_BY_POLICY\nbundle_ready=false\ntarget_repo=${targetRepo}\n`
+            );
+            process.exit(0);
+          }
+
+          execFileSync(
+            process.execPath,
+            ['softwarefactory/scripts/build-factory-board-pages.mjs', bundleDir],
+            {
+              env: {...process.env, FACTORY_BOARD_REPO: targetRepo},
+              stdio: 'inherit'
+            }
+          );
+
+          for (const asset of ['index.html', 'client.mjs', 'snapshot.json', '.nojekyll']) {
+            if (!statSync(join(bundleDir, asset)).isFile()) {
+              throw new Error(`Missing static Live Board asset: ${asset}`);
+            }
+          }
+          const envelope = JSON.parse(readFileSync(join(bundleDir, 'snapshot.json'), 'utf8'));
+          if (envelope?.config?.repo !== targetRepo || envelope?.snapshot?.ok !== true) {
+            throw new Error(`Unhealthy or mismatched Live Board snapshot for ${targetRepo}`);
+          }
+          appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `status=BUNDLE_READY\nbundle_ready=true\ntarget_repo=${targetRepo}\n`
+          );
+          EOF
+
+      - name: Upload verified static Live Board bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/sf-board-pages
+          include-hidden-files: 'true'
+          if-no-files-found: error
+          retention-days: 7

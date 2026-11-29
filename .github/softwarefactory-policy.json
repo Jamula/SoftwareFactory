@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "repository": "Jamula/SoftwareFactory",
+  "repositoryId": 1471342715,
+  "defaultBranch": "main",
+  "mergeMethod": "squash",
+  "mode": "shadow",
+  "killSwitch": false,
+  "requireFormalApproval": false,
+  "telemetry": {
+    "enabled": false,
+    "shareSanitizedMetadataWithFactory": false
+  },
+  "telemetryLearning": {
+    "schemaVersion": 1,
+    "enabled": false,
+    "consentVersion": 1,
+    "scope": "sanitized-stage-and-gate-receipts",
+    "targetFactoryRepository": "Jamula/SoftwareFactory",
+    "targetFactoryRepositoryId": 1471342715,
+    "retentionDays": 30,
+    "allowedCategories": [
+      "stage-latency",
+      "gate-outcomes",
+      "coverage-counts",
+      "rework-counts",
+      "onboarding-usability"
+    ]
+  },
+  "billingAttribution": {
+    "usageAttributedToRepository": true,
+    "billedAccountIsolated": false,
+    "perRepoQuotaVerified": true,
+    "zeroOverageHardStopVerified": true,
+    "quotaEvidenceRef": "docs/evidence/m01-08-readiness-audit.json"
+  },
+  "coverage": {
+    "line": 98,
+    "branch": 95
+  },
+  "checks": [
+    { "name": "build-test", "appId": 15368 },
+    { "name": "upload-coverage-javascript", "appId": 15368 },
+    { "name": "windows-aspire-runtime", "appId": 15368 }
+  ],
+  "mainRequiredChecks": [
+    { "name": "build-test", "appId": 15368 },
+    { "name": "upload-coverage-javascript", "appId": 15368 },
+    { "name": "windows-aspire-runtime", "appId": 15368 },
+    { "name": "linux-aspire-runtime", "appId": 15368 },
+    { "name": "test-coverage", "appId": 15368 },
+    { "name": "pinned-synthetic-replay / replay", "appId": 15368 },
+    { "name": "linux-dotnet-agents", "appId": 15368 },
+    { "name": "windows-dotnet-agents", "appId": 15368 }
+  ],
+  "reviewers": [
+    "cyrusjamula",
+    "copilot-pull-request-reviewer[bot]"
+  ],
+  "owners": [
+    { "prefix": ".github/", "owner": "cyrusjamula" },
+    { "prefix": "config/", "owner": "cyrusjamula" },
+    { "prefix": "docs/", "owner": "cyrusjamula" },
+    { "prefix": "scripts/", "owner": "cyrusjamula" },
+    { "prefix": "src/", "owner": "cyrusjamula" },
+    { "prefix": "tests/", "owner": "cyrusjamula" },
+    { "prefix": "tools/", "owner": "cyrusjamula" }
+  ],
+  "protectedPaths": [
+    ".github/softwarefactory-policy.json",
+    ".github/workflows",
+    "config",
+    "SECURITY.md",
+    "docs/policy.md",
+    "docs/engineering-standards.md"
+  ],
+  "maxActive": 4,
+  "creditLimit": 100,
+  "riskClasses": [
+    "low",
+    "high"
+  ]
+}

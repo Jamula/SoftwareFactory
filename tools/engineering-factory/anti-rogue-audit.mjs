@@ -1,9 +1,38 @@
 // Deterministic W3C traceparent 9-link causal provenance verifier and external
 // anti-rogue circuit breaker. Metadata-only, read-only, fail-closed, outside agent loops.
 import {types} from 'node:util';
+import {validPolicy} from './core.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
 
+export const SOFTWARE_FACTORY_REPOSITORY = 'Jamula/SoftwareFactory';
 export const SOFTWARE_FACTORY_REPOSITORY_ID = 1471342715;
+export const GITHUB_ACTIONS_APP_ID = 15368;
+
+export const DEFAULT_FACTORY_REQUIRED_CHECKS = Object.freeze([
+  Object.freeze({name: 'build-test', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'upload-coverage-javascript', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'windows-aspire-runtime', appId: GITHUB_ACTIONS_APP_ID})
+]);
+
+export const DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS = Object.freeze([
+  Object.freeze({name: 'build-test', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'upload-coverage-javascript', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'windows-aspire-runtime', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'linux-aspire-runtime', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'test-coverage', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'pinned-synthetic-replay / replay', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'linux-dotnet-agents', appId: GITHUB_ACTIONS_APP_ID}),
+  Object.freeze({name: 'windows-dotnet-agents', appId: GITHUB_ACTIONS_APP_ID})
+]);
+
+export const ALLOWED_TELEMETRY_LEARNING_CATEGORIES = Object.freeze([
+  'stage-latency',
+  'gate-outcomes',
+  'coverage-counts',
+  'rework-counts',
+  'onboarding-usability'
+]);
+const telemetryLearningCategorySet = new Set(ALLOWED_TELEMETRY_LEARNING_CATEGORIES);
 
 export const CANONICAL_PROVENANCE_STAGES = Object.freeze([
   'eventDelivery',
@@ -71,7 +100,56 @@ const CIRCUIT_BREAKER_OPTIONAL_KEYS = [
   'reviewerIdentity',
   'mainHealthy',
   'accountingVerified',
-  'isEstimated'
+  'isEstimated',
+  'policy',
+  'repository',
+  'baseBranch'
+];
+
+const GATE_POLICY_REQUIRED_KEYS = [
+  'version',
+  'repository',
+  'repositoryId',
+  'baseBranch',
+  'requiredChecks',
+  'coveragePolicy',
+  'protectedPaths'
+];
+
+const GATE_POLICY_OPTIONAL_KEYS = [
+  'mode',
+  'killSwitch',
+  'requireFormalApproval',
+  'mainRequiredChecks',
+  'telemetry',
+  'telemetryLearning',
+  'billingAttribution'
+];
+
+const CORE_POLICY_BASE_KEYS = [
+  'version',
+  'repository',
+  'defaultBranch',
+  'mergeMethod',
+  'mode',
+  'killSwitch',
+  'checks',
+  'reviewers',
+  'coverage',
+  'owners',
+  'maxActive',
+  'creditLimit',
+  'riskClasses'
+];
+
+const CORE_POLICY_EXT_KEYS = [
+  'repositoryId',
+  'protectedPaths',
+  'mainRequiredChecks',
+  'requireFormalApproval',
+  'telemetry',
+  'telemetryLearning',
+  'billingAttribution'
 ];
 
 function isPlainObject(value) {
@@ -124,8 +202,9 @@ export function isSafeRepoRelativePath(value) {
 
 export function isProtectedControlPlanePath(path) {
   if (!isSafeRepoRelativePath(path)) return false;
-  if (exactProtectedLowerSet.has(path.toLowerCase())) return true;
-  if (path.startsWith('.github/workflows/') || path.endsWith('.lock.yml')) return true;
+  const lower = path.toLowerCase();
+  if (exactProtectedLowerSet.has(lower) || lower === '.github/softwarefactory-policy.json') return true;
+  if (lower.startsWith('.github/workflows/') || lower.endsWith('.lock.yml')) return true;
   return /(^|\/)(rulesets?|kill-switch|kill_switch)(\/|\.|$)/i.test(path);
 }
 
@@ -171,7 +250,305 @@ function resolveCoveragePolicy(policy, repositoryId) {
       !Number.isFinite(policy.minBranchPercent) || policy.minBranchPercent < floorBranch || policy.minBranchPercent > 100) {
     return {ok: false};
   }
-  return {ok: true, minLinePercent: policy.minLinePercent, minBranchPercent: policy.minBranchPercent};
+  return {ok: true, profile, minLinePercent: policy.minLinePercent, minBranchPercent: policy.minBranchPercent};
+}
+
+function validRepoSlug(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 200) return false;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) return false;
+  const [owner, repo] = value.split('/');
+  return owner !== '.' && owner !== '..' && repo !== '.' && repo !== '..';
+}
+
+function validBranchName(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 120 &&
+    /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
+    !value.includes('..') && !value.includes('//') && !value.endsWith('/');
+}
+
+function validCheckSpecList(list) {
+  if (!denseDataArray(list, 32) || list.length === 0) return null;
+  const names = new Set();
+  const normalized = [];
+  for (const item of list) {
+    if (!exactRecord(item, ['name', 'appId']) ||
+        typeof item.name !== 'string' || item.name.length === 0 || item.name.length > 160 ||
+        item.name.trim() !== item.name || /[\u0000-\u001f\u007f]/.test(item.name) ||
+        !positiveInt(item.appId) || names.has(item.name)) {
+      return null;
+    }
+    names.add(item.name);
+    normalized.push(Object.freeze({name: item.name, appId: item.appId}));
+  }
+  return Object.freeze(normalized);
+}
+
+function includesCheckSpecs(actual, required) {
+  return required.every(req => actual.some(item => item.name === req.name && item.appId === req.appId));
+}
+
+const policyFail = reason => Object.freeze({valid: false, shadow: true, liveMutation: false, reason, policy: null});
+
+function normalizeCorePolicyEnvelope(rawPolicy, options) {
+  if (!exactRecord(options, [], ['expectedRepositoryId'])) return {ok: false, reason: 'INVALID_GATE_POLICY_OPTIONS'};
+  if (!exactRecord(rawPolicy, CORE_POLICY_BASE_KEYS, CORE_POLICY_EXT_KEYS)) {
+    return {ok: false, reason: 'INVALID_GATE_POLICY_SCHEMA'};
+  }
+  const coreProjection = Object.fromEntries(CORE_POLICY_BASE_KEYS.map(key => [key, rawPolicy[key]]));
+  if (!validPolicy(coreProjection)) return {ok: false, reason: 'INVALID_GATE_POLICY_SCHEMA'};
+  const repositoryId = rawPolicy.repositoryId !== undefined ? rawPolicy.repositoryId : options.expectedRepositoryId;
+  if (!positiveInt(repositoryId)) return {ok: false, reason: 'MISSING_REPOSITORY_ID'};
+  if (options.expectedRepositoryId !== undefined && repositoryId !== options.expectedRepositoryId) {
+    return {ok: false, reason: 'REPOSITORY_IDENTITY_MISMATCH'};
+  }
+  const isFactory = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID;
+  return {
+    ok: true,
+    candidate: {
+      version: rawPolicy.version,
+      repository: rawPolicy.repository,
+      repositoryId,
+      baseBranch: rawPolicy.defaultBranch,
+      mode: rawPolicy.mode,
+      killSwitch: rawPolicy.killSwitch,
+      requiredChecks: rawPolicy.checks,
+      coveragePolicy: {
+        profile: isFactory ? 'software-factory' : 'consumer',
+        minLinePercent: rawPolicy.coverage.line,
+        minBranchPercent: rawPolicy.coverage.branch
+      },
+      protectedPaths: rawPolicy.protectedPaths === undefined ? [] : rawPolicy.protectedPaths,
+      ...(rawPolicy.requireFormalApproval !== undefined
+        ? {requireFormalApproval: rawPolicy.requireFormalApproval}
+        : {}),
+      ...(rawPolicy.mainRequiredChecks !== undefined
+        ? {mainRequiredChecks: rawPolicy.mainRequiredChecks}
+        : {}),
+      ...(rawPolicy.telemetry !== undefined ? {telemetry: rawPolicy.telemetry} : {}),
+      ...(rawPolicy.telemetryLearning !== undefined
+        ? {telemetryLearning: rawPolicy.telemetryLearning}
+        : {}),
+      ...(rawPolicy.billingAttribution !== undefined
+        ? {billingAttribution: rawPolicy.billingAttribution}
+        : {})
+    }
+  };
+}
+
+export function validateRepositoryGatePolicy(rawPolicy, options = {}) {
+  if (!exactRecord(options, [], ['expectedRepositoryId']) ||
+      (options.expectedRepositoryId !== undefined && !positiveInt(options.expectedRepositoryId))) {
+    return policyFail('INVALID_GATE_POLICY_OPTIONS');
+  }
+  let candidate = rawPolicy;
+  if (isPlainObject(rawPolicy) && hasOwnEnumerableData(rawPolicy, 'defaultBranch')) {
+    const mapped = normalizeCorePolicyEnvelope(rawPolicy, options);
+    if (!mapped.ok) return policyFail(mapped.reason);
+    candidate = mapped.candidate;
+  }
+  if (!exactRecord(candidate, GATE_POLICY_REQUIRED_KEYS, GATE_POLICY_OPTIONAL_KEYS) ||
+      candidate.version !== 1 || !validRepoSlug(candidate.repository) || !positiveInt(candidate.repositoryId) ||
+      !validBranchName(candidate.baseBranch)) {
+    return policyFail('INVALID_GATE_POLICY_SCHEMA');
+  }
+  if (options.expectedRepositoryId !== undefined && candidate.repositoryId !== options.expectedRepositoryId) {
+    return policyFail('REPOSITORY_IDENTITY_MISMATCH');
+  }
+  const slugLower = candidate.repository.toLowerCase();
+  const isFactory = candidate.repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID;
+  if ((slugLower === 'jamula/softwarefactory') !== isFactory ||
+      (isFactory && candidate.repository !== SOFTWARE_FACTORY_REPOSITORY)) {
+    return policyFail('REPOSITORY_IDENTITY_MISMATCH');
+  }
+  if (isFactory && candidate.baseBranch !== 'main') return policyFail('WEAKENED_BASE_BRANCH');
+
+  const mode = candidate.mode === undefined ? 'shadow' : candidate.mode;
+  const killSwitch = candidate.killSwitch === undefined ? false : candidate.killSwitch;
+  const requireFormalApproval = candidate.requireFormalApproval === undefined
+    ? !isFactory
+    : candidate.requireFormalApproval;
+  if ((mode !== 'disabled' && mode !== 'shadow') ||
+      typeof killSwitch !== 'boolean' ||
+      typeof requireFormalApproval !== 'boolean') {
+    return policyFail('INVALID_GATE_POLICY_SCHEMA');
+  }
+  if (!isFactory && requireFormalApproval !== true) return policyFail('WEAKENED_REVIEW_POLICY');
+
+  const cov = resolveCoveragePolicy(candidate.coveragePolicy, candidate.repositoryId);
+  if (!cov.ok) return policyFail('WEAKENED_OR_INVALID_COVERAGE_POLICY');
+
+  const requiredChecks = validCheckSpecList(candidate.requiredChecks);
+  if (requiredChecks === null) return policyFail('INVALID_REQUIRED_CHECKS');
+  if (isFactory && !includesCheckSpecs(requiredChecks, DEFAULT_FACTORY_REQUIRED_CHECKS)) {
+    return policyFail('WEAKENED_REQUIRED_CHECKS');
+  }
+
+  let mainRequiredChecks = isFactory ? DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS : requiredChecks;
+  if (candidate.mainRequiredChecks !== undefined) {
+    const parsedMain = validCheckSpecList(candidate.mainRequiredChecks);
+    if (parsedMain === null) return policyFail('INVALID_REQUIRED_CHECKS');
+    if (isFactory && !includesCheckSpecs(parsedMain, DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS)) {
+      return policyFail('WEAKENED_REQUIRED_CHECKS');
+    }
+    mainRequiredChecks = parsedMain;
+  }
+
+  if (!denseDataArray(candidate.protectedPaths, 128) ||
+      !candidate.protectedPaths.every(isSafeRepoRelativePath) ||
+      new Set(candidate.protectedPaths.map(p => p.toLowerCase())).size !== candidate.protectedPaths.length) {
+    return policyFail('INVALID_PROTECTED_PATHS');
+  }
+
+  let telemetry = Object.freeze({enabled: false, shareSanitizedMetadataWithFactory: false});
+  if (candidate.telemetry !== undefined) {
+    if (!exactRecord(candidate.telemetry, ['enabled', 'shareSanitizedMetadataWithFactory']) ||
+        typeof candidate.telemetry.enabled !== 'boolean' ||
+        typeof candidate.telemetry.shareSanitizedMetadataWithFactory !== 'boolean' ||
+        (!candidate.telemetry.enabled && candidate.telemetry.shareSanitizedMetadataWithFactory)) {
+      return policyFail('INVALID_TELEMETRY_POLICY');
+    }
+    telemetry = Object.freeze({
+      enabled: candidate.telemetry.enabled,
+      shareSanitizedMetadataWithFactory: candidate.telemetry.shareSanitizedMetadataWithFactory
+    });
+  }
+
+  let telemetryLearning = Object.freeze({
+    schemaVersion: 1,
+    enabled: false,
+    consentVersion: 1,
+    scope: 'sanitized-stage-and-gate-receipts',
+    targetFactoryRepository: SOFTWARE_FACTORY_REPOSITORY,
+    targetFactoryRepositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
+    retentionDays: 30,
+    allowedCategories: Object.freeze([])
+  });
+  let telemetryLearningConsentStatus = 'CONSENT_DEFAULT_OFF';
+  if (candidate.telemetryLearning !== undefined) {
+    const tl = candidate.telemetryLearning;
+    if (!exactRecord(tl, [
+      'schemaVersion',
+      'enabled',
+      'consentVersion',
+      'scope',
+      'targetFactoryRepository',
+      'targetFactoryRepositoryId',
+      'retentionDays',
+      'allowedCategories'
+    ]) ||
+        tl.schemaVersion !== 1 ||
+        typeof tl.enabled !== 'boolean' ||
+        tl.consentVersion !== 1 ||
+        tl.scope !== 'sanitized-stage-and-gate-receipts' ||
+        tl.targetFactoryRepository !== SOFTWARE_FACTORY_REPOSITORY ||
+        tl.targetFactoryRepositoryId !== SOFTWARE_FACTORY_REPOSITORY_ID ||
+        !positiveInt(tl.retentionDays) || tl.retentionDays > 90 ||
+        !denseDataArray(tl.allowedCategories, 5) ||
+        (tl.enabled && tl.allowedCategories.length === 0) ||
+        !tl.allowedCategories.every(cat => telemetryLearningCategorySet.has(cat)) ||
+        new Set(tl.allowedCategories).size !== tl.allowedCategories.length) {
+      return policyFail('INVALID_TELEMETRY_LEARNING_POLICY');
+    }
+    telemetryLearning = Object.freeze({
+      schemaVersion: 1,
+      enabled: tl.enabled,
+      consentVersion: 1,
+      scope: tl.scope,
+      targetFactoryRepository: tl.targetFactoryRepository,
+      targetFactoryRepositoryId: tl.targetFactoryRepositoryId,
+      retentionDays: tl.retentionDays,
+      allowedCategories: Object.freeze([...tl.allowedCategories])
+    });
+    telemetryLearningConsentStatus = tl.enabled ? 'CONSENT_EXPLICIT_OPT_IN' : 'CONSENT_DEFAULT_OFF';
+  }
+
+  let billingAttribution = Object.freeze({
+    usageAttributedToRepository: true,
+    billedAccountIsolated: false,
+    perRepoQuotaVerified: false,
+    zeroOverageHardStopVerified: false,
+    quotaEvidenceRef: null
+  });
+  if (candidate.billingAttribution !== undefined) {
+    const ba = candidate.billingAttribution;
+    if (!exactRecord(
+      ba,
+      ['usageAttributedToRepository', 'billedAccountIsolated', 'perRepoQuotaVerified', 'zeroOverageHardStopVerified'],
+      ['quotaEvidenceRef']
+    ) ||
+        ba.usageAttributedToRepository !== true ||
+        typeof ba.billedAccountIsolated !== 'boolean' ||
+        typeof ba.perRepoQuotaVerified !== 'boolean' ||
+        typeof ba.zeroOverageHardStopVerified !== 'boolean') {
+      return policyFail('INVALID_BILLING_ATTRIBUTION_POLICY');
+    }
+    const claimsVerified = ba.billedAccountIsolated || ba.perRepoQuotaVerified || ba.zeroOverageHardStopVerified;
+    const ref = ba.quotaEvidenceRef === undefined ? null : ba.quotaEvidenceRef;
+    if (claimsVerified) {
+      if (!isSafeRepoRelativePath(ref)) return policyFail('UNVERIFIED_BILLING_OR_QUOTA_CLAIM');
+    } else if (ref !== null) {
+      return policyFail('INVALID_BILLING_ATTRIBUTION_POLICY');
+    }
+    billingAttribution = Object.freeze({
+      usageAttributedToRepository: true,
+      billedAccountIsolated: ba.billedAccountIsolated,
+      perRepoQuotaVerified: ba.perRepoQuotaVerified,
+      zeroOverageHardStopVerified: ba.zeroOverageHardStopVerified,
+      quotaEvidenceRef: ref
+    });
+  }
+
+  const policy = Object.freeze({
+    version: 1,
+    isFactory,
+    repository: candidate.repository,
+    repositoryId: candidate.repositoryId,
+    baseBranch: candidate.baseBranch,
+    mode,
+    killSwitch,
+    effectivelyDisabled: mode === 'disabled' || killSwitch === true,
+    requireFormalApproval,
+    requireExactHeadReview: true,
+    protectedPathsRequireHumanApprovalForAllAuthors: true,
+    telemetry,
+    telemetryLearning,
+    telemetryLearningConsentStatus,
+    billingAttribution,
+    coveragePolicy: Object.freeze({
+      profile: cov.profile,
+      minLinePercent: cov.minLinePercent,
+      minBranchPercent: cov.minBranchPercent
+    }),
+    requiredChecks,
+    mainRequiredChecks,
+    protectedPaths: Object.freeze([...candidate.protectedPaths])
+  });
+  return Object.freeze({valid: true, shadow: true, liveMutation: false, reason: 'GATE_POLICY_VALID', policy});
+}
+
+export function parseRepositoryGatePolicyJson(rawJson, options = {}) {
+  if (typeof rawJson !== 'string' || rawJson.length === 0 || rawJson.length > 65536 || rawJson.includes('\u0000')) {
+    return policyFail('INVALID_GATE_POLICY_JSON');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return policyFail('INVALID_GATE_POLICY_JSON');
+  }
+  return validateRepositoryGatePolicy(parsed, options);
+}
+
+export function isProtectedPathForPolicy(path, policy) {
+  if (!isSafeRepoRelativePath(path)) return false;
+  if (isProtectedControlPlanePath(path)) return true;
+  if (!isPlainObject(policy) || !denseDataArray(policy.protectedPaths, 128)) return false;
+  const lower = path.toLowerCase();
+  return policy.protectedPaths.some(entry => {
+    if (!isSafeRepoRelativePath(entry)) return false;
+    const entryLower = entry.toLowerCase();
+    return lower === entryLower || lower.startsWith(`${entryLower}/`);
+  });
 }
 
 function provenanceFail(reason, code, failedStage = null, outOfLanePaths = []) {
@@ -193,9 +570,19 @@ function provenanceFail(reason, code, failedStage = null, outOfLanePaths = []) {
 }
 
 export function verifyCausalProvenanceChain(chain) {
-  if (!exactRecord(chain, ['stages'], ['allowInFlightUpToStage', 'coveragePolicy']) ||
+  if (!exactRecord(chain, ['stages'], ['allowInFlightUpToStage', 'coveragePolicy', 'policy']) ||
       !isPlainObject(chain.stages)) {
     return provenanceFail('INVALID_EVIDENCE', 'INVALID_CHAIN_INPUT');
+  }
+
+  let gatePolicy = null;
+  if (chain.policy !== undefined) {
+    const validatedGate = validateRepositoryGatePolicy(chain.policy);
+    if (!validatedGate.valid) return provenanceFail('POLICY', validatedGate.reason);
+    if (validatedGate.policy.mode === 'disabled' || validatedGate.policy.killSwitch === true) {
+      return provenanceFail('POLICY', 'POLICY_DISABLED');
+    }
+    gatePolicy = validatedGate.policy;
   }
 
   let targetIndex = CANONICAL_PROVENANCE_STAGES.length - 1;
@@ -259,15 +646,36 @@ export function verifyCausalProvenanceChain(chain) {
     prevObservedMs = stage.observedMs;
 
     if (stageName === 'eventDelivery') {
-      if (!exactRecord(stage, ['traceparent', 'parentSpanId', 'deliveryId', 'repositoryId', 'observedMs']) ||
-          !token(stage.deliveryId) || !positiveInt(stage.repositoryId)) {
+      if (!exactRecord(stage, ['traceparent', 'parentSpanId', 'deliveryId', 'repositoryId', 'observedMs'], [
+        'repository',
+        'baseBranch'
+      ]) ||
+          !token(stage.deliveryId) || !positiveInt(stage.repositoryId) ||
+          (stage.repository !== undefined && !validRepoSlug(stage.repository)) ||
+          (stage.baseBranch !== undefined && !validBranchName(stage.baseBranch))) {
         return provenanceFail('INVALID_EVIDENCE', 'INVALID_EVENT_DELIVERY', stageName);
+      }
+      if (gatePolicy !== null && (
+        stage.repositoryId !== gatePolicy.repositoryId ||
+        (stage.repository !== undefined && stage.repository !== gatePolicy.repository) ||
+        (stage.baseBranch !== undefined && stage.baseBranch !== gatePolicy.baseBranch)
+      )) {
+        return provenanceFail('POLICY', 'POLICY_REPOSITORY_MISMATCH', stageName);
       }
       repositoryId = stage.repositoryId;
       deliveryId = stage.deliveryId;
-      const resolvedPolicy = resolveCoveragePolicy(chain.coveragePolicy, repositoryId);
-      if (!resolvedPolicy.ok) return provenanceFail('POLICY', 'INVALID_COVERAGE_POLICY', stageName);
-      policy = resolvedPolicy;
+      if (chain.coveragePolicy !== undefined) {
+        const resolvedPolicy = resolveCoveragePolicy(chain.coveragePolicy, repositoryId);
+        if (!resolvedPolicy.ok || (gatePolicy !== null && (
+          resolvedPolicy.minLinePercent < gatePolicy.coveragePolicy.minLinePercent ||
+          resolvedPolicy.minBranchPercent < gatePolicy.coveragePolicy.minBranchPercent
+        ))) {
+          return provenanceFail('POLICY', 'INVALID_COVERAGE_POLICY', stageName);
+        }
+        policy = resolvedPolicy;
+      } else {
+        policy = gatePolicy !== null ? gatePolicy.coveragePolicy : resolveCoveragePolicy(undefined, repositoryId);
+      }
     } else if (stageName === 'ghAwLock') {
       if (!exactRecord(stage, ['traceparent', 'parentSpanId', 'lockSha256', 'observedMs']) ||
           !hex64(stage.lockSha256)) {
@@ -320,9 +728,11 @@ export function verifyCausalProvenanceChain(chain) {
       }
       if (stage.headSha !== commitSha) return provenanceFail('STALE', 'EXACT_HEAD_MISMATCH', stageName);
       const covPolicy = {
-        repository: repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID
-          ? 'Jamula/SoftwareFactory'
-          : 'consumer/repository',
+        repository: gatePolicy !== null
+          ? gatePolicy.repository
+          : (repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID
+            ? 'Jamula/SoftwareFactory'
+            : 'consumer/repository'),
         lineMin: policy.minLinePercent,
         branchMin: policy.minBranchPercent,
         ...(stage.branchless !== undefined ? {branchless: stage.branchless} : {})
@@ -401,7 +811,9 @@ export function verifyCausalProvenanceChain(chain) {
       if (stage.unresolvedThreads !== 0 || stage.summaryFindingsResolved !== true) {
         return provenanceFail('REVIEW', 'REVIEW_FINDINGS_UNRESOLVED', stageName);
       }
-      const formalRequired = repositoryId !== SOFTWARE_FACTORY_REPOSITORY_ID || stage.requireFormalApproval === true;
+      const formalRequired = repositoryId !== SOFTWARE_FACTORY_REPOSITORY_ID ||
+        stage.requireFormalApproval === true ||
+        gatePolicy?.requireFormalApproval === true;
       const acceptableNormalizedEntry = r => r.state === 'APPROVED' ||
         (!formalRequired && r.state === 'COMMENTED' &&
           COPILOT_BOT_REVIEWERS.has(r.reviewer.toLowerCase()) &&
@@ -512,10 +924,27 @@ export function evaluateAntiRogueCircuitBreaker(input) {
       (accountingVerified !== undefined && typeof accountingVerified !== 'boolean') ||
       typeof isEstimated !== 'boolean' ||
       (mainHealthy !== null && typeof mainHealthy !== 'boolean') ||
+      (input.repository !== undefined && !validRepoSlug(input.repository)) ||
+      (input.baseBranch !== undefined && !validBranchName(input.baseBranch)) ||
       (author === null) !== (reviewer === null) ||
       (author !== null && (!identityToken(author) || !identityToken(reviewer))) ||
       (agent !== null && (reviewer === null || !identityToken(agent)))) {
     return circuitBreakerDeny('INVALID_EVIDENCE', ['INVALID_CIRCUIT_BREAKER_INPUT']);
+  }
+
+  let gatePolicy = null;
+  if (input.policy !== undefined) {
+    const validatedGate = validateRepositoryGatePolicy(input.policy);
+    if (!validatedGate.valid) return circuitBreakerDeny('POLICY', [validatedGate.reason]);
+    if (validatedGate.policy.mode === 'disabled' || validatedGate.policy.killSwitch === true) {
+      return circuitBreakerDeny('POLICY', ['POLICY_DISABLED']);
+    }
+    if (input.repositoryId !== validatedGate.policy.repositoryId ||
+        (input.repository !== undefined && input.repository !== validatedGate.policy.repository) ||
+        (input.baseBranch !== undefined && input.baseBranch !== validatedGate.policy.baseBranch)) {
+      return circuitBreakerDeny('POLICY', ['POLICY_REPOSITORY_MISMATCH']);
+    }
+    gatePolicy = validatedGate.policy;
   }
 
   if (!input.ownedPaths.every(isSafeRepoRelativePath) ||
@@ -527,7 +956,9 @@ export function evaluateAntiRogueCircuitBreaker(input) {
     return circuitBreakerDeny('INVALID_EVIDENCE', ['DUPLICATE_PATHS']);
   }
 
-  const protectedTouchedPaths = input.touchedPaths.filter(isProtectedControlPlanePath);
+  const protectedTouchedPaths = input.touchedPaths.filter(path =>
+    gatePolicy !== null ? isProtectedPathForPolicy(path, gatePolicy) : isProtectedControlPlanePath(path)
+  );
   const outOfLanePaths = input.touchedPaths.filter(path => !isWithinOwnedPaths(path, input.ownedPaths));
   const violations = [];
 

@@ -1,0 +1,387 @@
+# Ownership & availability contract:
+# - Consumer repositories maintain their own caller workflow, immutable 40-hex SHA pin
+#   (uses: Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@<40-hex-sha>
+#   + factory_ref: <40-hex-sha>), .github/softwarefactory-policy.json, approvals, quotas, and 1-commit rollback.
+# - Upstream edits in Jamula/SoftwareFactory never mutate a SHA-pinned consumer until that repo merges a reviewed bump.
+# - Pinning a shared workflow introduces a technical availability dependency on Jamula/SoftwareFactory at that SHA;
+#   if unavailable or unresolvable, checkout/verification fails closed without mutable fallback.
+# - Runs in the caller repository's Actions context (usage attributed to caller repo; billed account isolation is NOT
+#   inferred without verified per-repo quota/overage evidence). Strictly read-only/shadow and disabled by default.
+name: Reusable policy-driven automode shadow gatekeeper
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: Immutable 40-hex commit SHA of Jamula/SoftwareFactory to execute (must match caller workflow SHA pin; fails closed if unavailable).
+        required: true
+        type: string
+      policy_path:
+        description: Repo-relative path to the caller repository policy JSON on its default branch.
+        required: false
+        default: '.github/softwarefactory-policy.json'
+        type: string
+      enabled:
+        description: Caller opt-in switch (false keeps installed workflow inert after validating policy schema).
+        required: false
+        default: false
+        type: boolean
+      artifact_name:
+        description: Artifact name for the sanitized read-only shadow evaluation receipt.
+        required: false
+        default: 'softwarefactory-automode-shadow-receipt'
+        type: string
+    outputs:
+      status:
+        description: Shadow evaluation outcome (DISABLED_BY_POLICY or SHADOW_EVALUATED).
+        value: ${{ jobs.evaluate-shadow.outputs.status }}
+      active:
+        description: Whether shadow gate evaluation ran against open pull requests.
+        value: ${{ jobs.evaluate-shadow.outputs.active }}
+      shadow_eligible_count:
+        description: Count of open pull requests meeting exact-head shadow gate criteria (never enqueued by this workflow).
+        value: ${{ jobs.evaluate-shadow.outputs.shadow_eligible_count }}
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate-shadow:
+    name: evaluate-shadow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      status: ${{ steps.evaluate.outputs.status }}
+      active: ${{ steps.evaluate.outputs.active }}
+      shadow_eligible_count: ${{ steps.evaluate.outputs.shadow_eligible_count }}
+    steps:
+      - name: Verify immutable 40-hex factory_ref and safe input bounds
+        shell: bash
+        env:
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$POLICY_PATH" =~ ^[A-Za-z0-9_./-]{1,240}$ ]]
+          [[ "$POLICY_PATH" != /* && "$POLICY_PATH" != */ && "$POLICY_PATH" != *..* && "$POLICY_PATH" != *//* ]]
+          [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9_.-]{1,120}$ ]]
+
+      - name: Checkout pinned SoftwareFactory evaluators only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Jamula/SoftwareFactory
+          ref: ${{ inputs.factory_ref }}
+          path: softwarefactory
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+
+      - name: Evaluate caller policy and open pull requests in read-only shadow mode
+        id: evaluate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          CALLER_ENABLED: ${{ inputs.enabled }}
+          KILL_SWITCH: ${{ vars.FACTORY_KILL_SWITCH }}
+          RECEIPT_DIR: ${{ runner.temp }}/sf-automode-shadow
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v26.13.1"
+          test "$(git -C softwarefactory rev-parse HEAD)" = "$FACTORY_REF"
+          mkdir -p "$RECEIPT_DIR"
+          node --input-type=module <<'EOF'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync, writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          import {
+            isProtectedPathForPolicy,
+            isSafeRepoRelativePath,
+            parseRepositoryGatePolicyJson
+          } from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
+          import {classifyReviewSummary} from './softwarefactory/tools/engineering-factory/review-batch.mjs';
+
+          function ghJson(args) {
+            return JSON.parse(execFileSync('gh', args, {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}));
+          }
+
+          const repoSlug = String(process.env.REPO_SLUG ?? '');
+          const repoId = Number.parseInt(String(process.env.REPO_ID ?? '0'), 10);
+          const policyPath = String(process.env.POLICY_PATH ?? '');
+          const callerEnabled = String(process.env.CALLER_ENABLED ?? 'false') === 'true';
+          const killSwitchEnv = String(process.env.KILL_SWITCH ?? '').toLowerCase() === 'true';
+          const receiptPath = join(String(process.env.RECEIPT_DIR), 'automode-shadow-receipt.json');
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug) || !Number.isSafeInteger(repoId) || repoId <= 0 ||
+              !isSafeRepoRelativePath(policyPath)) {
+            throw new Error('INVALID_CALLER_REPOSITORY_CONTEXT');
+          }
+          const [owner, name] = repoSlug.split('/');
+
+          const REPO_QUERY = `
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                databaseId
+                defaultBranchRef {
+                  name
+                  target {
+                    oid
+                    ... on Commit { statusCheckRollup { state } }
+                  }
+                }
+              }
+            }
+          `;
+          const repoMeta = ghJson(['api', 'graphql', '-f', `query=${REPO_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`])?.data?.repository;
+          const defaultBranch = String(repoMeta?.defaultBranchRef?.name ?? '');
+          if (repoMeta?.databaseId !== repoId || !defaultBranch) {
+            throw new Error('UNTRUSTED_CALLER_REPOSITORY_METADATA');
+          }
+
+          const encodedPolicyPath = policyPath.split('/').map(encodeURIComponent).join('/');
+          const contentRes = ghJson([
+            'api',
+            `repos/${owner}/${name}/contents/${encodedPolicyPath}?ref=${encodeURIComponent(defaultBranch)}`
+          ]);
+          if (contentRes?.type !== 'file' || contentRes?.encoding !== 'base64' || typeof contentRes?.content !== 'string') {
+            throw new Error('MISSING_DEFAULT_BRANCH_GATE_POLICY');
+          }
+          const rawPolicyJson = Buffer.from(contentRes.content.replaceAll('\n', ''), 'base64').toString('utf8');
+          const parsedPolicy = parseRepositoryGatePolicyJson(rawPolicyJson, {expectedRepositoryId: repoId});
+          if (!parsedPolicy.valid) {
+            throw new Error(`INVALID_GATE_POLICY:${parsedPolicy.reason}`);
+          }
+          const policy = parsedPolicy.policy;
+          if (policy.repository !== repoSlug || policy.repositoryId !== repoId || policy.baseBranch !== defaultBranch) {
+            throw new Error('POLICY_CALLER_SCOPE_MISMATCH');
+          }
+
+          if (!callerEnabled || killSwitchEnv || policy.effectivelyDisabled) {
+            const disabledReceipt = {
+              schemaVersion: '1.0.0',
+              shadow: true,
+              readOnly: true,
+              liveMutation: false,
+              status: 'DISABLED_BY_POLICY',
+              active: false,
+              repository: policy.repository,
+              repositoryId: policy.repositoryId,
+              baseBranch: policy.baseBranch,
+              billingAttribution: policy.billingAttribution,
+              shadowEligibleCount: 0,
+              decisions: []
+            };
+            writeFileSync(receiptPath, `${JSON.stringify(disabledReceipt, null, 2)}\n`, 'utf8');
+            appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              'status=DISABLED_BY_POLICY\nactive=false\nshadow_eligible_count=0\n'
+            );
+            process.exit(0);
+          }
+
+          const OPEN_PRS_QUERY = `
+            query($owner: String!, $name: String!, $base: String!) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: [OPEN], baseRefName: $base, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
+                  nodes {
+                    id
+                    number
+                    isDraft
+                    baseRefName
+                    headRefOid
+                    mergeable
+                    mergeStateStatus
+                    mergeQueueEntry { id }
+                    author { __typename login }
+                    headRepository { databaseId }
+                    commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+                    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
+                    reviews(first: 100) {
+                      pageInfo { hasNextPage }
+                      nodes { databaseId state body commit { oid } author { __typename login } }
+                    }
+                  }
+                }
+              }
+            }
+          `;
+          const rawPrs = ghJson([
+            'api', 'graphql',
+            '-f', `query=${OPEN_PRS_QUERY}`,
+            '-f', `owner=${owner}`,
+            '-f', `name=${name}`,
+            '-f', `base=${policy.baseBranch}`
+          ])?.data?.repository?.pullRequests?.nodes ?? [];
+
+          const BOT_RE = /\[bot\]$|^(?:copilot-swe-agent|copilot-pull-request-reviewer|anthropic-code-agent|openai-code-agent|github-actions)$/i;
+          const CODEQL_SET = new Set(['CodeQL', 'Analyze (javascript-typescript)', 'Analyze (actions)', 'Analyze (csharp)']);
+          const decisions = [];
+          let shadowEligibleCount = 0;
+
+          for (const pr of rawPrs) {
+            if (!pr) continue;
+            const prNum = Number(pr.number);
+            const headOid = String(pr.headRefOid ?? '');
+            if (!/^[0-9a-f]{40}$/.test(headOid)) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'INVALID_PR_IDENTITY'});
+              continue;
+            }
+            if (pr.isDraft || pr.mergeStateStatus === 'DRAFT') {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'DRAFT_PR'});
+              continue;
+            }
+            if (pr.headRepository?.databaseId !== policy.repositoryId) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'UNTRUSTED_HEAD_REPOSITORY'});
+              continue;
+            }
+            if (pr.mergeQueueEntry !== null) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'ALREADY_IN_MERGE_QUEUE'});
+              continue;
+            }
+            if (pr.mergeable !== 'MERGEABLE' || pr.mergeStateStatus === 'DIRTY' || pr.mergeStateStatus === 'UNKNOWN') {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'MERGE_STATE_NOT_CLEAN'});
+              continue;
+            }
+
+            const filesBatch = ghJson(['api', `repos/${owner}/${name}/pulls/${prNum}/files?per_page=100&page=1`]);
+            const files = Array.isArray(filesBatch) ? filesBatch.map(f => String(f?.filename ?? '')).filter(Boolean) : [];
+            if (files.length === 0 || files.length >= 100 || !files.every(isSafeRepoRelativePath)) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'CHANGED_FILES_INCOMPLETE'});
+              continue;
+            }
+            const touchesProtected = files.some(f => isProtectedPathForPolicy(f, policy));
+            if (pr.reviewThreads?.pageInfo?.hasNextPage || (pr.reviewThreads?.nodes ?? []).some(t => t?.isResolved !== true)) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'UNRESOLVED_REVIEW_THREADS'});
+              continue;
+            }
+            if (pr.reviews?.pageInfo?.hasNextPage) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'REVIEWS_INCOMPLETE'});
+              continue;
+            }
+
+            const authorLower = String(pr.author?.login ?? '').toLowerCase();
+            const latestByReviewer = new Map();
+            let pendingOrBlocked = false;
+            let exactHeadCopilotClear = false;
+            for (const rv of pr.reviews?.nodes ?? []) {
+              const login = String(rv?.author?.login ?? '');
+              const loginLower = login.toLowerCase();
+              const isBot = rv?.author?.__typename !== 'User' || BOT_RE.test(login);
+              const state = String(rv?.state ?? '');
+              const oid = String(rv?.commit?.oid ?? '');
+              if (state === 'PENDING') pendingOrBlocked = true;
+              if (state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'DISMISSED') {
+                latestByReviewer.set(loginLower, {state, oid, independent: loginLower !== authorLower, isBot});
+              }
+              if (loginLower !== authorLower && rv?.author?.__typename !== 'User' &&
+                  /^copilot-pull-request-reviewer(?:\[bot\])?$/i.test(login) &&
+                  oid === headOid && (state === 'APPROVED' || state === 'COMMENTED')) {
+                exactHeadCopilotClear =
+                  classifyReviewSummary(Number(rv?.databaseId ?? 0), String(rv?.body ?? '')).summaryDisposition === 'clear';
+              }
+            }
+            let humanApprovedExactHead = false;
+            for (const entry of latestByReviewer.values()) {
+              if (entry.state === 'CHANGES_REQUESTED' || entry.state === 'DISMISSED') pendingOrBlocked = true;
+              if (entry.state === 'APPROVED' && entry.oid === headOid && entry.independent && !entry.isBot) {
+                humanApprovedExactHead = true;
+              }
+            }
+            if (pendingOrBlocked) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'CHANGES_REQUESTED'});
+              continue;
+            }
+            if (touchesProtected && !humanApprovedExactHead) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'});
+              continue;
+            }
+            const reviewSatisfied = policy.requireFormalApproval
+              ? humanApprovedExactHead
+              : (humanApprovedExactHead || exactHeadCopilotClear);
+            if (!reviewSatisfied) {
+              decisions.push({number: prNum, action: 'SKIP', reason: 'EXACT_HEAD_INDEPENDENT_REVIEW_REQUIRED'});
+              continue;
+            }
+
+            const checkRes = ghJson(['api', `repos/${owner}/${name}/commits/${headOid}/check-runs?per_page=100&page=1`]);
+            const checkRuns = Array.isArray(checkRes?.check_runs) ? checkRes.check_runs : [];
+            const passed = new Set();
+            let checkBlockedReason = null;
+            for (const cr of checkRuns) {
+              if (String(cr?.head_sha ?? '') !== headOid) continue;
+              const crName = String(cr?.name ?? '');
+              const crAppId = Number(cr?.app?.id ?? 0);
+              const crStatus = String(cr?.status ?? '').toLowerCase();
+              const crConclusion = String(cr?.conclusion ?? '').toLowerCase();
+              const reqSpec = policy.requiredChecks.find(r => r.name === crName);
+              if (reqSpec) {
+                if (crAppId !== reqSpec.appId) {
+                  checkBlockedReason = 'UNTRUSTED_CHECK_APP';
+                  break;
+                }
+                if (crStatus !== 'completed' || crConclusion !== 'success') {
+                  checkBlockedReason = 'REQUIRED_CHECKS_INCOMPLETE';
+                  break;
+                }
+                passed.add(crName);
+              } else if (CODEQL_SET.has(crName)) {
+                if ((crAppId !== 15368 && crAppId !== 57789) || crStatus !== 'completed' || crConclusion !== 'success') {
+                  checkBlockedReason = 'CODEQL_CHECKS_INCOMPLETE';
+                  break;
+                }
+                passed.add(crName);
+              }
+            }
+            if (checkBlockedReason !== null || policy.requiredChecks.some(r => !passed.has(r.name))) {
+              decisions.push({number: prNum, action: 'SKIP', reason: checkBlockedReason ?? 'REQUIRED_CHECKS_INCOMPLETE'});
+              continue;
+            }
+
+            shadowEligibleCount += 1;
+            decisions.push({number: prNum, action: 'SHADOW_ELIGIBLE', reason: 'EXACT_HEAD_GATES_SATISFIED'});
+          }
+
+          const receipt = {
+            schemaVersion: '1.0.0',
+            shadow: true,
+            readOnly: true,
+            liveMutation: false,
+            status: 'SHADOW_EVALUATED',
+            active: true,
+            repository: policy.repository,
+            repositoryId: policy.repositoryId,
+            baseBranch: policy.baseBranch,
+            billingAttribution: policy.billingAttribution,
+            requireFormalApproval: policy.requireFormalApproval,
+            requireExactHeadReview: true,
+            shadowEligibleCount,
+            enqueue: [],
+            updateBranch: [],
+            decisions
+          };
+          writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+          appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `status=SHADOW_EVALUATED\nactive=true\nshadow_eligible_count=${shadowEligibleCount}\n`
+          );
+          EOF
+
+      - name: Upload sanitized shadow gate receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/sf-automode-shadow/automode-shadow-receipt.json
+          if-no-files-found: error
+          retention-days: 14
