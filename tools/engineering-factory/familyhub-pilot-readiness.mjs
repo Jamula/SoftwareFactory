@@ -17,6 +17,7 @@ export const FAMILYHUB_READINESS_ISSUE_NUMBER = 81;
 export const UPSTREAM_M01_ISSUE_NUMBER = 10;
 export const UPSTREAM_ONBOARDING_ISSUE_NUMBER = 13;
 export const UPSTREAM_SPELLBOOK_ISSUE_NUMBER = 11;
+export const UPSTREAM_FAMILYTREE_ISSUE_NUMBER = 36;
 export const FAMILYHUB_REQUIRED_CHECK_CONTEXTS = Object.freeze(['copilot-review', 'validate']);
 export const FAMILYHUB_MIN_COVERAGE = Object.freeze({
   line: CONSUMER_BASELINE_COVERAGE.line,
@@ -144,6 +145,18 @@ const DENIAL_SUITE_KEYS = Object.freeze([
   'missingValidateCheck'
 ]);
 
+const OPTIONAL_INPUT_KEYS = Object.freeze(['aiCreditQuota']);
+const ALLOWED_INPUT_KEYS = new Set([...INPUT_KEYS, ...OPTIONAL_INPUT_KEYS]);
+
+const AI_CREDIT_QUOTA_KEYS = Object.freeze([
+  'accountingSource',
+  'isEstimated',
+  'remainingAiCredits',
+  'runAiCreditsRequired',
+  'paidOverageEnabled',
+  'overageHardStopUsdCents'
+]);
+
 const ownData = (obj, key) => {
   const desc = Object.getOwnPropertyDescriptor(obj, key);
   return Boolean(desc && desc.enumerable && Object.hasOwn(desc, 'value'));
@@ -259,10 +272,26 @@ const validCandidateShape = candidate =>
   nonNegInt(candidate.reviewSummary.unresolvedInlineThreads) &&
   validSnapshotShape(candidate.snapshot);
 
+const validAiCreditQuotaShape = quota =>
+  quota === null ||
+  (exact(quota, AI_CREDIT_QUOTA_KEYS) &&
+    text(quota.accountingSource) &&
+    bool(quota.isEstimated) &&
+    (quota.remainingAiCredits === null || Number.isSafeInteger(quota.remainingAiCredits)) &&
+    Number.isSafeInteger(quota.runAiCreditsRequired) &&
+    bool(quota.paidOverageEnabled) &&
+    Number.isSafeInteger(quota.overageHardStopUsdCents));
+
+const validTopLevelInputKeys = input =>
+  isRecord(input) &&
+  Object.keys(input).every(key => ALLOWED_INPUT_KEYS.has(key)) &&
+  INPUT_KEYS.every(key => Object.hasOwn(input, key));
+
 const validInputShape = input =>
   plainJson(input, 0, new WeakSet(), { remaining: 5000 }) &&
-  exact(input, INPUT_KEYS) &&
+  validTopLevelInputKeys(input) &&
   BOOLEAN_INPUT_KEYS.every(k => bool(input[k])) &&
+  (!Object.hasOwn(input, 'aiCreditQuota') || validAiCreditQuotaShape(input.aiCreditQuota)) &&
   validAuthorizationShape(input.authorization) &&
   validOnboardingEnvelope(input.onboardingPackage) &&
   Array.isArray(input.peerOnboardingPackages) &&
@@ -364,6 +393,10 @@ export function evaluateFamilyHubShadowReadiness(input) {
     return deny('SPELLBOOK_PILOT_NOT_ACCEPTED');
   }
 
+  if (!input.familyTreePilotAccepted) {
+    return deny('FAMILYTREE_PILOT_NOT_ACCEPTED');
+  }
+
   if (
     !input.productionDeploymentIsolated ||
     input.liveProductionDeployAllowed ||
@@ -398,6 +431,22 @@ export function evaluateFamilyHubShadowReadiness(input) {
     auth.authorizedRepositoryId !== pkg.repositoryId
   ) {
     return deny('AUTHORIZATION_REPO_MISMATCH');
+  }
+
+  const quota = Object.hasOwn(input, 'aiCreditQuota') ? input.aiCreditQuota : null;
+  if (
+    quota === null ||
+    quota.accountingSource !== 'verified' ||
+    quota.isEstimated !== false ||
+    !posInt(quota.runAiCreditsRequired) ||
+    !posInt(quota.remainingAiCredits) ||
+    quota.remainingAiCredits < quota.runAiCreditsRequired ||
+    quota.remainingAiCredits > policy.creditLimit ||
+    snap.remainingCredits !== quota.remainingAiCredits ||
+    quota.paidOverageEnabled !== false ||
+    !Object.is(quota.overageHardStopUsdCents, 0)
+  ) {
+    return deny('AI_CREDIT_QUOTA_MISSING_OR_ESTIMATED');
   }
 
   const declaredRequiredContexts = new Set(localGates.requiredChecks.map(c => c.name));
@@ -581,7 +630,7 @@ export function evaluateFamilyHubShadowReadiness(input) {
     liveActivation: false,
     liveProductionDeployAllowed: false,
     mutatesGitHub: false,
-    independentOfFamilyTreeAndM02: true,
+    independentOfM02: true,
     state: 'shadow-ready',
     reason: 'FAMILYHUB_SHADOW_READY_ONLY',
     repository: pkgCheck.repository,
