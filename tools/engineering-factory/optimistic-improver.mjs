@@ -2297,8 +2297,11 @@ function validateGateSummary(gateSummary, expectedHeadSha, repositoryId, require
   return {ok: true};
 }
 
-function validatePopulatedConsentCategories(raw, stageRows, allowedCategorySet) {
-  if (stageRows.rows.length > 0 && !allowedCategorySet.has('stage-latency')) {
+function validatePopulatedConsentCategories(raw, allowedCategorySet) {
+  const hasStageLatency =
+    raw.executionReceipt.durationMs !== null ||
+    Object.values(raw.executionReceipt.stages).some(v => v !== null);
+  if (hasStageLatency && !allowedCategorySet.has('stage-latency')) {
     return {ok: false, reason: 'CATEGORY_NOT_CONSENTED'};
   }
   const gs = raw.gateSummary;
@@ -2594,7 +2597,6 @@ export function verifyAndQuarantineConsumerReceipts(input) {
 
     const categoryCheck = validatePopulatedConsentCategories(
       raw,
-      stageRows,
       consumer.allowedCategorySet
     );
     if (!categoryCheck.ok) {
@@ -3094,6 +3096,13 @@ export function aggregateCrossConsumerFactoryLearning(input) {
   }
 
   const allCoreSlosMeasured = activeSummaries.every(s => s.sloEvidenceComplete);
+  const anySingleRepoBreach = activeSummaries.some(
+    s =>
+      signalChecks.some(def => def.extract(s) !== null) ||
+      s.blockedGateCount > 0 ||
+      (s.forecastDrift.absComparableRevisedDriftP50Ms !== null &&
+        s.forecastDrift.absComparableRevisedDriftP50Ms > 3_600_000)
+  );
   const status = crossConsumerSignals.length === 0
     ? allCoreSlosMeasured
       ? 'NO_CROSS_CONSUMER_BOTTLENECKS'
@@ -3103,7 +3112,9 @@ export function aggregateCrossConsumerFactoryLearning(input) {
       : 'BOTTLENECKS_UNMAPPED_TO_LANES';
   const reason = crossConsumerSignals.length === 0
     ? allCoreSlosMeasured
-      ? 'ALL_SLOS_WITHIN_TARGET'
+      ? anySingleRepoBreach
+        ? 'NO_RECURRING_CROSS_CONSUMER_BOTTLENECKS'
+        : 'ALL_SLOS_WITHIN_TARGET'
       : 'NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS'
     : proposals.length > 0
       ? 'CROSS_CONSUMER_LEARNING_AGGREGATED'
