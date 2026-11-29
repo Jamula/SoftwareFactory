@@ -592,6 +592,8 @@ jobs:
               "codeowners",
               ".github/codeowners",
               "docs/codeowners",
+              "package.json",
+              "package-lock.json",
               "tools/engineering-factory/core.mjs",
               "tools/engineering-factory/protected-squash.mjs",
               "tools/engineering-factory/platform-merge-gates.mjs",

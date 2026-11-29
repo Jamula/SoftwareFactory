@@ -19,6 +19,8 @@ export const PROTECTED_CONTROL_PLANE_PREFIXES = Object.freeze([
     'CODEOWNERS',
     '.github/CODEOWNERS',
     'docs/CODEOWNERS',
+    'package.json',
+    'package-lock.json',
     'tools/engineering-factory/review-history.mjs',
     'tools/engineering-factory/pull-signals.mjs',
     'tools/engineering-factory/no-python-guard.mjs',
