@@ -4,7 +4,14 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {readIssueIdentity, reconcileIssueTrigger} from '../../tools/engineering-factory/issue-event.mjs';
+import {
+  ACTIVE_ISSUE_CLAIM_LABELS,
+  PRIMARY_ISSUE_CLAIM_LABEL,
+  buildIssueClaimStampPayload,
+  evaluateUniversalIssueClaim,
+  readIssueIdentity,
+  reconcileIssueTrigger
+} from '../../tools/engineering-factory/issue-event.mjs';
 
 const workflowSha = 'a'.repeat(40);
 const baseEnv = {
@@ -168,4 +175,216 @@ test('Linux workflow Bash guard rejects case variants, mismatched repo IDs and u
    assert.equal(readFileSync(output,'utf8'),expected);
   }
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('universal GitHub-native issue claim lock, expired bot lease reclamation, and pre-go onboarding gate (#194)', async () => {
+ assert.deepEqual(ACTIVE_ISSUE_CLAIM_LABELS, ['in-progress', 'claimed', 'agent-working']);
+ assert.equal(PRIMARY_ISSUE_CLAIM_LABEL, 'in-progress');
+ assert.equal(typeof buildIssueClaimStampPayload, 'function');
+ assert.equal(typeof evaluateUniversalIssueClaim, 'function');
+
+ // readIssueIdentity extracts bounded assignees & active claim labels while stripping untrusted prose
+ const claimedRead = await readIssueIdentity(42, async () => new Response(JSON.stringify({
+  ...issue,
+  assignees: [{login: 'cyrusjamula'}, 'cyrusjamula', {login: 'copilot-swe-agent[bot]'}],
+  labels: [{name: 'enhancement', description: 'untrusted prose'}, ' In-Progress ', {name: 'AGENT-WORKING'}, 'in-progress']
+ })));
+ assert.deepEqual(claimedRead, {
+  shadow: true,
+  evidenceComplete: false,
+  reason: 'IDENTITY_ONLY',
+  number: 42,
+  state: 'open',
+  assignees: ['cyrusjamula', 'copilot-swe-agent[bot]'],
+  claimLabels: ['in-progress', 'agent-working']
+ });
+ assert.equal(JSON.stringify(claimedRead).includes('untrusted'), false);
+
+ // Malformed assignees and labels fail closed with IDENTITY_UNKNOWN
+ for (const badField of [
+  {assignees: null},
+  {assignees: [null]},
+  {assignees: [{login: 'bad login!'}]},
+  {assignees: [{}]},
+  {labels: null},
+  {labels: [{}]},
+  {labels: [{name: ''}]}
+ ]) {
+  const badRes = await readIssueIdentity(42, async () => new Response(JSON.stringify({...issue, ...badField})));
+  assert.equal(badRes.reason, 'IDENTITY_UNKNOWN');
+ }
+
+ // Pre-go onboarding consent rejects BEFORE any network read — even if issue has @copilot assigned
+ let networkReads = 0;
+ const countingIdentity = async () => {
+  networkReads++;
+  return {...identity, assignees: ['copilot-swe-agent[bot]']};
+ };
+ const spellbookScope = {repository: 'Jamula/Spellbook', repositoryId: 3030, branch: 'trunk'};
+ const spellbookEnv = {
+  ...baseEnv,
+  GITHUB_REPOSITORY_ID: '3030',
+  GITHUB_REF: 'refs/heads/trunk',
+  GITHUB_WORKFLOW_REF: 'Jamula/Spellbook/.github/workflows/shadow-reconcile.yml@refs/heads/trunk'
+ };
+ const validSpellbookConsent = {
+  repository: 'Jamula/Spellbook',
+  repositoryId: 3030,
+  stage: 'STAGE_2_AUTONOMOUS_ACCEPTED',
+  userGoApproved: true,
+  approvedBy: 'cyrusjamula',
+  approvedIssues: [42]
+ };
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 100,
+  readIdentity: countingIdentity,
+  onboardingConsent: {...validSpellbookConsent, stage: 'DISCOVERY', userGoApproved: false}
+ }), 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 100,
+  readIdentity: countingIdentity,
+  onboardingConsent: {...validSpellbookConsent, sharedWorkflowAvailable: false}
+ }), 'SHARED_WORKFLOW_UNAVAILABLE');
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 100,
+  readIdentity: countingIdentity,
+  onboardingConsent: {...validSpellbookConsent, approvedIssues: [99]}
+ }), 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE');
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 100,
+  readIdentity: countingIdentity,
+  onboardingConsent: {...validSpellbookConsent, repositoryId: 1471342715}
+ }), 'CROSS_REPO_CANDIDATE_REJECTED');
+ assert.equal(networkReads, 0);
+
+ // Rejects assigned, claim-labeled, linked-open-PR, and active-CAS-leased issues
+ deny(await reconcileIssueTrigger(baseEnv, {
+  clock: () => 200,
+  readIdentity: async () => ({...identity, assignees: ['cyrusjamula']})
+ }), 'ISSUE_ALREADY_ASSIGNED');
+
+ for (const claimLabel of ['in-progress', 'claimed', 'agent-working']) {
+  deny(await reconcileIssueTrigger(baseEnv, {
+   clock: () => 200,
+   readIdentity: async () => ({...identity, claimLabels: [claimLabel]})
+  }), 'ISSUE_CLAIM_LABEL_ACTIVE');
+ }
+
+ deny(await reconcileIssueTrigger(baseEnv, {
+  clock: () => 200,
+  readIdentity: async () => identity,
+  openLinkedPullRequests: [{number: 77, isDraft: true}]
+ }), 'ACTIVE_LINKED_PR_EXISTS');
+
+ const baseCasEntry = {
+  workId: '3030:issue:42',
+  targetType: 'issue',
+  repository: 'Jamula/Spellbook',
+  repositoryId: 3030,
+  issueNumber: 42,
+  pullNumber: null,
+  headSha: null,
+  lane: 'ios',
+  ownedPaths: ['ios/App.swift'],
+  status: 'leased',
+  generation: 1,
+  attempts: 1,
+  maxAttempts: 2,
+  workerId: 'spellbook-w1',
+  runId: 901,
+  runAttempt: 1,
+  claimedAtMs: 100,
+  leaseTtlMs: 60_000,
+  leaseExpiresAtMs: 60_100,
+  maxExecutionMs: 120_000,
+  executionDeadlineMs: 120_100
+ };
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => identity,
+  onboardingConsent: validSpellbookConsent,
+  activeLeases: [baseCasEntry],
+  candidateLane: 'src',
+  candidatePaths: ['src/main.ts'],
+  candidateGeneration: 2
+ }), 'DUPLICATE_ISSUE_CLAIM');
+
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => identity,
+  onboardingConsent: validSpellbookConsent,
+  activeLeases: [{...baseCasEntry, workId: '3030:issue:11', issueNumber: 11}],
+  candidateLane: 'ios',
+  candidatePaths: ['ios/Other.swift'],
+  candidateGeneration: 2
+ }), 'PATH_CONFLICT');
+
+ // Custom readIdentity returning non-claim label, sparse array, proxy, or invalid assignees fails closed with IDENTITY_UNKNOWN
+ const sparseArr = [];
+ sparseArr[1] = 'alice';
+ for (const badIdentity of [
+  {...identity, claimLabels: ['enhancement']},
+  {...identity, assignees: sparseArr},
+  {...identity, assignees: new Proxy(['alice'], {})}
+ ]) {
+  deny(await reconcileIssueTrigger(baseEnv, {
+   clock: () => 200,
+   readIdentity: async () => badIdentity
+  }), 'IDENTITY_UNKNOWN');
+ }
+ const getterCurrent = {...identity};
+ Object.defineProperty(getterCurrent, 'assignees', {enumerable: true, get() { throw Error('getter'); }});
+ deny(await reconcileIssueTrigger(baseEnv, {
+  clock: () => 200,
+  readIdentity: async () => getterCurrent
+ }), 'IDENTITY_UNKNOWN');
+
+ // Reclaims expired bot lease owned by the same authorized harness with newer generation
+ const reclaimed = await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 70_000,
+  readIdentity: async () => ({
+   ...identity,
+   assignees: ['copilot-swe-agent[bot]'],
+   claimLabels: ['in-progress']
+  }),
+  onboardingConsent: validSpellbookConsent,
+  harness: 'copilot-cloud-agent',
+  candidateGeneration: 2,
+  expiredBotLease: {
+   repositoryId: 3030,
+   issueNumber: 42,
+   harness: 'copilot-cloud-agent',
+   agentLogin: 'copilot-swe-agent[bot]',
+   generation: 1,
+   expiresAtMs: 60_100
+  }
+ });
+ assert.equal(reclaimed.reconciled, true);
+ assert.equal(reclaimed.reason, 'ISSUE_IDENTITY_MATCHED');
+ assert.equal(reclaimed.repositoryId, 3030);
+
+ const reclaimedWithCas = await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 70_000,
+  readIdentity: async () => ({
+   ...identity,
+   assignees: ['copilot-swe-agent[bot]'],
+   claimLabels: ['in-progress']
+  }),
+  onboardingConsent: validSpellbookConsent,
+  activeLeases: [baseCasEntry],
+  candidateLane: 'ios',
+  candidatePaths: ['ios/App.swift'],
+  candidateGeneration: 2,
+  harness: 'copilot-cloud-agent'
+ });
+ assert.equal(reclaimedWithCas.reconciled, true);
+ assert.equal(reclaimedWithCas.reason, 'ISSUE_IDENTITY_MATCHED');
 });

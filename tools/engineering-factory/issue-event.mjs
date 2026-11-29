@@ -1,3 +1,4 @@
+import {types} from 'node:util';
 import {
   eventEnvelope,
   own,
@@ -8,10 +9,95 @@ import {
   resolveTrustedScope,
   verifyWorkflowProvenance
 } from './event-envelope.mjs';
+import {
+  ACTIVE_ISSUE_CLAIM_LABELS,
+  PRIMARY_ISSUE_CLAIM_LABEL,
+  buildIssueClaimStampPayload,
+  evaluateGitHubIssueSignals,
+  evaluateUniversalIssueClaim,
+  validateOnboardingConsent
+} from '../engineering-coordinator/work-queue-cas.mjs';
+
+export {
+  ACTIVE_ISSUE_CLAIM_LABELS,
+  PRIMARY_ISSUE_CLAIM_LABEL,
+  buildIssueClaimStampPayload,
+  evaluateUniversalIssueClaim
+};
 
 const blocked = reason => ({shadow: true, evidenceComplete: false, reason});
 const blockedTrigger = reason => ({shadow: true, evidenceComplete: false, reconciled: false, reason});
-const issueOptionKeys = ['scope', 'repository', 'repositoryId', 'branch', 'workflowPath', 'clock', 'request', 'readIdentity'];
+const issueOptionKeys = [
+  'scope',
+  'repository',
+  'repositoryId',
+  'branch',
+  'workflowPath',
+  'clock',
+  'request',
+  'readIdentity',
+  'openLinkedPullRequests',
+  'activeLeases',
+  'candidateLane',
+  'candidatePaths',
+  'candidateGeneration',
+  'harness',
+  'expiredBotLease',
+  'onboardingConsent'
+];
+const claimLabelSet = new Set(ACTIVE_ISSUE_CLAIM_LABELS);
+const validLogin = value => typeof value === 'string' && !value.includes('..') &&
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(?:\[bot\])?$/.test(value);
+const validLabelText = value => typeof value === 'string' && value.trim().length > 0 &&
+  value.length <= 80 && !/[\u0000-\u001f\u007f]/.test(value);
+
+function isDenseDataArray(value, maxLen) {
+  if (types.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype ||
+      value.length > maxLen || Reflect.ownKeys(value).length !== value.length + 1) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const desc = Object.getOwnPropertyDescriptor(value, i);
+    if (desc === undefined || desc.enumerable !== true || !Object.hasOwn(desc, 'value')) return false;
+  }
+  return true;
+}
+
+function extractAssignees(rawAssignees) {
+  if (!isDenseDataArray(rawAssignees, 32)) return null;
+  const logins = [];
+  const seen = new Set();
+  for (const item of rawAssignees) {
+    const login = typeof item === 'string'
+      ? item
+      : (own(item, ['login']) ? readOwn(item, 'login') : null);
+    if (!validLogin(login)) return null;
+    const lower = login.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      logins.push(login);
+    }
+  }
+  return logins;
+}
+
+function extractActiveClaimLabels(rawLabels) {
+  if (!isDenseDataArray(rawLabels, 100)) return null;
+  const matched = [];
+  const seen = new Set();
+  for (const item of rawLabels) {
+    const labelName = typeof item === 'string'
+      ? item
+      : (own(item, ['name']) ? readOwn(item, 'name') : null);
+    if (!validLabelText(labelName)) return null;
+    const normalized = labelName.trim().toLowerCase();
+    if (claimLabelSet.has(normalized) && !seen.has(normalized)) {
+      seen.add(normalized);
+      matched.push(normalized);
+    }
+  }
+  return matched;
+}
 
 export async function readIssueIdentity(number, request = fetch, scope = {}) {
   const resolved = resolveTrustedScope(scope);
@@ -24,7 +110,22 @@ export async function readIssueIdentity(number, request = fetch, scope = {}) {
       Object.hasOwn(issue, 'pull_request') || !['open', 'closed'].includes(issue.state)) {
     return blocked('IDENTITY_UNKNOWN');
   }
-  return {...blocked('IDENTITY_ONLY'), number, state: issue.state};
+  let assignees = [];
+  if (Object.hasOwn(issue, 'assignees')) {
+    const parsedAssignees = extractAssignees(readOwn(issue, 'assignees'));
+    if (parsedAssignees === null) return blocked('IDENTITY_UNKNOWN');
+    assignees = parsedAssignees;
+  }
+  let claimLabels = [];
+  if (Object.hasOwn(issue, 'labels')) {
+    const parsedLabels = extractActiveClaimLabels(readOwn(issue, 'labels'));
+    if (parsedLabels === null) return blocked('IDENTITY_UNKNOWN');
+    claimLabels = parsedLabels;
+  }
+  const identity = {...blocked('IDENTITY_ONLY'), number, state: issue.state};
+  if (assignees.length > 0) identity.assignees = Object.freeze(assignees);
+  if (claimLabels.length > 0) identity.claimLabels = Object.freeze(claimLabels);
+  return identity;
 }
 
 export async function reconcileIssueTrigger(env, options = {}) {
@@ -42,10 +143,30 @@ export async function reconcileIssueTrigger(env, options = {}) {
   if (typeof numberText !== 'string' || !/^[1-9][0-9]{0,15}$/.test(numberText) ||
       !positive(Number(numberText))) return blockedTrigger('INVALID_ISSUE');
   const number = Number(numberText);
+  const {repositoryId} = resolved;
+
+  const onboardingConsent = readOwn(options, 'onboardingConsent');
+  if (onboardingConsent !== undefined) {
+    const consentCheck = validateOnboardingConsent(
+      onboardingConsent,
+      resolved.repository,
+      repositoryId,
+      number
+    );
+    if (!consentCheck.ok) return blockedTrigger(consentCheck.reason);
+  }
+
   const clock = readOwn(options, 'clock', Date.now);
   const request = readOwn(options, 'request', fetch);
   const readIdentity = readOwn(options, 'readIdentity');
-  const {repositoryId} = resolved;
+  const openLinkedPullRequests = readOwn(options, 'openLinkedPullRequests');
+  const activeLeases = readOwn(options, 'activeLeases');
+  const candidateLane = readOwn(options, 'candidateLane');
+  const candidatePaths = readOwn(options, 'candidatePaths');
+  const candidateGeneration = readOwn(options, 'candidateGeneration');
+  const harness = readOwn(options, 'harness');
+  const expiredBotLease = readOwn(options, 'expiredBotLease');
+
   const startedAt = clock();
   const event = {
     repositoryId, workflowSha, kind: manual ? 'manual' : 'issue', head: workflowSha,
@@ -73,7 +194,69 @@ export async function reconcileIssueTrigger(env, options = {}) {
       ? 'RATE_OR_PERMISSION_UNKNOWN' : 'READ_FAILED');
   }
   if (!own(current, ['number', 'state']) || current.number !== number ||
-      !['open', 'closed'].includes(current.state)) return blockedTrigger('IDENTITY_UNKNOWN');
+      !['open', 'closed'].includes(current.state) ||
+      !ownOptional(current, ['assignees', 'claimLabels'])) {
+    return blockedTrigger('IDENTITY_UNKNOWN');
+  }
+
+  const rawAssignees = readOwn(current, 'assignees');
+  const assignees = rawAssignees === undefined ? [] : extractAssignees(rawAssignees);
+  const rawClaimLabels = readOwn(current, 'claimLabels');
+  const claimLabels = rawClaimLabels === undefined ? [] : extractActiveClaimLabels(rawClaimLabels);
+  if (assignees === null || claimLabels === null ||
+      (rawClaimLabels !== undefined && claimLabels.length !== rawClaimLabels.length)) {
+    return blockedTrigger('IDENTITY_UNKNOWN');
+  }
+
+  const hasClaimInputs = assignees.length > 0 ||
+    claimLabels.length > 0 ||
+    openLinkedPullRequests !== undefined ||
+    activeLeases !== undefined ||
+    expiredBotLease !== undefined;
+
+  if (current.state === 'open' && hasClaimInputs) {
+    const githubIssue = {
+      number,
+      state: current.state,
+      assignees,
+      labels: claimLabels
+    };
+    if (openLinkedPullRequests !== undefined) {
+      githubIssue.openLinkedPullRequests = openLinkedPullRequests;
+    }
+    if (activeLeases !== undefined) {
+      const claimInput = {
+        repository: resolved.repository,
+        repositoryId,
+        candidate: {
+          issueNumber: number,
+          lane: candidateLane,
+          ownedPaths: candidatePaths,
+          generation: candidateGeneration
+        },
+        githubIssue,
+        nowMs: finishedAt,
+        activeLeases
+      };
+      if (harness !== undefined) claimInput.harness = harness;
+      if (expiredBotLease !== undefined) claimInput.expiredBotLease = expiredBotLease;
+      const claimDecision = evaluateUniversalIssueClaim(claimInput);
+      if (!claimDecision.eligible) return blockedTrigger(claimDecision.reason);
+    } else {
+      let reclaimOpts = null;
+      if (expiredBotLease !== undefined || harness !== undefined || candidateGeneration !== undefined) {
+        reclaimOpts = {
+          nowMs: finishedAt,
+          expectedRepositoryId: repositoryId
+        };
+        if (harness !== undefined) reclaimOpts.harness = harness;
+        if (expiredBotLease !== undefined) reclaimOpts.expiredBotLease = expiredBotLease;
+        if (candidateGeneration !== undefined) reclaimOpts.candidateGeneration = candidateGeneration;
+      }
+      const signalCheck = evaluateGitHubIssueSignals(githubIssue, reclaimOpts);
+      if (!signalCheck.ok) return blockedTrigger(signalCheck.reason);
+    }
+  }
 
   return {
     shadow: true, evidenceComplete: false, reconciled: true, reason: 'ISSUE_IDENTITY_MATCHED',

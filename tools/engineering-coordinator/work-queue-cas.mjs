@@ -6,6 +6,14 @@ import {validateProjectConfig} from './project-config.mjs';
 export const PROTECTED_WORK_QUEUE_REF = 'refs/heads/work-queue';
 export const ZERO_GIT_OID = '0000000000000000000000000000000000000000';
 export const MAX_LEASE_TTL_MS = 3600000;
+export const ACTIVE_ISSUE_CLAIM_LABELS = Object.freeze(['in-progress', 'claimed', 'agent-working']);
+export const PRIMARY_ISSUE_CLAIM_LABEL = 'in-progress';
+export const SUPPORTED_CLAIM_HARNESSES = Object.freeze([
+  'copilot-cloud-agent',
+  'copilot-cloud-automation',
+  'copilot-sdk'
+]);
+export const AUTHORIZED_CLAIM_BOT_LOGIN = 'copilot-swe-agent[bot]';
 
 const MAX_ENTRIES = 250;
 const MAX_RECEIPTS = 250;
@@ -16,6 +24,17 @@ const TRACEPARENT_RE = /^00-[a-f0-9]{32}-[a-f0-9]{16}-[a-f0-9]{2}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WORKER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const LANE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(?:\[bot\])?$/;
+const CLAIM_LABEL_SET = new Set(ACTIVE_ISSUE_CLAIM_LABELS);
+const CLAIM_HARNESS_SET = new Set(SUPPORTED_CLAIM_HARNESSES);
+const ACTOR_KIND_SET = new Set(['human', 'local-session', 'cloud-agent']);
+const ONBOARDING_STAGE_SET = new Set([
+  'DISCOVERY',
+  'NOT_ONBOARDED',
+  'STAGE_1_SHADOW_ONBOARDED',
+  'STAGE_2_AUTONOMOUS_ACCEPTED'
+]);
+const LINKED_PR_STATES = new Set(['open', 'closed', 'merged']);
 const VALID_ENTRY_STATUSES = new Set(['leased', 'requeued', 'completed', 'cancelled', 'exhausted']);
 const TERMINAL_ENTRY_STATUSES = new Set(['completed', 'cancelled', 'exhausted']);
 const VALID_RUN_STATES = new Set(['launch_failed', 'worker_terminated', 'run_terminal', 'run_missing']);
@@ -33,6 +52,10 @@ const isTraceparent = value => typeof value === 'string' && TRACEPARENT_RE.test(
 const isRepoName = value => typeof value === 'string' && !value.includes('..') && REPO_RE.test(value);
 const isWorkerId = value => typeof value === 'string' && WORKER_ID_RE.test(value);
 const isLaneId = value => typeof value === 'string' && LANE_ID_RE.test(value);
+const isGitHubLogin = value => typeof value === 'string' && !value.includes('..') && GITHUB_LOGIN_RE.test(value);
+const isBotLogin = value => value.toLowerCase().endsWith('[bot]') || value.toLowerCase() === 'copilot-swe-agent';
+const isSafeLabel = value => typeof value === 'string' && value.trim().length > 0 &&
+  value.length <= 80 && !/[\u0000-\u001f\u007f]/.test(value);
 
 function isOwnEnumerableData(target, key) {
   const descriptor = Object.getOwnPropertyDescriptor(target, key);
@@ -348,6 +371,381 @@ function isLeaseActive(entry, nowMs) {
   return entry.status === 'leased' && entry.leaseExpiresAtMs > nowMs && entry.executionDeadlineMs > nowMs;
 }
 
+export function validateOnboardingConsent(consent, expectedRepository, expectedRepositoryId, issueNumber = null) {
+  if (consent === undefined) return {ok: true, enforced: false, priorityRank: null, approvedIssues: null};
+  if (!isPlainRecord(
+    consent,
+    ['repository', 'repositoryId', 'stage', 'userGoApproved', 'approvedIssues'],
+    ['approvedBy', 'approvedAtMs', 'milestonesReviewed', 'sharedWorkflowAvailable']
+  ) ||
+      !isRepoName(consent.repository) ||
+      !positive(consent.repositoryId) ||
+      !ONBOARDING_STAGE_SET.has(consent.stage) ||
+      typeof consent.userGoApproved !== 'boolean' ||
+      !isDenseArray(consent.approvedIssues, MAX_ENTRIES) ||
+      !consent.approvedIssues.every(positive) ||
+      new Set(consent.approvedIssues).size !== consent.approvedIssues.length ||
+      (consent.approvedBy !== undefined && (!isGitHubLogin(consent.approvedBy) || isBotLogin(consent.approvedBy))) ||
+      (consent.approvedAtMs !== undefined && !nonnegative(consent.approvedAtMs)) ||
+      (consent.milestonesReviewed !== undefined && typeof consent.milestonesReviewed !== 'boolean') ||
+      (consent.sharedWorkflowAvailable !== undefined && typeof consent.sharedWorkflowAvailable !== 'boolean')) {
+    return {ok: false, reason: 'INVALID_ONBOARDING_CONSENT'};
+  }
+  if ((expectedRepository !== null && consent.repository !== expectedRepository) ||
+      (expectedRepositoryId !== null && consent.repositoryId !== expectedRepositoryId)) {
+    return {ok: false, reason: 'CROSS_REPO_CANDIDATE_REJECTED'};
+  }
+  if (consent.sharedWorkflowAvailable === false) {
+    return {ok: false, reason: 'SHARED_WORKFLOW_UNAVAILABLE'};
+  }
+  if (consent.userGoApproved !== true ||
+      consent.stage !== 'STAGE_2_AUTONOMOUS_ACCEPTED' ||
+      consent.milestonesReviewed === false) {
+    return {ok: false, reason: 'PRE_GO_ONBOARDING_CONSENT_REQUIRED'};
+  }
+  if (issueNumber !== null) {
+    const rank = consent.approvedIssues.indexOf(issueNumber);
+    if (rank < 0) return {ok: false, reason: 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE'};
+    return {ok: true, enforced: true, priorityRank: rank, approvedIssues: [...consent.approvedIssues]};
+  }
+  return {ok: true, enforced: true, priorityRank: null, approvedIssues: [...consent.approvedIssues]};
+}
+
+function validateExpiredBotLeaseRecord(expiredBotLease) {
+  if (!isPlainRecord(
+    expiredBotLease,
+    ['issueNumber', 'harness', 'agentLogin', 'generation', 'expiresAtMs'],
+    ['repositoryId']
+  ) ||
+      !positive(expiredBotLease.issueNumber) ||
+      !CLAIM_HARNESS_SET.has(expiredBotLease.harness) ||
+      !isGitHubLogin(expiredBotLease.agentLogin) ||
+      !positive(expiredBotLease.generation) ||
+      !nonnegative(expiredBotLease.expiresAtMs) ||
+      (expiredBotLease.repositoryId !== undefined && !positive(expiredBotLease.repositoryId))) {
+    return null;
+  }
+  const copy = {
+    issueNumber: expiredBotLease.issueNumber,
+    harness: expiredBotLease.harness,
+    agentLogin: expiredBotLease.agentLogin,
+    generation: expiredBotLease.generation,
+    expiresAtMs: expiredBotLease.expiresAtMs
+  };
+  if (expiredBotLease.repositoryId !== undefined) copy.repositoryId = expiredBotLease.repositoryId;
+  return copy;
+}
+
+function snapshotGitHubIssue(githubIssue) {
+  if (!isPlainRecord(githubIssue, ['number', 'state', 'assignees', 'labels'], ['openLinkedPullRequests']) ||
+      !positive(githubIssue.number) ||
+      (githubIssue.state !== 'open' && githubIssue.state !== 'closed') ||
+      !isDenseArray(githubIssue.assignees, 32) ||
+      !githubIssue.assignees.every(isGitHubLogin) ||
+      new Set(githubIssue.assignees.map(a => a.toLowerCase())).size !== githubIssue.assignees.length ||
+      !isDenseArray(githubIssue.labels, 64) ||
+      !githubIssue.labels.every(isSafeLabel)) {
+    return null;
+  }
+  const linkedPrs = [];
+  if (githubIssue.openLinkedPullRequests !== undefined) {
+    if (!isDenseArray(githubIssue.openLinkedPullRequests, 32)) return null;
+    const seenPrs = new Set();
+    for (const pr of githubIssue.openLinkedPullRequests) {
+      if (!isPlainRecord(pr, ['number', 'isDraft'], ['state']) ||
+          !positive(pr.number) ||
+          typeof pr.isDraft !== 'boolean' ||
+          (pr.state !== undefined && !LINKED_PR_STATES.has(pr.state)) ||
+          seenPrs.has(pr.number)) {
+        return null;
+      }
+      seenPrs.add(pr.number);
+      linkedPrs.push({
+        number: pr.number,
+        isDraft: pr.isDraft,
+        state: pr.state ?? 'open'
+      });
+    }
+  }
+  return {
+    number: githubIssue.number,
+    state: githubIssue.state,
+    assignees: [...githubIssue.assignees],
+    labels: [...githubIssue.labels],
+    openLinkedPullRequests: linkedPrs
+  };
+}
+
+export function evaluateGitHubIssueSignals(githubIssue, reclaimOptions = null) {
+  const snap = snapshotGitHubIssue(githubIssue);
+  if (snap === null) return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
+  if (snap.state !== 'open') return {ok: false, reason: 'ISSUE_NOT_OPEN'};
+
+  let reclaimAuthorized = false;
+  if (reclaimOptions !== null) {
+    if (!isPlainRecord(
+      reclaimOptions,
+      [],
+      ['harness', 'expiredBotLease', 'candidateGeneration', 'nowMs', 'casEntryReclaimAuthorized', 'expectedRepositoryId']
+    )) {
+      return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
+    }
+    const harness = reclaimOptions.harness;
+    if ((harness !== undefined && !CLAIM_HARNESS_SET.has(harness)) ||
+        (reclaimOptions.expectedRepositoryId !== undefined && !positive(reclaimOptions.expectedRepositoryId))) {
+      return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
+    }
+    if (reclaimOptions.expiredBotLease !== undefined) {
+      const checkedLease = validateExpiredBotLeaseRecord(reclaimOptions.expiredBotLease);
+      if (checkedLease === null || !nonnegative(reclaimOptions.nowMs) || !positive(reclaimOptions.candidateGeneration)) {
+        return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
+      }
+      if (checkedLease.repositoryId !== undefined &&
+          reclaimOptions.expectedRepositoryId !== undefined &&
+          checkedLease.repositoryId !== reclaimOptions.expectedRepositoryId) {
+        return {ok: false, reason: 'CROSS_REPO_CANDIDATE_REJECTED'};
+      }
+      reclaimAuthorized = harness !== undefined &&
+        checkedLease.issueNumber === snap.number &&
+        checkedLease.harness === harness &&
+        checkedLease.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN &&
+        checkedLease.expiresAtMs <= reclaimOptions.nowMs &&
+        reclaimOptions.candidateGeneration > checkedLease.generation;
+    } else if (reclaimOptions.casEntryReclaimAuthorized === true && harness !== undefined) {
+      reclaimAuthorized = true;
+    }
+  }
+
+  if (snap.openLinkedPullRequests.some(pr => pr.state === 'open')) {
+    return {ok: false, reason: 'ACTIVE_LINKED_PR_EXISTS'};
+  }
+
+  const assigneesAllAuthorizedBot = snap.assignees.every(login => login === AUTHORIZED_CLAIM_BOT_LOGIN);
+  const canReclaimBotSignals = reclaimAuthorized && assigneesAllAuthorizedBot;
+
+  if (snap.assignees.length > 0 && !canReclaimBotSignals) {
+    return {ok: false, reason: 'ISSUE_ALREADY_ASSIGNED'};
+  }
+
+  const hasActiveClaimLabel = snap.labels.some(label => CLAIM_LABEL_SET.has(label.trim().toLowerCase()));
+  if (hasActiveClaimLabel && !canReclaimBotSignals) {
+    return {ok: false, reason: 'ISSUE_CLAIM_LABEL_ACTIVE'};
+  }
+
+  return {
+    ok: true,
+    reclaimedExpiredBotLease: canReclaimBotSignals && (snap.assignees.length > 0 || hasActiveClaimLabel)
+  };
+}
+
+const denyUniversalClaim = reason => Object.freeze({
+  shadow: true,
+  eligible: false,
+  liveDispatch: false,
+  reason
+});
+
+export function evaluateUniversalIssueClaim(input) {
+  if (!isPlainRecord(
+    input,
+    ['repository', 'repositoryId', 'candidate', 'githubIssue', 'nowMs'],
+    ['activeLeases', 'harness', 'expiredBotLease', 'onboardingConsent']
+  ) ||
+      !isRepoName(input.repository) ||
+      !positive(input.repositoryId) ||
+      !nonnegative(input.nowMs) ||
+      (input.harness !== undefined && !CLAIM_HARNESS_SET.has(input.harness))) {
+    return denyUniversalClaim('INVALID_UNIVERSAL_CLAIM_INPUT');
+  }
+  if (!isPlainRecord(input.candidate, ['issueNumber', 'lane', 'ownedPaths', 'generation']) ||
+      !positive(input.candidate.issueNumber) ||
+      !isLaneId(input.candidate.lane) ||
+      !isValidPathSet(input.candidate.ownedPaths) ||
+      !positive(input.candidate.generation)) {
+    return denyUniversalClaim('INVALID_UNIVERSAL_CLAIM_INPUT');
+  }
+
+  const consentCheck = validateOnboardingConsent(
+    input.onboardingConsent,
+    input.repository,
+    input.repositoryId,
+    input.candidate.issueNumber
+  );
+  if (!consentCheck.ok) return denyUniversalClaim(consentCheck.reason);
+
+  const snapIssue = snapshotGitHubIssue(input.githubIssue);
+  if (snapIssue === null || snapIssue.number !== input.candidate.issueNumber) {
+    return denyUniversalClaim('INVALID_ISSUE_CLAIM_STATE');
+  }
+
+  const rawLeases = input.activeLeases === undefined ? [] : input.activeLeases;
+  if (!isDenseArray(rawLeases, MAX_ENTRIES)) {
+    return denyUniversalClaim('INVALID_ACTIVE_LEASES');
+  }
+
+  let casEntryReclaimAuthorized = false;
+  for (let i = 0; i < rawLeases.length; i++) {
+    const entry = rawLeases[i];
+    if (!isValidQueueEntry(entry)) return denyUniversalClaim('INVALID_ACTIVE_LEASES');
+    if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository) {
+      return denyUniversalClaim('CROSS_REPO_CANDIDATE_REJECTED');
+    }
+    if (entry.targetType === 'issue' && entry.issueNumber === input.candidate.issueNumber &&
+        !isLeaseActive(entry, input.nowMs)) {
+      if (input.candidate.generation <= entry.generation) {
+        return denyUniversalClaim('STALE_GENERATION');
+      }
+      if (!TERMINAL_ENTRY_STATUSES.has(entry.status) && input.harness !== undefined) {
+        casEntryReclaimAuthorized = true;
+      }
+    }
+  }
+
+  const reclaimOpts = {
+    candidateGeneration: input.candidate.generation,
+    nowMs: input.nowMs,
+    casEntryReclaimAuthorized,
+    expectedRepositoryId: input.repositoryId
+  };
+  if (input.harness !== undefined) reclaimOpts.harness = input.harness;
+  if (input.expiredBotLease !== undefined) reclaimOpts.expiredBotLease = input.expiredBotLease;
+
+  const signalCheck = evaluateGitHubIssueSignals(snapIssue, reclaimOpts);
+  if (!signalCheck.ok) return denyUniversalClaim(signalCheck.reason);
+
+  for (let i = 0; i < rawLeases.length; i++) {
+    const entry = rawLeases[i];
+    if (!isLeaseActive(entry, input.nowMs)) continue;
+    if (entry.targetType === 'issue' && entry.issueNumber === input.candidate.issueNumber) {
+      return denyUniversalClaim('DUPLICATE_ISSUE_CLAIM');
+    }
+    if (entry.lane === input.candidate.lane ||
+        input.candidate.ownedPaths.some(cp => entry.ownedPaths.some(ap => pathsOverlap(cp, ap)))) {
+      return denyUniversalClaim('PATH_CONFLICT');
+    }
+  }
+
+  return Object.freeze({
+    shadow: true,
+    eligible: true,
+    liveDispatch: false,
+    reason: 'SHADOW_CLAIM_ELIGIBLE',
+    repositoryId: input.repositoryId,
+    issueNumber: input.candidate.issueNumber,
+    lane: input.candidate.lane,
+    generation: input.candidate.generation,
+    reclaimedExpiredBotLease: signalCheck.reclaimedExpiredBotLease
+  });
+}
+
+const denyStamp = reason => Object.freeze({
+  ok: false,
+  shadow: true,
+  liveDispatch: false,
+  mutatesGitHub: false,
+  reason
+});
+
+export function buildIssueClaimStampPayload(request) {
+  if (!isPlainRecord(
+    request,
+    ['repository', 'repositoryId', 'approvedRepositoryId', 'issueNumber', 'actorKind', 'assignee', 'lane', 'ownedPaths', 'stop'],
+    ['harness', 'leaseGeneration', 'traceparent', 'onboardingConsent', 'githubIssue', 'nowMs', 'expiredBotLease']
+  ) ||
+      typeof request.stop !== 'boolean') {
+    return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
+  }
+  if (request.stop) return denyStamp('STOPPED');
+  if (!isRepoName(request.repository) ||
+      !positive(request.repositoryId) ||
+      !positive(request.approvedRepositoryId) ||
+      !positive(request.issueNumber) ||
+      !ACTOR_KIND_SET.has(request.actorKind) ||
+      !isGitHubLogin(request.assignee) ||
+      !isLaneId(request.lane) ||
+      !isValidPathSet(request.ownedPaths) ||
+      (request.leaseGeneration !== undefined && !positive(request.leaseGeneration)) ||
+      (request.traceparent !== undefined && !isTraceparent(request.traceparent))) {
+    return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
+  }
+  if (request.repositoryId !== request.approvedRepositoryId) {
+    return denyStamp('CROSS_REPO_CANDIDATE_REJECTED');
+  }
+
+  if (request.actorKind === 'cloud-agent') {
+    if (!CLAIM_HARNESS_SET.has(request.harness) || request.assignee !== AUTHORIZED_CLAIM_BOT_LOGIN) {
+      return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
+    }
+  } else if (request.harness !== undefined || isBotLogin(request.assignee)) {
+    return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
+  }
+
+  const consentCheck = validateOnboardingConsent(
+    request.onboardingConsent,
+    request.repository,
+    request.repositoryId,
+    request.issueNumber
+  );
+  if (!consentCheck.ok) return denyStamp(consentCheck.reason);
+
+  if (request.githubIssue !== undefined) {
+    const snapIssue = snapshotGitHubIssue(request.githubIssue);
+    if (snapIssue === null || snapIssue.number !== request.issueNumber) {
+      return denyStamp('INVALID_ISSUE_CLAIM_STATE');
+    }
+    const reclaimOpts = {expectedRepositoryId: request.repositoryId};
+    if (request.harness !== undefined) reclaimOpts.harness = request.harness;
+    if (request.expiredBotLease !== undefined) {
+      if (!nonnegative(request.nowMs) || !positive(request.leaseGeneration)) {
+        return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
+      }
+      reclaimOpts.expiredBotLease = request.expiredBotLease;
+      reclaimOpts.nowMs = request.nowMs;
+      reclaimOpts.candidateGeneration = request.leaseGeneration;
+    }
+    const signalCheck = evaluateGitHubIssueSignals(snapIssue, reclaimOpts);
+    if (!signalCheck.ok) return denyStamp(signalCheck.reason);
+  } else if (request.expiredBotLease !== undefined || request.nowMs !== undefined) {
+    return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
+  }
+
+  return Object.freeze({
+    ok: true,
+    shadow: true,
+    liveDispatch: false,
+    mutatesGitHub: false,
+    reason: 'CLAIM_STAMP_READY',
+    repository: request.repository,
+    repositoryId: request.repositoryId,
+    issueNumber: request.issueNumber,
+    workId: `${request.repositoryId}:issue:${request.issueNumber}`,
+    actorKind: request.actorKind,
+    assignee: request.assignee,
+    claimLabel: PRIMARY_ISSUE_CLAIM_LABEL,
+    lane: request.lane,
+    ownedPaths: Object.freeze([...request.ownedPaths]),
+    leaseGeneration: request.leaseGeneration ?? null,
+    traceparent: request.traceparent ?? null,
+    githubMutationPlan: Object.freeze({
+      endpoint: `/repos/${request.repository}/issues/${request.issueNumber}`,
+      method: 'PATCH',
+      assigneesToAdd: Object.freeze([request.assignee]),
+      labelsToAdd: Object.freeze([PRIMARY_ISSUE_CLAIM_LABEL]),
+      ghCliArgs: Object.freeze([
+        'issue',
+        'edit',
+        String(request.issueNumber),
+        '--repo',
+        request.repository,
+        '--add-assignee',
+        request.assignee,
+        '--add-label',
+        PRIMARY_ISSUE_CLAIM_LABEL
+      ])
+    })
+  });
+}
+
 function resolveLaneForPaths(lanes, paths) {
   const matched = lanes.filter(lane => paths.every(path =>
     lane.owners.some(owner => path === owner || path.startsWith(`${owner}/`))));
@@ -385,7 +783,7 @@ function sanitizeSchedulingPolicy(policy) {
 }
 
 export function planUnifiedWorkQueue(input) {
-  if (!isPlainRecord(input, ['config', 'shadowInput', 'nowMs'], ['activeLeases', 'policy'])) {
+  if (!isPlainRecord(input, ['config', 'shadowInput', 'nowMs'], ['activeLeases', 'policy', 'onboardingConsent'])) {
     return denyPlan('INVALID_UNIFIED_PLAN_INPUT');
   }
   if (!nonnegative(input.nowMs)) return denyPlan('INVALID_UNIFIED_PLAN_INPUT');
@@ -401,6 +799,14 @@ export function planUnifiedWorkQueue(input) {
       input.config.execution.enabled !== true || input.config.execution.stop !== false) {
     return denyPlan('STOPPED');
   }
+  const consentCheck = validateOnboardingConsent(
+    input.onboardingConsent,
+    input.config.project.repository,
+    null,
+    null
+  );
+  if (!consentCheck.ok) return denyPlan(consentCheck.reason);
+
   if (!positive(shadow.capacity) || shadow.capacity > 50 || shadow.quotaVerified !== true) {
     return denyPlan('CAPACITY_UNKNOWN');
   }
@@ -413,6 +819,9 @@ export function planUnifiedWorkQueue(input) {
   for (let i = 0; i < rawLeases.length; i++) {
     const lease = rawLeases[i];
     if (!isValidQueueEntry(lease)) return denyPlan('INVALID_ACTIVE_LEASES');
+    if (lease.repository !== input.config.project.repository) {
+      return denyPlan('CROSS_REPO_CANDIDATE_REJECTED');
+    }
     if (!isLeaseActive(lease, input.nowMs)) continue;
     const reservationId = lease.targetType === 'issue' ? lease.issueNumber : lease.pullNumber;
     activeReservations.push({
@@ -424,9 +833,10 @@ export function planUnifiedWorkQueue(input) {
   }
 
   const normalizedTasks = [];
+  const preBlockedTasks = [];
   for (let i = 0; i < shadow.tasks.length; i++) {
     const task = shadow.tasks[i];
-    if (!isPlainRecord(task, ['id', 'priority', 'state', 'dependencies', 'paths'], ['lane']) ||
+    if (!isPlainRecord(task, ['id', 'priority', 'state', 'dependencies', 'paths'], ['lane', 'githubIssue']) ||
         !isDenseArray(task.dependencies, MAX_ENTRIES) ||
         !isValidPathSet(task.paths) ||
         !['approved', 'active', 'accepted', 'pending', 'blocked'].includes(task.state)) {
@@ -435,6 +845,31 @@ export function planUnifiedWorkQueue(input) {
     const inferredLane = resolveLaneForPaths(input.config.lanes, task.paths);
     if (inferredLane === null || (task.lane !== undefined && task.lane !== inferredLane)) {
       return denyPlan('LANE_OWNERSHIP_VIOLATION');
+    }
+    if (task.githubIssue !== undefined) {
+      const snapIssue = snapshotGitHubIssue(task.githubIssue);
+      if (snapIssue === null || snapIssue.number !== task.id) return denyPlan('INVALID_TASKS');
+      const signalCheck = evaluateGitHubIssueSignals(snapIssue);
+      if (!signalCheck.ok) {
+        preBlockedTasks.push({id: task.id, reason: signalCheck.reason});
+        continue;
+      }
+    }
+    if (consentCheck.enforced) {
+      const rank = consentCheck.approvedIssues.indexOf(task.id);
+      if (rank < 0) {
+        preBlockedTasks.push({id: task.id, reason: 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE'});
+        continue;
+      }
+      normalizedTasks.push({
+        id: task.id,
+        lane: inferredLane,
+        state: task.state === 'pending' ? 'blocked' : task.state,
+        priority: rank,
+        dependencies: [...task.dependencies],
+        paths: [...task.paths]
+      });
+      continue;
     }
     normalizedTasks.push({
       id: task.id,
@@ -460,6 +895,10 @@ export function planUnifiedWorkQueue(input) {
     lane: item.lane,
     paths: Object.freeze([...item.paths])
   })));
+  const combinedBlocked = [
+    ...preBlockedTasks,
+    ...(planned.blockedTasks ?? [])
+  ];
   const response = {
     shadow: true,
     liveDispatch: false,
@@ -467,8 +906,8 @@ export function planUnifiedWorkQueue(input) {
     readyIds: Object.freeze(planned.scheduled.map(item => item.id)),
     reason: planned.reason
   };
-  if (planned.blockedTasks !== undefined) {
-    response.blockedTasks = Object.freeze(planned.blockedTasks.map(item => Object.freeze({...item})));
+  if (planned.blockedTasks !== undefined || preBlockedTasks.length > 0) {
+    response.blockedTasks = Object.freeze(combinedBlocked.map(item => Object.freeze({...item})));
   }
   return Object.freeze(response);
 }
@@ -660,13 +1099,20 @@ async function executeCasTransition(refStore, maxCasAttempts, transformState) {
 }
 
 export async function claimWorkQueueLease(options) {
-  if (!isPlainRecord(options, ['refStore', 'config', 'candidate', 'nowMs'], ['stop', 'force', 'maxCasAttempts'])) {
+  if (!isPlainRecord(
+    options,
+    ['refStore', 'config', 'candidate', 'nowMs'],
+    ['stop', 'force', 'maxCasAttempts', 'githubIssue', 'harness', 'expiredBotLease', 'onboardingConsent']
+  )) {
     return denyMutation('INVALID_CLAIM_OPTIONS');
   }
   if (options.force === true) return denyMutation('FORCE_UPDATE_FORBIDDEN');
   if (options.force !== undefined && options.force !== false) return denyMutation('INVALID_CLAIM_OPTIONS');
   const maxCasAttempts = resolveCasAttempts(options.maxCasAttempts);
   if (!isValidRefStore(options.refStore) || !nonnegative(options.nowMs) || maxCasAttempts === null) {
+    return denyMutation('INVALID_CLAIM_OPTIONS');
+  }
+  if (options.harness !== undefined && !CLAIM_HARNESS_SET.has(options.harness)) {
     return denyMutation('INVALID_CLAIM_OPTIONS');
   }
   if (!validateProjectConfig(options.config)) return denyMutation('INVALID_PROJECT_CONFIG');
@@ -678,11 +1124,37 @@ export async function claimWorkQueueLease(options) {
   const checked = validateCandidate(options.candidate, options.config, options.nowMs);
   if (!checked.ok) return denyMutation(checked.reason);
 
+  const consentCheck = validateOnboardingConsent(
+    options.onboardingConsent,
+    options.config.project.repository,
+    options.candidate.repositoryId,
+    checked.issueNumber
+  );
+  if (!consentCheck.ok) return denyMutation(consentCheck.reason);
+
+  let snapGitHubIssue = null;
+  let snapExpiredBotLease = null;
+  const snapHarness = options.harness;
+  if (options.githubIssue !== undefined) {
+    if (options.candidate.targetType !== 'issue') return denyMutation('INVALID_CLAIM_OPTIONS');
+    snapGitHubIssue = snapshotGitHubIssue(options.githubIssue);
+    if (snapGitHubIssue === null || snapGitHubIssue.number !== checked.issueNumber) {
+      return denyMutation('INVALID_ISSUE_CLAIM_STATE');
+    }
+    if (options.expiredBotLease !== undefined) {
+      snapExpiredBotLease = validateExpiredBotLeaseRecord(options.expiredBotLease);
+      if (snapExpiredBotLease === null) return denyMutation('INVALID_ISSUE_CLAIM_STATE');
+    }
+  } else if (options.expiredBotLease !== undefined) {
+    return denyMutation('INVALID_CLAIM_OPTIONS');
+  }
+
   // Snapshot all validated candidate fields and config limits BEFORE any async refStore read.
   const refStore = options.refStore;
   const claimNowMs = options.nowMs;
   const maxConcurrentLanes = options.config.limits.maxConcurrentLanes;
   const configMaxAttempts = options.config.limits.maxAttempts;
+  const universalClaimMode = snapGitHubIssue !== null;
   const snapCandidate = Object.freeze({
     workId: checked.workId,
     targetType: options.candidate.targetType,
@@ -714,7 +1186,12 @@ export async function claimWorkQueueLease(options) {
       ? snapCandidate.maxAttempts
       : Math.min(existing.maxAttempts, snapCandidate.maxAttempts, configMaxAttempts);
     if (existing !== null) {
-      if (isLeaseActive(existing, claimNowMs)) return {abort: true, result: denyMutation('DUPLICATE_ACTIVE_CLAIM')};
+      if (isLeaseActive(existing, claimNowMs)) {
+        return {
+          abort: true,
+          result: denyMutation(universalClaimMode ? 'DUPLICATE_ISSUE_CLAIM' : 'DUPLICATE_ACTIVE_CLAIM')
+        };
+      }
       if (existing.status === 'completed') return {abort: true, result: denyMutation('WORK_ALREADY_COMPLETED')};
       if (existing.status === 'cancelled') return {abort: true, result: denyMutation('WORK_CANCELLED')};
       const matchesUsedRun = (existing.runId === snapCandidate.runId && existing.runAttempt === snapCandidate.runAttempt) ||
@@ -776,6 +1253,21 @@ export async function claimWorkQueueLease(options) {
       return item;
     });
 
+    if (snapGitHubIssue !== null) {
+      const reclaimOpts = {
+        candidateGeneration: nextGenCursor,
+        nowMs: claimNowMs,
+        casEntryReclaimAuthorized: existing !== null && snapHarness !== undefined,
+        expectedRepositoryId: snapCandidate.repositoryId
+      };
+      if (snapHarness !== undefined) reclaimOpts.harness = snapHarness;
+      if (snapExpiredBotLease !== null) reclaimOpts.expiredBotLease = snapExpiredBotLease;
+      const signalCheck = evaluateGitHubIssueSignals(snapGitHubIssue, reclaimOpts);
+      if (!signalCheck.ok) {
+        return {abort: true, result: denyMutation(signalCheck.reason)};
+      }
+    }
+
     if (existing === null && workingEntries.length >= MAX_ENTRIES) {
       const evictIdx = workingEntries.findIndex(item => TERMINAL_ENTRY_STATUSES.has(item.status));
       if (evictIdx < 0) {
@@ -793,11 +1285,17 @@ export async function claimWorkQueueLease(options) {
     for (const active of activeEntries) {
       if (snapCandidate.ownedPaths.some(candidatePath =>
           active.ownedPaths.some(activePath => pathsOverlap(candidatePath, activePath)))) {
-        return {abort: true, result: denyMutation('OWNED_PATHS_OVERLAP')};
+        return {
+          abort: true,
+          result: denyMutation(universalClaimMode ? 'PATH_CONFLICT' : 'OWNED_PATHS_OVERLAP')
+        };
       }
     }
     if (activeEntries.some(active => active.lane === snapCandidate.lane)) {
-      return {abort: true, result: denyMutation('LANE_RESERVED')};
+      return {
+        abort: true,
+        result: denyMutation(universalClaimMode ? 'PATH_CONFLICT' : 'LANE_RESERVED')
+      };
     }
     if (activeEntries.length >= maxConcurrentLanes) {
       return {abort: true, result: denyMutation('CAPACITY_FULL')};

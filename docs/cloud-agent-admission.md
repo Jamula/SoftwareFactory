@@ -42,6 +42,23 @@ GitHub Copilot Cloud Automations and Automation Groups currently require `reposi
 - **Exclusivity (`LANE_OR_PATH_RESERVED`):** Duplicate `issue`, duplicate non-null `pr`, duplicate `lane`, or overlapping repo-relative `paths` (either among active reservations or between `candidate` and active reservations) fail closed with `reason: 'LANE_OR_PATH_RESERVED'`.
 - **Actual worker ceiling and shortfall reporting:** Net available workers equal `Math.max(0, Math.min(repoConcurrencyCap, verifiedWorkerCeiling, remainingIncludedSlots) - activeReservations)`. `actualWorkerMax` is the highest `WORKER_LADDER` tier `<= netAvailableWorkers` (`0` when exhausted), and every result reports both `actualWorkerMax` and `workerShortfallFrom12` (`Math.max(0, 12 - actualWorkerMax)`).
 
+## Universal GitHub-native issue claim lock, symmetric claim stamping, and independent repo consent (`M01.09` `#194`)
+
+SoftwareFactory enforces a symmetric, fail-closed ownership lock across humans, local Copilot Desktop / Codespace sub-agent sessions, and cloud agents (`tools/engineering-coordinator/work-queue-cas.mjs`, `tools/engineering-factory/issue-event.mjs`, and `tools/engineering-factory/cloud-agent-admission.mjs`) while keeping runtime claims, leases, quotas, billing attribution, and worker state scoped strictly to the target repository:
+
+1. **Universal fail-closed GitHub-native claim check (`evaluateUniversalIssueClaim`, `reconcileIssueTrigger`, `claimWorkQueueLease`, `evaluateCloudAgentAdmission`):**
+   - `issue.assignees.length > 0` rejects autonomous pickup with `'ISSUE_ALREADY_ASSIGNED'`.
+   - Any active claim label in `ACTIVE_ISSUE_CLAIM_LABELS` (`'in-progress'`, `'claimed'`, `'agent-working'`, matched case-insensitively) rejects pickup with `'ISSUE_CLAIM_LABEL_ACTIVE'`.
+   - Any open Draft (`isDraft: true`) or Ready (`isDraft: false`) linked pull request rejects pickup with `'ACTIVE_LINKED_PR_EXISTS'` (never bypassed during lease reclamation).
+   - Any active `refs/heads/work-queue` CAS lease in the target repository rejects duplicate issue pickup with `'DUPLICATE_ISSUE_CLAIM'` and overlapping `lane` / `ownedPaths` with `'PATH_CONFLICT'`.
+   - **Fenced expired bot-lease reclamation:** Stale `copilot-swe-agent[bot]` assignment and claim labels may be reclaimed **only** when owned by the **same authorized harness** (`'copilot-cloud-agent'`, `'copilot-cloud-automation'`, or `'copilot-sdk'`) inside the **same `repositoryId`**, after the prior lease has expired (`expiresAtMs <= nowMs`), under a strictly newer fenced CAS generation (`candidateGeneration > expired.generation`), with zero human assignees and zero open linked PRs.
+2. **Pre-"go" onboarding consent and target-repository independence (`validateOnboardingConsent`):**
+   - Repository discovery (`stage: 'DISCOVERY'`, `'NOT_ONBOARDED'`, or `'STAGE_1_SHADOW_ONBOARDED'`) or a GitHub issue assignment alone **never** grants permission to start autonomous delivery (`'PRE_GO_ONBOARDING_CONSENT_REQUIRED'`).
+   - Delivery requires explicit human `"go"` consent (`userGoApproved: true`, `stage: 'STAGE_2_AUTONOMOUS_ACCEPTED'`, non-bot `approvedBy`, `sharedWorkflowAvailable !== false`) bound to the target `(repository, repositoryId)` and restricted to `approvedIssues` in user-prioritized order (`'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE'`, `'SHARED_WORKFLOW_UNAVAILABLE'`).
+   - Billing (`billingEntitlement.attributedRepositoryId === repositoryId`, `'BILLING_REPO_ATTRIBUTION_MISMATCH'`), worker reservations (`'CROSS_REPO_WORKER_RESERVATION'`), and `workQueueLeases` (`'CROSS_REPO_WORK_QUEUE_LEASE'`) must belong strictly to the repository where the workflow runs—never a central `SoftwareFactory` lease or budget.
+3. **Symmetric claim-stamping protocol (`buildIssueClaimStampPayload`):**
+   - Before branch creation or code edits begin, both local sub-agent coordinators (`actorKind: 'local-session'` or `'human'`, non-bot GitHub login) and cloud dispatchers (`actorKind: 'cloud-agent'`, `assignee: 'copilot-swe-agent[bot]'` + verified `harness`) call `buildIssueClaimStampPayload(request)` to build a validated, deterministic claim plan (`mutatesGitHub: false`, `claimLabel: 'in-progress'`, REST `PATCH /repos/<owner>/<repo>/issues/<n>` + `gh issue edit --add-assignee <login> --add-label in-progress`) so active ownership is immediately visible across GitHub Issues, the repository's Live Board, and autonomous pollers.
+
 ## Unified `tools/engineering-factory/run.mjs` CLI
 
 `tools/engineering-factory/run.mjs` exposes all read-only shadow evaluators behind a single entrypoint while preserving existing `--smoke`, `--inventory`, `--reconcile-pull`, `--reconcile-issue`, and `--receipt` behavior:

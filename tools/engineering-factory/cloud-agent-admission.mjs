@@ -1,4 +1,21 @@
 import {types} from 'node:util';
+import {
+  ACTIVE_ISSUE_CLAIM_LABELS,
+  AUTHORIZED_CLAIM_BOT_LOGIN,
+  PRIMARY_ISSUE_CLAIM_LABEL,
+  buildIssueClaimStampPayload,
+  evaluateGitHubIssueSignals,
+  evaluateUniversalIssueClaim,
+  validateOnboardingConsent
+} from '../engineering-coordinator/work-queue-cas.mjs';
+
+export {
+  ACTIVE_ISSUE_CLAIM_LABELS,
+  AUTHORIZED_CLAIM_BOT_LOGIN,
+  PRIMARY_ISSUE_CLAIM_LABEL,
+  buildIssueClaimStampPayload,
+  evaluateUniversalIssueClaim
+};
 
 export const AI_CREDIT_USD_CENTS = 1;
 export const PINNED_COPILOT_SDK_VERSION = '2.0.3';
@@ -36,7 +53,9 @@ const TOP_LEVEL_KEYS = new Set([
   'billingEntitlement',
   'runner',
   'workerPool',
-  'candidate'
+  'candidate',
+  'onboardingConsent',
+  'workQueueLeases'
 ]);
 const MODEL_KEYS = new Set(['id', 'allowlist', 'verifiedAvailable', 'provider']);
 const HARNESS_KEYS = new Set(['kind', 'verified', 'sdkVersion', 'agentLogin']);
@@ -47,6 +66,7 @@ const BILLING_KEYS = new Set([
   'incrementalBilledUsdCents',
   'maxQuotaAgeMs',
   'hardStopObservedAtMs',
+  'attributedRepositoryId',
   'meters',
   'accounting',
   'ghAwCaps'
@@ -79,6 +99,7 @@ const WORKER_POOL_KEYS = new Set([
 ]);
 const RESERVATION_KEYS = new Set([
   'reservationId',
+  'repositoryId',
   'issue',
   'pr',
   'lane',
@@ -86,7 +107,9 @@ const RESERVATION_KEYS = new Set([
   'leaseGeneration',
   'expiresAtMs',
   'reservedAiCredits',
-  'reservedPremiumRequests'
+  'reservedPremiumRequests',
+  'harness',
+  'agentLogin'
 ]);
 const CANDIDATE_KEYS = new Set([
   'issue',
@@ -94,8 +117,26 @@ const CANDIDATE_KEYS = new Set([
   'lane',
   'paths',
   'leaseGeneration',
-  'leaseExpiresAtMs'
+  'leaseExpiresAtMs',
+  'githubIssue',
+  'expiredBotLease'
 ]);
+const WORK_QUEUE_LEASE_KEYS = new Set([
+  'workId',
+  'targetType',
+  'repositoryId',
+  'issueNumber',
+  'pullNumber',
+  'lane',
+  'ownedPaths',
+  'status',
+  'generation',
+  'leaseExpiresAtMs',
+  'executionDeadlineMs',
+  'harness'
+]);
+const WORK_QUEUE_STATUSES = new Set(['leased', 'requeued', 'completed', 'cancelled', 'exhausted']);
+const TERMINAL_WORK_QUEUE_STATUSES = new Set(['completed', 'cancelled', 'exhausted']);
 
 const nonneg = n => Number.isSafeInteger(n) && n >= 0;
 const positive = n => nonneg(n) && n > 0;
@@ -237,12 +278,20 @@ function evaluateModelCapability(model) {
   return null;
 }
 
-function evaluateBillingAndCredits(billing, nowMs) {
+function evaluateBillingAndCredits(billing, nowMs, expectedRepositoryId) {
   if (billing === undefined || billing === null) {
     return {error: deny('BUDGET_UNKNOWN', 'ACCOUNTING_ESTIMATED_OR_MISSING')};
   }
   if (!plainObject(billing, BILLING_KEYS)) {
     return {error: deny('EVIDENCE_UNKNOWN', 'BILLING_CAPABILITY_INVALID')};
+  }
+  if (Object.hasOwn(billing, 'attributedRepositoryId')) {
+    if (!positive(billing.attributedRepositoryId)) {
+      return {error: deny('EVIDENCE_UNKNOWN', 'BILLING_CAPABILITY_INVALID')};
+    }
+    if (billing.attributedRepositoryId !== expectedRepositoryId) {
+      return {error: deny('PROVENANCE_MISMATCH', 'BILLING_REPO_ATTRIBUTION_MISMATCH')};
+    }
   }
   let maxQuotaAgeMs = DEFAULT_MAX_QUOTA_AGE_MS;
   if (Object.hasOwn(billing, 'maxQuotaAgeMs')) {
@@ -323,11 +372,93 @@ function validOptionalPr(obj) {
   return !Object.hasOwn(obj, 'pr') || obj.pr === null || positive(obj.pr);
 }
 
-function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAwCaps) {
+function evaluateOnboardingConsentForAdmission(onboardingConsent, expectedRepositoryId, issueNumber) {
+  const consentRes = validateOnboardingConsent(onboardingConsent, null, expectedRepositoryId, issueNumber);
+  if (consentRes.ok) return null;
+  if (consentRes.reason === 'CROSS_REPO_CANDIDATE_REJECTED') {
+    return deny('PROVENANCE_MISMATCH', 'ONBOARDING_REPO_MISMATCH');
+  }
+  if (consentRes.reason === 'SHARED_WORKFLOW_UNAVAILABLE') {
+    return deny('CAPACITY_UNVERIFIED', 'SHARED_WORKFLOW_UNAVAILABLE');
+  }
+  if (consentRes.reason === 'PRE_GO_ONBOARDING_CONSENT_REQUIRED') {
+    return deny('SEPARATE_AUTHORIZATION_REQUIRED', 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+  }
+  if (consentRes.reason === 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE') {
+    return deny('POLICY_UNKNOWN', 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE');
+  }
+  return deny('EVIDENCE_UNKNOWN', 'ONBOARDING_CONSENT_INVALID');
+}
+
+function evaluateWorkQueueLeasesForAdmission(workQueueLeases, candidate, expectedRepositoryId, harnessKind, nowMs, actualWorkerMax) {
+  if (workQueueLeases === undefined) return {error: null, casEntryReclaimAuthorized: false};
+  if (!denseArray(workQueueLeases, 250)) {
+    return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_INVALID', actualWorkerMax)};
+  }
+  const seenWorkIds = new Set();
+  for (let i = 0; i < workQueueLeases.length; i++) {
+    const entry = workQueueLeases[i];
+    if (!plainObject(entry, WORK_QUEUE_LEASE_KEYS) ||
+        typeof entry.workId !== 'string' || entry.workId.length === 0 || entry.workId.length > 160 ||
+        seenWorkIds.has(entry.workId) ||
+        !positive(entry.repositoryId) ||
+        (entry.targetType !== 'issue' && entry.targetType !== 'pull_request') ||
+        (entry.targetType === 'issue' ? (!positive(entry.issueNumber) || (Object.hasOwn(entry, 'pullNumber') && entry.pullNumber !== null))
+          : (!positive(entry.pullNumber) || (Object.hasOwn(entry, 'issueNumber') && entry.issueNumber !== null))) ||
+        !validLane(entry.lane) ||
+        !validPathList(entry.ownedPaths) ||
+        !WORK_QUEUE_STATUSES.has(entry.status) ||
+        !positive(entry.generation) ||
+        !nonneg(entry.leaseExpiresAtMs) ||
+        !nonneg(entry.executionDeadlineMs) ||
+        (Object.hasOwn(entry, 'harness') && !SUPPORTED_HARNESSES.includes(entry.harness))) {
+      return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_INVALID', actualWorkerMax)};
+    }
+    seenWorkIds.add(entry.workId);
+  }
+  let casEntryReclaimAuthorized = false;
+  for (let i = 0; i < workQueueLeases.length; i++) {
+    const entry = workQueueLeases[i];
+    if (entry.repositoryId !== expectedRepositoryId) {
+      return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_WORK_QUEUE_LEASE', actualWorkerMax)};
+    }
+    const active = entry.status === 'leased' && entry.leaseExpiresAtMs > nowMs && entry.executionDeadlineMs > nowMs;
+    if (active) {
+      if (entry.targetType === 'issue' && entry.issueNumber === candidate.issue) {
+        return {error: deny('LANE_OR_PATH_RESERVED', 'DUPLICATE_ISSUE_CLAIM', actualWorkerMax)};
+      }
+      if (entry.lane === candidate.lane ||
+          candidate.paths.some(p => entry.ownedPaths.some(ep => pathsOverlap(p, ep)))) {
+        return {error: deny('LANE_OR_PATH_RESERVED', 'PATH_CONFLICT', actualWorkerMax)};
+      }
+    } else if (entry.targetType === 'issue' && entry.issueNumber === candidate.issue) {
+      if (candidate.leaseGeneration <= entry.generation) {
+        return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
+      }
+      if (!TERMINAL_WORK_QUEUE_STATUSES.has(entry.status) &&
+          (!Object.hasOwn(entry, 'harness') || entry.harness === harnessKind)) {
+        casEntryReclaimAuthorized = true;
+      }
+    }
+  }
+  return {error: null, casEntryReclaimAuthorized};
+}
+
+function evaluateCandidateAndPool(
+  candidate,
+  workerPool,
+  nowMs,
+  accounting,
+  ghAwCaps,
+  expectedRepositoryId,
+  harnessKind,
+  workQueueLeases
+) {
   if (!plainObject(candidate, CANDIDATE_KEYS) || !positive(candidate.issue) ||
       !validOptionalPr(candidate) || !validLane(candidate.lane) ||
       !validPathList(candidate.paths) || !positive(candidate.leaseGeneration) ||
-      !positive(candidate.leaseExpiresAtMs)) {
+      !positive(candidate.leaseExpiresAtMs) ||
+      (Object.hasOwn(candidate, 'expiredBotLease') && !Object.hasOwn(candidate, 'githubIssue'))) {
     return {error: deny('INVALID_CANDIDATE', 'CANDIDATE_INVALID')};
   }
   if (candidate.leaseExpiresAtMs <= nowMs || candidate.leaseExpiresAtMs - nowMs > MAX_LEASE_TTL_MS) {
@@ -354,14 +485,21 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
   let dailyCommittedAiCredits = 0;
   let committedPremiumRequests = 0;
   let invalidActiveCommitments = false;
+  let sameHarnessExpiredPoolLease = false;
 
   for (let i = 0; i < workerPool.reservations.length; i++) {
     const r = workerPool.reservations[i];
     if (!plainObject(r, RESERVATION_KEYS) || !validReservationId(r.reservationId) ||
         seenIds.has(r.reservationId) || !positive(r.issue) || !validOptionalPr(r) ||
         !validLane(r.lane) || !validPathList(r.paths) ||
-        !positive(r.leaseGeneration) || !nonneg(r.expiresAtMs)) {
+        !positive(r.leaseGeneration) || !nonneg(r.expiresAtMs) ||
+        (Object.hasOwn(r, 'repositoryId') && !positive(r.repositoryId)) ||
+        (Object.hasOwn(r, 'harness') && !SUPPORTED_HARNESSES.includes(r.harness)) ||
+        (Object.hasOwn(r, 'agentLogin') && typeof r.agentLogin !== 'string')) {
       return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORKER_POOL_OR_RESERVATIONS_INVALID')};
+    }
+    if (Object.hasOwn(r, 'repositoryId') && r.repositoryId !== expectedRepositoryId) {
+      return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_WORKER_RESERVATION')};
     }
     const hasReservedCredits = Object.hasOwn(r, 'reservedAiCredits');
     const hasReservedRequests = Object.hasOwn(r, 'reservedPremiumRequests');
@@ -373,6 +511,11 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
       }
       if (r.issue === candidate.issue && candidate.leaseGeneration <= r.leaseGeneration) {
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION')};
+      }
+      if (r.issue === candidate.issue &&
+          Object.hasOwn(r, 'harness') && r.harness === harnessKind &&
+          (!Object.hasOwn(r, 'agentLogin') || r.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN)) {
+        sameHarnessExpiredPoolLease = true;
       }
       continue;
     }
@@ -431,6 +574,46 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
   }
   if (candidate.paths.some(p => activePaths.some(ap => pathsOverlap(p, ap)))) {
     return {error: deny('LANE_OR_PATH_RESERVED', 'OVERLAPPING_PATH_RESERVATION', actualWorkerMax)};
+  }
+
+  const casCheck = evaluateWorkQueueLeasesForAdmission(
+    workQueueLeases,
+    candidate,
+    expectedRepositoryId,
+    harnessKind,
+    nowMs,
+    actualWorkerMax
+  );
+  if (casCheck.error) return {error: casCheck.error};
+
+  if (Object.hasOwn(candidate, 'githubIssue')) {
+    const rawIssue = candidate.githubIssue;
+    if (rawIssue === null || typeof rawIssue !== 'object' || types.isProxy(rawIssue) ||
+        Object.getPrototypeOf(rawIssue) !== Object.prototype ||
+        !Object.hasOwn(Object.getOwnPropertyDescriptor(rawIssue, 'number') ?? {}, 'value') ||
+        rawIssue.number !== candidate.issue) {
+      return {error: deny('INVALID_CANDIDATE', 'INVALID_ISSUE_CLAIM_STATE', actualWorkerMax)};
+    }
+    const reclaimOpts = {
+      harness: harnessKind,
+      candidateGeneration: candidate.leaseGeneration,
+      nowMs,
+      casEntryReclaimAuthorized: sameHarnessExpiredPoolLease || casCheck.casEntryReclaimAuthorized,
+      expectedRepositoryId
+    };
+    if (Object.hasOwn(candidate, 'expiredBotLease')) {
+      reclaimOpts.expiredBotLease = candidate.expiredBotLease;
+    }
+    const signalRes = evaluateGitHubIssueSignals(rawIssue, reclaimOpts);
+    if (!signalRes.ok) {
+      if (signalRes.reason === 'CROSS_REPO_CANDIDATE_REJECTED') {
+        return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_CANDIDATE_REJECTED', actualWorkerMax)};
+      }
+      if (signalRes.reason === 'INVALID_ISSUE_CLAIM_STATE' || signalRes.reason === 'ISSUE_NOT_OPEN') {
+        return {error: deny('INVALID_CANDIDATE', signalRes.reason, actualWorkerMax)};
+      }
+      return {error: deny('LANE_OR_PATH_RESERVED', signalRes.reason, actualWorkerMax)};
+    }
   }
 
   if (invalidActiveCommitments) {
@@ -523,15 +706,32 @@ export function evaluateCloudAgentAdmission(input) {
   const modelDenial = evaluateModelCapability(input.model);
   if (modelDenial) return modelDenial;
 
-  const billingCheck = evaluateBillingAndCredits(input.billingEntitlement, input.nowMs);
+  const billingCheck = evaluateBillingAndCredits(input.billingEntitlement, input.nowMs, input.repositoryId);
   if (billingCheck.error) return billingCheck.error;
 
+  const candidateObj = input.candidate;
+  const candidateIssueNum = plainObject(candidateObj, CANDIDATE_KEYS) && positive(candidateObj.issue)
+    ? candidateObj.issue
+    : null;
+  if (Object.hasOwn(input, 'onboardingConsent')) {
+    const consentDenial = evaluateOnboardingConsentForAdmission(
+      input.onboardingConsent,
+      input.repositoryId,
+      candidateIssueNum
+    );
+    if (consentDenial) return consentDenial;
+  }
+
+  const workQueueLeases = Object.hasOwn(input, 'workQueueLeases') ? input.workQueueLeases : undefined;
   const poolCheck = evaluateCandidateAndPool(
     input.candidate,
     input.workerPool,
     input.nowMs,
     billingCheck.accounting,
-    billingCheck.ghAwCaps
+    billingCheck.ghAwCaps,
+    input.repositoryId,
+    input.harness.kind,
+    workQueueLeases
   );
   if (poolCheck.error) return poolCheck.error;
 
