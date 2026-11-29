@@ -3907,8 +3907,18 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
           ownerTargetDriftMs: 0
         }
       }),
-      // Partial consent enforcement on DRIFT_ONLY_REPO_ID (consented only to milestone-eta-drift)
+      // Partial consent enforcement on DRIFT_ONLY_REPO_ID (consented only to milestone-eta-drift, including unprojected queue stage)
       makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 401, POLICY_SHA_A),
+      makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 406, POLICY_SHA_A, {
+        executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 406, {
+          stage: 'queue',
+          outcome: 'unknown',
+          reason: 'NONE',
+          durationMs: 120_000,
+          stages: {queue: 120_000}
+        }),
+        gateSummary: null
+      }),
       makeConsumerReceipt(DRIFT_ONLY_REPO_ID, 402, POLICY_SHA_A, {
         executionReceipt: makeExecReceipt(DRIFT_ONLY_REPO_ID, 402, {
           durationMs: null,
@@ -4487,7 +4497,8 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     }
   ]);
 
-  // Healthy multi-repo cohort within all SLOs produces NO_CROSS_CONSUMER_BOTTLENECKS (and single-repo skew is ignored)
+  // Single-repo breach is suppressed from proposals and distinguished via NO_RECURRING_CROSS_CONSUMER_BOTTLENECKS;
+  // fully passing multi-repo cohort reports ALL_SLOS_WITHIN_TARGET.
   const healthyExec = (repoId, idx, slowCiOnlyInOneRepo) =>
     createExecutionReceipt({
       source: 'github-hosted',
@@ -4508,7 +4519,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       humanTouches: {verified: true, count: 0},
       correlation: {traceId: TRACE_ID, spanId: makeSpanId(700 + idx)}
     });
-  const healthyResult = aggregateCrossConsumerFactoryLearning({
+  const singleRepoSkewResult = aggregateCrossConsumerFactoryLearning({
     ingestionInput: {
       nowMs: NOW,
       maxAgeMs: 600_000,
@@ -4529,6 +4540,35 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
           })
         ),
         ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 700 + n, POLICY_SHA_B, {
+            executionReceipt: healthyExec(FAMILYTREE_ID, n, false),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(singleRepoSkewResult.valid, true);
+  assert.equal(singleRepoSkewResult.status, 'NO_CROSS_CONSUMER_BOTTLENECKS');
+  assert.equal(singleRepoSkewResult.reason, 'NO_RECURRING_CROSS_CONSUMER_BOTTLENECKS');
+  assert.equal(singleRepoSkewResult.proposals.length, 0);
+  assert.equal(singleRepoSkewResult.unmappedSignals.length, 0);
+
+  const healthyResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...[11, 12, 13].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 700 + n, POLICY_SHA_A, {
+            executionReceipt: healthyExec(SPELLBOOK_ID, n, false),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        ...[14, 15, 16].map(n =>
           makeConsumerReceipt(FAMILYTREE_ID, 700 + n, POLICY_SHA_B, {
             executionReceipt: healthyExec(FAMILYTREE_ID, n, false),
             gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
