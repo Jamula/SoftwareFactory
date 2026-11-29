@@ -1,6 +1,6 @@
 # SoftwareFactory Live Board Canvas
 
-Project-scoped Copilot CLI Extension Canvas providing a live, auto-refreshing, read-only view of `Jamula/SoftwareFactory` roadmap milestones (`M01`–`M05`), open/closed issues, active pull requests (CI check rollups, review status, merge-queue state), and recently merged pull requests.
+Project-scoped Copilot CLI Extension Canvas and static Pages bundle providing a live, auto-refreshing, read-only view of any authorized target repository's native milestones (such as `M01`, `M02`, `Repo Onboarding`, and `SoftwareFactory Improvements` in `Jamula/SoftwareFactory`, or repo-native milestones like `Phase1`–`Phase4` in consumer repositories), open/closed issues (`P0`–`P2` and `priority:P0`–`P2`), active pull requests (CI check rollups, review status, merge-queue state), and merged pull request velocity.
 
 ## Layout and file ownership
 
@@ -24,10 +24,14 @@ Because `.github/extensions/factory-board/extension.mjs` lives under `.github/ex
 3. Supported agent-callable canvas actions on an open `instanceId`:
    - `refresh`: Immediately refreshes live GitHub metadata, broadcasts the updated snapshot over SSE to connected viewers, and returns the raw milestone/PR summary.
    - `set_interval`: Accepts `{ "intervalSeconds": <10..300> }` to reschedule background auto-refresh; throws `CanvasError("invalid_interval", ...)` if out of bounds.
-4. Interactive controls inside the canvas panel:
+4. Interactive controls and layout hierarchy inside the canvas and static Pages panel:
    - **Refresh now** (`POST /api/refresh`) for an immediate snapshot pull.
    - **Pause / Resume auto-refresh** (`POST /api/control`) and **Interval selector** (`10s`–`300s`).
-   - **PR filter tabs** (`All`, `Merge Queue`, `CI Failing`, `CI Pending`, `CI Passing`) and expandable per-milestone issue drawers preserved across live SSE updates.
+   - **PR progress timeframe selector** (`This week (7d)` default, `Last 30d`, `Last 90d`, `All`) scoping `Recent Merges` and the collapsible `<details id="merged-prs-drawer">` table while keeping Milestone cards all-time.
+   - **Active-first sorting & compact drawers**: Active/in-progress milestones render at the top with `100%` completed/closed milestones at the bottom; inside each milestone drawer, actively worked open issues (linked open PRs, assignees, or `in-progress` labels) sort above idle open issues and closed issues. All milestone `Issues (N)` drawers and `Recently Updated Merged Pull Requests (N)` start collapsed by default and preserve manual open/close state across SSE and REST refreshes.
+   - **Explicit `% complete` & Pacific Time (`PT`) `ETA` (closure-proxy qualified)**: Milestone cards keep the issue-closure proxy qualifier adjacent to every count (`closed · open (closure proxy)`), `% complete` badge, and progress bar, distinguishing GitHub issue/milestone closure (`Completed (issues closed · <PT>)`) from verified outcome acceptance. Open milestones display `America/Los_Angeles` (`PT`) `dueOn` target dates or velocity-projected ETAs (`~X.Y PRs/d, closure proxy`), failing closed to `ETA: TBD` whenever inventory is partial or recent merge velocity sample is insufficient.
+   - **Mobile layout, touch targets, and dynamic live status**: Responsive CSS (`minmax(min(100%, 320px), 1fr)` grids, static mobile topbar, and `>= 36px` mobile interactive controls under `640px`) prevents narrow-screen horizontal overflow, while `#updated-text` (`role="status" aria-live="polite"`) and `#error-banner` (`role="alert"`) announce refresh and degraded-state transitions cleanly.
+   - **PR filter tabs** (`All`, `Merge Queue`, `CI Failing`, `CI Pending`, `CI Passing`).
 
 ## Local standalone preview
 

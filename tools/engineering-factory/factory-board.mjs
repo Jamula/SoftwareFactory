@@ -30,6 +30,14 @@ export const CANONICAL_MILESTONES = Object.freeze([
   Object.freeze({ id: "M05", defaultTitle: "M05 - FamilyHub autonomous adoption" }),
 ]);
 
+export const PR_TIMEFRAMES = Object.freeze(["7d", "30d", "90d", "all"]);
+export const DEFAULT_PR_TIMEFRAME = "7d";
+export const MIN_FORECAST_VELOCITY_SAMPLES = 5;
+const CANONICAL_TITLE_MAP = new Map(CANONICAL_MILESTONES.map((m) => [m.id, m.defaultTitle]));
+const CANONICAL_ORDER_MAP = new Map(CANONICAL_MILESTONES.map((m, idx) => [m.id, idx]));
+const WORKING_LABEL_PATTERN = /^(?:in[-_ ]?progress|active|working|claimed|agent[-_ ]?working|wip)$/i;
+const DAY_MS = 86_400_000;
+
 const REPO_SLUG_PATTERN = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
 const MILESTONE_CODE_PATTERN = /\b(M0[1-5])(?:\.(\d{2}(?:\.\d{2})?))?\b/i;
 const HISTORICAL_MILESTONE_PATTERN = /^historical\b/i;
@@ -39,11 +47,11 @@ const ISSUE_REF_TOKEN_PATTERN =
 const GRAPHQL_SNAPSHOT_QUERY = [
   "query($owner:String!,$name:String!){",
   "repository(owner:$owner,name:$name){",
-  "milestones(first:100,states:[OPEN,CLOSED]){pageInfo{hasNextPage} nodes{number title state}}",
-  "openIssues:issues(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url updatedAt labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
-  "closedIssues:issues(first:100,states:[CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url updatedAt labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
-  "openPulls:pullRequests(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title isDraft url updatedAt headRefName headRefOid reviewDecision mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{position state} milestone{number title} closingIssuesReferences(first:10){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}",
-  "mergedPulls:pullRequests(first:12,states:[MERGED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title url mergedAt headRefName milestone{number title} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}}}}",
+  "milestones(first:100,states:[OPEN,CLOSED]){pageInfo{hasNextPage} nodes{number title state dueOn closedAt}}",
+  "openIssues:issues(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
+  "closedIssues:issues(first:100,states:[CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
+  "openPulls:pullRequests(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title isDraft url createdAt updatedAt headRefName headRefOid reviewDecision mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{position state} milestone{number title} closingIssuesReferences(first:10){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}",
+  "mergedPulls:pullRequests(first:100,states:[MERGED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title url createdAt mergedAt headRefName milestone{number title} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}}}}",
   "}}",
 ].join(" ");
 
@@ -52,7 +60,7 @@ const GRAPHQL_ISSUES_PAGE_QUERY = [
   "repository(owner:$owner,name:$name){",
   "issues(first:100,after:$cursor,states:[$state],orderBy:{field:UPDATED_AT,direction:DESC}){",
   "pageInfo{hasNextPage endCursor}",
-  "nodes{number title state url updatedAt labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}",
+  "nodes{number title state url updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}",
   "}}}",
 ].join(" ");
 
@@ -65,6 +73,20 @@ export function parseRepoSlug(repo) {
     throw new Error("INVALID_REPO_SLUG");
   }
   return { owner: match[1], name: match[2], fullName: `${match[1]}/${match[2]}` };
+}
+
+function isDefaultFactoryRepo(repo) {
+  return typeof repo === "string" && repo.trim().toLowerCase() === DEFAULT_REPO.toLowerCase();
+}
+
+export function formatBoardTitleForRepo(repo = DEFAULT_REPO, explicitTitle) {
+  if (typeof explicitTitle === "string" && explicitTitle.length > 0) {
+    return explicitTitle;
+  }
+  if (isDefaultFactoryRepo(repo)) {
+    return CANVAS_DISPLAY_NAME;
+  }
+  return `${parseRepoSlug(repo).name} Live Board`;
 }
 
 export function validateIntervalSeconds(value) {
@@ -99,14 +121,29 @@ function isHistoricalMilestoneTitle(title) {
   return typeof title === "string" && HISTORICAL_MILESTONE_PATTERN.test(title.trim());
 }
 
-function extractPriority(labels, title) {
+const PRIORITY_LABEL_PATTERN = /^(?:priority\s*[:/-]\s*)?(P[0-9])$/i;
+const TITLE_PRIORITY_PATTERN = /\b(?:priority\s*[:/-]\s*)?(P[0-9])\b/i;
+const PHASE_TOKEN_PATTERN = /\bphase[-_ ]?(\d+)\b/i;
+
+export function extractPriority(labels, title) {
+  let best = null;
   for (const label of labels) {
-    if (label === "P0" || label === "P1" || label === "P2") {
-      return label;
+    if (typeof label !== "string") {
+      continue;
+    }
+    const match = PRIORITY_LABEL_PATTERN.exec(label.trim());
+    if (match) {
+      const code = match[1].toUpperCase();
+      if (best === null || priorityRank(code) < priorityRank(best)) {
+        best = code;
+      }
     }
   }
-  const match = typeof title === "string" ? /\b(P[0-2])\b/.exec(title) : null;
-  return match ? match[1] : null;
+  if (best) {
+    return best;
+  }
+  const titleMatch = typeof title === "string" ? TITLE_PRIORITY_PATTERN.exec(title) : null;
+  return titleMatch ? titleMatch[1].toUpperCase() : null;
 }
 
 export function extractReferencedIssueNumbers(title, closingRefs, repo = DEFAULT_REPO) {
@@ -140,13 +177,26 @@ export function extractReferencedIssueNumbers(title, closingRefs, repo = DEFAULT
   return [...seen].sort((a, b) => a - b);
 }
 
+export function resolveMilestoneIdFromTitle(title) {
+  if (typeof title !== "string" || isHistoricalMilestoneTitle(title)) {
+    return null;
+  }
+  const canonical = extractMilestoneStep(title).milestoneId;
+  if (canonical) {
+    return canonical;
+  }
+  const slug = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug.length > 0 ? slug : null;
+}
+
 export function inferIssueMilestoneId(issue) {
-  const milestoneTitle = issue.milestoneTitle;
-  if (milestoneTitle && !isHistoricalMilestoneTitle(milestoneTitle)) {
-    const fromMilestone = extractMilestoneStep(milestoneTitle).milestoneId;
-    if (fromMilestone) {
-      return fromMilestone;
-    }
+  const fromMilestone = resolveMilestoneIdFromTitle(issue.milestoneTitle);
+  if (fromMilestone) {
+    return fromMilestone;
   }
   for (const label of issue.labels) {
     const fromLabel = extractMilestoneStep(label).milestoneId;
@@ -162,15 +212,9 @@ export function inferPullMilestoneId(pull, issueMilestoneMap) {
     pull.milestoneTitle && isHistoricalMilestoneTitle(pull.milestoneTitle),
   );
   if (pull.milestoneTitle && !historicalMilestone) {
-    const fromMilestone = extractMilestoneStep(pull.milestoneTitle).milestoneId;
+    const fromMilestone = resolveMilestoneIdFromTitle(pull.milestoneTitle);
     if (fromMilestone) {
       return fromMilestone;
-    }
-  }
-  if (!historicalMilestone) {
-    const fromTitle = extractMilestoneStep(pull.title).milestoneId;
-    if (fromTitle) {
-      return fromTitle;
     }
   }
   for (const issueNumber of pull.linkedIssueNumbers) {
@@ -179,7 +223,278 @@ export function inferPullMilestoneId(pull, issueMilestoneMap) {
       return mapped;
     }
   }
+  if (!historicalMilestone) {
+    const fromTitle = extractMilestoneStep(pull.title).milestoneId;
+    if (fromTitle) {
+      return fromTitle;
+    }
+  }
   return null;
+}
+
+function matchExistingNativeMilestone(texts, nativeMilestones) {
+  if (nativeMilestones.size === 0) {
+    return null;
+  }
+  for (const text of texts) {
+    const slug = text
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (nativeMilestones.has(slug)) {
+      return slug;
+    }
+    const phaseMatch = PHASE_TOKEN_PATTERN.exec(text);
+    if (phaseMatch) {
+      const num = phaseMatch[1];
+      for (const key of nativeMilestones.keys()) {
+        if (
+          key === `phase${num}` ||
+          key === `phase-${num}` ||
+          key.startsWith(`phase${num}-`) ||
+          key.startsWith(`phase-${num}-`)
+        ) {
+          return key;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function resolveRepoScopedMilestoneId(inferredId, texts, nativeMilestones, defaultRepo) {
+  if (!inferredId) {
+    return matchExistingNativeMilestone(texts, nativeMilestones);
+  }
+  if (
+    !defaultRepo &&
+    CANONICAL_ORDER_MAP.has(inferredId) &&
+    !nativeMilestones.has(inferredId)
+  ) {
+    return matchExistingNativeMilestone(texts, nativeMilestones);
+  }
+  return consolidateOnboardingMilestoneId(inferredId, nativeMilestones);
+}
+
+export function isIssueActivelyWorked(issue) {
+  if (!issue || issue.state !== "OPEN") {
+    return false;
+  }
+  if (issue.linkedPullNumbers.length > 0 || issue.assignees.length > 0) {
+    return true;
+  }
+  return issue.labels.some((label) => WORKING_LABEL_PATTERN.test(label.trim()));
+}
+
+function priorityRank(priority) {
+  const m = typeof priority === "string" ? /^P([0-9])$/.exec(priority) : null;
+  return m ? Number.parseInt(m[1], 10) : 99;
+}
+
+export function sortMilestoneIssues(issues) {
+  return [...issues].sort((a, b) => {
+    const aWorking = isIssueActivelyWorked(a);
+    const bWorking = isIssueActivelyWorked(b);
+    const aTier =
+      aWorking && a.linkedPullNumbers.length > 0 ? 0 : aWorking ? 1 : a.state === "OPEN" ? 2 : 3;
+    const bTier =
+      bWorking && b.linkedPullNumbers.length > 0 ? 0 : bWorking ? 1 : b.state === "OPEN" ? 2 : 3;
+    if (aTier !== bTier) {
+      return aTier - bTier;
+    }
+    const aPrio = priorityRank(a.priority);
+    const bPrio = priorityRank(b.priority);
+    if (aPrio !== bPrio) {
+      return aPrio - bPrio;
+    }
+    return a.number - b.number;
+  });
+}
+
+const PT_DATE_TIME_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+
+const PT_DATE_ONLY_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
+export function formatPacificTime(isoString, { dateOnly = false } = {}) {
+  if (typeof isoString !== "string" || isoString.length === 0) {
+    return null;
+  }
+  const ms = Date.parse(isoString);
+  if (Number.isNaN(ms)) {
+    return null;
+  }
+  const formatter = dateOnly ? PT_DATE_ONLY_FORMATTER : PT_DATE_TIME_FORMATTER;
+  return `${formatter.format(new Date(ms))} PT`;
+}
+
+export function isMilestoneCompleted(milestone) {
+  return (
+    (milestone.openIssues === 0 && milestone.totalIssues > 0 && milestone.activePulls === 0) ||
+    (milestone.state === "closed" && milestone.openIssues === 0 && milestone.activePulls === 0)
+  );
+}
+
+export function computeMilestoneEta(
+  milestone,
+  { partial = false, generatedAt = null, mergedPulls = [] } = {},
+) {
+  if (partial || milestone.completionPercent === null) {
+    return { status: "tbd", label: "ETA: TBD (partial inventory)", iso: null };
+  }
+  if (isMilestoneCompleted(milestone)) {
+    const directClosed = formatPacificTime(milestone.closedAt);
+    if (directClosed) {
+      return {
+        status: "completed",
+        label: `Completed (issues closed · ${directClosed})`,
+        iso: milestone.closedAt,
+      };
+    }
+    let latestMs = -1;
+    let latestIso = null;
+    for (const iss of milestone.issues) {
+      const ms = typeof iss.updatedAt === "string" ? Date.parse(iss.updatedAt) : Number.NaN;
+      if (iss.state === "CLOSED" && !Number.isNaN(ms) && ms > latestMs) {
+        latestMs = ms;
+        latestIso = iss.updatedAt;
+      }
+    }
+    for (const pr of mergedPulls) {
+      const ms = typeof pr.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN;
+      if (pr.milestoneId === milestone.id && !Number.isNaN(ms) && ms > latestMs) {
+        latestMs = ms;
+        latestIso = pr.mergedAt;
+      }
+    }
+    if (latestIso) {
+      return {
+        status: "completed",
+        label: `Completed (issues closed · ${formatPacificTime(latestIso)})`,
+        iso: latestIso,
+      };
+    }
+    return { status: "completed", label: "Completed (issues closed)", iso: null };
+  }
+
+  const dueFormatted = formatPacificTime(milestone.dueOn, { dateOnly: true });
+  if (dueFormatted) {
+    return { status: "due", label: `ETA: ${dueFormatted} (due date)`, iso: milestone.dueOn };
+  }
+
+  if (milestone.openIssues === 0) {
+    return { status: "tbd", label: "ETA: TBD", iso: null };
+  }
+
+  const refMs = typeof generatedAt === "string" ? Date.parse(generatedAt) : Number.NaN;
+  if (Number.isNaN(refMs)) {
+    return { status: "tbd", label: "ETA: TBD", iso: null };
+  }
+
+  const cutoffMs = refMs - 7 * DAY_MS;
+  const recentMergedMs = mergedPulls
+    .map((pr) => (typeof pr.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN))
+    .filter((ms) => !Number.isNaN(ms) && ms >= cutoffMs && ms <= refMs);
+
+  if (recentMergedMs.length < MIN_FORECAST_VELOCITY_SAMPLES) {
+    return { status: "tbd", label: "ETA: TBD", iso: null };
+  }
+
+  const spanDays = Math.max(1, (refMs - Math.min(...recentMergedMs)) / DAY_MS);
+  const mergesPerDay = recentMergedMs.length / spanDays;
+  const projectedIso = new Date(
+    refMs + Math.ceil((milestone.openIssues / mergesPerDay) * DAY_MS),
+  ).toISOString();
+  return {
+    status: "projected",
+    label: `ETA: ${formatPacificTime(projectedIso)} (~${mergesPerDay.toFixed(1)} PRs/d, closure proxy)`,
+    iso: projectedIso,
+  };
+}
+
+function consolidateOnboardingMilestoneId(milestoneId, nativeMilestones) {
+  if (
+    (milestoneId === "M03" || milestoneId === "M04" || milestoneId === "M05") &&
+    !nativeMilestones.has(milestoneId) &&
+    nativeMilestones.has("repo-onboarding")
+  ) {
+    return "repo-onboarding";
+  }
+  return milestoneId;
+}
+
+function compareMilestoneOrderTieBreak(a, b) {
+  const aCanon = CANONICAL_ORDER_MAP.get(a.id);
+  const bCanon = CANONICAL_ORDER_MAP.get(b.id);
+  if (aCanon !== undefined && bCanon !== undefined) {
+    return aCanon - bCanon;
+  }
+  if (aCanon !== undefined) return -1;
+  if (bCanon !== undefined) return 1;
+  if (a.number !== null && b.number !== null) {
+    return a.number !== b.number
+      ? a.number - b.number
+      : a.id.localeCompare(b.id, undefined, { numeric: true });
+  }
+  if (a.number !== null) return -1;
+  if (b.number !== null) return 1;
+  return a.id.localeCompare(b.id, undefined, { numeric: true });
+}
+
+export function sortMilestones(milestones) {
+  return [...milestones].sort((a, b) => {
+    const aMissingEmpty = a.state === "missing" && a.totalIssues === 0 && a.activePulls === 0;
+    const bMissingEmpty = b.state === "missing" && b.totalIssues === 0 && b.activePulls === 0;
+    const aDone = !aMissingEmpty && isMilestoneCompleted(a);
+    const bDone = !bMissingEmpty && isMilestoneCompleted(b);
+    const aWorking = a.issues.filter(isIssueActivelyWorked).length;
+    const bWorking = b.issues.filter(isIssueActivelyWorked).length;
+    const aActive = !aDone && !aMissingEmpty && (a.activePulls > 0 || aWorking > 0);
+    const bActive = !bDone && !bMissingEmpty && (b.activePulls > 0 || bWorking > 0);
+
+    const aTier = aActive ? 0 : !aDone && !aMissingEmpty ? 1 : aDone ? 2 : 3;
+    const bTier = bActive ? 0 : !bDone && !bMissingEmpty ? 1 : bDone ? 2 : 3;
+    if (aTier !== bTier) {
+      return aTier - bTier;
+    }
+    if (aTier <= 1) {
+      if (a.activePulls !== b.activePulls) return b.activePulls - a.activePulls;
+      if (aWorking !== bWorking) return bWorking - aWorking;
+      if (a.openIssues !== b.openIssues) return b.openIssues - a.openIssues;
+    }
+    return compareMilestoneOrderTieBreak(a, b);
+  });
+}
+
+export function filterMergedPullsByTimeframe(
+  mergedPulls,
+  timeframe = DEFAULT_PR_TIMEFRAME,
+  generatedAt = null,
+) {
+  if (!Array.isArray(mergedPulls) || timeframe === "all") {
+    return Array.isArray(mergedPulls) ? mergedPulls : [];
+  }
+  const windowDays = timeframe === "30d" ? 30 : timeframe === "90d" ? 90 : 7;
+  const parsedRef = typeof generatedAt === "string" ? Date.parse(generatedAt) : Number.NaN;
+  const refMs = Number.isNaN(parsedRef) ? Date.now() : parsedRef;
+  const cutoffMs = refMs - windowDays * DAY_MS;
+  return mergedPulls.filter((pr) => {
+    const ms = typeof pr?.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN;
+    return !Number.isNaN(ms) && ms >= cutoffMs;
+  });
 }
 
 function parseAggregateCheckState(raw) {
@@ -344,6 +659,7 @@ export function normalizeMergeQueue(entry) {
 }
 
 export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
+  const defaultRepo = isDefaultFactoryRepo(repo);
   const rawMilestones = Array.isArray(raw?.milestones) ? raw.milestones : [];
   const rawIssues = Array.isArray(raw?.issues) ? raw.issues : [];
   const rawOpenPulls = Array.isArray(raw?.openPulls) ? raw.openPulls : [];
@@ -354,17 +670,21 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     if (!m || typeof m.title !== "string" || isHistoricalMilestoneTitle(m.title)) {
       continue;
     }
-    const id = extractMilestoneStep(m.title).milestoneId;
+    const id = resolveMilestoneIdFromTitle(m.title);
     if (!id) {
       continue;
     }
     const state = typeof m.state === "string" && m.state.toUpperCase() === "CLOSED" ? "closed" : "open";
+    const dueOn = typeof m.dueOn === "string" && m.dueOn.length > 0 ? m.dueOn : null;
+    const closedAt = typeof m.closedAt === "string" && m.closedAt.length > 0 ? m.closedAt : null;
     const existing = nativeMilestones.get(id);
     if (!existing || (existing.state === "closed" && state === "open")) {
       nativeMilestones.set(id, {
         number: Number.isSafeInteger(m.number) ? m.number : null,
         title: m.title,
         state,
+        dueOn,
+        closedAt,
       });
     }
   }
@@ -383,6 +703,9 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     const labels = Array.isArray(item.labels)
       ? item.labels.filter((name) => typeof name === "string")
       : [];
+    const assignees = Array.isArray(item.assignees)
+      ? item.assignees.filter((login) => typeof login === "string" && login.length > 0)
+      : [];
     const state = typeof item.state === "string" && item.state.toUpperCase() === "CLOSED" ? "CLOSED" : "OPEN";
     const milestoneTitle = typeof item.milestoneTitle === "string" ? item.milestoneTitle : null;
     const normalized = {
@@ -391,6 +714,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       state,
       url: typeof item.url === "string" ? item.url : `https://github.com/${repo}/issues/${item.number}`,
       updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : null,
+      assignees,
       labels,
       labelsTruncated,
       milestoneTitle,
@@ -399,7 +723,12 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       milestoneId: null,
       linkedPullNumbers: [],
     };
-    normalized.milestoneId = inferIssueMilestoneId(normalized);
+    normalized.milestoneId = resolveRepoScopedMilestoneId(
+      inferIssueMilestoneId(normalized),
+      [...labels, normalized.title],
+      nativeMilestones,
+      defaultRepo,
+    );
     issueByNumber.set(normalized.number, normalized);
     if (normalized.milestoneId) {
       issueMilestoneMap.set(normalized.number, normalized.milestoneId);
@@ -429,6 +758,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       title: pr.title,
       isDraft: pr.isDraft === true,
       url: typeof pr.url === "string" ? pr.url : `https://github.com/${repo}/pull/${pr.number}`,
+      createdAt: typeof pr.createdAt === "string" ? pr.createdAt : null,
       updatedAt: typeof pr.updatedAt === "string" ? pr.updatedAt : null,
       headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
       headSha: typeof pr.headSha === "string" ? pr.headSha : "",
@@ -446,7 +776,12 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       autoMerge: pr.autoMerge === true,
       mergeQueue: normalizeMergeQueue(pr.mergeQueueEntry),
     };
-    candidate.milestoneId = inferPullMilestoneId(candidate, issueMilestoneMap);
+    candidate.milestoneId = resolveRepoScopedMilestoneId(
+      inferPullMilestoneId(candidate, issueMilestoneMap),
+      [candidate.title],
+      nativeMilestones,
+      defaultRepo,
+    );
     for (const issueNumber of linkedIssueNumbers) {
       const linked = issueByNumber.get(issueNumber);
       if (linked && !linked.linkedPullNumbers.includes(candidate.number)) {
@@ -478,11 +813,17 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       number: pr.number,
       title: pr.title,
       url: typeof pr.url === "string" ? pr.url : `https://github.com/${repo}/pull/${pr.number}`,
+      createdAt: typeof pr.createdAt === "string" ? pr.createdAt : null,
       mergedAt: typeof pr.mergedAt === "string" ? pr.mergedAt : null,
       headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
-      milestoneId: inferPullMilestoneId(
-        { title: pr.title, milestoneTitle, linkedIssueNumbers },
-        issueMilestoneMap,
+      milestoneId: resolveRepoScopedMilestoneId(
+        inferPullMilestoneId(
+          { title: pr.title, milestoneTitle, linkedIssueNumbers },
+          issueMilestoneMap,
+        ),
+        [pr.title],
+        nativeMilestones,
+        defaultRepo,
       ),
     };
     mergedPulls.push(entry);
@@ -490,41 +831,104 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
 
   const partial = raw?.truncated === true || anyLabelsTruncated;
   const allIssues = [...issueByNumber.values()].sort((a, b) => a.number - b.number);
-  const unassignedIssues = allIssues.filter((issue) => issue.milestoneId === null);
+  const unassignedIssues = sortMilestoneIssues(
+    allIssues.filter((issue) => issue.milestoneId === null),
+  );
 
-  const milestones = CANONICAL_MILESTONES.map(({ id, defaultTitle }) => {
-    const native = nativeMilestones.get(id);
-    const issues = allIssues.filter((issue) => issue.milestoneId === id);
-    const openCount = issues.filter((issue) => issue.state === "OPEN").length;
-    const closedCount = issues.filter((issue) => issue.state === "CLOSED").length;
-    const totalIssues = openCount + closedCount;
-    const completionPercent = partial
-      ? null
-      : totalIssues > 0
-        ? Math.round((closedCount / totalIssues) * 100)
-        : 0;
-    const milestonePulls = openPulls.filter((pr) => pr.milestoneId === id);
-    const msQueueUnknown = milestonePulls.some((pr) => pr.mergeQueue.known === false);
+  const milestoneDefinitions = new Map();
+  if (nativeMilestones.size > 0) {
+    for (const [id, native] of nativeMilestones.entries()) {
+      milestoneDefinitions.set(id, {
+        id,
+        number: native.number,
+        title: native.title,
+        state: native.state,
+        dueOn: native.dueOn,
+        closedAt: native.closedAt,
+      });
+    }
+  } else if (defaultRepo) {
+    for (const { id, defaultTitle } of CANONICAL_MILESTONES) {
+      milestoneDefinitions.set(id, {
+        id,
+        number: null,
+        title: defaultTitle,
+        state: "missing",
+        dueOn: null,
+        closedAt: null,
+      });
+    }
+  }
 
-    return {
-      id,
-      number: native ? native.number : null,
-      title: native ? native.title : defaultTitle,
-      state: native ? native.state : "missing",
-      openIssues: openCount,
-      closedIssues: closedCount,
-      totalIssues,
-      completionPercent,
-      activePulls: milestonePulls.length,
-      ciPassingPulls: milestonePulls.filter((pr) => pr.ci.state === "PASS").length,
-      ciPendingPulls: milestonePulls.filter((pr) => pr.ci.state === "PENDING").length,
-      ciFailingPulls: milestonePulls.filter((pr) => pr.ci.state === "FAIL").length,
-      queuedPulls: msQueueUnknown
+  for (const iss of allIssues) {
+    if (iss.milestoneId && !milestoneDefinitions.has(iss.milestoneId)) {
+      milestoneDefinitions.set(iss.milestoneId, {
+        id: iss.milestoneId,
+        number: null,
+        title:
+          (defaultRepo ? CANONICAL_TITLE_MAP.get(iss.milestoneId) : null) ??
+          (iss.milestoneTitle || iss.milestoneId),
+        state: "open",
+        dueOn: null,
+        closedAt: null,
+      });
+    }
+  }
+  for (const pr of openPulls) {
+    if (pr.milestoneId && !milestoneDefinitions.has(pr.milestoneId)) {
+      milestoneDefinitions.set(pr.milestoneId, {
+        id: pr.milestoneId,
+        number: null,
+        title:
+          (defaultRepo ? CANONICAL_TITLE_MAP.get(pr.milestoneId) : null) ??
+          (pr.milestoneTitle || pr.milestoneId),
+        state: "open",
+        dueOn: null,
+        closedAt: null,
+      });
+    }
+  }
+
+  const milestones = sortMilestones(
+    [...milestoneDefinitions.values()].map((def) => {
+      const issues = sortMilestoneIssues(
+        allIssues.filter((issue) => issue.milestoneId === def.id),
+      ).map(({ milestoneTitle: _mt, ...rest }) => rest);
+      const openCount = issues.filter((issue) => issue.state === "OPEN").length;
+      const closedCount = issues.filter((issue) => issue.state === "CLOSED").length;
+      const totalIssues = openCount + closedCount;
+      const completionPercent = partial
         ? null
-        : milestonePulls.filter((pr) => pr.mergeQueue.queued === true).length,
-      issues: issues.map(({ milestoneTitle: _mt, ...rest }) => rest),
-    };
-  });
+        : totalIssues > 0
+          ? Math.round((closedCount / totalIssues) * 100)
+          : 0;
+      const milestonePulls = openPulls.filter((pr) => pr.milestoneId === def.id);
+      const msQueueUnknown = milestonePulls.some((pr) => pr.mergeQueue.known === false);
+      const card = {
+        id: def.id,
+        number: def.number,
+        title: def.title,
+        state: def.state,
+        dueOn: def.dueOn,
+        closedAt: def.closedAt,
+        openIssues: openCount,
+        closedIssues: closedCount,
+        totalIssues,
+        completionPercent,
+        activePulls: milestonePulls.length,
+        ciPassingPulls: milestonePulls.filter((pr) => pr.ci.state === "PASS").length,
+        ciPendingPulls: milestonePulls.filter((pr) => pr.ci.state === "PENDING").length,
+        ciFailingPulls: milestonePulls.filter((pr) => pr.ci.state === "FAIL").length,
+        queuedPulls: msQueueUnknown
+          ? null
+          : milestonePulls.filter((pr) => pr.mergeQueue.queued === true).length,
+        eta: null,
+        issues,
+      };
+      card.eta = computeMilestoneEta(card, { partial, generatedAt, mergedPulls });
+      return card;
+    }),
+  );
 
   const issuesOpen = allIssues.filter((i) => i.state === "OPEN").length;
   const issuesClosed = allIssues.filter((i) => i.state === "CLOSED").length;
@@ -632,6 +1036,8 @@ export function summarizeSnapshot(snapshot, { intervalSeconds, paused }) {
       id: m.id,
       title: m.title,
       state: m.state,
+      dueOn: m.dueOn ?? null,
+      eta: m.eta ?? null,
       closedIssues: m.closedIssues,
       openIssues: m.openIssues,
       totalIssues: m.totalIssues,
@@ -737,6 +1143,11 @@ function addGraphqlIssueNodes(issueMap, bucket) {
         state: node.state,
         url: node.url,
         updatedAt: node.updatedAt,
+        assignees: Array.isArray(node.assignees?.nodes)
+          ? node.assignees.nodes
+              .map((a) => a?.login)
+              .filter((login) => typeof login === "string" && login.length > 0)
+          : [],
         labels: Array.isArray(node.labels?.nodes)
           ? node.labels.nodes.map((l) => l?.name).filter((n) => typeof n === "string")
           : [],
@@ -883,6 +1294,7 @@ function mapGraphqlClosingRefs(nodes) {
       title: node?.title,
       isDraft: node?.isDraft === true,
       url: node?.url,
+      createdAt: node?.createdAt ?? null,
       updatedAt: node?.updatedAt,
       headRefName: node?.headRefName,
       headSha: node?.headRefOid,
@@ -904,6 +1316,7 @@ function mapGraphqlClosingRefs(nodes) {
     number: node?.number,
     title: node?.title,
     url: node?.url,
+    createdAt: node?.createdAt ?? null,
     mergedAt: node?.mergedAt,
     headRefName: node?.headRefName,
     milestoneTitle: node?.milestone?.title ?? null,
@@ -915,6 +1328,8 @@ function mapGraphqlClosingRefs(nodes) {
     number: node?.number,
     title: node?.title,
     state: node?.state,
+    dueOn: node?.dueOn ?? null,
+    closedAt: node?.closedAt ?? null,
   }));
 
   const truncated = Boolean(
@@ -1126,7 +1541,7 @@ export async function fetchViaPublicRest({
     const merged = [];
     const seenMergedNumbers = new Set();
     let truncated = false;
-    const closedPerPage = Math.min(perPage, 50);
+    const closedPerPage = Math.min(perPage, 100);
     for (let page = 1; page <= pageLimit; page += 1) {
       const { response, json } = await getResponseAndJson(
         `/pulls?state=closed&sort=updated&direction=desc&per_page=${closedPerPage}&page=${page}`,
@@ -1148,14 +1563,14 @@ export async function fetchViaPublicRest({
         }
       }
       const hasMore = hasNextRestPage(response, json.length, closedPerPage);
-      if (!hasMore || merged.length >= 12) {
+      if (!hasMore || merged.length >= 100) {
         break;
       }
       if (page === pageLimit) {
         truncated = true;
       }
     }
-    return { items: merged.slice(0, 12), truncated };
+    return { items: merged.slice(0, 100), truncated };
   };
 
   const milestonesPaged = await getPaginatedArray("/milestones?state=all");
@@ -1169,6 +1584,8 @@ export async function fetchViaPublicRest({
     number: m?.number,
     title: m?.title,
     state: m?.state,
+    dueOn: m?.due_on ?? null,
+    closedAt: m?.closed_at ?? null,
   }));
 
   const issues = issuesPaged.items
@@ -1179,6 +1596,11 @@ export async function fetchViaPublicRest({
       state: item.state,
       url: item.html_url,
       updatedAt: item.updated_at,
+      assignees: Array.isArray(item.assignees)
+        ? item.assignees
+            .map((a) => a?.login)
+            .filter((login) => typeof login === "string" && login.length > 0)
+        : [],
       labels: Array.isArray(item.labels)
         ? item.labels.map((l) => l?.name).filter((n) => typeof n === "string")
         : [],
@@ -1234,6 +1656,7 @@ export async function fetchViaPublicRest({
         title: pr?.title,
         isDraft: pr?.draft === true,
         url: pr?.html_url,
+        createdAt: pr?.created_at ?? null,
         updatedAt: pr?.updated_at,
         headRefName: pr?.head?.ref,
         headSha,
@@ -1253,6 +1676,7 @@ export async function fetchViaPublicRest({
     number: pr.number,
     title: pr.title,
     url: pr.html_url,
+    createdAt: pr.created_at ?? null,
     mergedAt: pr.merged_at,
     headRefName: pr.head?.ref,
     milestoneTitle: pr.milestone?.title ?? null,
@@ -1586,7 +2010,9 @@ export function initFactoryBoardClient(win) {
     envelope: null,
     lastSeq: -1,
     prFilter: "all",
-    openDrawers: new Set(["M01", "M02"]),
+    prTimeframe: "7d",
+    openDrawers: new Set(),
+    mergedPrsOpen: false,
     refreshing: false,
     sectionHtml: new Map(),
   };
@@ -1649,6 +2075,39 @@ export function initFactoryBoardClient(win) {
     return d.toISOString().replace("T", " ").slice(0, 19) + " UTC";
   };
 
+  const timeframeLabel = (tf) => {
+    if (tf === "30d") return "Last 30d";
+    if (tf === "90d") return "Last 90d";
+    if (tf === "all") return "All";
+    return "This week (7d)";
+  };
+
+  const filterMergedByTimeframe = (mergedPulls, tf, generatedAt) => {
+    if (tf === "all") return mergedPulls;
+    const days = tf === "30d" ? 30 : tf === "90d" ? 90 : 7;
+    const parsedRef = generatedAt ? Date.parse(generatedAt) : Number.NaN;
+    const refMs = Number.isNaN(parsedRef) ? Date.now() : parsedRef;
+    const cutoffMs = refMs - days * 86_400_000;
+    return mergedPulls.filter((pr) => {
+      const ms = pr.mergedAt ? Date.parse(pr.mergedAt) : Number.NaN;
+      return !Number.isNaN(ms) && ms >= cutoffMs;
+    });
+  };
+
+  const isWorkingIssue = (iss) =>
+    iss.state === "OPEN" &&
+    Boolean(
+      iss.linkedPullNumbers.length > 0 ||
+        iss.assignees.length > 0 ||
+        iss.labels.some((l) =>
+          /^(?:in[-_ ]?progress|active|working|claimed|agent[-_ ]?working|wip)$/i.test(l.trim()),
+        ),
+    );
+
+  const isCompletedMilestone = (m) =>
+    (m.openIssues === 0 && m.totalIssues > 0 && m.activePulls === 0) ||
+    (m.state === "closed" && m.openIssues === 0 && m.activePulls === 0);
+
   function setSseState(mode, label) {
     const dot = el("sse-dot");
     dot.className = "dot" + (mode === "live" ? " live" : mode === "error" ? " error" : "");
@@ -1698,6 +2157,12 @@ export function initFactoryBoardClient(win) {
     return '<span class="pill muted">' + esc(ms + auto + suffix) + "</span>";
   }
 
+  const mergedDrawerEl = el("merged-prs-drawer");
+  mergedDrawerEl.open = false;
+  mergedDrawerEl.addEventListener("toggle", () => {
+    state.mergedPrsOpen = Boolean(mergedDrawerEl.open);
+  });
+
   function render() {
     const env = state.envelope;
     if (!env) return;
@@ -1723,6 +2188,8 @@ export function initFactoryBoardClient(win) {
       }
       select.value = strVal;
     }
+
+    el("pr-timeframe-select").value = state.prTimeframe;
 
     if (!snap) {
       el("updated-text").textContent = "Loading initial snapshot…";
@@ -1756,8 +2223,12 @@ export function initFactoryBoardClient(win) {
       banner.textContent = "";
     }
 
+    const mergedSummaryEl = el("merged-prs-summary");
+    mergedDrawerEl.open = state.mergedPrsOpen;
+
     const t = snap.totals;
     if (!snap.verified || !t) {
+      mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
       el("kpi-grid").innerHTML = [
         "Closed Issues (Proxy)",
         "Active Milestones",
@@ -1785,6 +2256,21 @@ export function initFactoryBoardClient(win) {
       return;
     }
 
+    const scopedMerged = filterMergedByTimeframe(
+      snap.mergedPulls,
+      state.prTimeframe,
+      snap.generatedAt,
+    );
+    const activeTfLabel = timeframeLabel(state.prTimeframe);
+    mergedSummaryEl.textContent =
+      "Recently Updated Merged Pull Requests (" + scopedMerged.length + ")";
+
+    const completedMilestoneCount = snap.milestones.filter(isCompletedMilestone).length;
+    const milestoneSub =
+      snap.milestones.length === 0
+        ? "No milestones configured"
+        : completedMilestoneCount + " closed-issue complete · " + t.milestonesOpen + " open";
+
     const issueSub = snap.partial
       ? "Sampled subset (pagination cap reached)"
       : t.completionPercent + "% closed (activity proxy, not verified acceptance)";
@@ -1799,7 +2285,7 @@ export function initFactoryBoardClient(win) {
       {
         label: "Active Milestones",
         value: t.milestonesOpen + " / " + snap.milestones.length,
-        sub: "Roadmap v2 M01–M05",
+        sub: milestoneSub,
       },
       {
         label: "Open Pull Requests",
@@ -1821,8 +2307,8 @@ export function initFactoryBoardClient(win) {
       },
       {
         label: "Recent Merges",
-        value: String(t.mergedRecentPulls),
-        sub: "Recently updated merged PRs",
+        value: String(scopedMerged.length),
+        sub: "Merged PRs · " + activeTfLabel,
       },
     ]
       .map(
@@ -1847,9 +2333,13 @@ export function initFactoryBoardClient(win) {
         : '<ul class="issue-list">' +
           issues
             .map((iss) => {
-              const prLinks = (iss.linkedPullNumbers || [])
+              const prLinks = iss.linkedPullNumbers
                 .map((num) => '<span class="pill blue mono">PR #' + num + "</span>")
                 .join(" ");
+              const assigneePills = iss.assignees
+                .map((login) => '<span class="pill blue mono">@' + esc(login) + "</span>")
+                .join(" ");
+              const rightChips = [assigneePills, prLinks].filter(Boolean).join(" ");
               const prio = iss.priority
                 ? '<span class="pill' +
                   (iss.priority === "P0" ? " red" : " muted") +
@@ -1860,10 +2350,13 @@ export function initFactoryBoardClient(win) {
               const step = iss.stepId
                 ? '<span class="pill mono muted">' + esc(iss.stepId) + "</span>"
                 : "";
+              const working = isWorkingIssue(iss);
               const stBadge =
                 iss.state === "CLOSED"
-                  ? '<span class="pill blue">CLOSED</span>'
-                  : '<span class="pill muted">OPEN</span>';
+                  ? '<span class="pill muted">CLOSED</span>'
+                  : working
+                    ? '<span class="pill blue">IN PROGRESS</span>'
+                    : '<span class="pill muted">OPEN</span>';
               const truncPill = iss.labelsTruncated
                 ? '<span class="pill muted">LABELS TRUNCATED</span>'
                 : "";
@@ -1888,7 +2381,7 @@ export function initFactoryBoardClient(win) {
                 "</a>" +
                 "</div>" +
                 '<div class="chip-row">' +
-                prLinks +
+                rightChips +
                 "</div>" +
                 "</li>"
               );
@@ -1897,25 +2390,34 @@ export function initFactoryBoardClient(win) {
           "</ul>";
 
     const unassignedList = Array.isArray(snap.unassignedIssues) ? snap.unassignedIssues : [];
+    const uClosed = unassignedList.filter((i) => i.state === "CLOSED").length;
+    const uOpen = unassignedList.filter((i) => i.state === "OPEN").length;
     const unassignedCardHtml =
       unassignedList.length === 0
         ? ""
         : (() => {
-            const uClosed = unassignedList.filter((i) => i.state === "CLOSED").length;
-            const uOpen = unassignedList.filter((i) => i.state === "OPEN").length;
             const uOpenDrawer = state.openDrawers.has("UNASSIGNED");
             const uHasTrunc = unassignedList.some((i) => i.labelsTruncated);
             const uTitle = uHasTrunc ? "Unassigned / Unclassified Issues" : "Unassigned Issues";
+            const uTotal = unassignedList.length;
+            const uPct = snap.partial
+              ? null
+              : Math.round((uClosed / uTotal) * 100);
+            const uPctLabel = uPct === null ? "Partial" : uPct + "% complete";
             return (
-              '<article class="milestone-card">' +
+              '<article class="milestone-card" data-ms-card="UNASSIGNED">' +
               '<div class="milestone-top">' +
               '<div><div class="milestone-title">' +
               uTitle +
               "</div>" +
               '<div class="meta-row">' +
-              esc(uClosed + " closed · " + uOpen + " open") +
+              esc(uClosed + " closed · " + uOpen + " open (closure proxy)") +
               "</div></div>" +
-              '<span class="pill muted">Unassigned</span>' +
+              '<span class="pill ' +
+              (uPct === 100 ? "blue" : "muted") +
+              '" title="GitHub issue-closure proxy, not verified outcome acceptance">' +
+              uPctLabel +
+              "</span>" +
               "</div>" +
               '<details class="issue-drawer" data-ms="UNASSIGNED"' +
               (uOpenDrawer ? " open" : "") +
@@ -1929,81 +2431,111 @@ export function initFactoryBoardClient(win) {
             );
           })();
 
-    const milestonesHtml =
-      snap.milestones
-        .map((m) => {
-          const isOpen = state.openDrawers.has(m.id);
-          const hasKnownPct = m.completionPercent !== null;
-          const pctValue = hasKnownPct ? m.completionPercent : 0;
-          const pctLabel = hasKnownPct ? m.completionPercent + "%" : "Partial";
-          const progressAriaAttrs = hasKnownPct
-            ? 'aria-valuenow="' + pctValue + '" aria-valuemin="0" aria-valuemax="100"'
-            : 'aria-valuetext="Unknown (partial inventory)"';
-          const issuesHtml = renderIssueItems(m.issues);
+    const renderMilestoneCard = (m) => {
+      const isOpen = state.openDrawers.has(m.id);
+      const hasKnownPct = m.completionPercent !== null;
+      const pctValue = hasKnownPct ? m.completionPercent : 0;
+      const pctLabel = hasKnownPct ? m.completionPercent + "% complete" : "Partial";
+      const progressAriaAttrs = hasKnownPct
+        ? 'aria-valuenow="' + pctValue + '" aria-valuemin="0" aria-valuemax="100"'
+        : 'aria-valuetext="Unknown (partial inventory)"';
+      const etaLabel = m.eta.label;
+      const etaCompleted = m.eta.status === "completed";
+      const issuesHtml = renderIssueItems(m.issues);
 
-          return (
-            '<article class="milestone-card">' +
-            '<div class="milestone-top">' +
-            '<div><div class="milestone-title">' +
-            esc(m.title) +
-            "</div>" +
-            '<div class="meta-row">' +
-            esc(m.closedIssues + " closed · " + m.openIssues + " open") +
-            "</div></div>" +
-            '<span class="pill ' +
-            (m.completionPercent === 100 && m.totalIssues > 0 ? "blue" : "muted") +
-            '">' +
-            pctLabel +
-            "</span>" +
-            "</div>" +
-            '<div class="progress-track" role="progressbar" aria-label="' +
-            esc(m.title + " closed issue activity proxy") +
-            '" ' +
-            progressAriaAttrs +
-            ">" +
-            '<div class="progress-fill" style="width:' +
-            pctValue +
-            '%"></div>' +
-            "</div>" +
-            '<div class="chip-row">' +
-            '<span class="pill' +
-            (m.activePulls > 0 ? " blue" : " muted") +
-            '">' +
-            m.activePulls +
-            " open PR" +
-            (m.activePulls === 1 ? "" : "s") +
-            "</span>" +
-            (m.ciPassingPulls > 0
-              ? '<span class="pill blue">' + m.ciPassingPulls + " CI pass</span>"
-              : "") +
-            (m.ciPendingPulls > 0
-              ? '<span class="pill">' + m.ciPendingPulls + " CI pending</span>"
-              : "") +
-            (m.ciFailingPulls > 0
-              ? '<span class="pill red">' + m.ciFailingPulls + " CI fail</span>"
-              : "") +
-            (m.queuedPulls === null
-              ? '<span class="pill muted">Queue unknown</span>'
-              : m.queuedPulls > 0
-                ? '<span class="pill blue">' + m.queuedPulls + " queued</span>"
-                : "") +
-            "</div>" +
-            '<details class="issue-drawer" data-ms="' +
-            esc(m.id) +
-            '"' +
-            (isOpen ? " open" : "") +
-            ">" +
-            '<summary data-focus-key="ms-summary-' +
-            esc(m.id) +
-            '">Issues (' +
-            m.issues.length +
-            ")</summary>" +
-            issuesHtml +
-            "</details>" +
-            "</article>"
-          );
-        })
-        .join("") + unassignedCardHtml;
+      return (
+        '<article class="milestone-card" data-ms-card="' +
+        esc(m.id) +
+        '">' +
+        '<div class="milestone-top">' +
+        '<div><div class="milestone-title">' +
+        esc(m.title) +
+        "</div>" +
+        '<div class="meta-row">' +
+        esc(m.closedIssues + " closed · " + m.openIssues + " open (closure proxy)") +
+        "</div>" +
+        '<div class="meta-row eta-row" data-ms-eta="' +
+        esc(m.id) +
+        '">' +
+        '<span class="pill ' +
+        (etaCompleted ? "blue" : "muted") +
+        '">' +
+        esc(etaLabel) +
+        "</span>" +
+        "</div></div>" +
+        '<span class="pill ' +
+        (m.completionPercent === 100 && m.totalIssues > 0 ? "blue" : "muted") +
+        '" title="GitHub issue-closure proxy, not verified outcome acceptance">' +
+        pctLabel +
+        "</span>" +
+        "</div>" +
+        '<div class="progress-track" role="progressbar" aria-label="' +
+        esc(m.title + " closed issue activity proxy") +
+        '" ' +
+        progressAriaAttrs +
+        ">" +
+        '<div class="progress-fill" style="width:' +
+        pctValue +
+        '%"></div>' +
+        "</div>" +
+        '<div class="chip-row">' +
+        '<span class="pill' +
+        (m.activePulls > 0 ? " blue" : " muted") +
+        '">' +
+        m.activePulls +
+        " open PR" +
+        (m.activePulls === 1 ? "" : "s") +
+        "</span>" +
+        (m.ciPassingPulls > 0
+          ? '<span class="pill blue">' + m.ciPassingPulls + " CI pass</span>"
+          : "") +
+        (m.ciPendingPulls > 0
+          ? '<span class="pill">' + m.ciPendingPulls + " CI pending</span>"
+          : "") +
+        (m.ciFailingPulls > 0
+          ? '<span class="pill red">' + m.ciFailingPulls + " CI fail</span>"
+          : "") +
+        (m.queuedPulls === null
+          ? '<span class="pill muted">Queue unknown</span>'
+          : m.queuedPulls > 0
+            ? '<span class="pill blue">' + m.queuedPulls + " queued</span>"
+            : "") +
+        "</div>" +
+        '<details class="issue-drawer" data-ms="' +
+        esc(m.id) +
+        '"' +
+        (isOpen ? " open" : "") +
+        ">" +
+        '<summary data-focus-key="ms-summary-' +
+        esc(m.id) +
+        '">Issues (' +
+        m.issues.length +
+        ")</summary>" +
+        issuesHtml +
+        "</details>" +
+        "</article>"
+      );
+    };
+
+    const activeMilestoneCards = [];
+    const bottomMilestoneCards = [];
+    for (const m of snap.milestones) {
+      const missingEmpty = m.state === "missing" && m.totalIssues === 0 && m.activePulls === 0;
+      if (missingEmpty || isCompletedMilestone(m)) {
+        bottomMilestoneCards.push(renderMilestoneCard(m));
+      } else {
+        activeMilestoneCards.push(renderMilestoneCard(m));
+      }
+    }
+
+    const orderedCards =
+      uOpen > 0
+        ? [...activeMilestoneCards, unassignedCardHtml, ...bottomMilestoneCards]
+        : [...activeMilestoneCards, ...bottomMilestoneCards, unassignedCardHtml];
+    const milestonesHtml =
+      orderedCards.filter(Boolean).length === 0
+        ? '<div class="empty-state">No milestones or issues found for this repository.</div>'
+        : orderedCards.join("");
 
     updateSectionHtml("milestones-grid", milestonesHtml, (grid) => {
       grid.querySelectorAll("details.issue-drawer").forEach((d) => {
@@ -2071,12 +2603,14 @@ export function initFactoryBoardClient(win) {
     updateSectionHtml("open-prs-wrap", openPrsHtml);
 
     const mergedPrsHtml =
-      snap.mergedPulls.length === 0
-        ? '<div class="empty-state">No recently updated merged pull requests.</div>'
+      scopedMerged.length === 0
+        ? '<div class="empty-state">No merged pull requests in ' +
+          esc(activeTfLabel.toLowerCase()) +
+          ".</div>"
         : "<table><thead><tr>" +
           "<th>PR</th><th>Milestone</th><th>Branch</th><th>Merged At</th>" +
           "</tr></thead><tbody>" +
-          snap.mergedPulls
+          scopedMerged
             .map(
               (pr) =>
                 "<tr>" +
@@ -2145,6 +2679,14 @@ export function initFactoryBoardClient(win) {
     }
   });
 
+  el("pr-timeframe-select").addEventListener("change", (ev) => {
+    const nextTf = ev.target.value;
+    if (nextTf === "7d" || nextTf === "30d" || nextTf === "90d" || nextTf === "all") {
+      state.prTimeframe = nextTf;
+      render();
+    }
+  });
+
   const syncFilterButtons = () => {
     el("pr-filters")
       .querySelectorAll("button")
@@ -2200,16 +2742,27 @@ export function initFactoryBoardClient(win) {
     })
     .catch(() => {});
 
-  return { state, render, safeHref, fmtTime, ciBadge, reviewBadge, queueBadge };
+  return {
+    state,
+    render,
+    safeHref,
+    fmtTime,
+    timeframeLabel,
+    filterMergedByTimeframe,
+    ciBadge,
+    reviewBadge,
+    queueBadge,
+  };
 }
 
 export function renderBoardHtml({
-  title = CANVAS_DISPLAY_NAME,
+  title,
   repo = DEFAULT_REPO,
   boardToken = "",
   staticPages = false,
 } = {}) {
-  const safeTitle = escapeHtml(title);
+  const resolvedTitle = formatBoardTitleForRepo(repo, title);
+  const safeTitle = escapeHtml(resolvedTitle);
   const safeRepo = escapeHtml(repo);
   const safeToken = escapeHtml(boardToken);
   const cspMeta = staticPages
@@ -2281,7 +2834,10 @@ export function renderBoardHtml({
       gap: 8px;
       flex-wrap: wrap;
     }
+    .board-shell > * { min-width: 0; }
     .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--board-muted); font-size: 12px; }
+    .eta-row { margin-top: 4px; }
+    .eta-row .pill { white-space: normal; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     button, select {
       appearance: none;
@@ -2322,22 +2878,26 @@ export function renderBoardHtml({
     code, .mono { font-family: var(--font-mono, "SFMono-Regular", Consolas, "Liberation Mono", monospace); font-size: var(--text-code-inline, 12px); }
     .banner { border: 1px solid var(--board-red); background: var(--board-red-soft); color: var(--board-red); border-radius: 8px; padding: 10px 14px; font-size: 13px; }
     .banner[hidden] { display: none; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
     .kpi-card { border: 1px solid var(--board-border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
     .kpi-label { color: var(--board-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: var(--font-weight-semibold, 600); }
     .kpi-value { font-size: 20px; font-weight: var(--font-weight-semibold, 600); line-height: 24px; }
     .kpi-sub { color: var(--board-muted); font-size: 12px; }
     .section-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
     h2 { margin: 0; font-size: 15px; font-weight: var(--font-weight-semibold, 600); }
-    .milestones-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
-    .milestone-card { border: 1px solid var(--board-border); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-    .milestone-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .milestones-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+    .milestone-card { border: 1px solid var(--board-border); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .milestone-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .milestone-top > div { min-width: 0; }
     .milestone-title { font-weight: var(--font-weight-semibold, 600); font-size: 14px; }
     .progress-track { width: 100%; height: 8px; border-radius: 999px; border: 1px solid var(--board-border); overflow: hidden; background: transparent; }
     .progress-fill { height: 100%; background: var(--board-blue); transition: width 200ms ease; }
     .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
     details.issue-drawer { border-top: 1px solid var(--board-border); padding-top: 8px; }
     details.issue-drawer summary { cursor: pointer; font-size: 12px; color: var(--board-muted); font-weight: var(--font-weight-semibold, 600); user-select: none; }
+    details.merged-drawer { border: 1px solid var(--board-border); border-radius: 10px; padding: 10px 14px; min-width: 0; }
+    details.merged-drawer summary { cursor: pointer; font-size: 14px; font-weight: var(--font-weight-semibold, 600); user-select: none; }
+    details.merged-drawer[open] summary { margin-bottom: 10px; }
     .issue-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
     .issue-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border: 1px solid var(--board-border); border-radius: 6px; font-size: 12px; }
     .issue-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 200px; }
@@ -2352,6 +2912,12 @@ export function renderBoardHtml({
     th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--board-muted); font-weight: var(--font-weight-semibold, 600); }
     tr:last-child td { border-bottom: none; }
     .empty-state { padding: 18px; text-align: center; color: var(--board-muted); font-size: 13px; }
+    @media (max-width: 640px) {
+      .board-shell { padding: 12px 12px 24px; }
+      .topbar { position: static; }
+      button, select { min-height: 36px; padding: 7px 12px; }
+      details.issue-drawer summary, details.merged-drawer summary { min-height: 36px; display: flex; align-items: center; }
+    }
   </style>
 </head>
   <body ${bodyAttrs}>
@@ -2369,10 +2935,17 @@ export function renderBoardHtml({
           <span>•</span>
           <span id="status-text">Auto-refreshing</span>
           <span>•</span>
-          <span id="updated-text">Waiting for snapshot…</span>
+          <span id="updated-text" role="status" aria-live="polite">Waiting for snapshot…</span>
         </div>
       </div>
       <div class="controls">
+        <label for="pr-timeframe-select" class="meta-row">PR window</label>
+        <select id="pr-timeframe-select" aria-label="PR progress timeframe">
+          <option value="7d" selected>This week (7d)</option>
+          <option value="30d">Last 30d</option>
+          <option value="90d">Last 90d</option>
+          <option value="all">All</option>
+        </select>
         <label for="interval-select" class="meta-row">Interval</label>
         <select id="interval-select" aria-label="Auto-refresh interval">
           <option value="10">10s</option>
@@ -2392,7 +2965,7 @@ export function renderBoardHtml({
     </section>
     <section aria-label="Milestone progress">
       <div class="section-header">
-        <h2>Milestones (M01–M05)</h2>
+        <h2>Milestones</h2>
         <span class="meta-row">Closed issues (activity proxy, not verified acceptance) are shown separately from active open PRs</span>
       </div>
       <div class="milestones-grid" id="milestones-grid"></div>
@@ -2411,10 +2984,10 @@ export function renderBoardHtml({
       <div class="table-wrap" id="open-prs-wrap"></div>
     </section>
     <section aria-label="Recently updated merged pull requests">
-      <div class="section-header">
-        <h2>Recently Updated Merged Pull Requests</h2>
-      </div>
-      <div class="table-wrap" id="merged-prs-wrap"></div>
+      <details class="merged-drawer" id="merged-prs-drawer">
+        <summary id="merged-prs-summary" data-focus-key="merged-prs-summary">Recently Updated Merged Pull Requests (0)</summary>
+        <div class="table-wrap" id="merged-prs-wrap"></div>
+      </details>
     </section>
   </div>
   <script type="module" src="${scriptSrc}"></script>
@@ -2422,13 +2995,18 @@ export function renderBoardHtml({
 </html>`;
 }
 
-export function createStaticPagesHost(win, { defaultIntervalSeconds = 60 } = {}) {
+export function createStaticPagesHost(
+  win,
+  { defaultIntervalSeconds = 60, buildSnapshot = buildFactoryBoardSnapshot } = {},
+) {
   const doc = win.document;
   const realFetch = win.fetch.bind(win);
   const setTimer = (fn, ms) => (win.setInterval ? win.setInterval(fn, ms) : setInterval(fn, ms));
   const clearTimer = (id) => (win.clearInterval ? win.clearInterval(id) : clearInterval(id));
   const nowFn = win.Date ? () => win.Date.now() : Date.now;
-  const repo = doc.body.getAttribute("data-repo") || "Jamula/SoftwareFactory";
+  const rawRepoAttr = doc.body.getAttribute("data-repo") || "Jamula/SoftwareFactory";
+  const repoValid = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(rawRepoAttr.trim());
+  const repo = repoValid ? rawRepoAttr.trim() : rawRepoAttr;
   const listeners = new Map();
 
   let seq = 0;
@@ -2472,205 +3050,76 @@ export function createStaticPagesHost(win, { defaultIntervalSeconds = 60 } = {})
     emit("error", {});
   }
 
-  function inferRestMilestoneId(nativeTitle, labels, title, codeRe) {
-    if (nativeTitle && !/^historical\b/i.test(nativeTitle.trim())) {
-      const m = codeRe.exec(nativeTitle);
-      if (m) return m[1].toUpperCase();
-    }
-    for (const label of labels) {
-      const m = codeRe.exec(label);
-      if (m) return m[1].toUpperCase();
-    }
-    const tm = codeRe.exec(title);
-    return tm ? tm[1].toUpperCase() : null;
-  }
-
-  function summarizeRestChecks(runs) {
-    if (!runs) {
-      return { state: "UNKNOWN", passed: 0, failed: 0, pending: 0, total: 0 };
-    }
-    if (runs.length === 0) {
-      return { state: "PENDING", passed: 0, failed: 0, pending: 0, total: 0 };
-    }
-    let passed = 0;
-    let failed = 0;
-    let pending = 0;
-    for (const run of runs) {
-      if (run.status !== "completed") {
-        pending += 1;
-      } else if (run.conclusion === "success" || run.conclusion === "neutral" || run.conclusion === "skipped") {
-        passed += 1;
-      } else {
-        failed += 1;
-      }
-    }
-    const state = failed > 0 ? "FAIL" : pending > 0 ? "PENDING" : "PASS";
-    return { state, passed, failed, pending, total: runs.length };
-  }
-
-  function mapStaticRestSnapshot(milestonesRaw, issuesOnlyRaw, openPullsRaw, closedPullsRaw, checkRunsBySha, partial) {
-    const canonicalIds = [
-      ["M01", "M01 - Autonomous SoftwareFactory"],
-      ["M02", "M02 - Fast SoftwareFactory"],
-      ["M03", "M03 - FamilyTree autonomous adoption"],
-      ["M04", "M04 - Spellbook autonomous adoption"],
-      ["M05", "M05 - FamilyHub autonomous adoption"],
-    ];
-    const codeRe = /\b(M0[1-5])\b/i;
-    const byId = new Map(
-      canonicalIds.map(([id, title]) => [
-        id,
-        {
-          id,
-          number: null,
-          title,
-          state: "missing",
-          openIssues: 0,
-          closedIssues: 0,
-          totalIssues: 0,
-          completionPercent: partial ? null : 0,
-          activePulls: 0,
-          ciPassingPulls: 0,
-          ciPendingPulls: 0,
-          ciFailingPulls: 0,
-          queuedPulls: null,
-          issues: [],
-        },
-      ]),
-    );
-    for (const m of milestonesRaw) {
-      const match = codeRe.exec(m.title);
-      if (match && !/^historical\b/i.test(m.title.trim())) {
-        const slot = byId.get(match[1].toUpperCase());
-        slot.number = typeof m.number === "number" ? m.number : null;
-        slot.title = m.title;
-        slot.state = m.state.toLowerCase();
-      }
-    }
-    const unassignedIssues = [];
-    const issueMilestoneMap = new Map();
-    let issuesOpen = 0;
-    let issuesClosed = 0;
-    for (const it of issuesOnlyRaw) {
-      const state = it.state.toUpperCase();
-      if (state === "CLOSED") issuesClosed += 1;
-      else issuesOpen += 1;
-      const labels = it.labels.map((l) => (typeof l === "string" ? l : l.name));
-      const milestoneId = inferRestMilestoneId(it.milestone ? it.milestone.title : "", labels, it.title, codeRe);
-      const prioMatch = labels.find((l) => /^P[0-2]$/i.test(l));
-      const row = {
-        number: it.number,
-        title: it.title,
-        state,
-        priority: prioMatch ? prioMatch.toUpperCase() : null,
-        milestoneId,
-        stepId: null,
-        labels,
-        linkedPullNumbers: [],
-        url: it.html_url,
-        updatedAt: it.updated_at,
-      };
-      if (milestoneId) {
-        issueMilestoneMap.set(it.number, milestoneId);
-        const slot = byId.get(milestoneId);
-        slot.issues.push(row);
-        if (state === "CLOSED") slot.closedIssues += 1;
-        else slot.openIssues += 1;
-      } else {
-        unassignedIssues.push(row);
-      }
-    }
-    const openPulls = [];
-    for (const pr of openPullsRaw) {
-      const prNativeMs = pr.milestone ? pr.milestone.title : "";
-      const linkedNums = [...pr.title.matchAll(/#(\d+)\b/g)].map((m) => Number.parseInt(m[1], 10));
-      const directMs = inferRestMilestoneId(prNativeMs, [], pr.title, codeRe);
-      const milestoneId = directMs || linkedNums.map((n) => issueMilestoneMap.get(n)).find(Boolean) || null;
-      const headSha = pr.head.sha || "";
-      const ci = summarizeRestChecks(headSha ? checkRunsBySha.get(headSha) : null);
-      if (milestoneId) {
-        const slot = byId.get(milestoneId);
-        slot.activePulls += 1;
-        if (ci.state === "PASS") slot.ciPassingPulls += 1;
-        else if (ci.state === "PENDING") slot.ciPendingPulls += 1;
-        else if (ci.state === "FAIL") slot.ciFailingPulls += 1;
-      }
-      openPulls.push({
-        number: pr.number,
-        title: pr.title,
-        url: pr.html_url,
-        headRefName: pr.head.ref,
-        headSha,
-        isDraft: Boolean(pr.draft),
-        linkedIssueNumbers: linkedNums,
-        milestoneId,
-        ci,
-        reviewStatus: "UNKNOWN",
-        mergeStateStatus: "UNKNOWN",
-        autoMerge: Boolean(pr.auto_merge),
-        mergeQueue: { known: false, queued: null, state: null, position: null },
-        updatedAt: pr.updated_at,
-      });
-    }
-    const mergedPulls = [];
-    for (const pr of closedPullsRaw) {
-      if (pr.merged_at) {
-        const milestoneId = inferRestMilestoneId(pr.milestone ? pr.milestone.title : "", [], pr.title, codeRe);
-        mergedPulls.push({
-          number: pr.number,
-          title: pr.title,
-          url: pr.html_url,
-          headRefName: pr.head.ref,
-          milestoneId,
-          mergedAt: pr.merged_at,
-        });
-      }
-    }
-    for (const slot of byId.values()) {
-      slot.totalIssues = slot.openIssues + slot.closedIssues;
-      slot.completionPercent = partial
-        ? null
-        : slot.totalIssues > 0
-          ? Math.round((slot.closedIssues / slot.totalIssues) * 100)
-          : 0;
-    }
-    const issuesTotal = issuesOpen + issuesClosed;
-    return {
-      repo,
-      source: "github-rest",
-      readOnly: true,
-      verified: true,
-      ok: true,
-      partial,
-      stale: false,
-      error: null,
-      generatedAt: new Date(nowFn()).toISOString(),
-      rateLimit: null,
-      totals: {
-        milestonesOpen: [...byId.values()].filter((m) => m.state === "open").length,
-        issuesOpen,
-        issuesClosed,
-        issuesTotal,
-        completionPercent: partial
-          ? null
-          : issuesTotal > 0
-            ? Math.round((issuesClosed / issuesTotal) * 100)
-            : 0,
-        openPulls: openPulls.length,
-        draftPulls: openPulls.filter((pr) => pr.isDraft).length,
-        ciPassingPulls: openPulls.filter((pr) => pr.ci.state === "PASS").length,
-        ciPendingPulls: openPulls.filter((pr) => pr.ci.state === "PENDING").length,
-        ciFailingPulls: openPulls.filter((pr) => pr.ci.state === "FAIL").length,
-        ciUnknownPulls: openPulls.filter((pr) => pr.ci.state === "UNKNOWN").length,
-        approvedPulls: null,
-        queuedPulls: null,
-        mergedRecentPulls: mergedPulls.length,
+  function mapStaticRestSnapshot(
+    milestonesRaw,
+    issuesOnlyRaw,
+    openPullsRaw,
+    closedPullsRaw,
+    checkRunsBySha,
+    partial,
+  ) {
+    return buildSnapshot(
+      {
+        truncated: partial,
+        milestones: milestonesRaw.map((m) => ({
+          number: m.number,
+          title: m.title,
+          state: m.state,
+          dueOn: m.due_on || null,
+          closedAt: m.closed_at || null,
+        })),
+        issues: issuesOnlyRaw.map((it) => ({
+          number: it.number,
+          title: it.title,
+          state: it.state,
+          url: it.html_url,
+          updatedAt: it.updated_at || null,
+          assignees: (it.assignees || []).map((a) => (typeof a === "string" ? a : a.login)),
+          labels: (it.labels || []).map((l) => (typeof l === "string" ? l : l.name)),
+          milestoneTitle: it.milestone ? it.milestone.title : null,
+        })),
+        openPulls: openPullsRaw.map((pr) => {
+          const headSha = pr.head.sha || "";
+          const runs = headSha ? checkRunsBySha.get(headSha) : null;
+          const checkRollup = !runs
+            ? null
+            : runs.length === 0
+              ? { state: "PENDING", contexts: [] }
+              : { contexts: runs };
+          return {
+            number: pr.number,
+            title: pr.title,
+            isDraft: Boolean(pr.draft),
+            url: pr.html_url,
+            createdAt: pr.created_at || null,
+            updatedAt: pr.updated_at || null,
+            headRefName: pr.head.ref,
+            headSha,
+            autoMerge: Boolean(pr.auto_merge),
+            milestoneTitle: pr.milestone ? pr.milestone.title : null,
+            closingIssuesReferences: [],
+            checkRollup,
+          };
+        }),
+        mergedPulls: closedPullsRaw
+          .filter((pr) => Boolean(pr.merged_at))
+          .map((pr) => ({
+            number: pr.number,
+            title: pr.title,
+            url: pr.html_url,
+            createdAt: pr.created_at || null,
+            mergedAt: pr.merged_at,
+            headRefName: pr.head.ref,
+            milestoneTitle: pr.milestone ? pr.milestone.title : null,
+            closingIssuesReferences: [],
+          })),
       },
-      milestones: [...byId.values()],
-      openPulls,
-      mergedPulls,
-      unassignedIssues,
-    };
+      {
+        repo,
+        source: "github-rest",
+        generatedAt: new Date(nowFn()).toISOString(),
+      },
+    );
   }
 
   function applyRateLimitDeadline(r) {
@@ -2689,6 +3138,27 @@ export function createStaticPagesHost(win, { defaultIntervalSeconds = 60 } = {})
   }
 
   async function doRefreshFromGitHubRest() {
+    if (!repoValid) {
+      snapshot = {
+        repo: String(repo),
+        source: "unavailable",
+        readOnly: true,
+        verified: false,
+        ok: false,
+        partial: false,
+        stale: false,
+        error: { code: "INVALID_REPO_SLUG", message: "Repository must use owner/name format." },
+        generatedAt: new Date(nowFn()).toISOString(),
+        totals: null,
+        milestones: [],
+        openPulls: [],
+        mergedPulls: [],
+        unassignedIssues: [],
+      };
+      pushState();
+      emit("error", {});
+      return;
+    }
     if (nowFn() < blockedUntilMs) {
       markDegradedSnapshot("RATE_LIMITED", "Cooling down after GitHub API rate limit.");
       return;
@@ -2700,7 +3170,7 @@ export function createStaticPagesHost(win, { defaultIntervalSeconds = 60 } = {})
         realFetch(`${base}/milestones?state=all&per_page=100`, { headers }),
         realFetch(`${base}/issues?state=all&per_page=100&page=1`, { headers }),
         realFetch(`${base}/pulls?state=open&sort=updated&direction=desc&per_page=100`, { headers }),
-        realFetch(`${base}/pulls?state=closed&sort=updated&direction=desc&per_page=50`, { headers }),
+        realFetch(`${base}/pulls?state=closed&sort=updated&direction=desc&per_page=100`, { headers }),
       ]);
       const responses = [mRes, iRes, opRes, cpRes];
       let hasNextPage = false;
@@ -2710,7 +3180,7 @@ export function createStaticPagesHost(win, { defaultIntervalSeconds = 60 } = {})
         const linkHeader = r.headers.get("link") || "";
         if (/\brel="next"/i.test(linkHeader)) {
           if (r === iRes) issuesHasNext = true;
-          else hasNextPage = true;
+          else if (r !== cpRes) hasNextPage = true;
         }
       }
       if (responses.some((r) => !r.ok)) {
@@ -2844,6 +3314,7 @@ export function createStaticPagesHost(win, { defaultIntervalSeconds = 60 } = {})
 export function buildStaticBoardPagesBundle({
   outputDir,
   repo = DEFAULT_REPO,
+  title,
   snapshot = null,
   intervalSeconds = 60,
   generatedAt = new Date().toISOString(),
@@ -2880,12 +3351,54 @@ export function buildStaticBoardPagesBundle({
   };
 
   const indexHtml = renderBoardHtml({
-    title: CANVAS_DISPLAY_NAME,
+    title: formatBoardTitleForRepo(parsedRepo.fullName, title),
     repo: parsedRepo.fullName,
     boardToken: "",
     staticPages: true,
   });
+  const staticSnapshotPrelude = [
+    `const DEFAULT_REPO = ${JSON.stringify(DEFAULT_REPO)};`,
+    `const CANONICAL_MILESTONES = ${JSON.stringify(CANONICAL_MILESTONES)};`,
+    `const CANONICAL_TITLE_MAP = new Map(CANONICAL_MILESTONES.map((m) => [m.id, m.defaultTitle]));`,
+    `const CANONICAL_ORDER_MAP = new Map(CANONICAL_MILESTONES.map((m, idx) => [m.id, idx]));`,
+    `const WORKING_LABEL_PATTERN = ${WORKING_LABEL_PATTERN.toString()};`,
+    `const MIN_FORECAST_VELOCITY_SAMPLES = ${MIN_FORECAST_VELOCITY_SAMPLES};`,
+    `const DAY_MS = ${DAY_MS};`,
+    `const MILESTONE_CODE_PATTERN = ${MILESTONE_CODE_PATTERN.toString()};`,
+    `const HISTORICAL_MILESTONE_PATTERN = ${HISTORICAL_MILESTONE_PATTERN.toString()};`,
+    `const ISSUE_REF_TOKEN_PATTERN = ${ISSUE_REF_TOKEN_PATTERN.toString()};`,
+    `const PRIORITY_LABEL_PATTERN = ${PRIORITY_LABEL_PATTERN.toString()};`,
+    `const TITLE_PRIORITY_PATTERN = ${TITLE_PRIORITY_PATTERN.toString()};`,
+    `const PHASE_TOKEN_PATTERN = ${PHASE_TOKEN_PATTERN.toString()};`,
+    `const PT_DATE_TIME_FORMATTER = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });`,
+    `const PT_DATE_ONLY_FORMATTER = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", year: "numeric" });`,
+    isDefaultFactoryRepo.toString(),
+    extractMilestoneStep.toString(),
+    isHistoricalMilestoneTitle.toString(),
+    priorityRank.toString(),
+    extractPriority.toString(),
+    extractReferencedIssueNumbers.toString(),
+    resolveMilestoneIdFromTitle.toString(),
+    inferIssueMilestoneId.toString(),
+    inferPullMilestoneId.toString(),
+    consolidateOnboardingMilestoneId.toString(),
+    matchExistingNativeMilestone.toString(),
+    resolveRepoScopedMilestoneId.toString(),
+    isIssueActivelyWorked.toString(),
+    sortMilestoneIssues.toString(),
+    formatPacificTime.toString(),
+    isMilestoneCompleted.toString(),
+    computeMilestoneEta.toString(),
+    compareMilestoneOrderTieBreak.toString(),
+    sortMilestones.toString(),
+    parseAggregateCheckState.toString(),
+    normalizeCheckRollup.toString(),
+    normalizeReviewStatus.toString(),
+    normalizeMergeQueue.toString(),
+    buildFactoryBoardSnapshot.toString(),
+  ].join("\n");
   const clientJs =
+    `${staticSnapshotPrelude}\n` +
     `const createStaticPagesHost = ${createStaticPagesHost.toString()};\n` +
     `const initFactoryBoardClient = ${initFactoryBoardClient.toString()};\n` +
     `initFactoryBoardClient(createStaticPagesHost(window, { defaultIntervalSeconds: ${validatedInterval.intervalSeconds} }));\n`;
@@ -3096,7 +3609,7 @@ export async function startLoopbackBoardServer({
   });
   const boardToken = randomBytes(16).toString("hex");
   const html = renderBoardHtml({
-    title: CANVAS_DISPLAY_NAME,
+    title: formatBoardTitleForRepo(normalizedRepo),
     repo: normalizedRepo,
     boardToken,
   });
@@ -3391,9 +3904,9 @@ export function createBoardInstanceManager({
       entry.poller.setIntervalSeconds(requestedInterval);
     }
 
-    const { status } = entry.poller.getState().config;
+    const { repo: activeRepo, status } = entry.poller.getState().config;
     return {
-      title: CANVAS_DISPLAY_NAME,
+      title: formatBoardTitleForRepo(activeRepo),
       status,
       url: entry.url,
     };
