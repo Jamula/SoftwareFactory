@@ -615,6 +615,10 @@ const ALLOWED_MAIN_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
 const SHADOW_REVIEW_STATES = new Set(['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED', 'PENDING']);
 const SHADOW_BOT_LOGIN_RE =
   /\[bot\]$|^(?:copilot-swe-agent|copilot-pull-request-reviewer|anthropic-code-agent|openai-code-agent|github-actions)$/i;
+const normalizeIdentityKey = value => {
+  const lower = value.toLowerCase();
+  return SHADOW_BOT_LOGIN_RE.test(value) ? lower.replace(/\[bot\]$/, '') : lower;
+};
 const SHADOW_PR_KEYS = [
   'number', 'headRefOid', 'isDraft', 'baseRefName', 'headRepositoryId', 'mergeQueueEntry',
   'mergeable', 'mergeStateStatus', 'authorLogin', 'authorIsBot', 'changedFilesComplete', 'files',
@@ -695,7 +699,7 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
     return 'COPILOT_REVIEW_IN_PROGRESS';
   }
 
-  const authorLower = pr.authorLogin.toLowerCase();
+  const authorKey = normalizeIdentityKey(pr.authorLogin);
   const reviewerAllowlist = policy.reviewers !== null ? new Set(policy.reviewers.map(r => r.toLowerCase())) : null;
   const latestDecisionByReviewer = new Map();
   let hasPendingReview = false;
@@ -704,11 +708,18 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
 
   for (const rv of pr.reviews) {
     const loginLower = rv.reviewerLogin.toLowerCase();
+    const revKey = normalizeIdentityKey(rv.reviewerLogin);
     const isBot = rv.reviewerIsBot || SHADOW_BOT_LOGIN_RE.test(rv.reviewerLogin);
-    const independent = loginLower !== authorLower;
+    const independent = revKey !== authorKey;
     if (rv.state === 'PENDING') hasPendingReview = true;
     if (rv.state === 'APPROVED' || rv.state === 'CHANGES_REQUESTED' || rv.state === 'DISMISSED') {
-      latestDecisionByReviewer.set(loginLower, {state: rv.state, commitOid: rv.commitOid, independent, isBot});
+      latestDecisionByReviewer.set(revKey, {
+        loginLower,
+        state: rv.state,
+        commitOid: rv.commitOid,
+        independent,
+        isBot
+      });
     }
     if (independent && rv.reviewerIsBot === true && COPILOT_BOT_REVIEWERS.has(loginLower) &&
         (rv.state === 'APPROVED' || rv.state === 'COMMENTED')) {
@@ -718,11 +729,11 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
   }
 
   const approvedHumans = new Set();
-  for (const [revLower, entry] of latestDecisionByReviewer.entries()) {
+  for (const entry of latestDecisionByReviewer.values()) {
     if (entry.state === 'CHANGES_REQUESTED' || entry.state === 'DISMISSED') hasPendingReview = true;
     if (entry.state === 'APPROVED' && entry.commitOid === pr.headRefOid && entry.independent && !entry.isBot &&
-        (reviewerAllowlist === null || reviewerAllowlist.has(revLower))) {
-      approvedHumans.add(revLower);
+        (reviewerAllowlist === null || reviewerAllowlist.has(entry.loginLower))) {
+      approvedHumans.add(entry.loginLower);
     }
   }
   if (hasPendingReview) return 'CHANGES_REQUESTED';
@@ -786,6 +797,10 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
   });
   if (!covVerdict.valid) {
     return covVerdict.reason === 'COMPONENT_BELOW_TARGET' ? 'COVERAGE_BELOW_THRESHOLD' : 'COVERAGE_EVIDENCE_UNVERIFIED';
+  }
+  if (covEntry.branchless !== undefined &&
+      covEntry.branchless.some(entry => !approvedHumans.has(entry.reviewedBy.toLowerCase()))) {
+    return 'BRANCHLESS_REVIEWER_UNAUTHORIZED';
   }
   return 'ELIGIBLE';
 }
@@ -1169,12 +1184,19 @@ export function verifyCausalProvenanceChain(chain) {
             stage.normalizedReviews.some(r => r.state === 'DISMISSED'))) {
         return provenanceFail('REVIEW', 'OUTSTANDING_DISMISSED_REVIEW', stageName);
       }
-      const authorLower = stage.authorIdentity.toLowerCase();
-      const agentLower = stage.implementationAgentIdentity.toLowerCase();
-      if (reviewerLower === authorLower || reviewerLower === agentLower) {
+      const reviewerKey = normalizeIdentityKey(stage.reviewerIdentity);
+      const authorKey = normalizeIdentityKey(stage.authorIdentity);
+      const agentKey = normalizeIdentityKey(stage.implementationAgentIdentity);
+      if (reviewerKey === authorKey || reviewerKey === agentKey) {
         return provenanceFail('REVIEW', 'SELF_REVIEW_FORBIDDEN', stageName);
       }
-      const allowlist = new Set(stage.authorizedReviewers.map(r => r.toLowerCase()));
+      const stageAllowlist = new Set(stage.authorizedReviewers.map(r => r.toLowerCase()));
+      const policyAllowlist = gatePolicy !== null && gatePolicy.reviewers !== null
+        ? new Set(gatePolicy.reviewers.map(r => r.toLowerCase()))
+        : null;
+      const allowlist = policyAllowlist === null
+        ? stageAllowlist
+        : new Set([...stageAllowlist].filter(r => policyAllowlist.has(r)));
       if (!allowlist.has(reviewerLower)) {
         return provenanceFail('REVIEW', 'UNAUTHORIZED_REVIEWER', stageName);
       }
@@ -1184,11 +1206,14 @@ export function verifyCausalProvenanceChain(chain) {
       const formalRequired = repositoryId !== SOFTWARE_FACTORY_REPOSITORY_ID ||
         stage.requireFormalApproval === true ||
         gatePolicy?.requireFormalApproval === true;
-      const acceptableNormalizedEntry = r => r.state === 'APPROVED' ||
-        (!formalRequired && r.state === 'COMMENTED' &&
-          COPILOT_BOT_REVIEWERS.has(r.reviewer.toLowerCase()) &&
-          allowlist.has(r.reviewer.toLowerCase()) &&
-          r.head === commitSha);
+      const acceptableNormalizedEntry = r => {
+        const entryLower = r.reviewer.toLowerCase();
+        const entryKey = normalizeIdentityKey(r.reviewer);
+        if (!allowlist.has(entryLower) || entryKey === authorKey || entryKey === agentKey || r.head !== commitSha) {
+          return false;
+        }
+        return r.state === 'APPROVED' || (!formalRequired && r.state === 'COMMENTED' && COPILOT_BOT_REVIEWERS.has(entryLower));
+      };
       const stateAcceptable = stage.reviewState === 'APPROVED' ||
         (!formalRequired && stage.reviewState === 'COMMENTED' && COPILOT_BOT_REVIEWERS.has(reviewerLower));
       if (!stateAcceptable ||
@@ -1203,7 +1228,8 @@ export function verifyCausalProvenanceChain(chain) {
       }
       if (pendingBranchless !== null && pendingBranchless.some(entry => {
         const by = entry.reviewedBy.toLowerCase();
-        return !allowlist.has(by) || by === authorLower || by === agentLower;
+        const byKey = normalizeIdentityKey(entry.reviewedBy);
+        return !allowlist.has(by) || SHADOW_BOT_LOGIN_RE.test(entry.reviewedBy) || byKey === authorKey || byKey === agentKey;
       })) {
         return provenanceFail('COVERAGE', 'BRANCHLESS_REVIEWER_UNAUTHORIZED', 'exactHeadValidation');
       }

@@ -1817,6 +1817,190 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
   });
   assert.equal(badCovReport.decisions[0].reason, 'COVERAGE_EVIDENCE_UNVERIFIED');
 
+  // Branchless coverage justifications in evaluateShadowPullRequestsForPolicy must be backed by an active
+  // exact-head APPROVED review from an independent non-bot human in policy.reviewers
+  const makeBranchlessCov = reviewedBy => [
+    {
+      prNumber: 208,
+      headSha: COMMIT_SHA,
+      expectedComponents: ['comp.constants'],
+      coverageReports: [{component: 'comp.constants', head: COMMIT_SHA, lines: 40, lineTotal: 40, branches: 0, branchTotal: 0}],
+      branchless: [
+        {
+          component: 'comp.constants',
+          head: COMMIT_SHA,
+          reviewedBy,
+          reason: 'Pure frozen constants module with zero conditional branches'
+        }
+      ]
+    }
+  ];
+
+  // Rejects author-supplied branchless justification on human-authored PR even when author is in policy.reviewers
+  const authorBranchless = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr({authorLogin: 'cyrusjamula', authorIsBot: false})],
+    coverageByPr: makeBranchlessCov('cyrusjamula')
+  });
+  assert.equal(authorBranchless.decisions[0].reason, 'BRANCHLESS_REVIEWER_UNAUTHORIZED');
+
+  // Rejects bot-supplied, unapproved/forged allowlisted reviewer, stale human approval, and non-allowlisted human approval
+  assert.equal(
+    evaluateShadowPullRequestsForPolicy({
+      policy: sfPolicy,
+      mainHealth: makeMainHealth(),
+      pullRequests: [makePr()],
+      coverageByPr: makeBranchlessCov('copilot-pull-request-reviewer[bot]')
+    }).decisions[0].reason,
+    'BRANCHLESS_REVIEWER_UNAUTHORIZED'
+  );
+  assert.equal(
+    evaluateShadowPullRequestsForPolicy({
+      policy: sfPolicy,
+      mainHealth: makeMainHealth(),
+      pullRequests: [makePr()],
+      coverageByPr: makeBranchlessCov('cyrusjamula')
+    }).decisions[0].reason,
+    'BRANCHLESS_REVIEWER_UNAUTHORIZED'
+  );
+  assert.equal(
+    evaluateShadowPullRequestsForPolicy({
+      policy: sfPolicy,
+      mainHealth: makeMainHealth(),
+      pullRequests: [
+        makePr({
+          reviews: [
+            ...makePr().reviews,
+            {
+              id: 201,
+              reviewerLogin: 'cyrusjamula',
+              reviewerIsBot: false,
+              state: 'APPROVED',
+              commitOid: OTHER_SHA,
+              body: 'Stale approval on older commit'
+            }
+          ]
+        })
+      ],
+      coverageByPr: makeBranchlessCov('cyrusjamula')
+    }).decisions[0].reason,
+    'BRANCHLESS_REVIEWER_UNAUTHORIZED'
+  );
+  assert.equal(
+    evaluateShadowPullRequestsForPolicy({
+      policy: sfPolicy,
+      mainHealth: makeMainHealth(),
+      pullRequests: [
+        makePr({
+          reviews: [
+            ...makePr().reviews,
+            {
+              id: 202,
+              reviewerLogin: 'unlisted-maintainer',
+              reviewerIsBot: false,
+              state: 'APPROVED',
+              commitOid: COMMIT_SHA,
+              body: 'Exact-head approval from reviewer absent from policy.reviewers'
+            }
+          ]
+        })
+      ],
+      coverageByPr: makeBranchlessCov('unlisted-maintainer')
+    }).decisions[0].reason,
+    'BRANCHLESS_REVIEWER_UNAUTHORIZED'
+  );
+
+  // Accepts branchless justification when an independent allowlisted human ('cyrusjamula') actively APPROVED exact head
+  const authorizedBranchlessShadow = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [
+      makePr({
+        reviews: [
+          ...makePr().reviews,
+          {
+            id: 203,
+            reviewerLogin: 'cyrusjamula',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: COMMIT_SHA,
+            body: 'Verified branchless constants inventory on exact head'
+          }
+        ]
+      })
+    ],
+    coverageByPr: makeBranchlessCov('cyrusjamula')
+  });
+  assert.equal(authorizedBranchlessShadow.shadowEligibleCount, 1);
+
+  // verifyCausalProvenanceChain intersects stage.authorizedReviewers with chain.policy.reviewers for reviewers,
+  // normalizedReviews, and branchless justifications
+  const restrictedPolicyChain = buildValidChain();
+  restrictedPolicyChain.policy = {...sfPolicy, reviewers: ['approved-maintainer']};
+  assert.equal(verifyCausalProvenanceChain(restrictedPolicyChain).code, 'UNAUTHORIZED_REVIEWER');
+
+  const unapprovedNormalizedChain = buildValidChain();
+  unapprovedNormalizedChain.policy = sfPolicy;
+  unapprovedNormalizedChain.stages.independentReview.normalizedReviews = [
+    {reviewer: 'copilot-pull-request-reviewer[bot]', head: COMMIT_SHA, state: 'COMMENTED'},
+    {reviewer: 'senior-maintainer', head: COMMIT_SHA, state: 'APPROVED'}
+  ];
+  assert.equal(verifyCausalProvenanceChain(unapprovedNormalizedChain).code, 'REVIEW_NOT_ACCEPTABLE');
+
+  const excludedBranchlessChain = buildValidChain();
+  excludedBranchlessChain.policy = sfPolicy;
+  excludedBranchlessChain.stages.exactHeadValidation.expectedComponents = ['engineering-factory.constants'];
+  excludedBranchlessChain.stages.exactHeadValidation.coverageReports = [
+    {component: 'engineering-factory.constants', head: COMMIT_SHA, lines: 50, lineTotal: 50, branches: 0, branchTotal: 0}
+  ];
+  excludedBranchlessChain.stages.exactHeadValidation.branchless = [
+    {
+      component: 'engineering-factory.constants',
+      head: COMMIT_SHA,
+      reviewedBy: 'senior-maintainer',
+      reason: 'In stage.authorizedReviewers but excluded from chain.policy.reviewers'
+    }
+  ];
+  excludedBranchlessChain.stages.exactHeadValidation.lines = 50;
+  excludedBranchlessChain.stages.exactHeadValidation.lineTotal = 50;
+  excludedBranchlessChain.stages.exactHeadValidation.branches = 0;
+  excludedBranchlessChain.stages.exactHeadValidation.branchTotal = 0;
+  assert.equal(verifyCausalProvenanceChain(excludedBranchlessChain).code, 'BRANCHLESS_REVIEWER_UNAUTHORIZED');
+
+  // Bot-suffix normalization blocks copilot-swe-agent vs copilot-swe-agent[bot] self-justification
+  const botSuffixSelfBranchless = structuredClone(excludedBranchlessChain);
+  botSuffixSelfBranchless.policy = {...sfPolicy, reviewers: ['copilot-pull-request-reviewer[bot]', 'copilot-swe-agent']};
+  botSuffixSelfBranchless.stages.independentReview.authorizedReviewers = [
+    'copilot-pull-request-reviewer[bot]',
+    'copilot-swe-agent'
+  ];
+  botSuffixSelfBranchless.stages.exactHeadValidation.branchless[0].reviewedBy = 'copilot-swe-agent';
+  assert.equal(verifyCausalProvenanceChain(botSuffixSelfBranchless).code, 'BRANCHLESS_REVIEWER_UNAUTHORIZED');
+
+  // Succeeds when branchless reviewer is independent and present in BOTH stage.authorizedReviewers and chain.policy.reviewers
+  const allowedPolicyBranchlessChain = structuredClone(excludedBranchlessChain);
+  allowedPolicyBranchlessChain.policy = {...sfPolicy, reviewers: ['copilot-pull-request-reviewer[bot]', 'senior-maintainer']};
+  assert.equal(verifyCausalProvenanceChain(allowedPolicyBranchlessChain).code, 'PROVENANCE_CHAIN_VERIFIED');
+
+  // Bot reviewer cannot justify branchless exemption in provenance chain even if allowlisted
+  const botBranchlessChain = structuredClone(allowedPolicyBranchlessChain);
+  botBranchlessChain.stages.exactHeadValidation.branchless[0].reviewedBy = 'copilot-pull-request-reviewer[bot]';
+  assert.equal(verifyCausalProvenanceChain(botBranchlessChain).code, 'BRANCHLESS_REVIEWER_UNAUTHORIZED');
+
+  // Stale or self-authored APPROVED entry in normalizedReviews is rejected
+  const staleNormalizedApproval = buildValidChain();
+  staleNormalizedApproval.policy = sfPolicy;
+  staleNormalizedApproval.stages.independentReview.authorizedReviewers = [
+    'copilot-pull-request-reviewer[bot]',
+    'cyrusjamula'
+  ];
+  staleNormalizedApproval.stages.independentReview.normalizedReviews = [
+    {reviewer: 'copilot-pull-request-reviewer[bot]', head: COMMIT_SHA, state: 'COMMENTED'},
+    {reviewer: 'cyrusjamula', head: COMMIT_SHA, state: 'APPROVED'}
+  ];
+  assert.equal(verifyCausalProvenanceChain(staleNormalizedApproval).code, 'REVIEW_NOT_ACCEPTABLE');
+
   // Invalid inputs fail closed
   for (const badInput of [
     null,
