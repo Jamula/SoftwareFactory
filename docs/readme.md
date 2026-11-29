@@ -41,6 +41,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Portable Engineering Coordinator](engineering-coordinator.md) | Engineers | Provider-neutral lane planner (`planner.mjs`), bounded TTL runner (`coordinator.mjs`), and closed project schema |
 | [Coordinator event journal](coordinator-event-journal.md) | Engineers | Bounded 10,000-entry deduplicated local SQLite reconciliation journal (`event-journal.mjs`) |
 | [Coordinator review provider](coordinator-review-provider.md) | Engineers | Atomic `repo:pr:head` Copilot review-request intent store and capacity-gated shadow review provider |
+| [Chief-of-staff handoff validation](chief-of-staff.md) | Orchestration engineers | `#214` bounded offline handoff-reference evaluator verifying identity, freshness, and observations without treating session summaries as authority |
 | [Durable local shadow host](local-shadow-host.md) | Developers | Local SQLite-fenced shadow tick harness (`local-shadow-host.mjs`) for offline testing |
 | [SoftwareFactory live board Canvas](factory-board-canvas.md) | Developers / operators | `#135` read-only `.github/extensions/factory-board` live milestones, issue activity, PR checks/reviews, and merge-queue status board |
 | [Hosted Live Board dashboard](hosted-dashboard.md) | Operators / stakeholders | `#180` zero-spend CSP-hardened static GitHub Pages bundle for the SoftwareFactory Live Board |
@@ -50,7 +51,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, repo-context usage attribution vs. account-level `$0` billing boundary, per-repo Live Board & `stdio` MCP surfaces, and centralized cumulative Kaizen learning (implemented vs. planned) |
+| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, repo-context usage attribution vs. account-level `$0` billing boundary, per-repo Live Board & `stdio` / loopback HTTP MCP surfaces, and centralized cumulative Kaizen learning (implemented vs. planned) |
 | [Local development and observability](local-development.md) | Developers / operators | Aspire `17.0.0` AppHost (`apphost.cs`), loopback OTLP traces/metrics/logs, and zero-Python verification |
 | [Local Aspire synthetic smoke](aspire-synthetic-smoke.md) | Developers | Step-by-step local Aspire AppHost launch, `STOPPED` + `LOCAL_SDK_SHUTDOWN_COMPLETE` markers, and clean stop |
 | [Local telemetry acceptance](aspire-telemetry-acceptance.md) | Platform engineers | `#17` / `#118` Linux ZIP export, Windows HTTPS API readback, and `Run`-mode SQLite metric persistence verification |
