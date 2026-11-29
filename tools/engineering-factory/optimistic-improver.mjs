@@ -2933,16 +2933,16 @@ export function aggregateCrossConsumerFactoryLearning(input) {
     });
   }
 
-  const ciThresholdMs = VELOCITY_STAGE_OBJECTIVES['ciEvent->lastRequiredCheck'].initialMs;
+  const ciMaxPassingMs = VELOCITY_STAGE_OBJECTIVES['ciEvent->lastRequiredCheck'].initialMs - 1;
   const mergeThresholdMs = VELOCITY_STAGE_OBJECTIVES['eligible->merge'].initialMs;
   const signalChecks = [
     {
       signalId: 'cross-consumer-ci-stage-latency',
       scope: 'factory-velocity',
       metric: 'ciEvent->lastRequiredCheck:p50Ms',
-      thresholdValue: ciThresholdMs,
+      thresholdValue: ciMaxPassingMs,
       priorityBase: 720,
-      extract: s => (s.ciP50Ms !== null && s.ciP50Ms >= ciThresholdMs ? s.ciP50Ms : null)
+      extract: s => (s.ciP50Ms !== null && s.ciP50Ms > ciMaxPassingMs ? s.ciP50Ms : null)
     },
     {
       signalId: 'cross-consumer-merge-stage-latency',

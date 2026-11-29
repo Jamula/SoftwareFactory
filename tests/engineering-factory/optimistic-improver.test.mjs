@@ -4311,6 +4311,14 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(multiRepoResult.deferredByOverlap.some(d => d.reason === 'NON_OVERLAPPING_LANE_CONFLICT'), true);
   assert.equal(multiRepoResult.proposals.every(p => p.repositoryId === SF_REPO_ID), true);
   assert.equal(
+    multiRepoResult.proposals.find(p => p.laneId === 'sf-velocity-ci').targetHypothesis.targetValue,
+    74_999
+  );
+  assert.equal(
+    multiRepoResult.proposals.find(p => p.laneId === 'sf-velocity-governed').targetHypothesis.targetValue,
+    120_000
+  );
+  assert.equal(
     multiRepoResult.proposals.find(p => p.laneId === 'sf-velocity-governed').requiresHumanApproval,
     true
   );
@@ -4491,7 +4499,7 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       reason: 'NONE',
       durationMs: 5_000,
       stages: {
-        ci: slowCiOnlyInOneRepo ? 95_000 : 30_000,
+        ci: slowCiOnlyInOneRepo ? 95_000 : 74_999,
         'merge-shadow': 40_000,
         acceptance: 5_000
       },
