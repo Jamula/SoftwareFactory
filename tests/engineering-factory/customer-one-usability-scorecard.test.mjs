@@ -7,6 +7,7 @@ import {
   CUSTOMER_ONE_USABILITY_SLOS,
   ONBOARDING_SCENARIO_KINDS,
   PORTFOLIO_MILESTONES,
+  SPEND_ATTRIBUTION_SCOPES,
   evaluateCustomerOneUsabilityAndPortfolio
 } from '../../tools/engineering-factory/customer-one-usability-scorecard.mjs';
 
@@ -1081,5 +1082,157 @@ test('enforces strict Proxy, getter, plain-object, deduplication, timestamp, and
       makeObservation(2, {metrics: {explicitCredentialEntryCount: 1}})
     ])).reason,
     'UNSAFE_AGGREGATE_TOTAL'
+  );
+});
+
+test('supports opt-in consumer milestone buckets and enforces spendAttributionScope null preservation', () => {
+  assert.deepEqual(SPEND_ATTRIBUTION_SCOPES, ['repository', 'account', 'unverified']);
+
+  assert.equal(
+    evaluateCustomerOneUsabilityAndPortfolio(makeInput([], {allowConsumerMilestones: 'yes'})).reason,
+    'INVALID_INPUT'
+  );
+  assert.equal(
+    evaluateCustomerOneUsabilityAndPortfolio(
+      makeInput([makeObservation(1, {milestone: 'onboarding'})], {allowConsumerMilestones: false})
+    ).reason,
+    'INVALID_OBSERVATION'
+  );
+
+  // Account-pooled or unverified spend must keep attributableSpendUsdCents null (never fabricated 0)
+  for (const badScopeMetrics of [
+    {spendAttributionScope: 'account', attributableSpendUsdCents: 0},
+    {spendAttributionScope: 'unverified', attributableSpendUsdCents: 0},
+    {spendAttributionScope: 'bogus', attributableSpendUsdCents: null}
+  ]) {
+    assert.equal(
+      evaluateCustomerOneUsabilityAndPortfolio(makeInput([
+        makeObservation(1, {metrics: badScopeMetrics})
+      ])).reason,
+      'INVALID_OBSERVATION'
+    );
+  }
+
+  const consumerObs = [
+    makeObservation(1, {
+      repositoryId: SPELLBOOK_REPO_ID,
+      milestone: 'onboarding',
+      observedAtMs: 20_000,
+      metrics: {
+        attributableSpendUsdCents: null,
+        spendAttributionScope: 'account'
+      }
+    }),
+    makeObservation(2, {
+      repositoryId: FAMILY_TREE_REPO_ID,
+      milestone: 'release-1.0',
+      observedAtMs: 30_000,
+      metrics: {
+        attributableSpendUsdCents: 0,
+        spendAttributionScope: 'repository'
+      }
+    })
+  ];
+
+  const rollup = evaluateCustomerOneUsabilityAndPortfolio(
+    makeInput(consumerObs, {allowConsumerMilestones: true})
+  );
+  assert.equal(rollup.valid, true);
+  assert.deepEqual(
+    rollup.filters.milestones,
+    ['M01', 'M02', 'M03', 'M04', 'M05', 'onboarding', 'release-1.0']
+  );
+  assert.equal(rollup.usability.metrics.attributableSpendUsdCents.total, null);
+  assert.equal(rollup.usability.metrics.attributableSpendUsdCents.sloStatus, 'unknown');
+  const spellbookRepo = rollup.perRepository.find(r => r.repositoryId === SPELLBOOK_REPO_ID);
+  const familyTreeRepo = rollup.perRepository.find(r => r.repositoryId === FAMILY_TREE_REPO_ID);
+  assert.equal(spellbookRepo.usability.metrics.attributableSpendUsdCents.total, null);
+  assert.equal(familyTreeRepo.usability.metrics.attributableSpendUsdCents.total, 0);
+
+  // Explicit consumer milestone filter + matched baseline comparison across equal windows
+  const baseSnap = evaluateCustomerOneUsabilityAndPortfolio({
+    authorizedRepositoryIds: [SPELLBOOK_REPO_ID],
+    allowConsumerMilestones: true,
+    evidenceClass: 'synthetic',
+    fromMs: 10_000,
+    toMs: 30_000,
+    nowMs: 35_000,
+    maxAgeMs: 20_000,
+    sourceComplete: true,
+    filters: {milestones: ['onboarding', 'M03']},
+    observations: [
+      makeObservation(1, {
+        repositoryId: SPELLBOOK_REPO_ID,
+        evidenceClass: 'synthetic',
+        milestone: 'onboarding',
+        observedAtMs: 20_000
+      })
+    ]
+  });
+  assert.equal(baseSnap.valid, true);
+  assert.deepEqual(baseSnap.filters.milestones, ['M03', 'onboarding']);
+
+  const candSnap = evaluateCustomerOneUsabilityAndPortfolio({
+    authorizedRepositoryIds: [SPELLBOOK_REPO_ID],
+    allowConsumerMilestones: true,
+    evidenceClass: 'synthetic',
+    fromMs: 30_000,
+    toMs: 50_000,
+    nowMs: 55_000,
+    maxAgeMs: 25_000,
+    sourceComplete: true,
+    filters: {milestones: ['M03', 'onboarding']},
+    baseline: baseSnap,
+    observations: [
+      makeObservation(2, {
+        repositoryId: SPELLBOOK_REPO_ID,
+        evidenceClass: 'synthetic',
+        milestone: 'onboarding',
+        observedAtMs: 40_000
+      }),
+      makeObservation(3, {
+        repositoryId: SPELLBOOK_REPO_ID,
+        evidenceClass: 'synthetic',
+        milestone: 'consumer-custom',
+        observedAtMs: 42_000
+      })
+    ]
+  });
+  assert.equal(candSnap.valid, true);
+  assert.equal(candSnap.filteredOutCount, 1);
+  assert.equal(candSnap.baselineComparison.comparable, true);
+  assert.equal(
+    candSnap.baselineComparison.cohortKey,
+    `${SPELLBOOK_REPO_ID}:onboarding:onboarding:unspecified`
+  );
+
+  // Reject uppercase/prose consumer milestones and consumer-milestone baseline when allowConsumerMilestones=false
+  for (const badMs of ['M06', 'Sprint 1', 'owner/repo', '']) {
+    assert.equal(
+      evaluateCustomerOneUsabilityAndPortfolio(
+        makeInput([makeObservation(1, {milestone: badMs})], {allowConsumerMilestones: true})
+      ).reason,
+      'INVALID_OBSERVATION'
+    );
+    assert.equal(
+      evaluateCustomerOneUsabilityAndPortfolio(
+        makeInput([], {allowConsumerMilestones: true, filters: {milestones: [badMs]}})
+      ).reason,
+      'INVALID_FILTERS'
+    );
+  }
+  assert.equal(
+    evaluateCustomerOneUsabilityAndPortfolio({
+      authorizedRepositoryIds: [SPELLBOOK_REPO_ID],
+      evidenceClass: 'synthetic',
+      fromMs: 30_000,
+      toMs: 50_000,
+      nowMs: 55_000,
+      maxAgeMs: 25_000,
+      sourceComplete: true,
+      baseline: baseSnap,
+      observations: []
+    }).reason,
+    'INVALID_BASELINE'
   );
 });
