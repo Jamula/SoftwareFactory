@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {delimiter, dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {dirname, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {
   EXACT_PROTECTED_CONTROL_PLANE_PATHS
 } from '../../tools/engineering-factory/anti-rogue-audit.mjs';
@@ -864,7 +864,24 @@ test('enforces review threads, blocking/in-progress reviews, Copilot summary cla
   });
   assert.equal(evaluateAutomodePullRequests(makeInput([exactHeadCopilotSupersedesPrior])).enqueue.length, 1);
 
-  // Dismissed Copilot review after an exact-head clear Copilot review invalidates exact-head review
+  // Dismissed Copilot review after an exact-head clear Copilot review (or lone DISMISSED) invalidates favorable review
+  const loneDismissedCopilot = makeEligiblePr({
+    reviews: [
+      {
+        id: 7027,
+        reviewerLogin: 'copilot-pull-request-reviewer',
+        reviewerIsBot: true,
+        state: 'DISMISSED',
+        commitOid: HEAD_A,
+        body: ''
+      }
+    ]
+  });
+  assert.equal(
+    evaluateAutomodePullRequests(makeInput([loneDismissedCopilot])).decisions[0].reason,
+    'INDEPENDENT_REVIEW_REQUIRED'
+  );
+
   const dismissedCopilotExact = makeEligiblePr({
     reviews: [
       {
@@ -888,6 +905,40 @@ test('enforces review threads, blocking/in-progress reviews, Copilot summary cla
   assert.equal(
     evaluateAutomodePullRequests(makeInput([dismissedCopilotExact])).decisions[0].reason,
     'INDEPENDENT_REVIEW_REQUIRED'
+  );
+
+  // Distinct DISMISSED Copilot review does NOT erase an active actionable exact-head Copilot summary even with human APPROVED
+  const actionableThenDismissedPlusHumanApproved = makeEligiblePr({
+    reviews: [
+      {
+        id: 7031,
+        reviewerLogin: 'copilot-pull-request-reviewer',
+        reviewerIsBot: true,
+        state: 'COMMENTED',
+        commitOid: HEAD_A,
+        body: ACTIONABLE_COPILOT_BODY
+      },
+      {
+        id: 7032,
+        reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+        reviewerIsBot: true,
+        state: 'DISMISSED',
+        commitOid: HEAD_A,
+        body: ''
+      },
+      {
+        id: 7033,
+        reviewerLogin: 'cyrusjamula',
+        reviewerIsBot: false,
+        state: 'APPROVED',
+        commitOid: HEAD_A,
+        body: 'Human approved while exact-head actionable summary remained open'
+      }
+    ]
+  });
+  assert.equal(
+    evaluateAutomodePullRequests(makeInput([actionableThenDismissedPlusHumanApproved])).decisions[0].reason,
+    'COPILOT_SUMMARY_NOT_CLEAR'
   );
 
   // Bot login [bot] suffix normalization prevents self-review across GraphQL/REST bot login variants
@@ -1242,68 +1293,62 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
 
   const tempDir = mkdtempSync(join(tmpdir(), 'sf-automode-gh-'));
   try {
-    const mockGhJsPath = join(tempDir, 'mock-gh.js');
+    const preloadPath = join(tempDir, 'mock-gh-preload.mjs');
+    const preloadHref = pathToFileURL(preloadPath).href;
     writeFileSync(
-      mockGhJsPath,
+      preloadPath,
       [
-        '#!/usr/bin/env node',
-        'const fs = require("node:fs");',
-        'const state = JSON.parse(fs.readFileSync(process.env.MOCK_GH_STATE_FILE, "utf8"));',
-        'const args = process.argv.slice(2);',
-        'fs.appendFileSync(process.env.MOCK_GH_LOG_FILE, JSON.stringify(args) + "\\n");',
-        'const joined = args.join(" ");',
-        'if (joined.includes("enqueuePullRequest")) {',
-        '  process.stdout.write(JSON.stringify({data: {enqueuePullRequest: {mergeQueueEntry: {id: "MQE_1", position: 1, state: "QUEUED"}}}}));',
-        '  process.exit(0);',
-        '}',
-        'if (joined.includes("mainRef") && joined.includes("defaultBranchRef")) {',
-        '  process.stdout.write(JSON.stringify({data: {repository: {',
-        '    databaseId: 1471342715,',
-        '    mainRef: {target: {oid: state.mainOid}},',
-        '    defaultBranchRef: {',
-        '      name: "main",',
-        '      refUpdateRule: {allowsDeletions: false, allowsForcePushes: false},',
-        '      target: {oid: state.mainOid, statusCheckRollup: {state: "SUCCESS"}}',
-        '    },',
-        '    rulesets: {nodes: [{enforcement: "ACTIVE", target: "BRANCH"}]}',
-        '  }}}));',
-        '  process.exit(0);',
-        '}',
-        'if (joined.includes("pullRequests(")) {',
-        '  process.stdout.write(JSON.stringify({data: {repository: {',
-        '    databaseId: 1471342715,',
-        '    pullRequests: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: state.openPrNodes}',
-        '  }}}));',
-        '  process.exit(0);',
-        '}',
-        'if (joined.includes("pullRequest(number:")) {',
-        '  process.stdout.write(JSON.stringify({data: {repository: {',
-        '    databaseId: 1471342715,',
-        '    pullRequest: state.candidatePr',
-        '  }}}));',
-        '  process.exit(0);',
-        '}',
-        'if (joined.includes("/pulls/") && joined.includes("/files")) {',
-        '  process.stdout.write(JSON.stringify(state.files.map(filename => ({filename}))));',
-        '  process.exit(0);',
-        '}',
-        'if (joined.includes(`/commits/${state.mainOid}/check-runs`)) {',
-        '  process.stdout.write(JSON.stringify({incomplete_results: false, total_count: state.mainChecks.length, check_runs: state.mainChecks}));',
-        '  process.exit(0);',
-        '}',
-        'if (joined.includes("/check-runs")) {',
-        '  process.stdout.write(JSON.stringify({incomplete_results: false, total_count: state.prChecks.length, check_runs: state.prChecks}));',
-        '  process.exit(0);',
-        '}',
-        'process.stderr.write("Unexpected gh call: " + joined);',
-        'process.exit(1);'
+        'import childProcess from "node:child_process";',
+        'import fs from "node:fs";',
+        'import {syncBuiltinESMExports} from "node:module";',
+        'const origExecFileSync = childProcess.execFileSync;',
+        'childProcess.execFileSync = function mockedExecFileSync(file, args = [], options) {',
+        '  if (file !== "gh") return origExecFileSync.call(this, file, args, options);',
+        '  const state = JSON.parse(fs.readFileSync(process.env.MOCK_GH_STATE_FILE, "utf8"));',
+        '  fs.appendFileSync(process.env.MOCK_GH_LOG_FILE, JSON.stringify(args) + "\\n");',
+        '  const joined = args.join(" ");',
+        '  if (joined.includes("enqueuePullRequest")) {',
+        '    return JSON.stringify({data: {enqueuePullRequest: {mergeQueueEntry: {id: "MQE_1", position: 1, state: "QUEUED"}}}});',
+        '  }',
+        '  if (joined.includes("mainRef") && joined.includes("defaultBranchRef")) {',
+        '    return JSON.stringify({data: {repository: {',
+        '      databaseId: 1471342715,',
+        '      mainRef: {target: {oid: state.mainOid}},',
+        '      defaultBranchRef: {',
+        '        name: "main",',
+        '        refUpdateRule: {allowsDeletions: false, allowsForcePushes: false},',
+        '        target: {oid: state.mainOid, statusCheckRollup: {state: "SUCCESS"}}',
+        '      },',
+        '      rulesets: {nodes: [{enforcement: "ACTIVE", target: "BRANCH"}]}',
+        '    }}});',
+        '  }',
+        '  if (joined.includes("pullRequests(")) {',
+        '    return JSON.stringify({data: {repository: {',
+        '      databaseId: 1471342715,',
+        '      pullRequests: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: state.openPrNodes}',
+        '    }}});',
+        '  }',
+        '  if (joined.includes("pullRequest(number:")) {',
+        '    return JSON.stringify({data: {repository: {',
+        '      databaseId: 1471342715,',
+        '      pullRequest: state.candidatePr',
+        '    }}});',
+        '  }',
+        '  if (joined.includes("/pulls/") && joined.includes("/files")) {',
+        '    return JSON.stringify(state.files.map(filename => ({filename})));',
+        '  }',
+        '  if (joined.includes(`/commits/${state.mainOid}/check-runs`)) {',
+        '    return JSON.stringify({incomplete_results: false, total_count: state.mainChecks.length, check_runs: state.mainChecks});',
+        '  }',
+        '  if (joined.includes("/check-runs")) {',
+        '    return JSON.stringify({incomplete_results: false, total_count: state.prChecks.length, check_runs: state.prChecks});',
+        '  }',
+        '  throw new Error("Unexpected gh call: " + joined);',
+        '};',
+        'syncBuiltinESMExports();'
       ].join('\n'),
       'utf8'
     );
-    const ghUnixPath = join(tempDir, 'gh');
-    writeFileSync(ghUnixPath, `#!/bin/sh\nexec "${process.execPath}" "${mockGhJsPath}" "$@"\n`, 'utf8');
-    chmodSync(ghUnixPath, 0o755);
-    writeFileSync(join(tempDir, 'gh.cmd'), `@"${process.execPath}" "${mockGhJsPath}" %*\r\n`, 'utf8');
 
     const buildChecks = (names, sha) =>
       names.map(name => ({
@@ -1350,7 +1395,6 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
 
     const baseEnv = {
       ...process.env,
-      PATH: `${tempDir}${delimiter}${process.env.PATH ?? ''}`,
       GH_TOKEN: 'mock-non-secret-test-value',
       REPO_SLUG: SOFTWARE_FACTORY_REPO,
       REPO_ID: String(SOFTWARE_FACTORY_REPO_ID),
@@ -1375,7 +1419,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
         }),
         'utf8'
       );
-      const stdout = execFileSync(process.execPath, ['-e', applyScript], {
+      const stdout = execFileSync(process.execPath, ['--import', preloadHref, '-e', applyScript], {
         cwd: join(here, '..', '..'),
         encoding: 'utf8',
         env: {
@@ -1426,7 +1470,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       reason: 'INDEPENDENT_REVIEW_REQUIRED'
     });
 
-    // 2. Write job rejects dismissed exact-head Copilot review
+    // 2. Write job rejects dismissed exact-head Copilot review, and preserves active actionable Copilot summary across DISMISSED
     const dismissedReplay = runApplyReplay(
       {
         reviews: {
@@ -1456,6 +1500,68 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       action: 'SKIP',
       number: 180,
       reason: 'INDEPENDENT_REVIEW_REQUIRED'
+    });
+
+    const actionableThenDismissedReplay = runApplyReplay(
+      {
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8007,
+              state: 'COMMENTED',
+              body: ACTIONABLE_COPILOT_BODY,
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8008,
+              state: 'DISMISSED',
+              body: '',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8009,
+              state: 'APPROVED',
+              body: 'Human approved while actionable summary remained open',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'User', login: 'independent-maintainer'}
+            }
+          ]
+        }
+      },
+      ['tools/engineering-factory/curated-lessons.mjs']
+    );
+    assert.equal(actionableThenDismissedReplay.enqueueCalls.length, 0);
+    assert.deepEqual(JSON.parse(actionableThenDismissedReplay.stdout), {
+      action: 'SKIP',
+      number: 180,
+      reason: 'COPILOT_SUMMARY_NOT_CLEAR'
+    });
+
+    const malformedApprovalReplay = runApplyReplay(
+      {
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8012,
+              state: ['APPROVED'],
+              body: null,
+              commit: {oid: HEAD_A},
+              author: {__typename: 'User', login: 'independent-maintainer'}
+            }
+          ]
+        }
+      },
+      ['tools/engineering-factory/curated-lessons.mjs']
+    );
+    assert.equal(malformedApprovalReplay.enqueueCalls.length, 0);
+    assert.deepEqual(JSON.parse(malformedApprovalReplay.stdout), {
+      action: 'SKIP',
+      number: 180,
+      reason: 'REVIEWS_INCOMPLETE'
     });
 
     // 3. Write job rejects human-authored (Cloud Agent / worktree) PR touching protected paths without independent human APPROVED
@@ -1571,10 +1677,10 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
               nodes: [
                 {
                   databaseId: 8011,
-                  state: null,
-                  body: CLEAR_COPILOT_BODY,
+                  state: ['APPROVED'],
+                  body: null,
                   commit: {oid: HEAD_A},
-                  author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+                  author: {__typename: 'User', login: 'independent-maintainer'}
                 }
               ]
             }
@@ -1589,11 +1695,15 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       }),
       'utf8'
     );
-    const evalStdout = execFileSync(process.execPath, ['--input-type=module', '-e', evaluateScript], {
-      cwd: join(here, '..', '..'),
-      encoding: 'utf8',
-      env: {...baseEnv, GITHUB_OUTPUT: ghOutputFile}
-    });
+    const evalStdout = execFileSync(
+      process.execPath,
+      ['--import', preloadHref, '--input-type=module', '-e', evaluateScript],
+      {
+        cwd: join(here, '..', '..'),
+        encoding: 'utf8',
+        env: {...baseEnv, GITHUB_OUTPUT: ghOutputFile}
+      }
+    );
     const evalSummary = JSON.parse(evalStdout.trim());
     assert.equal(evalSummary.active, true);
     assert.equal(evalSummary.enqueueCount, 0);

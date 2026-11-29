@@ -187,7 +187,7 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
         if (rev.state === 'APPROVED' || rev.state === 'COMMENTED') {
           latestCopilotReview = rev;
           if (rev.commitOid === pr.headRefOid) latestCopilotExact = rev;
-        } else {
+        } else if (latestCopilotExact !== null && isSummaryClear(latestCopilotExact)) {
           latestCopilotExact = null;
         }
       }

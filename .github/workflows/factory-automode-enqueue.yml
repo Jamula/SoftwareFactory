@@ -362,12 +362,12 @@ jobs:
             for (const rv of reviewNodes.slice(0, 200)) {
               const login = rv?.author?.login;
               const dbId = rv?.databaseId;
-              const state = String(rv?.state ?? '');
+              const state = rv?.state;
               const commitOid = rv?.commit === null || rv?.commit === undefined ? null : rv?.commit?.oid;
-              const rawBody = rv?.body === null || rv?.body === undefined ? '' : rv?.body;
+              const rawBody = rv?.body;
               if (typeof login !== 'string' || !VALID_LOGIN_RE.test(login) ||
                   !Number.isSafeInteger(dbId) || dbId <= 0 ||
-                  !VALID_REVIEW_STATES.has(state) ||
+                  typeof state !== 'string' || !VALID_REVIEW_STATES.has(state) ||
                   (commitOid !== null && (typeof commitOid !== 'string' || !VALID_SHA_RE.test(commitOid))) ||
                   typeof rawBody !== 'string' || rawBody.length > 65536 || rawBody.includes('\u0000')) {
                 reviewsComplete = false;
@@ -903,13 +903,13 @@ jobs:
                 for (const rv of reviewNodes) {
                   const login = rv?.author?.login;
                   const dbId = rv?.databaseId;
-                  const state = String(rv?.state || "");
+                  const state = rv?.state;
                   const commitOid = rv?.commit === null || rv?.commit === undefined ? null : rv?.commit?.oid;
-                  const rawBody = rv?.body === null || rv?.body === undefined ? "" : rv.body;
-                  if (!LOGIN_RE.test(String(login || "")) ||
+                  const rawBody = rv?.body;
+                  if (typeof login !== "string" || !LOGIN_RE.test(login) ||
                       !Number.isSafeInteger(dbId) ||
                       dbId <= 0 ||
-                      !REVIEW_STATES.has(state) ||
+                      typeof state !== "string" || !REVIEW_STATES.has(state) ||
                       (commitOid !== null && (typeof commitOid !== "string" || !SHA_RE.test(commitOid))) ||
                       typeof rawBody !== "string" ||
                       rawBody.length > 65536 ||
@@ -930,7 +930,7 @@ jobs:
                       if (commitOid === item.expectedHeadOid) {
                         latestCopilotExact = {id: dbId, body: rawBody};
                       }
-                    } else {
+                    } else if (latestCopilotExact !== null && isClearCopilotSummary(latestCopilotExact.id, latestCopilotExact.body)) {
                       latestCopilotExact = null;
                     }
                   }
