@@ -2471,16 +2471,30 @@ function decodeHttpParamValue(rawVal) {
   return out;
 }
 
+const HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function isValidMediaRange(media) {
+  const slash = media.indexOf('/');
+  if (slash <= 0 || slash !== media.lastIndexOf('/') || slash === media.length - 1) return false;
+  const type = media.slice(0, slash);
+  const subtype = media.slice(slash + 1);
+  if (type === '*') return subtype === '*';
+  return HTTP_TOKEN_RE.test(type) && (subtype === '*' || HTTP_TOKEN_RE.test(subtype));
+}
+
 function acceptsJsonResponse(acceptHeader) {
   if (acceptHeader === null || acceptHeader === undefined || acceptHeader.trim() === '') return true;
   const clauses = splitUnquotedHeader(acceptHeader, ',');
   if (!clauses) return false;
   let bestSpecificity = 0;
   let bestQ = 1;
-  for (const part of clauses) {
-    const segments = splitUnquotedHeader(part.trim(), ';');
+  for (const rawClause of clauses) {
+    const part = rawClause.trim();
+    if (part === '') continue;
+    const segments = splitUnquotedHeader(part, ';');
     if (!segments) return false;
     const media = segments[0].trim().toLowerCase();
+    if (!isValidMediaRange(media)) return false;
     const baseRank = media === 'application/json'
       ? 30
       : media === 'application/*'
@@ -2494,24 +2508,24 @@ function acceptsJsonResponse(acceptHeader) {
     let mediaParamsMatch = true;
     for (let i = 1; i < segments.length; i++) {
       const seg = segments[i].trim();
+      if (seg === '') continue;
       const eqIdx = seg.indexOf('=');
       if (eqIdx <= 0) return false;
       const k = seg.slice(0, eqIdx).trim().toLowerCase();
+      if (!HTTP_TOKEN_RE.test(k)) return false;
       const rawVal = seg.slice(eqIdx + 1).trim();
       const decodedVal = decodeHttpParamValue(rawVal);
       if (decodedVal === null) return false;
-      if (!seenQ && k === 'q') {
-        if (rawVal.startsWith('"') || !/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(decodedVal)) {
+      if (k === 'q') {
+        if (seenQ || rawVal.startsWith('"') || !/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(decodedVal)) {
           return false;
         }
         q = Number(decodedVal);
         seenQ = true;
-      } else if (!seenQ) {
-        if (k === 'charset' && !hasCharsetUtf8 && decodedVal.toLowerCase() === 'utf-8') {
-          hasCharsetUtf8 = true;
-        } else {
-          mediaParamsMatch = false;
-        }
+      } else if (k === 'charset' && !hasCharsetUtf8 && decodedVal.toLowerCase() === 'utf-8') {
+        hasCharsetUtf8 = true;
+      } else {
+        mediaParamsMatch = false;
       }
     }
     if (baseRank === 0 || !mediaParamsMatch) continue;
