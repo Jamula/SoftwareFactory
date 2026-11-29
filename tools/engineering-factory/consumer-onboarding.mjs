@@ -2264,7 +2264,9 @@ export function evaluateConsumerGoApproval(input) {
   return denyGo('LIVE_GO_TRANSITION_UNIMPLEMENTED');
 }
 
-export const MIN_FORECAST_VELOCITY_SAMPLES = 5;
+// Exploratory cohort policy floor from docs/roadmap.md & stage-aggregate.mjs;
+// >=5 samples permits exploratory snapshot display only, never calibrated ETA proof.
+export const EXPLORATORY_COHORT_MIN_SAMPLES = 5;
 
 const VALUE_MILESTONE_KEYS = [
   'number',
@@ -2280,7 +2282,6 @@ const VALUE_MILESTONE_KEYS = [
 const EXPECTATION_KEYS = [
   'ownerTargetMs',
   'baselineForecastMs',
-  'baselineLocked',
   'revisedForecastMs',
   'verifiedCompletedMs',
   'velocitySampleCount'
@@ -2293,7 +2294,10 @@ export function evaluateValueMilestonePlan(planInput) {
       valid: false,
       reason,
       readOnly: true,
-      mutatesConsumerMilestones: false
+      mutatesConsumerMilestones: false,
+      calibratedForecastingImplemented: false,
+      persistedBaselineVerified: false,
+      crossRunBaselineImmutability: 'pending-persisted-ledger'
     });
 
   if (!exact(planInput, ['ownerAgreed', 'mutateConsumerMilestones', 'milestones']) ||
@@ -2327,7 +2331,6 @@ export function evaluateValueMilestonePlan(planInput) {
         !exact(m.expectations, EXPECTATION_KEYS) ||
         !nullableTimestamp(m.expectations.ownerTargetMs) ||
         !nullableTimestamp(m.expectations.baselineForecastMs) ||
-        typeof m.expectations.baselineLocked !== 'boolean' ||
         !nullableTimestamp(m.expectations.revisedForecastMs) ||
         !nullableTimestamp(m.expectations.verifiedCompletedMs) ||
         !nonNegInt(m.expectations.velocitySampleCount)) {
@@ -2354,12 +2357,9 @@ export function evaluateValueMilestonePlan(planInput) {
     }
 
     const exp = m.expectations;
-    if (exp.velocitySampleCount < MIN_FORECAST_VELOCITY_SAMPLES &&
+    if (exp.velocitySampleCount < EXPLORATORY_COHORT_MIN_SAMPLES &&
         (exp.baselineForecastMs !== null || exp.revisedForecastMs !== null)) {
       return denyPlan('UNGROUNDED_ETA_FORECAST_FORBIDDEN');
-    }
-    if (exp.baselineForecastMs !== null && !exp.baselineLocked) {
-      return denyPlan('BASELINE_FORECAST_NOT_IMMUTABLE');
     }
     if (exp.revisedForecastMs !== null && exp.baselineForecastMs === null) {
       return denyPlan('REVISED_WITHOUT_BASELINE_FORECAST');
@@ -2397,13 +2397,18 @@ export function evaluateValueMilestonePlan(planInput) {
     mutatesConsumerMilestones: false,
     ownerAgreed: planInput.ownerAgreed,
     readyForStage1Approval: planInput.ownerAgreed,
+    calibratedForecastingImplemented: false,
+    persistedBaselineVerified: false,
+    crossRunBaselineImmutability: 'pending-persisted-ledger',
     milestones: Object.freeze(
       ordered.map(m => {
         const exp = m.expectations;
         const forecastStatus =
           exp.verifiedCompletedMs !== null
             ? 'completed-verified'
-            : (exp.baselineForecastMs !== null ? 'forecast-active' : 'tbd-insufficient-history');
+            : (exp.baselineForecastMs !== null ? 'exploratory-uncalibrated' : 'unknown');
+        const calibrationStatus =
+          exp.baselineForecastMs !== null ? 'uncalibrated-exploratory' : 'unknown';
         return Object.freeze({
           number: m.number,
           title: m.title,
@@ -2413,6 +2418,10 @@ export function evaluateValueMilestonePlan(planInput) {
           dependsOnMilestones: Object.freeze([...m.dependsOnMilestones]),
           priorityOrder: m.priorityOrder,
           forecastStatus,
+          calibrationStatus,
+          reliabilityVerified: false,
+          persistedBaselineVerified: false,
+          crossRunBaselineImmutability: 'pending-persisted-ledger',
           expectations: Object.freeze({ ...exp }),
           drift: Object.freeze({
             forecastRevisionDeltaMs:

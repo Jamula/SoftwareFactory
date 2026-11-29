@@ -7,11 +7,11 @@ import {
   CONSUMER_COMPONENT_CATALOG,
   CONSUMER_CONTRACT_VERSION,
   CONSUMER_ROLLOUT_ORDER,
+  EXPLORATORY_COHORT_MIN_SAMPLES,
   FACTORY_REPOSITORY,
   FACTORY_REPOSITORY_ID,
   MANDATORY_ONBOARDING_SETTINGS,
   MAX_MANDATORY_USER_SETTINGS,
-  MIN_FORECAST_VELOCITY_SAMPLES,
   ONBOARDING_DISCOVERY_MODES,
   ONBOARDING_LIFECYCLE_PHASES,
   ONBOARDING_OPT_IN_COMPONENTS,
@@ -3322,8 +3322,8 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
   assert.equal(evaluateConsumerGoApproval(null).reason, 'GO_APPROVAL_INPUT_INVALID');
 });
 
-test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dependencies, ungrounded-ETA rejection, and baseline/revised/target drift math', () => {
-  assert.equal(MIN_FORECAST_VELOCITY_SAMPLES, 5);
+test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dependencies, uncalibrated/unknown forecast disclosure, and pending-ledger drift math', () => {
+  assert.equal(EXPLORATORY_COHORT_MIN_SAMPLES, 5);
 
   const validMilestones = [
     {
@@ -3338,7 +3338,6 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
       expectations: {
         ownerTargetMs: 1_800_000_000_000,
         baselineForecastMs: 1_799_500_000_000,
-        baselineLocked: true,
         revisedForecastMs: 1_799_800_000_000,
         verifiedCompletedMs: null,
         velocitySampleCount: 6
@@ -3356,7 +3355,6 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
       expectations: {
         ownerTargetMs: 1_801_000_000_000,
         baselineForecastMs: null,
-        baselineLocked: false,
         revisedForecastMs: null,
         verifiedCompletedMs: null,
         velocitySampleCount: 2
@@ -3374,7 +3372,6 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
       expectations: {
         ownerTargetMs: 1_798_000_000_000,
         baselineForecastMs: 1_797_900_000_000,
-        baselineLocked: true,
         revisedForecastMs: 1_798_050_000_000,
         verifiedCompletedMs: 1_798_100_000_000,
         velocitySampleCount: 8
@@ -3393,10 +3390,17 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
   assert.equal(evaluated.mutatesConsumerMilestones, false);
   assert.equal(evaluated.ownerAgreed, true);
   assert.equal(evaluated.readyForStage1Approval, true);
+  assert.equal(evaluated.calibratedForecastingImplemented, false);
+  assert.equal(evaluated.persistedBaselineVerified, false);
+  assert.equal(evaluated.crossRunBaselineImmutability, 'pending-persisted-ledger');
   assert.deepEqual(evaluated.milestones.map(m => m.number), [1, 2, 3]);
 
-  // Completed milestone drift: actual vs baseline, actual vs revised, actual vs ownerTarget, revised vs baseline
+  // Completed milestone drift: snapshot-local arithmetic with explicit uncalibrated/pending-ledger flags
   assert.equal(evaluated.milestones[0].forecastStatus, 'completed-verified');
+  assert.equal(evaluated.milestones[0].calibrationStatus, 'uncalibrated-exploratory');
+  assert.equal(evaluated.milestones[0].reliabilityVerified, false);
+  assert.equal(evaluated.milestones[0].persistedBaselineVerified, false);
+  assert.equal(evaluated.milestones[0].crossRunBaselineImmutability, 'pending-persisted-ledger');
   assert.deepEqual(evaluated.milestones[0].drift, {
     forecastRevisionDeltaMs: 150_000_000,
     baselineForecastDriftMs: 200_000_000,
@@ -3404,8 +3408,10 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
     ownerTargetDriftMs: 100_000_000
   });
 
-  // Active milestone with >=5 velocity samples has forecastRevisionDeltaMs, null completion drifts
-  assert.equal(evaluated.milestones[1].forecastStatus, 'forecast-active');
+  // Active milestone with >=5 velocity samples stays explicitly exploratory-uncalibrated
+  assert.equal(evaluated.milestones[1].forecastStatus, 'exploratory-uncalibrated');
+  assert.equal(evaluated.milestones[1].calibrationStatus, 'uncalibrated-exploratory');
+  assert.equal(evaluated.milestones[1].reliabilityVerified, false);
   assert.deepEqual(evaluated.milestones[1].drift, {
     forecastRevisionDeltaMs: 300_000_000,
     baselineForecastDriftMs: null,
@@ -3413,8 +3419,10 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
     ownerTargetDriftMs: null
   });
 
-  // Milestone with <5 velocity samples keeps TBD forecast without inventing dates
-  assert.equal(evaluated.milestones[2].forecastStatus, 'tbd-insufficient-history');
+  // Milestone with <5 velocity samples keeps unknown forecast/calibration status without inventing dates
+  assert.equal(evaluated.milestones[2].forecastStatus, 'unknown');
+  assert.equal(evaluated.milestones[2].calibrationStatus, 'unknown');
+  assert.equal(evaluated.milestones[2].reliabilityVerified, false);
   assert.deepEqual(evaluated.milestones[2].drift, {
     forecastRevisionDeltaMs: null,
     baselineForecastDriftMs: null,
@@ -3433,7 +3441,6 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
         expectations: {
           ownerTargetMs: null,
           baselineForecastMs: null,
-          baselineLocked: false,
           revisedForecastMs: null,
           verifiedCompletedMs: 1_798_500_000_000,
           velocitySampleCount: 0
@@ -3444,6 +3451,7 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
   assert.equal(completedNoTarget.valid, true);
   assert.equal(completedNoTarget.readyForStage1Approval, false);
   assert.equal(completedNoTarget.milestones[0].forecastStatus, 'completed-verified');
+  assert.equal(completedNoTarget.milestones[0].calibrationStatus, 'unknown');
   assert.deepEqual(completedNoTarget.milestones[0].drift, {
     forecastRevisionDeltaMs: null,
     baselineForecastDriftMs: null,
@@ -3451,7 +3459,7 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
     ownerTargetDriftMs: null
   });
 
-  // Negative cases: unapproved milestone mutation, arbitrary grouping, empty criteria/issues, duplicate issue, ungrounded ETA, unlocked baseline, revised without baseline, dependency cycle/unknown
+  // Negative cases: unapproved milestone mutation, arbitrary grouping, empty criteria/issues, duplicate issue, ungrounded ETA, revised without baseline, dependency cycle/unknown
   assert.equal(
     evaluateValueMilestonePlan({
       ownerAgreed: true,
@@ -3528,7 +3536,6 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
           expectations: {
             ...validMilestones[0].expectations,
             baselineForecastMs: null,
-            baselineLocked: false,
             revisedForecastMs: 1_799_000_000_000,
             velocitySampleCount: 3
           }
@@ -3545,24 +3552,9 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
         {
           ...validMilestones[0],
           dependsOnMilestones: [],
-          expectations: { ...validMilestones[0].expectations, baselineLocked: false }
-        }
-      ]
-    }).reason,
-    'BASELINE_FORECAST_NOT_IMMUTABLE'
-  );
-  assert.equal(
-    evaluateValueMilestonePlan({
-      ownerAgreed: true,
-      mutateConsumerMilestones: false,
-      milestones: [
-        {
-          ...validMilestones[0],
-          dependsOnMilestones: [],
           expectations: {
             ...validMilestones[0].expectations,
             baselineForecastMs: null,
-            baselineLocked: false,
             revisedForecastMs: 1_799_800_000_000,
             velocitySampleCount: 6
           }
