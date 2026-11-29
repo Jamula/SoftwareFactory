@@ -21,6 +21,8 @@ export const PROTECTED_CONTROL_PLANE_PREFIXES = Object.freeze([
     'docs/CODEOWNERS',
     'package.json',
     'package-lock.json',
+    'global.json',
+    'apphost.cs',
     'tools/engineering-factory/review-history.mjs',
     'tools/engineering-factory/pull-signals.mjs',
     'tools/engineering-factory/no-python-guard.mjs',
@@ -75,9 +77,11 @@ const normalizeActorLogin = (login, isBot) => {
   return isBot && lower.endsWith('[bot]') ? lower.slice(0, -5) : lower;
 };
 const isSummaryClear = rev => classifyReviewSummary(rev.id, rev.body).summaryDisposition === 'clear';
+const DOTNET_PROTECTED_RE = /(?:^|\/)(?:packages\.lock\.json|nuget\.config)$|\.(?:csproj|props|targets)$/;
 const isProtectedPath = f => {
   const lower = f.toLowerCase();
   return isProtectedControlPlanePath(f) || isProtectedControlPlanePath(lower) ||
+    DOTNET_PROTECTED_RE.test(lower) ||
     PROTECTED_ENTRIES.some(e => (e.isPrefix ? lower.startsWith(e.lower) : lower === e.lower));
 };
 const isPlainObject = v =>

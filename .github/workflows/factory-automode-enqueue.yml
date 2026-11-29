@@ -583,6 +583,7 @@ jobs:
             const BOT_LOGIN_RE = /\[bot\]$|^(?:copilot-swe-agent|copilot-pull-request-reviewer|anthropic-code-agent|openai-code-agent|github-actions)$/i;
 
             const PROTECTED_PREFIXES = [".github/workflows/", "config/"];
+            const DOTNET_PROTECTED_RE = /(?:^|\/)(?:packages\.lock\.json|nuget\.config)$|\.(?:csproj|props|targets)$/;
             const PROTECTED_EXACT = new Set([
               "security.md",
               "docs/policy.md",
@@ -594,6 +595,8 @@ jobs:
               "docs/codeowners",
               "package.json",
               "package-lock.json",
+              "global.json",
+              "apphost.cs",
               "tools/engineering-factory/core.mjs",
               "tools/engineering-factory/protected-squash.mjs",
               "tools/engineering-factory/platform-merge-gates.mjs",
@@ -663,6 +666,7 @@ jobs:
               return PROTECTED_EXACT.has(lower) ||
                 PROTECTED_PREFIXES.some(p => lower.startsWith(p)) ||
                 lower.endsWith(".lock.yml") ||
+                DOTNET_PROTECTED_RE.test(lower) ||
                 /(^|\/)(rulesets?|kill-switch|kill_switch)(\/|\.|$)/i.test(f);
             }
 

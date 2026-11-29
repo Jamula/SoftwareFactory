@@ -169,6 +169,8 @@ test('exports frozen protected control-plane prefixes and enforces kill-switch, 
     'docs/CODEOWNERS',
     'package.json',
     'package-lock.json',
+    'global.json',
+    'apphost.cs',
     'tools/engineering-factory/review-history.mjs',
     'tools/engineering-factory/pull-signals.mjs',
     'tools/engineering-factory/no-python-guard.mjs',
@@ -386,6 +388,19 @@ test('enforces anti-rogue protected control-plane circuit breaker across all pre
     'codeowners',
     'Package.JSON',
     'Package-Lock.json',
+    'GLOBAL.JSON',
+    'AppHost.CS',
+    'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj',
+    'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.CSPROJ',
+    'Directory.Build.props',
+    'Directory.Packages.PROPS',
+    'Directory.Build.targets',
+    'src/SoftwareFactory.Agents/Directory.Build.TARGETS',
+    'nuget.config',
+    'NuGet.Config',
+    'src/sub/NUGET.CONFIG',
+    'packages.lock.json',
+    'tests/SoftwareFactory.Agents.Tests/PACKAGES.LOCK.JSON',
     '.github/aw/dispatcher.lock.yml',
     '.github/aw/dispatcher.LOCK.YML',
     'ops/rulesets/main.json',
@@ -396,11 +411,22 @@ test('enforces anti-rogue protected control-plane circuit breaker across all pre
     assert.equal(blocked.decisions[0].reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
   }
 
-  // Kaizen-only governed paths outside all-PR control-plane scope remain eligible on exact-head clear Copilot review
-  const nonControlPlaneModule = evaluateAutomodePullRequests(
-    makeInput([makeEligiblePr({files: ['tools/engineering-factory/consumer-onboarding.mjs']})])
-  );
-  assert.equal(nonControlPlaneModule.enqueue.length, 1);
+  // Kaizen-only governed paths, partial filename lookalikes, and ordinary .cs implementation/test files remain eligible
+  for (const unaffectedFiles of [
+    ['tools/engineering-factory/consumer-onboarding.mjs'],
+    [
+      'src/SoftwareFactory.Agents/MafCli.cs',
+      'src/SoftwareFactory.Agents/Workflows/SpecialistWorkflow.cs',
+      'tests/SoftwareFactory.Agents.Tests/SpecialistWorkflowAndCliTests.cs',
+      'src/custom-nuget.config',
+      'src/custom-packages.lock.json'
+    ]
+  ]) {
+    const nonControlPlaneModule = evaluateAutomodePullRequests(
+      makeInput([makeEligiblePr({files: unaffectedFiles})])
+    );
+    assert.equal(nonControlPlaneModule.enqueue.length, 1);
+  }
 
   // Case-folded path & bot login regex even when authorIsBot is false
   for (const botLogin of [
@@ -1442,6 +1468,20 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       'docs/CODEOWNERS',
       'package.json',
       'package-lock.json',
+      'global.json',
+      'GLOBAL.JSON',
+      'apphost.cs',
+      'AppHost.CS',
+      'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj',
+      'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.CSPROJ',
+      'Directory.Build.props',
+      'src/Directory.Packages.PROPS',
+      'Directory.Build.targets',
+      'tests/Directory.Build.TARGETS',
+      'NuGet.Config',
+      'src/sub/NUGET.CONFIG',
+      'packages.lock.json',
+      'src/SoftwareFactory.Agents/PACKAGES.LOCK.JSON',
       'tools/engineering-factory/review-history.mjs',
       'tools/engineering-factory/pull-signals.mjs',
       'tools/engineering-factory/no-python-guard.mjs',
@@ -1458,6 +1498,16 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
         reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
       });
     }
+
+    // 3b. Write job leaves ordinary .cs implementation/test files unaffected when exact-head Copilot review is clear
+    const ordinaryCsReplay = runApplyReplay(
+      {author: {__typename: 'User', login: 'cyrusjamula'}},
+      [
+        'src/SoftwareFactory.Agents/MafCli.cs',
+        'tests/SoftwareFactory.Agents.Tests/SpecialistWorkflowAndCliTests.cs'
+      ]
+    );
+    assert.equal(ordinaryCsReplay.enqueueCalls.length, 1);
 
     // 4. Write job admits protected-path PR when an independent non-bot human APPROVED exact headRefOid
     const approvedProtectedReplay = runApplyReplay(
