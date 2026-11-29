@@ -4593,6 +4593,62 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(unmeasuredSloResult.valid, true);
   assert.equal(unmeasuredSloResult.status, 'INSUFFICIENT_MEASURED_SLO_EVIDENCE');
   assert.equal(unmeasuredSloResult.reason, 'NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS');
+
+  // Partial receipt measurements (1 measured receipt + 2 unmeasured stage receipts in same repo) also prevent healthy ALL_SLOS_WITHIN_TARGET claims
+  const partialSloResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        makeConsumerReceipt(SPELLBOOK_ID, 901, POLICY_SHA_A, {
+          executionReceipt: healthyExec(SPELLBOOK_ID, 201, false),
+          gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+        }),
+        ...[2, 3].map(n =>
+          makeConsumerReceipt(SPELLBOOK_ID, 900 + n, POLICY_SHA_A, {
+            executionReceipt: unmeasuredSloExec(SPELLBOOK_ID, 100 + n),
+            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+          })
+        ),
+        ...[4, 5, 6].map(n =>
+          makeConsumerReceipt(FAMILYTREE_ID, 900 + n, POLICY_SHA_B, {
+            executionReceipt: healthyExec(FAMILYTREE_ID, 200 + n, false),
+            gateSummary: {...validVerified.gateSummary, minLinePct: 95, candidateRounds: 1, reworkRounds: 0}
+          })
+        )
+      ]
+    },
+    factoryKnowledgeLanes: [factoryLanes[2]]
+  });
+  assert.equal(partialSloResult.status, 'INSUFFICIENT_MEASURED_SLO_EVIDENCE');
+  assert.equal(partialSloResult.reason, 'NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS');
+
+  // .NET Coverlet / SDK / contract lanes require human approval
+  const dotnetGovernedResult = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 600_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: singleRepoIngestion.consumers,
+      receipts: [
+        ...repo1AcceptedReceipts,
+        ...repo2Receipts
+      ]
+    },
+    factoryKnowledgeLanes: [
+      {
+        laneId: 'sf-dotnet-coverlet',
+        repositoryId: SF_REPO_ID,
+        scope: 'factory-velocity',
+        ownedPaths: ['tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj']
+      }
+    ],
+    maxProposals: 1
+  });
+  assert.equal(dotnetGovernedResult.proposals.length, 1);
+  assert.equal(dotnetGovernedResult.proposals[0].requiresHumanApproval, true);
 });
 
 

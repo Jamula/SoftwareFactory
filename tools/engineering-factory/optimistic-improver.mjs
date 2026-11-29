@@ -160,10 +160,14 @@ const GOVERNED_PREFIX_ANCHORS = [
   'LICENSE',
   'NOTICE',
   'VERSION',
+  'global.json',
   'package.json',
   'package-lock.json',
   'config',
   'agents',
+  'src/SoftwareFactory.Agents/Contracts',
+  'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj',
+  'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj',
   'tests/engineering-factory/coverage-reporter.mjs',
   'tools/engineering-factory/example-policies.json',
   'tools/engineering-factory/no-python-guard.mjs',
@@ -194,6 +198,9 @@ function pathsOverlap(left, right) {
 
 function touchesGovernedContractPath(path) {
   if (isProtectedControlPlanePath(path)) return true;
+  if (/(?:^|\/)(?:packages\.lock\.json|nuget\.config)$|\.(?:csproj|props|targets)$/i.test(path)) {
+    return true;
+  }
   if (GOVERNED_PREFIX_ANCHORS.some(anchor => pathsOverlap(path, anchor))) return true;
   return /(^|\/)(codeowners|governance|policy|security|budget|workflows?)(\/|\.|-|_|$)/i.test(path);
 }
@@ -2796,6 +2803,12 @@ function summarizeConsentedRepository(repositoryId, records) {
     : coverageKnownCount > 0 && coverageKnownCount === records.length
       ? 'passed'
       : 'unknown';
+  const sloEvidenceComplete =
+    records.length > 0 &&
+    ciDurations.length === records.length &&
+    mergeDurations.length === records.length &&
+    reworkMeasuredUnits === records.length &&
+    coverageStatus === 'passed';
 
   const comparableDriftCount = comparableAbsRevisedDrifts.length;
   const calibrationStatus = comparableDriftCount === 0
@@ -2828,6 +2841,7 @@ function summarizeConsentedRepository(repositoryId, records) {
       : null,
     blockedGateCount,
     coverageStatus,
+    sloEvidenceComplete,
     billingIsolation: Object.freeze({
       repoAttributedAiCreditsTotal: allAiCreditsRepoAttributed ? repoAttributedAiCreditsTotal : null,
       repoAttributedSpendUsdCents: allAiCreditsRepoAttributed ? repoAttributedSpendUsdCents : null,
@@ -3079,13 +3093,7 @@ export function aggregateCrossConsumerFactoryLearning(input) {
     }));
   }
 
-  const allCoreSlosMeasured = activeSummaries.every(
-    s =>
-      s.ciP50Ms !== null &&
-      s.mergeP95Ms !== null &&
-      s.reworkRateBps !== null &&
-      s.coverageStatus === 'passed'
-  );
+  const allCoreSlosMeasured = activeSummaries.every(s => s.sloEvidenceComplete);
   const status = crossConsumerSignals.length === 0
     ? allCoreSlosMeasured
       ? 'NO_CROSS_CONSUMER_BOTTLENECKS'
