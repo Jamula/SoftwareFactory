@@ -1,0 +1,468 @@
+# Ownership & availability contract:
+# - Consumer repositories maintain their own caller workflow, immutable 40-hex SHA pin
+#   (uses: Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@<40-hex-sha>
+#   + factory_ref: <40-hex-sha>), .github/softwarefactory-policy.json, approvals, quotas, and 1-commit rollback.
+# - Upstream edits in Jamula/SoftwareFactory never mutate a SHA-pinned consumer until that repo merges a reviewed bump.
+# - Pinning a shared workflow introduces a technical availability dependency on Jamula/SoftwareFactory at that SHA;
+#   if unavailable or unresolvable, checkout/verification fails closed without mutable fallback.
+# - Runs in the caller repository's Actions context (usage attributed to caller repo; billed account isolation is NOT
+#   inferred without verified per-repo quota/overage evidence). Strictly read-only/shadow and disabled by default.
+name: Reusable policy-driven automode shadow gatekeeper
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: Immutable 40-hex commit SHA of Jamula/SoftwareFactory to execute (must match caller workflow SHA pin; fails closed if unavailable).
+        required: true
+        type: string
+      policy_path:
+        description: Repo-relative path to the caller repository policy JSON on its default branch.
+        required: false
+        default: '.github/softwarefactory-policy.json'
+        type: string
+      enabled:
+        description: Caller opt-in switch (false keeps installed workflow inert after validating policy schema).
+        required: false
+        default: false
+        type: boolean
+      coverage_evidence_json:
+        description: Optional JSON array of verified exact-head candidate coverage items ({prNumber, headSha, expectedComponents, coverageReports, branchless?}).
+        required: false
+        default: ''
+        type: string
+      artifact_name:
+        description: Artifact name for the sanitized read-only shadow evaluation receipt.
+        required: false
+        default: 'softwarefactory-automode-shadow-receipt'
+        type: string
+    outputs:
+      status:
+        description: Shadow evaluation outcome (DISABLED_BY_POLICY or SHADOW_EVALUATED).
+        value: ${{ jobs.evaluate-shadow.outputs.status }}
+      active:
+        description: Whether shadow gate evaluation ran against open pull requests.
+        value: ${{ jobs.evaluate-shadow.outputs.active }}
+      shadow_eligible_count:
+        description: Count of open pull requests meeting exact-head shadow gate criteria (never enqueued by this workflow).
+        value: ${{ jobs.evaluate-shadow.outputs.shadow_eligible_count }}
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate-shadow:
+    name: evaluate-shadow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      status: ${{ steps.evaluate.outputs.status }}
+      active: ${{ steps.evaluate.outputs.active }}
+      shadow_eligible_count: ${{ steps.evaluate.outputs.shadow_eligible_count }}
+    steps:
+      - name: Verify immutable 40-hex factory_ref and safe input bounds
+        shell: bash
+        env:
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$POLICY_PATH" =~ ^[A-Za-z0-9_./-]{1,240}$ ]]
+          [[ "$POLICY_PATH" != /* && "$POLICY_PATH" != */ && "$POLICY_PATH" != *..* && "$POLICY_PATH" != *//* ]]
+          [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9_.-]{1,120}$ ]]
+
+      - name: Checkout pinned SoftwareFactory evaluators only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Jamula/SoftwareFactory
+          ref: ${{ inputs.factory_ref }}
+          path: softwarefactory
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+
+      - name: Evaluate caller policy and open pull requests in read-only shadow mode
+        id: evaluate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          RUN_ID: ${{ github.run_id }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          CALLER_ENABLED: ${{ inputs.enabled }}
+          COVERAGE_EVIDENCE_JSON: ${{ inputs.coverage_evidence_json }}
+          KILL_SWITCH: ${{ vars.FACTORY_KILL_SWITCH }}
+          RECEIPT_DIR: ${{ runner.temp }}/sf-automode-shadow
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v26.13.1"
+          test "$(git -C softwarefactory rev-parse HEAD)" = "$FACTORY_REF"
+          mkdir -p "$RECEIPT_DIR"
+          node --input-type=module <<'EOF'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync, writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          import {
+            evaluateShadowPullRequestsForPolicy,
+            isSafeRepoRelativePath,
+            parseRepositoryGatePolicyJson
+          } from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
+
+          function ghJson(args) {
+            return JSON.parse(execFileSync('gh', args, {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}));
+          }
+
+          const repoSlug = String(process.env.REPO_SLUG ?? '');
+          const repoId = Number.parseInt(String(process.env.REPO_ID ?? '0'), 10);
+          const currentRunId = String(process.env.RUN_ID ?? '');
+          const policyPath = String(process.env.POLICY_PATH ?? '');
+          const callerEnabled = String(process.env.CALLER_ENABLED ?? 'false') === 'true';
+          const rawCoverageJson = String(process.env.COVERAGE_EVIDENCE_JSON ?? '').trim();
+          const killSwitchEnv = String(process.env.KILL_SWITCH ?? '').toLowerCase() === 'true';
+          const receiptPath = join(String(process.env.RECEIPT_DIR), 'automode-shadow-receipt.json');
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug) || !Number.isSafeInteger(repoId) || repoId <= 0 ||
+              !isSafeRepoRelativePath(policyPath) || rawCoverageJson.length > 262144) {
+            throw new Error('INVALID_CALLER_REPOSITORY_CONTEXT');
+          }
+          const [owner, name] = repoSlug.split('/');
+
+          const REPO_QUERY = `
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                databaseId
+                defaultBranchRef {
+                  name
+                  target {
+                    oid
+                    ... on Commit { statusCheckRollup { state } }
+                  }
+                }
+              }
+            }
+          `;
+          const repoMeta = ghJson(['api', 'graphql', '-f', `query=${REPO_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`])?.data?.repository;
+          const defaultBranch = String(repoMeta?.defaultBranchRef?.name ?? '');
+          const defaultBranchOid = String(repoMeta?.defaultBranchRef?.target?.oid ?? '');
+          const defaultRollupState = typeof repoMeta?.defaultBranchRef?.target?.statusCheckRollup?.state === 'string'
+            ? repoMeta.defaultBranchRef.target.statusCheckRollup.state
+            : null;
+          if (repoMeta?.databaseId !== repoId || !defaultBranch || !/^[0-9a-f]{40}$/.test(defaultBranchOid)) {
+            throw new Error('UNTRUSTED_CALLER_REPOSITORY_METADATA');
+          }
+
+          const encodedPolicyPath = policyPath.split('/').map(encodeURIComponent).join('/');
+          const contentRes = ghJson([
+            'api',
+            `repos/${owner}/${name}/contents/${encodedPolicyPath}?ref=${defaultBranchOid}`
+          ]);
+          if (contentRes?.type !== 'file' || contentRes?.encoding !== 'base64' || typeof contentRes?.content !== 'string') {
+            throw new Error('MISSING_DEFAULT_BRANCH_GATE_POLICY');
+          }
+          const rawPolicyJson = Buffer.from(contentRes.content.replaceAll('\n', ''), 'base64').toString('utf8');
+          const parsedPolicy = parseRepositoryGatePolicyJson(rawPolicyJson, {expectedRepositoryId: repoId});
+          if (!parsedPolicy.valid) {
+            throw new Error(`INVALID_GATE_POLICY:${parsedPolicy.reason}`);
+          }
+          const policy = parsedPolicy.policy;
+          if (policy.repository !== repoSlug || policy.repositoryId !== repoId || policy.baseBranch !== defaultBranch) {
+            throw new Error('POLICY_CALLER_SCOPE_MISMATCH');
+          }
+
+          if (!callerEnabled || killSwitchEnv || policy.effectivelyDisabled) {
+            const disabledReceipt = {
+              schemaVersion: '1.0.0',
+              shadow: true,
+              readOnly: true,
+              liveMutation: false,
+              status: 'DISABLED_BY_POLICY',
+              active: false,
+              repository: policy.repository,
+              repositoryId: policy.repositoryId,
+              baseBranch: policy.baseBranch,
+              policyCommitSha: defaultBranchOid,
+              billingAttribution: policy.billingAttribution,
+              shadowEligibleCount: 0,
+              decisions: []
+            };
+            writeFileSync(receiptPath, `${JSON.stringify(disabledReceipt, null, 2)}\n`, 'utf8');
+            appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              'status=DISABLED_BY_POLICY\nactive=false\nshadow_eligible_count=0\n'
+            );
+            process.exit(0);
+          }
+
+          const coverageByPr = rawCoverageJson.length > 0 ? JSON.parse(rawCoverageJson) : [];
+          const selfRunPrefix = /^[1-9]\d{0,19}$/.test(currentRunId)
+            ? `https://github.com/${owner}/${name}/actions/runs/${currentRunId}/job/`
+            : null;
+          const mainCheckRuns = [];
+          let mainRawCount = 0;
+          let mainTotalExpected = -1;
+          let mainChecksComplete = true;
+          for (let cp = 1; cp <= 5; cp++) {
+            const crRes = ghJson([
+              'api',
+              `repos/${owner}/${name}/commits/${defaultBranchOid}/check-runs?per_page=100&page=${cp}`
+            ]);
+            if (crRes?.incomplete_results === true || !Array.isArray(crRes?.check_runs) || typeof crRes?.total_count !== 'number') {
+              mainChecksComplete = false;
+              break;
+            }
+            mainTotalExpected = crRes.total_count;
+            const list = crRes.check_runs;
+            mainRawCount += list.length;
+            for (const cr of list) {
+              const crName = String(cr?.name ?? '');
+              const crSha = String(cr?.head_sha ?? '');
+              const crStatus = String(cr?.status ?? '').toLowerCase();
+              const crConclusion = crStatus === 'completed' ? String(cr?.conclusion ?? '').toLowerCase() : null;
+              const crAppId = Number.isSafeInteger(cr?.app?.id) && cr.app.id >= 0 ? cr.app.id : 0;
+              const detailsUrl = String(cr?.details_url ?? '');
+              if (!crName || crName.length > 160 || !/^[0-9a-f]{40}$/.test(crSha)) {
+                mainChecksComplete = false;
+                break;
+              }
+              if (selfRunPrefix !== null && detailsUrl.startsWith(selfRunPrefix) && crAppId === 15368) {
+                continue;
+              }
+              mainCheckRuns.push({name: crName, status: crStatus, conclusion: crConclusion, appId: crAppId, headSha: crSha});
+            }
+            if (!mainChecksComplete || list.length < 100 || mainRawCount >= mainTotalExpected) break;
+          }
+          if (mainTotalExpected <= 0 || mainRawCount < mainTotalExpected || mainCheckRuns.length > 500) {
+            mainChecksComplete = false;
+          }
+
+          const OPEN_PRS_QUERY = `
+            query($owner: String!, $name: String!, $base: String!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: [OPEN], baseRefName: $base, first: 50, after: $cursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    id
+                    number
+                    isDraft
+                    baseRefName
+                    headRefOid
+                    mergeable
+                    mergeStateStatus
+                    mergeQueueEntry { id }
+                    author { __typename login }
+                    headRepository { databaseId }
+                    commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+                    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
+                    reviews(first: 100) {
+                      pageInfo { hasNextPage }
+                      nodes { databaseId state body commit { oid } author { __typename login } }
+                    }
+                  }
+                }
+              }
+            }
+          `;
+          const rawPrs = [];
+          let prCursor = null;
+          for (let page = 0; page < 2; page++) {
+            const qArgs = [
+              'api', 'graphql',
+              '-f', `query=${OPEN_PRS_QUERY}`,
+              '-f', `owner=${owner}`,
+              '-f', `name=${name}`,
+              '-f', `base=${policy.baseBranch}`
+            ];
+            if (prCursor !== null) qArgs.push('-f', `cursor=${prCursor}`);
+            const conn = ghJson(qArgs)?.data?.repository?.pullRequests;
+            for (const n of conn?.nodes ?? []) {
+              if (n) rawPrs.push(n);
+            }
+            if (!conn?.pageInfo?.hasNextPage) break;
+            if (page === 1) throw new Error('OPEN_PR_INVENTORY_TRUNCATED');
+            prCursor = conn.pageInfo.endCursor;
+          }
+
+          const pullRequests = [];
+          for (const pr of rawPrs) {
+            const prNum = Number(pr.number);
+            const headOid = String(pr.headRefOid ?? '');
+            const fileSet = new Set();
+            let changedFilesComplete = true;
+            for (let fp = 1; fp <= 5; fp++) {
+              const batch = ghJson(['api', `repos/${owner}/${name}/pulls/${prNum}/files?per_page=100&page=${fp}`]);
+              if (!Array.isArray(batch)) {
+                changedFilesComplete = false;
+                break;
+              }
+              for (const f of batch) {
+                if (typeof f?.filename !== 'string' || !isSafeRepoRelativePath(f.filename)) {
+                  changedFilesComplete = false;
+                  break;
+                }
+                fileSet.add(f.filename);
+                if (f?.previous_filename !== undefined && f?.previous_filename !== null) {
+                  if (typeof f.previous_filename !== 'string' || !isSafeRepoRelativePath(f.previous_filename)) {
+                    changedFilesComplete = false;
+                    break;
+                  }
+                  fileSet.add(f.previous_filename);
+                }
+              }
+              if (!changedFilesComplete || batch.length < 100) break;
+              if (fp === 5) {
+                const overflow = ghJson(['api', `repos/${owner}/${name}/pulls/${prNum}/files?per_page=1&page=6`]);
+                if (!Array.isArray(overflow) || overflow.length > 0) changedFilesComplete = false;
+              }
+            }
+            const allFiles = [...fileSet];
+            if (allFiles.length === 0 || allFiles.length > 500) changedFilesComplete = false;
+
+            const reviewThreadsComplete = !pr.reviewThreads?.pageInfo?.hasNextPage;
+            const unresolvedThreadCount = (pr.reviewThreads?.nodes ?? []).filter(t => t?.isResolved !== true).length;
+            let reviewsComplete = !pr.reviews?.pageInfo?.hasNextPage;
+            const reviews = [];
+            for (const rv of pr.reviews?.nodes ?? []) {
+              const login = rv?.author?.login;
+              const dbId = rv?.databaseId;
+              if (typeof login !== 'string' || login.length === 0 || !Number.isSafeInteger(dbId) || dbId <= 0) {
+                reviewsComplete = false;
+                continue;
+              }
+              reviews.push({
+                id: dbId,
+                reviewerLogin: login,
+                reviewerIsBot: rv?.author?.__typename !== 'User',
+                state: String(rv.state ?? 'COMMENTED'),
+                commitOid: typeof rv?.commit?.oid === 'string' && /^[0-9a-f]{40}$/.test(rv.commit.oid) ? rv.commit.oid : null,
+                body: String(rv.body ?? '').replaceAll('\u0000', '').slice(0, 65536)
+              });
+            }
+
+            const checkRuns = [];
+            let checkRunsComplete = false;
+            if (/^[0-9a-f]{40}$/.test(headOid)) {
+              let rawCount = 0;
+              let totalExpected = -1;
+              checkRunsComplete = true;
+              for (let cp = 1; cp <= 3; cp++) {
+                const crRes = ghJson(['api', `repos/${owner}/${name}/commits/${headOid}/check-runs?per_page=100&page=${cp}`]);
+                if (crRes?.incomplete_results === true || !Array.isArray(crRes?.check_runs) || typeof crRes?.total_count !== 'number') {
+                  checkRunsComplete = false;
+                  break;
+                }
+                totalExpected = crRes.total_count;
+                const list = crRes.check_runs;
+                rawCount += list.length;
+                for (const cr of list) {
+                  if (checkRuns.length >= 300) {
+                    checkRunsComplete = false;
+                    break;
+                  }
+                  const crName = String(cr?.name ?? '');
+                  const crSha = String(cr?.head_sha ?? '');
+                  const crStatus = String(cr?.status ?? '').toLowerCase();
+                  const crConclusion = crStatus === 'completed' ? String(cr?.conclusion ?? '').toLowerCase() : null;
+                  const crAppId = Number.isSafeInteger(cr?.app?.id) && cr.app.id >= 0 ? cr.app.id : 0;
+                  if (!crName || crName.length > 160 || !/^[0-9a-f]{40}$/.test(crSha)) {
+                    checkRunsComplete = false;
+                    break;
+                  }
+                  checkRuns.push({name: crName, status: crStatus, conclusion: crConclusion, appId: crAppId, headSha: crSha});
+                }
+                if (!checkRunsComplete || list.length < 100 || rawCount >= totalExpected) break;
+              }
+              if (totalExpected < 0 || rawCount < totalExpected || totalExpected > 300) checkRunsComplete = false;
+            }
+
+            const lastCommit = pr.commits?.nodes?.[0]?.commit;
+            const statusCheckRollupState =
+              lastCommit?.oid === headOid && typeof lastCommit?.statusCheckRollup?.state === 'string'
+                ? lastCommit.statusCheckRollup.state
+                : null;
+
+            pullRequests.push({
+              number: prNum,
+              headRefOid: headOid,
+              isDraft: Boolean(pr.isDraft),
+              baseRefName: String(pr.baseRefName ?? ''),
+              headRepositoryId: Number.isSafeInteger(pr?.headRepository?.databaseId) ? pr.headRepository.databaseId : null,
+              mergeQueueEntry: pr.mergeQueueEntry === null || pr.mergeQueueEntry === undefined
+                ? null
+                : {id: String(pr.mergeQueueEntry.id ?? '')},
+              mergeable: String(pr.mergeable ?? 'UNKNOWN'),
+              mergeStateStatus: String(pr.mergeStateStatus ?? 'UNKNOWN'),
+              authorLogin: typeof pr?.author?.login === 'string' && pr.author.login.length > 0 ? pr.author.login : 'unknown-actor',
+              authorIsBot: pr?.author?.__typename !== 'User',
+              changedFilesComplete,
+              files: allFiles.slice(0, 500),
+              reviewThreadsComplete,
+              unresolvedThreadCount,
+              reviewsComplete,
+              reviews,
+              statusCheckRollupState,
+              checkRunsComplete,
+              checkRuns
+            });
+          }
+
+          const verdict = evaluateShadowPullRequestsForPolicy({
+            policy: JSON.parse(rawPolicyJson),
+            policyOptions: {expectedRepositoryId: repoId},
+            mainHealth: {
+              headOid: defaultBranchOid,
+              rollupState: defaultRollupState,
+              checksComplete: mainChecksComplete,
+              checkRuns: mainCheckRuns.slice(0, 500)
+            },
+            pullRequests,
+            coverageByPr
+          });
+          if (!verdict.valid) {
+            throw new Error(`SHADOW_EVALUATION_INVALID:${verdict.reason}`);
+          }
+
+          const receipt = {
+            schemaVersion: '1.0.0',
+            shadow: true,
+            readOnly: true,
+            liveMutation: false,
+            status: verdict.status,
+            active: verdict.active,
+            mainHealthy: verdict.mainHealthy,
+            repository: policy.repository,
+            repositoryId: policy.repositoryId,
+            baseBranch: policy.baseBranch,
+            policyCommitSha: defaultBranchOid,
+            billingAttribution: policy.billingAttribution,
+            requireFormalApproval: policy.requireFormalApproval,
+            requireExactHeadReview: true,
+            shadowEligibleCount: verdict.shadowEligibleCount,
+            enqueue: [],
+            updateBranch: [],
+            decisions: verdict.decisions
+          };
+          writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+          appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `status=${verdict.status}\nactive=${verdict.active ? 'true' : 'false'}\nshadow_eligible_count=${verdict.shadowEligibleCount}\n`
+          );
+          EOF
+
+      - name: Upload sanitized shadow gate receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/sf-automode-shadow/automode-shadow-receipt.json
+          if-no-files-found: error
+          retention-days: 14
