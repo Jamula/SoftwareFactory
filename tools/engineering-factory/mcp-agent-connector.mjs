@@ -1698,18 +1698,26 @@ const serializeMcpContentLengthFrame = response => {
   return `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`;
 };
 
-const CONTENT_LENGTH_PREFIX = 'content-length:';
+const STDIO_HEADER_PREFIXES = Object.freeze(['content-length:', 'content-type:']);
+const MAX_STDIO_HEADER_PREFIX_LEN = 15;
 const CRLF_CRLF = Buffer.from('\r\n\r\n');
 const MAX_STDIO_HEADER_BYTES = 256;
+const BOARD_QUEUES_BY_MAP = new WeakMap();
 
-const matchesContentLengthPrefix = buf => {
-  const limit = Math.min(buf.length, CONTENT_LENGTH_PREFIX.length);
+const matchesPrefixIgnoreCase = (buf, prefix) => {
+  const limit = Math.min(buf.length, prefix.length);
   for (let i = 0; i < limit; i++) {
     const code = buf[i] >= 65 && buf[i] <= 90 ? buf[i] + 32 : buf[i];
-    if (code !== CONTENT_LENGTH_PREFIX.charCodeAt(i)) return false;
+    if (code !== prefix.charCodeAt(i)) return false;
   }
   return true;
 };
+
+const matchesStdioHeaderPrefix = buf =>
+  STDIO_HEADER_PREFIXES.some(prefix => matchesPrefixIgnoreCase(buf, prefix));
+
+const hasCompleteStdioHeaderPrefix = buf =>
+  STDIO_HEADER_PREFIXES.some(prefix => buf.length >= prefix.length && matchesPrefixIgnoreCase(buf, prefix));
 
 function parseStdioHeaderLength(headerBuf) {
   const lines = headerBuf.toString('latin1').split('\r\n');
@@ -1771,44 +1779,65 @@ async function evaluateMcpTextFrame(text, {
     const entry = parseAuthorizedRepositories(requestContext.authorizedRepositories)
       .byId.get(envelope.params.arguments.repositoryId);
     let rateLimitState = boardRateLimits.get(entry.repositoryId);
-    if (rateLimitState === undefined) {
+    if (!isPlainObject(rateLimitState)) {
       rateLimitState = {};
       boardRateLimits.set(entry.repositoryId, rateLimitState);
     }
-    const controller = new AbortController();
-    let timer;
-    let active = true;
-    try {
-      const snapshot = await raceWithDisconnect(Promise.race([
-        fetchFactoryBoardSnapshot({
-          repo: entry.repository,
-          rateLimitState,
-          execGh: async () => { throw new Error('DISABLED'); },
-          request: (url, options) => {
-            if (!active) throw new Error('BOARD_READ_EXPIRED');
-            return transport.request(url, { ...options, signal: controller.signal });
-          }
-        }),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('BOARD_READ_TIMEOUT')), 5000);
-        })
-      ]));
-      const inspected = inspectBoundedPlainTree(snapshot);
-      response = snapshot.ok !== true
-        ? jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'))
-        : inspected.valid && !inspected.hasSecret &&
-          Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_MCP_REQUEST_BYTES
-          ? jsonRpcResult(envelope.id, toolCallOutcome(snapshot, false))
-          : jsonRpcResult(envelope.id, wrapperDenied('BOARD_RESULT_UNSAFE'));
-    } catch {
-      const disconnectError = getDisconnectError();
-      if (disconnectError !== null) throw disconnectError;
-      response = jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'));
-    } finally {
-      active = false;
-      controller.abort();
-      clearTimeout(timer);
+    let repoQueues = BOARD_QUEUES_BY_MAP.get(boardRateLimits);
+    if (repoQueues === undefined) {
+      repoQueues = new Map();
+      BOARD_QUEUES_BY_MAP.set(boardRateLimits, repoQueues);
     }
+    const priorRead = repoQueues.get(entry.repositoryId) ?? Promise.resolve();
+    const runSerializedRead = async () => {
+      const callState = {
+        blockedUntilMs: Number.isFinite(rateLimitState.blockedUntilMs) ? rateLimitState.blockedUntilMs : 0,
+        nextPollAtMs: Number.isFinite(rateLimitState.nextPollAtMs) ? rateLimitState.nextPollAtMs : 0
+      };
+      const controller = new AbortController();
+      let timer;
+      let active = true;
+      try {
+        const snapshot = await raceWithDisconnect(Promise.race([
+          fetchFactoryBoardSnapshot({
+            repo: entry.repository,
+            rateLimitState: callState,
+            execGh: async () => { throw new Error('DISABLED'); },
+            request: (url, options) => {
+              if (!active) throw new Error('BOARD_READ_EXPIRED');
+              return transport.request(url, { ...options, signal: controller.signal });
+            }
+          }),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('BOARD_READ_TIMEOUT')), 5000);
+          })
+        ]));
+        if (Number.isFinite(callState.blockedUntilMs)) {
+          rateLimitState.blockedUntilMs = Math.max(rateLimitState.blockedUntilMs ?? 0, callState.blockedUntilMs);
+        }
+        if (Number.isFinite(callState.nextPollAtMs)) {
+          rateLimitState.nextPollAtMs = Math.max(rateLimitState.nextPollAtMs ?? 0, callState.nextPollAtMs);
+        }
+        const inspected = inspectBoundedPlainTree(snapshot);
+        return snapshot.ok !== true
+          ? jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'))
+          : inspected.valid && !inspected.hasSecret &&
+            Buffer.byteLength(JSON.stringify(snapshot)) <= MAX_MCP_REQUEST_BYTES
+            ? jsonRpcResult(envelope.id, toolCallOutcome(snapshot, false))
+            : jsonRpcResult(envelope.id, wrapperDenied('BOARD_RESULT_UNSAFE'));
+      } catch {
+        const disconnectError = getDisconnectError();
+        if (disconnectError !== null) throw disconnectError;
+        return jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'));
+      } finally {
+        active = false;
+        controller.abort();
+        clearTimeout(timer);
+      }
+    };
+    const currentRead = priorRead.then(runSerializedRead, runSerializedRead);
+    repoQueues.set(entry.repositoryId, currentRead.then(() => {}, () => {}));
+    response = await currentRead;
   }
   return response;
 }
@@ -2059,14 +2088,14 @@ export async function startMcpStdioServer({ input = process.stdin, output = proc
       let start = 0;
       while (start < bytes.length && !corruptHeaderStream) {
         if (framingMode === null) {
-          const needPrefix = CONTENT_LENGTH_PREFIX.length - pending.length;
+          const needPrefix = MAX_STDIO_HEADER_PREFIX_LEN - pending.length;
           const probe = needPrefix > 0
             ? Buffer.concat([pending, bytes.subarray(start, Math.min(bytes.length, start + needPrefix))])
             : pending;
-          if (matchesContentLengthPrefix(probe)) {
+          if (matchesStdioHeaderPrefix(probe)) {
             start += probe.length - pending.length;
             pending = probe;
-            if (pending.length >= CONTENT_LENGTH_PREFIX.length) {
+            if (hasCompleteStdioHeaderPrefix(pending)) {
               framingMode = 'header';
             }
             continue;
@@ -2277,15 +2306,23 @@ function normalizeLoopbackBindHost(rawHost) {
   return null;
 }
 
+function canonicalLoopbackAuthority(parsed, protocol) {
+  const defaultPort = protocol === 'https:' ? 443 : 80;
+  const effectivePort = parsed.port ?? defaultPort;
+  return effectivePort === defaultPort
+    ? parsed.hostname
+    : `${parsed.hostname}:${effectivePort}`;
+}
+
 function parseLoopbackAllowlists(allowedHosts, allowedOrigins) {
-  let hostsSet = null;
+  let hostsList = null;
   if (allowedHosts !== undefined) {
     if (!isDenseArray(allowedHosts, 32) || allowedHosts.length === 0) return null;
-    hostsSet = new Set();
+    hostsList = [];
     for (const item of allowedHosts) {
       const parsed = parseLoopbackHostAuthority(item);
       if (!parsed) return null;
-      hostsSet.add(parsed.authority);
+      hostsList.push(parsed);
     }
   }
   let originsSet = null;
@@ -2298,7 +2335,7 @@ function parseLoopbackAllowlists(allowedHosts, allowedOrigins) {
       originsSet.add(parsed);
     }
   }
-  return { hostsSet, originsSet };
+  return { hostsList, originsSet };
 }
 
 function acceptsJsonResponse(acceptHeader) {
@@ -2394,13 +2431,21 @@ async function processMcpHttpExchange({
       return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_HOST_FORBIDDEN');
     }
     const urlAuthority = parseLoopbackHostAuthority(parsedUrl.host);
-    if (!urlAuthority || (allowlists.hostsSet !== null && !allowlists.hostsSet.has(urlAuthority.authority))) {
+    if (!urlAuthority) {
+      return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_HOST_FORBIDDEN');
+    }
+    const canonicalUrlAuthority = canonicalLoopbackAuthority(urlAuthority, parsedUrl.protocol);
+    if (allowlists.hostsList !== null &&
+        !allowlists.hostsList.some(
+          allowed => canonicalLoopbackAuthority(allowed, parsedUrl.protocol) === canonicalUrlAuthority
+        )) {
       return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_HOST_FORBIDDEN');
     }
     const hostHeader = getHeader('host');
     if (hostHeader !== null) {
       const headerAuthority = parseLoopbackHostAuthority(hostHeader.trim());
-      if (!headerAuthority || headerAuthority.authority !== urlAuthority.authority) {
+      if (!headerAuthority ||
+          canonicalLoopbackAuthority(headerAuthority, parsedUrl.protocol) !== canonicalUrlAuthority) {
         return httpTransportError(403, 'FORBIDDEN', 'NON_LOOPBACK_HOST_FORBIDDEN');
       }
     }
@@ -2520,15 +2565,17 @@ async function processMcpHttpExchange({
     return httpJsonResponse(200, rpcResponse);
   };
 
+  let pendingExec;
+  const runOnce = () => (pendingExec ??= execute());
   if (options.observe === undefined) {
-    return execute();
+    return runOnce();
   }
-  let captured;
-  await options.observe('evaluate', async () => {
-    captured = await execute();
-    return captured.telemetry;
-  });
-  return captured;
+  try {
+    await options.observe('evaluate', async () => (await runOnce()).telemetry);
+  } catch {
+    // Telemetry observer errors must not discard HTTP responses or evaluate a request twice.
+  }
+  return runOnce();
 }
 
 export async function handleMcpFetchRequest(request, options = {}) {

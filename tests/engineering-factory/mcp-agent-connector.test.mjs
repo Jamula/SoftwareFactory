@@ -3947,3 +3947,154 @@ test('createMcpHttpServer and runMcpCli bind exclusively to loopback, enforce ra
   });
 });
 
+test('review regressions: Content-Type-first framing, serialized board cooldowns, observer isolation, and default-port canonicalization', async () => {
+  // 1. Content-Type before Content-Length across 3-byte chunk splits emits only Content-Length responses
+  const reversedPayload = JSON.stringify({ jsonrpc: '2.0', id: 'rev-1', method: 'ping' });
+  const reversedWire = Buffer.from(
+    `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(reversedPayload, 'utf8')}\r\n\r\n${reversedPayload}`,
+    'utf8'
+  );
+  const revIn = new PassThrough();
+  const revOut = new PassThrough();
+  const revChunks = [];
+  revOut.on('data', d => revChunks.push(d));
+  const revServer = startMcpStdioServer({ input: revIn, output: revOut, context: authorizedContext() });
+  for (let offset = 0; offset < reversedWire.length; offset += 3) {
+    revIn.write(reversedWire.subarray(offset, Math.min(reversedWire.length, offset + 3)));
+  }
+  revIn.end();
+  await revServer;
+  const revResponses = parseContentLengthResponses(Buffer.concat(revChunks).toString('utf8'));
+  assert.equal(revResponses.length, 1);
+  assert.deepEqual(revResponses[0], { jsonrpc: '2.0', id: 'rev-1', result: {} });
+
+  // 2. Concurrent HTTP board reads serialize per repository so a 429 Retry-After cooldown is never overwritten
+  let upstreamCalls = 0;
+  let releaseFirst429;
+  const first429Gate = new Promise(resolve => { releaseFirst429 = resolve; });
+  const sharedLimits = new Map();
+  const concurrentBoardContext = {
+    ...authorizedContext(),
+    boardTransport: {
+      request: async () => {
+        upstreamCalls += 1;
+        if (upstreamCalls === 1) {
+          await first429Gate;
+          return new Response('rate limited', { status: 429, headers: { 'retry-after': '60' } });
+        }
+        return new Response('[]', { status: 200 });
+      }
+    }
+  };
+  const makeBoardFetchReq = id => new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'get_factory_board_snapshot', arguments: { repositoryId: FACTORY_REPO_ID } }
+    })
+  });
+  const call1 = handleMcpFetchRequest(makeBoardFetchReq(1), {
+    context: concurrentBoardContext,
+    boardRateLimits: sharedLimits
+  });
+  const call2 = handleMcpFetchRequest(makeBoardFetchReq(2), {
+    context: concurrentBoardContext,
+    boardRateLimits: sharedLimits
+  });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(upstreamCalls, 1);
+  releaseFirst429();
+  const [res1, res2] = await Promise.all([call1, call2]);
+  assert.equal((await res1.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal((await res2.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal(upstreamCalls, 1);
+  assert.ok(sharedLimits.get(FACTORY_REPO_ID).blockedUntilMs > Date.now());
+
+  const res3 = await handleMcpFetchRequest(makeBoardFetchReq(3), {
+    context: concurrentBoardContext,
+    boardRateLimits: sharedLimits
+  });
+  assert.equal((await res3.json()).result.structuredContent.reason, 'BOARD_READ_FAILED');
+  assert.equal(upstreamCalls, 1);
+
+  // 3. Rejecting or double-invoking observer never drops HTTP responses, duplicates tool execution, or crashes node:http
+  let boardEvalCount = 0;
+  const countTransportCtx = {
+    ...authorizedContext(),
+    boardTransport: {
+      request: async () => {
+        boardEvalCount += 1;
+        return new Response('[]');
+      }
+    }
+  };
+  const preThrowRes = await handleMcpFetchRequest(makeBoardFetchReq('obs-pre'), {
+    context: countTransportCtx,
+    observe: () => { throw new Error('OBSERVER_SYNC_PRE_THROW'); }
+  });
+  assert.equal(preThrowRes.status, 200);
+  assert.equal((await preThrowRes.json()).result.isError, false);
+
+  const callsBeforeDup = boardEvalCount;
+  const postRejectRes = await handleMcpFetchRequest(makeBoardFetchReq('obs-post'), {
+    context: countTransportCtx,
+    observe: async (_stage, work) => {
+      await work();
+      await work();
+      throw new Error('OBSERVER_POST_WORK_REJECT');
+    }
+  });
+  assert.equal(postRejectRes.status, 200);
+  assert.equal((await postRejectRes.json()).result.isError, false);
+  assert.equal(boardEvalCount, callsBeforeDup * 2);
+
+  // Live node:http server survives observer rejection and canonicalizes Host: 127.0.0.1:80
+  const resilientServer = createMcpHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    allowedHosts: ['127.0.0.1:80'],
+    observe: async (_stage, work) => {
+      await work();
+      throw new Error('LIVE_HTTP_OBSERVER_REJECTED');
+    }
+  });
+  const srvInfo = await resilientServer.start();
+  try {
+    const port80Raw = await new Promise((resolve, reject) => {
+      const sock = netConnect(srvInfo.port, '127.0.0.1', () => {
+        sock.write('GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:80\r\nConnection: close\r\n\r\n');
+      });
+      let out = '';
+      sock.on('data', d => { out += d.toString('utf8'); });
+      sock.on('end', () => resolve(out));
+      sock.on('error', reject);
+    });
+    assert.match(port80Raw, /^HTTP\/1\.1 200 /);
+    assert.match(port80Raw, /"status":"ok"/);
+  } finally {
+    await resilientServer.stop();
+  }
+
+  // 4. Fetch default-port canonicalization across HTTP (:80) and HTTPS (:443), rejecting cross-scheme port mismatch
+  for (const [url, hostHeader, allowedHosts, expectedStatus] of [
+    ['http://127.0.0.1/healthz', '127.0.0.1:80', ['127.0.0.1:80'], 200],
+    ['http://127.0.0.1:80/healthz', '127.0.0.1', ['127.0.0.1:80'], 200],
+    ['http://127.0.0.1:80/healthz', '127.0.0.1:80', ['127.0.0.1'], 200],
+    ['https://127.0.0.1/healthz', '127.0.0.1:443', ['127.0.0.1:443'], 200],
+    ['https://127.0.0.1:443/healthz', '127.0.0.1', ['127.0.0.1:443'], 200],
+    ['https://[::1]:443/healthz', '[::1]:443', ['[::1]'], 200],
+    ['https://127.0.0.1/healthz', '127.0.0.1:80', ['127.0.0.1:80'], 403],
+    ['https://127.0.0.1/healthz', '127.0.0.1:443', ['127.0.0.1:80'], 403]
+  ]) {
+    const res = await handleMcpFetchRequest(
+      new Request(url, { headers: { host: hostHeader } }),
+      { allowedHosts }
+    );
+    assert.equal(res.status, expectedStatus, `${url} with Host: ${hostHeader}`);
+  }
+});
+
+
