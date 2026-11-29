@@ -35,6 +35,7 @@ import {
   inferPullMilestoneId,
   initFactoryBoardClient,
   isIssueActivelyWorked,
+  isMergedTimeframeIncomplete,
   isMilestoneCompleted,
   normalizeCheckRollup,
   normalizeMergeQueue,
@@ -917,6 +918,97 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
       { mergedPulls: [{ number: 10, milestoneId: "open-all-closed", mergedAt: "2026-12-02T00:00:00Z" }] },
     ).label,
     "Completed (issues closed · unverified acceptance)",
+  );
+
+  // Distinct numbered milestones with colliding ASCII slugs ("Release 1.0" #1 vs "Release 1-0" #2) and non-ASCII titles (#8) stay separate
+  const collisionSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [
+        { number: 1, title: "Release 1.0", state: "OPEN" },
+        { number: 2, title: "Release 1-0", state: "OPEN" },
+        { number: 8, title: "🎉", state: "OPEN" },
+      ],
+      issues: [
+        { number: 1, title: "For 1.0", state: "CLOSED", closedAt: "2026-11-25T00:00:00Z", milestoneNumber: 1, milestoneTitle: "Release 1.0" },
+        { number: 2, title: "For 1-0", state: "OPEN", milestoneNumber: 2, milestoneTitle: "Release 1-0" },
+        { number: 3, title: "For emoji milestone", state: "OPEN", milestoneNumber: 8, milestoneTitle: "🎉" },
+      ],
+      openPulls: [
+        { number: 10, title: "PR for 1-0", milestoneNumber: 2, milestoneTitle: "Release 1-0" },
+      ],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-27T01:00:00Z" },
+  );
+  assert.equal(collisionSnap.milestones.length, 3);
+  const rel1 = collisionSnap.milestones.find((m) => m.number === 1);
+  const rel2 = collisionSnap.milestones.find((m) => m.number === 2);
+  const emojiMs = collisionSnap.milestones.find((m) => m.number === 8);
+  assert.notEqual(rel1.id, rel2.id);
+  assert.equal(rel1.completionPercent, 100);
+  assert.equal(rel2.completionPercent, 0);
+  assert.equal(rel2.activePulls, 1);
+  assert.equal(emojiMs.id, "ms-8");
+  assert.equal(emojiMs.openIssues, 1);
+
+  // Incomplete 7d merged-PR history withholds velocity projection and tracks timeframe completeness accurately
+  const truncatedMergedSnap = buildFactoryBoardSnapshot(
+    {
+      mergedPullsTruncated: true,
+      mergedHistoryBoundaryAt: "2026-11-25T00:00:00Z",
+      milestones: [{ number: 2, title: "Phase2", state: "OPEN" }],
+      issues: [{ number: 1, title: "Open task", state: "OPEN", milestoneNumber: 2, milestoneTitle: "Phase2" }],
+      openPulls: [],
+      mergedPulls: [
+        { number: 1, title: "M1", mergedAt: "2026-11-26T20:00:00Z" },
+        { number: 2, title: "M2", mergedAt: "2026-11-26T18:00:00Z" },
+        { number: 3, title: "M3", mergedAt: "2026-11-26T12:00:00Z" },
+        { number: 4, title: "M4", mergedAt: "2026-11-25T12:00:00Z" },
+        { number: 5, title: "M5", mergedAt: "2026-11-25T01:00:00Z" },
+      ],
+    },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-27T01:00:00Z" },
+  );
+  assert.equal(isMergedTimeframeIncomplete(truncatedMergedSnap, "7d"), true);
+  assert.equal(
+    truncatedMergedSnap.milestones[0].eta.label,
+    "ETA: TBD (incomplete 7d merge history — uncalibrated)",
+  );
+  // Boundary older than 7d/30d means 7d and 30d are complete while 90d and all remain incomplete
+  const deepBoundarySnap = {
+    mergedPullsTruncated: true,
+    mergedHistoryBoundaryAt: "2026-09-25T00:00:00Z",
+    generatedAt: "2026-11-27T01:00:00Z",
+  };
+  assert.equal(isMergedTimeframeIncomplete(deepBoundarySnap, "7d"), false);
+  assert.equal(isMergedTimeframeIncomplete(deepBoundarySnap, "30d"), false);
+  assert.equal(isMergedTimeframeIncomplete(deepBoundarySnap, "90d"), true);
+  assert.equal(isMergedTimeframeIncomplete(deepBoundarySnap, "all"), true);
+  assert.equal(
+    isMilestoneCompleted({
+      state: "closed",
+      openIssues: 0,
+      totalIssues: 1,
+      activePulls: 0,
+      completionPercent: null,
+    }),
+    false,
+  );
+
+  // Consumer repo with 0 configured GitHub milestones still preserves numbered non-ASCII milestone referenced directly on an issue
+  const inlineNumberedSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [],
+      issues: [{ number: 1, title: "Emoji ref", state: "OPEN", milestoneNumber: 9, milestoneTitle: "✨" }],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/Spellbook", source: "gh-graphql", generatedAt: "2026-11-27T01:00:00Z" },
+  );
+  assert.equal(inlineNumberedSnap.milestones[0].id, "ms-9");
+  assert.equal(
+    isMergedTimeframeIncomplete({ mergedPullsTruncated: true, mergedHistoryBoundaryAt: null, generatedAt: "2026-11-27T01:00:00Z" }, "7d"),
+    true,
   );
 
   // Consumer repo with 0 configured GitHub milestones emits 0 milestone placeholders
@@ -2761,6 +2853,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("error-banner").textContent, /Partial bounded inventory/);
   assert.match(elements.get("kpi-grid").innerHTML, /Closed Issues \(Proxy\)/);
   assert.match(elements.get("kpi-grid").innerHTML, /≥ 2 closed/);
+  assert.match(elements.get("kpi-grid").innerHTML, /Milestone completion unknown \(partial inventory\)/);
   assert.match(elements.get("kpi-grid").innerHTML, /Merged PRs · This week \(7d\)/);
   // Milestone drawers AND merged PR drawer start collapsed by default!
   assert.equal(client.state.openDrawers.size, 0);
@@ -2867,6 +2960,59 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   });
   assert.match(elements.get("kpi-grid").innerHTML, /No milestones configured/);
   assert.match(elements.get("milestones-grid").innerHTML, /No milestones or issues found for this repository/);
+
+  // Capped/incomplete merged PR history displays sampled indicator and non-definitive empty message
+  const cappedMergedUiSnap = buildFactoryBoardSnapshot(
+    {
+      mergedPullsTruncated: true,
+      mergedHistoryBoundaryAt: "2026-11-27T11:00:00Z",
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: "Jamula/Spellbook", source: "github-rest", generatedAt: "2026-11-27T12:02:00Z" },
+  );
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: "Jamula/Spellbook", intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: cappedMergedUiSnap,
+    }),
+  });
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (≥ 0 sampled)",
+  );
+  assert.match(elements.get("kpi-grid").innerHTML, /Sampled merged PRs · This week \(7d\) \(capped\)/);
+  assert.match(
+    elements.get("merged-prs-wrap").innerHTML,
+    /Merged pull request history is capped before covering this week \(7d\); count unknown\./,
+  );
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "30d" } });
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "90d" } });
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "all" } });
+  const cappedMissingBoundarySnap = buildFactoryBoardSnapshot(
+    {
+      mergedPullsTruncated: true,
+      mergedHistoryBoundaryAt: null,
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [{ number: 1, title: "Sampled PR", mergedAt: "2026-11-27T10:00:00Z" }],
+    },
+    { repo: "Jamula/Spellbook", source: "github-rest", generatedAt: "2026-11-27T12:03:00Z" },
+  );
+  await elements.get("pr-timeframe-select").trigger("change", { target: { value: "7d" } });
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: "Jamula/Spellbook", intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: cappedMissingBoundarySnap,
+    }),
+  });
+  assert.equal(
+    elements.get("merged-prs-summary").textContent,
+    "Recently Updated Merged Pull Requests (≥ 1 sampled)",
+  );
 
   // Exercise all PR filter tabs + aria-pressed state + non-button click ignore
   assert.equal(filterBtns[0].getAttribute("aria-pressed"), "true");

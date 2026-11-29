@@ -57,7 +57,7 @@ const GRAPHQL_SNAPSHOT_QUERY = [
   "openIssues:issues(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
   "closedIssues:issues(first:100,states:[CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
   "openPulls:pullRequests(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title isDraft url createdAt updatedAt headRefName headRefOid reviewDecision mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{position state} milestone{number title} closingIssuesReferences(first:10){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}",
-  "mergedPulls:pullRequests(first:100,states:[MERGED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title url createdAt mergedAt headRefName milestone{number title} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}}}}",
+  "mergedPulls:pullRequests(first:100,states:[MERGED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title url createdAt mergedAt updatedAt headRefName milestone{number title} closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}}}}",
   "}}",
 ].join(" ");
 
@@ -348,16 +348,40 @@ export function formatPacificTime(isoString, { dateOnly = false } = {}) {
 }
 
 export function isMilestoneCompleted(milestone) {
+  if (milestone.completionPercent === null) {
+    return false;
+  }
   return (
     (milestone.openIssues === 0 && milestone.totalIssues > 0 && milestone.activePulls === 0) ||
     (milestone.state === "closed" && milestone.openIssues === 0 && milestone.activePulls === 0)
   );
 }
 
+export function isMergedTimeframeIncomplete(snapshot, timeframe = DEFAULT_PR_TIMEFRAME) {
+  if (!snapshot?.mergedPullsTruncated) {
+    return false;
+  }
+  if (timeframe === "all") {
+    return true;
+  }
+  const windowDays = timeframe === "30d" ? 30 : timeframe === "90d" ? 90 : 7;
+  const refMs =
+    typeof snapshot.generatedAt === "string" ? Date.parse(snapshot.generatedAt) : Number.NaN;
+  const boundaryMs =
+    typeof snapshot.mergedHistoryBoundaryAt === "string"
+      ? Date.parse(snapshot.mergedHistoryBoundaryAt)
+      : Number.NaN;
+  if (Number.isNaN(refMs) || Number.isNaN(boundaryMs)) {
+    return true;
+  }
+  return boundaryMs >= refMs - windowDays * DAY_MS;
+}
+
 export function computeMilestoneEta(
   milestone,
   {
     partial = false,
+    mergedWindowIncomplete = false,
     generatedAt = null,
     mergedPulls = [],
     queuedOpenIssues = milestone.openIssues,
@@ -452,6 +476,18 @@ export function computeMilestoneEta(
       reliable: false,
       verifiedAcceptance: false,
       label: "ETA: TBD",
+      iso: null,
+      unsupportedAssumptions: UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
+    };
+  }
+
+  if (mergedWindowIncomplete) {
+    return {
+      status: "tbd",
+      calibrated: false,
+      reliable: false,
+      verifiedAcceptance: false,
+      label: "ETA: TBD (incomplete 7d merge history — uncalibrated)",
       iso: null,
       unsupportedAssumptions: UNCALIBRATED_PROXY_ETA_ASSUMPTIONS,
     };
@@ -745,12 +781,26 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
   const rawMergedPulls = Array.isArray(raw?.mergedPulls) ? raw.mergedPulls : [];
 
   const nativeMilestones = new Map();
+  const nativeIdByNumber = new Map();
   for (const m of rawMilestones) {
     if (!m || typeof m.title !== "string" || isHistoricalMilestoneTitle(m.title)) {
       continue;
     }
-    const id = resolveMilestoneIdFromTitle(m.title);
-    if (!id) {
+    const num = Number.isSafeInteger(m.number) && m.number > 0 ? m.number : null;
+    const canonicalId = defaultRepo ? extractMilestoneStep(m.title).milestoneId : null;
+    const baseSlug = resolveMilestoneIdFromTitle(m.title);
+    let id;
+    if (canonicalId) {
+      id = canonicalId;
+    } else if (
+      baseSlug &&
+      (!nativeMilestones.has(baseSlug) ||
+        (num !== null && nativeMilestones.get(baseSlug).number === num))
+    ) {
+      id = baseSlug;
+    } else if (num !== null) {
+      id = `ms-${num}`;
+    } else {
       continue;
     }
     const state = typeof m.state === "string" && m.state.toUpperCase() === "CLOSED" ? "closed" : "open";
@@ -759,14 +809,30 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     const existing = nativeMilestones.get(id);
     if (!existing || (existing.state === "closed" && state === "open")) {
       nativeMilestones.set(id, {
-        number: Number.isSafeInteger(m.number) ? m.number : null,
+        number: num,
         title: m.title,
         state,
         dueOn,
         closedAt,
       });
     }
+    if (num !== null) {
+      nativeIdByNumber.set(num, id);
+    }
   }
+
+  const resolveNativeRefId = (milestoneNumber, milestoneTitle) => {
+    if (milestoneTitle && isHistoricalMilestoneTitle(milestoneTitle)) {
+      return null;
+    }
+    if (milestoneNumber !== null && nativeIdByNumber.has(milestoneNumber)) {
+      return nativeIdByNumber.get(milestoneNumber);
+    }
+    if (milestoneNumber !== null && milestoneTitle) {
+      return resolveMilestoneIdFromTitle(milestoneTitle) ?? `ms-${milestoneNumber}`;
+    }
+    return null;
+  };
 
   const issueByNumber = new Map();
   const issueMilestoneMap = new Map();
@@ -787,6 +853,10 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       : [];
     const state = typeof item.state === "string" && item.state.toUpperCase() === "CLOSED" ? "CLOSED" : "OPEN";
     const milestoneTitle = typeof item.milestoneTitle === "string" ? item.milestoneTitle : null;
+    const milestoneNumber =
+      Number.isSafeInteger(item.milestoneNumber) && item.milestoneNumber > 0
+        ? item.milestoneNumber
+        : null;
     const normalized = {
       number: item.number,
       title: item.title,
@@ -798,17 +868,21 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       labels,
       labelsTruncated,
       milestoneTitle,
+      milestoneNumber,
       stepId: extractMilestoneStep(item.title).stepId,
       priority: extractPriority(labels, item.title),
       milestoneId: null,
       linkedPullNumbers: [],
     };
-    normalized.milestoneId = resolveRepoScopedMilestoneId(
-      inferIssueMilestoneId(normalized),
-      [...labels, normalized.title],
-      nativeMilestones,
-      defaultRepo,
-    );
+    const directNativeId = resolveNativeRefId(milestoneNumber, milestoneTitle);
+    normalized.milestoneId =
+      directNativeId ??
+      resolveRepoScopedMilestoneId(
+        inferIssueMilestoneId(normalized),
+        [...labels, normalized.title],
+        nativeMilestones,
+        defaultRepo,
+      );
     issueByNumber.set(normalized.number, normalized);
     if (normalized.milestoneId) {
       issueMilestoneMap.set(normalized.number, normalized.milestoneId);
@@ -833,6 +907,10 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       repo,
     );
     const milestoneTitle = typeof pr.milestoneTitle === "string" ? pr.milestoneTitle : null;
+    const milestoneNumber =
+      Number.isSafeInteger(pr.milestoneNumber) && pr.milestoneNumber > 0
+        ? pr.milestoneNumber
+        : null;
     const candidate = {
       number: pr.number,
       title: pr.title,
@@ -843,6 +921,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
       headSha: typeof pr.headSha === "string" ? pr.headSha : "",
       milestoneTitle,
+      milestoneNumber,
       linkedIssueNumbers,
       milestoneId: null,
       ci: normalizeCheckRollup(pr.checkRollup),
@@ -856,12 +935,15 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       autoMerge: pr.autoMerge === true,
       mergeQueue: normalizeMergeQueue(pr.mergeQueueEntry),
     };
-    candidate.milestoneId = resolveRepoScopedMilestoneId(
-      inferPullMilestoneId(candidate, issueMilestoneMap),
-      [candidate.title],
-      nativeMilestones,
-      defaultRepo,
-    );
+    const directNativePrId = resolveNativeRefId(milestoneNumber, milestoneTitle);
+    candidate.milestoneId =
+      directNativePrId ??
+      resolveRepoScopedMilestoneId(
+        inferPullMilestoneId(candidate, issueMilestoneMap),
+        [candidate.title],
+        nativeMilestones,
+        defaultRepo,
+      );
     for (const issueNumber of linkedIssueNumbers) {
       const linked = issueByNumber.get(issueNumber);
       if (linked && !linked.linkedPullNumbers.includes(candidate.number)) {
@@ -889,28 +971,43 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       repo,
     );
     const milestoneTitle = typeof pr.milestoneTitle === "string" ? pr.milestoneTitle : null;
+    const milestoneNumber =
+      Number.isSafeInteger(pr.milestoneNumber) && pr.milestoneNumber > 0
+        ? pr.milestoneNumber
+        : null;
+    const directNativeMergedId = resolveNativeRefId(milestoneNumber, milestoneTitle);
     const entry = {
       number: pr.number,
       title: pr.title,
       url: typeof pr.url === "string" ? pr.url : `https://github.com/${repo}/pull/${pr.number}`,
       createdAt: typeof pr.createdAt === "string" ? pr.createdAt : null,
       mergedAt: typeof pr.mergedAt === "string" ? pr.mergedAt : null,
+      updatedAt: typeof pr.updatedAt === "string" ? pr.updatedAt : null,
       headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
       linkedIssueNumbers,
-      milestoneId: resolveRepoScopedMilestoneId(
-        inferPullMilestoneId(
-          { title: pr.title, milestoneTitle, linkedIssueNumbers },
-          issueMilestoneMap,
+      milestoneId:
+        directNativeMergedId ??
+        resolveRepoScopedMilestoneId(
+          inferPullMilestoneId(
+            { title: pr.title, milestoneTitle, linkedIssueNumbers },
+            issueMilestoneMap,
+          ),
+          [pr.title],
+          nativeMilestones,
+          defaultRepo,
         ),
-        [pr.title],
-        nativeMilestones,
-        defaultRepo,
-      ),
     };
     mergedPulls.push(entry);
   }
 
   const partial = raw?.truncated === true || anyLabelsTruncated;
+  const mergedPullsTruncated = raw?.mergedPullsTruncated === true;
+  const mergedHistoryBoundaryAt =
+    typeof raw?.mergedHistoryBoundaryAt === "string" ? raw.mergedHistoryBoundaryAt : null;
+  const mergedWindow7dIncomplete = isMergedTimeframeIncomplete(
+    { mergedPullsTruncated, mergedHistoryBoundaryAt, generatedAt },
+    "7d",
+  );
   const allIssues = [...issueByNumber.values()].sort((a, b) => a.number - b.number);
   const unassignedIssues = sortMilestoneIssues(
     allIssues.filter((issue) => issue.milestoneId === null),
@@ -945,7 +1042,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     if (iss.milestoneId && !milestoneDefinitions.has(iss.milestoneId)) {
       milestoneDefinitions.set(iss.milestoneId, {
         id: iss.milestoneId,
-        number: null,
+        number: iss.milestoneNumber,
         title:
           (defaultRepo ? CANONICAL_TITLE_MAP.get(iss.milestoneId) : null) ??
           (iss.milestoneTitle || iss.milestoneId),
@@ -959,7 +1056,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     if (pr.milestoneId && !milestoneDefinitions.has(pr.milestoneId)) {
       milestoneDefinitions.set(pr.milestoneId, {
         id: pr.milestoneId,
-        number: null,
+        number: pr.milestoneNumber,
         title:
           (defaultRepo ? CANONICAL_TITLE_MAP.get(pr.milestoneId) : null) ??
           (pr.milestoneTitle || pr.milestoneId),
@@ -974,7 +1071,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     [...milestoneDefinitions.values()].map((def) => {
       const issues = sortMilestoneIssues(
         allIssues.filter((issue) => issue.milestoneId === def.id),
-      ).map(({ milestoneTitle: _mt, ...rest }) => rest);
+      ).map(({ milestoneTitle: _mt, milestoneNumber: _mn, ...rest }) => rest);
       const openCount = issues.filter((issue) => issue.state === "OPEN").length;
       const closedCount = issues.filter((issue) => issue.state === "CLOSED").length;
       const totalIssues = openCount + closedCount;
@@ -1017,6 +1114,7 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     }
     card.eta = computeMilestoneEta(card, {
       partial,
+      mergedWindowIncomplete: mergedWindow7dIncomplete,
       generatedAt,
       mergedPulls,
       queuedOpenIssues: cumulativeOpenIssues,
@@ -1037,6 +1135,8 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
     verified: true,
     ok: true,
     partial,
+    mergedPullsTruncated,
+    mergedHistoryBoundaryAt,
     stale: false,
     error: null,
     generatedAt,
@@ -1066,9 +1166,13 @@ export function buildFactoryBoardSnapshot(raw, { repo, source, generatedAt }) {
       mergedRecentPulls: mergedPulls.length,
     },
     milestones,
-    openPulls: openPulls.map(({ milestoneTitle: _mt, reviewDecisionVerified: _rv, ...rest }) => rest),
+    openPulls: openPulls.map(
+      ({ milestoneTitle: _mt, milestoneNumber: _mn, reviewDecisionVerified: _rv, ...rest }) => rest,
+    ),
     mergedPulls,
-    unassignedIssues: unassignedIssues.map(({ milestoneTitle: _mt, ...rest }) => rest),
+    unassignedIssues: unassignedIssues.map(
+      ({ milestoneTitle: _mt, milestoneNumber: _mn, ...rest }) => rest,
+    ),
   };
 }
 
@@ -1246,6 +1350,7 @@ function addGraphqlIssueNodes(issueMap, bucket) {
           ? node.labels.nodes.map((l) => l?.name).filter((n) => typeof n === "string")
           : [],
         labelsTruncated: node.labels?.pageInfo?.hasNextPage === true,
+        milestoneNumber: node.milestone?.number ?? null,
         milestoneTitle: node.milestone?.title ?? null,
       });
     }
@@ -1397,6 +1502,7 @@ function mapGraphqlClosingRefs(nodes) {
       autoMerge: Boolean(node?.autoMergeRequest),
       mergeQueueEntry:
         node && Object.hasOwn(node, "mergeQueueEntry") ? node.mergeQueueEntry : undefined,
+      milestoneNumber: node?.milestone?.number ?? null,
       milestoneTitle: node?.milestone?.title ?? null,
       closingIssuesReferences: mapGraphqlClosingRefs(node?.closingIssuesReferences?.nodes),
       checkRollup,
@@ -1412,7 +1518,9 @@ function mapGraphqlClosingRefs(nodes) {
     url: node?.url,
     createdAt: node?.createdAt ?? null,
     mergedAt: node?.mergedAt,
+    updatedAt: node?.updatedAt ?? null,
     headRefName: node?.headRefName,
+    milestoneNumber: node?.milestone?.number ?? null,
     milestoneTitle: node?.milestone?.title ?? null,
     closingIssuesReferences: mapGraphqlClosingRefs(node?.closingIssuesReferences?.nodes),
   }));
@@ -1433,8 +1541,22 @@ function mapGraphqlClosingRefs(nodes) {
       closedTruncated ||
       [...issueMap.values()].some((i) => i.labelsTruncated),
   );
+  const mergedPullsTruncated = repoNode.mergedPulls?.pageInfo?.hasNextPage === true;
+  const tailMergedNode = mergedPullNodes.at(-1);
+  const mergedHistoryBoundaryAt =
+    mergedPullsTruncated && tailMergedNode
+      ? tailMergedNode.updatedAt ?? tailMergedNode.mergedAt ?? null
+      : null;
 
-  return { milestones, issues: [...issueMap.values()], openPulls, mergedPulls, truncated };
+  return {
+    milestones,
+    issues: [...issueMap.values()],
+    openPulls,
+    mergedPulls,
+    truncated,
+    mergedPullsTruncated,
+    mergedHistoryBoundaryAt,
+  };
 }
 
 export function combineRestChecksAndStatus(checksPayload, statusPayload) {
@@ -1635,6 +1757,8 @@ export async function fetchViaPublicRest({
     const merged = [];
     const seenMergedNumbers = new Set();
     let truncated = false;
+    let mergedPullsTruncated = false;
+    let boundaryUpdatedAt = null;
     const closedPerPage = Math.min(perPage, 100);
     for (let page = 1; page <= pageLimit; page += 1) {
       const { response, json } = await getResponseAndJson(
@@ -1642,6 +1766,10 @@ export async function fetchViaPublicRest({
       );
       if (!Array.isArray(json)) {
         throw new Error("REST_PAYLOAD_INVALID");
+      }
+      if (json.length > 0) {
+        const tail = json.at(-1);
+        boundaryUpdatedAt = tail?.updated_at ?? tail?.merged_at ?? boundaryUpdatedAt;
       }
       for (const pr of json) {
         if (
@@ -1658,13 +1786,26 @@ export async function fetchViaPublicRest({
       }
       const hasMore = hasNextRestPage(response, json.length, closedPerPage);
       if (!hasMore || merged.length >= 100) {
+        mergedPullsTruncated = hasMore || merged.length > 100;
         break;
       }
       if (page === pageLimit) {
         truncated = true;
+        mergedPullsTruncated = true;
       }
     }
-    return { items: merged.slice(0, 100), truncated };
+    const items = merged.slice(0, 100);
+    const effectiveBoundary = mergedPullsTruncated
+      ? items.length === 100
+        ? items[99].updated_at ?? items[99].merged_at
+        : boundaryUpdatedAt
+      : null;
+    return {
+      items,
+      truncated,
+      mergedPullsTruncated,
+      mergedHistoryBoundaryAt: effectiveBoundary,
+    };
   };
 
   const milestonesPaged = await getPaginatedArray("/milestones?state=all");
@@ -1700,6 +1841,7 @@ export async function fetchViaPublicRest({
         ? item.labels.map((l) => l?.name).filter((n) => typeof n === "string")
         : [],
       labelsTruncated: Array.isArray(item.labels) && item.labels.length >= 100,
+      milestoneNumber: item.milestone?.number ?? null,
       milestoneTitle: item.milestone?.title ?? null,
     }));
 
@@ -1760,6 +1902,7 @@ export async function fetchViaPublicRest({
         mergeStateStatus: pr?.mergeable_state,
         autoMerge: Boolean(pr?.auto_merge),
         mergeQueueEntry: undefined,
+        milestoneNumber: pr?.milestone?.number ?? null,
         milestoneTitle: pr?.milestone?.title ?? null,
         closingIssuesReferences: [],
         checkRollup,
@@ -1773,7 +1916,9 @@ export async function fetchViaPublicRest({
     url: pr.html_url,
     createdAt: pr.created_at ?? null,
     mergedAt: pr.merged_at,
+    updatedAt: pr.updated_at ?? null,
     headRefName: pr.head?.ref,
+    milestoneNumber: pr.milestone?.number ?? null,
     milestoneTitle: pr.milestone?.title ?? null,
     closingIssuesReferences: [],
   }));
@@ -1801,6 +1946,8 @@ export async function fetchViaPublicRest({
     openPulls,
     mergedPulls,
     truncated,
+    mergedPullsTruncated: closedMergedPaged.mergedPullsTruncated,
+    mergedHistoryBoundaryAt: closedMergedPaged.mergedHistoryBoundaryAt,
     rateLimit: {
       remaining: minRemaining,
       resetAtMs: latestResetAtMs,
@@ -2200,8 +2347,19 @@ export function initFactoryBoardClient(win) {
     );
 
   const isCompletedMilestone = (m) =>
-    (m.openIssues === 0 && m.totalIssues > 0 && m.activePulls === 0) ||
-    (m.state === "closed" && m.openIssues === 0 && m.activePulls === 0);
+    m.completionPercent !== null &&
+    ((m.openIssues === 0 && m.totalIssues > 0 && m.activePulls === 0) ||
+      (m.state === "closed" && m.openIssues === 0 && m.activePulls === 0));
+
+  const isWindowIncomplete = (snap, tf) => {
+    if (!snap.mergedPullsTruncated) return false;
+    if (tf === "all") return true;
+    const days = tf === "30d" ? 30 : tf === "90d" ? 90 : 7;
+    const refMs = snap.generatedAt ? Date.parse(snap.generatedAt) : Number.NaN;
+    const bMs = snap.mergedHistoryBoundaryAt ? Date.parse(snap.mergedHistoryBoundaryAt) : Number.NaN;
+    if (Number.isNaN(refMs) || Number.isNaN(bMs)) return true;
+    return bMs >= refMs - days * 86_400_000;
+  };
 
   function setSseState(mode, label) {
     const dot = el("sse-dot");
@@ -2357,14 +2515,18 @@ export function initFactoryBoardClient(win) {
       snap.generatedAt,
     );
     const activeTfLabel = timeframeLabel(state.prTimeframe);
-    mergedSummaryEl.textContent =
-      "Recently Updated Merged Pull Requests (" + scopedMerged.length + ")";
+    const mergedIncomplete = isWindowIncomplete(snap, state.prTimeframe);
+    mergedSummaryEl.textContent = mergedIncomplete
+      ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled)"
+      : "Recently Updated Merged Pull Requests (" + scopedMerged.length + ")";
 
     const completedMilestoneCount = snap.milestones.filter(isCompletedMilestone).length;
     const milestoneSub =
       snap.milestones.length === 0
         ? "No milestones configured"
-        : completedMilestoneCount + " closed-issue complete · " + t.milestonesOpen + " open";
+        : snap.partial
+           ? "Milestone completion unknown (partial inventory)"
+          : completedMilestoneCount + " closed-issue complete · " + t.milestonesOpen + " open";
 
     const issueSub = snap.partial
       ? "Sampled subset (pagination cap reached)"
@@ -2402,8 +2564,10 @@ export function initFactoryBoardClient(win) {
       },
       {
         label: "Recent Merges",
-        value: String(scopedMerged.length),
-        sub: "Merged PRs · " + activeTfLabel,
+        value: (mergedIncomplete ? "≥ " : "") + String(scopedMerged.length),
+        sub: mergedIncomplete
+          ? "Sampled merged PRs · " + activeTfLabel + " (capped)"
+          : "Merged PRs · " + activeTfLabel,
       },
     ]
       .map(
@@ -2695,9 +2859,13 @@ export function initFactoryBoardClient(win) {
 
     const mergedPrsHtml =
       scopedMerged.length === 0
-        ? '<div class="empty-state">No merged pull requests in ' +
-          esc(activeTfLabel.toLowerCase()) +
-          ".</div>"
+        ? mergedIncomplete
+          ? '<div class="empty-state">Merged pull request history is capped before covering ' +
+            esc(activeTfLabel.toLowerCase()) +
+            "; count unknown.</div>"
+          : '<div class="empty-state">No merged pull requests in ' +
+            esc(activeTfLabel.toLowerCase()) +
+            ".</div>"
         : "<table><thead><tr>" +
           "<th>PR</th><th>Milestone</th><th>Branch</th><th>Merged At</th>" +
           "</tr></thead><tbody>" +
@@ -3148,10 +3316,14 @@ export function createStaticPagesHost(
     closedPullsRaw,
     checkRunsBySha,
     partial,
+    mergedPullsTruncated,
+    mergedHistoryBoundaryAt,
   ) {
     return buildSnapshot(
       {
         truncated: partial,
+        mergedPullsTruncated,
+        mergedHistoryBoundaryAt,
         milestones: milestonesRaw.map((m) => ({
           number: m.number,
           title: m.title,
@@ -3168,6 +3340,7 @@ export function createStaticPagesHost(
           updatedAt: it.updated_at || null,
           assignees: (it.assignees || []).map((a) => (typeof a === "string" ? a : a.login)),
           labels: (it.labels || []).map((l) => (typeof l === "string" ? l : l.name)),
+          milestoneNumber: it.milestone ? it.milestone.number : null,
           milestoneTitle: it.milestone ? it.milestone.title : null,
         })),
         openPulls: openPullsRaw.map((pr) => {
@@ -3188,6 +3361,7 @@ export function createStaticPagesHost(
             headRefName: pr.head.ref,
             headSha,
             autoMerge: Boolean(pr.auto_merge),
+            milestoneNumber: pr.milestone ? pr.milestone.number : null,
             milestoneTitle: pr.milestone ? pr.milestone.title : null,
             closingIssuesReferences: [],
             checkRollup,
@@ -3201,7 +3375,9 @@ export function createStaticPagesHost(
             url: pr.html_url,
             createdAt: pr.created_at || null,
             mergedAt: pr.merged_at,
+            updatedAt: pr.updated_at || null,
             headRefName: pr.head.ref,
+            milestoneNumber: pr.milestone ? pr.milestone.number : null,
             milestoneTitle: pr.milestone ? pr.milestone.title : null,
             closingIssuesReferences: [],
           })),
@@ -3312,8 +3488,21 @@ export function createStaticPagesHost(
           }
         }
       }
+      const closedHasNext = /\brel="next"/i.test(cpRes.headers.get("link") || "");
+      const closedTail = cpJson.length > 0 ? cpJson[cpJson.length - 1] : null;
+      const mergedHistoryBoundaryAt =
+        closedHasNext && closedTail ? closedTail.updated_at || closedTail.merged_at || null : null;
       const issuesOnly = allIssuesRaw.filter((item) => !item.pull_request);
-      snapshot = mapStaticRestSnapshot(mJson, issuesOnly, opJson, cpJson, checkRunsBySha, hasNextPage);
+      snapshot = mapStaticRestSnapshot(
+        mJson,
+        issuesOnly,
+        opJson,
+        cpJson,
+        checkRunsBySha,
+        hasNextPage,
+        closedHasNext,
+        mergedHistoryBoundaryAt,
+      );
       emit("open", {});
       pushState();
     } catch {
@@ -3481,6 +3670,7 @@ export function buildStaticBoardPagesBundle({
     sortMilestoneIssues.toString(),
     formatPacificTime.toString(),
     isMilestoneCompleted.toString(),
+    isMergedTimeframeIncomplete.toString(),
     computeMilestoneEta.toString(),
     compareMilestoneOrderTieBreak.toString(),
     sortMilestones.toString(),
