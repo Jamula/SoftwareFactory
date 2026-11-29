@@ -4115,13 +4115,20 @@ test('review regressions: Content-Type-first framing, serialized board cooldowns
     assert.equal(res.status, expectedStatus, `${url} with Host: ${hostHeader}`);
   }
 
-  // 5. Accept specificity honors explicit JSON q=0 over wildcards (and explicit JSON q>0 over wildcard q=0)
+  // 5. Accept specificity honors explicit JSON q=0 over wildcards and matches response media parameters (charset=utf-8)
   for (const [acceptVal, expectedAcceptStatus] of [
     ['application/json;q=0, */*;q=1', 406],
     ['*/*;q=1, application/json;q=0', 406],
     ['application/*;q=0, */*;q=1', 406],
     ['application/json;q=1, application/json;q=0', 406],
-    ['*/*;q=0, application/json;q=0.5', 200]
+    ['*/*;q=0, application/json;q=0.5', 200],
+    ['application/json;profile="other";q=0, application/json;q=1', 200],
+    ['application/json;charset=utf-8;q=1, application/json;q=0', 200],
+    ['application/json;q=0, application/json;charset="UTF-8";q=1;ext=1', 200],
+    ['application/json;charset=utf-8;q=0, application/json;q=1', 406],
+    ['application/json;charset=iso-8859-1;q=1', 406],
+    ['application/json;malformedparam', 406],
+    ['application/json;charset=', 406]
   ]) {
     const accRes = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
       method: 'POST',

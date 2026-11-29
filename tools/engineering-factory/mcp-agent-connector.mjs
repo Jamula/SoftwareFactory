@@ -2432,24 +2432,43 @@ function acceptsJsonResponse(acceptHeader) {
   for (const part of acceptHeader.split(',')) {
     const segments = part.trim().split(';').map(seg => seg.trim());
     const media = segments[0]?.toLowerCase();
-    const specificity = media === 'application/json'
-      ? 3
+    const baseRank = media === 'application/json'
+      ? 30
       : media === 'application/*'
-        ? 2
+        ? 20
         : media === '*/*'
-          ? 1
+          ? 10
           : 0;
-    if (specificity === 0) continue;
+    if (baseRank === 0) continue;
     let q = 1;
+    let seenQ = false;
+    let hasCharsetUtf8 = false;
+    let mediaParamsMatch = true;
     for (let i = 1; i < segments.length; i++) {
-      const [k, v] = segments[i].split('=').map(s => s?.trim());
-      if (k?.toLowerCase() === 'q') {
-        if (v === undefined || !/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(v)) {
+      const eqIdx = segments[i].indexOf('=');
+      if (eqIdx <= 0) return false;
+      const k = segments[i].slice(0, eqIdx).trim().toLowerCase();
+      const rawVal = segments[i].slice(eqIdx + 1).trim();
+      if (rawVal.length === 0) return false;
+      if (!seenQ && k === 'q') {
+        if (!/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(rawVal)) {
           return false;
         }
-        q = Number(v);
+        q = Number(rawVal);
+        seenQ = true;
+      } else if (!seenQ) {
+        const unquoted = rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"')
+          ? rawVal.slice(1, -1)
+          : rawVal;
+        if (k === 'charset' && !hasCharsetUtf8 && unquoted.toLowerCase() === 'utf-8') {
+          hasCharsetUtf8 = true;
+        } else {
+          mediaParamsMatch = false;
+        }
       }
     }
+    if (!mediaParamsMatch) continue;
+    const specificity = baseRank + (hasCharsetUtf8 ? 1 : 0);
     if (specificity > bestSpecificity) {
       bestSpecificity = specificity;
       bestQ = q;
