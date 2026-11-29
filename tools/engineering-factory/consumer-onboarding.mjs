@@ -1951,9 +1951,6 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
       !unique(backlogInput.issues.map(i => i.number))) {
     return denyBacklog('BACKLOG_DISCOVERY_INVALID');
   }
-  if (Object.hasOwn(backlogInput, 'inventoryComplete') && !backlogInput.inventoryComplete) {
-    return denyBacklog('BACKLOG_INVENTORY_INCOMPLETE');
-  }
 
   let unmetReadiness = [];
   if (Object.hasOwn(backlogInput, 'priorReadinessIssues')) {
@@ -1974,6 +1971,10 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput) {
       return denyBacklog('BACKLOG_DISCOVERY_INVALID');
     }
     agreedList = [...rawAgreed];
+  }
+
+  if (!Object.hasOwn(backlogInput, 'inventoryComplete') || !backlogInput.inventoryComplete) {
+    return denyBacklog('BACKLOG_INVENTORY_INCOMPLETE');
   }
 
   const issueNumberSet = new Set(backlogInput.issues.map(i => i.number));

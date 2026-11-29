@@ -3080,6 +3080,7 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
 
   // Also test reversed dueOn comparison branch and tie-breaking by milestone number
   const reversedDue = prioritizeConsumerOnboardingBacklog({
+    inventoryComplete: true,
     milestones: [
       { number: 9, title: 'Later due', state: 'open', openIssues: 1, closedIssues: 0, dueOn: '2027-05-01T00:00:00Z' },
       { number: 8, title: 'Same due lower num', state: 'open', openIssues: 1, closedIssues: 0, dueOn: '2027-03-01T00:00:00Z' },
@@ -3113,6 +3114,12 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
     );
   }
+  const omittedInventoryComplete = { ...spellbookBacklog };
+  delete omittedInventoryComplete.inventoryComplete;
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog(omittedInventoryComplete).reason,
+    'BACKLOG_INVENTORY_INCOMPLETE'
+  );
   assert.equal(
     prioritizeConsumerOnboardingBacklog({
       ...spellbookBacklog,
@@ -3226,6 +3233,7 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
     ...baseDiscovery,
     telemetryOptIn: validDefaultOffConsent,
     backlogDiscovery: {
+      inventoryComplete: true,
       milestones: [{ number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 1, closedIssues: 0 }],
       issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] }],
       userAgreedPriorityIssueNumbers: [17]
