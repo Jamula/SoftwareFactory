@@ -310,7 +310,7 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
  deny(await reconcileIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
   clock: () => 500,
-  readIdentity: async () => identity,
+  readIdentity: async () => ({...identity, assignees: [], claimLabels: []}),
   onboardingConsent: validSpellbookConsent,
   activeLeases: [baseCasEntry],
   candidateLane: 'src',
@@ -321,7 +321,7 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
  deny(await reconcileIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
   clock: () => 500,
-  readIdentity: async () => identity,
+  readIdentity: async () => ({...identity, assignees: [], claimLabels: []}),
   onboardingConsent: validSpellbookConsent,
   activeLeases: [{...baseCasEntry, workId: '3030:issue:11', issueNumber: 11}],
   candidateLane: 'ios',
@@ -389,6 +389,24 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   onboardingConsent: validSpellbookConsent,
   readLinkedPullRequests: async () => []
  }), 'ACTIVE_LEASES_REQUIRED');
+ // Null linked-PR inventory MUST fail closed (never coerce null -> [])
+ deny(await reconcileAutonomousIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => explicitEmptyIdentity,
+  onboardingConsent: validSpellbookConsent,
+  readLinkedPullRequests: async () => null,
+  readActiveLeases: async () => [],
+  candidateLane: 'src',
+  candidatePaths: ['src/main.ts'],
+  candidateGeneration: 1
+ }), 'INVALID_ISSUE_CLAIM_STATE');
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => explicitEmptyIdentity,
+  openLinkedPullRequests: null
+ }), 'INVALID_ISSUE_CLAIM_STATE');
  const autonomousMatched = await reconcileAutonomousIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
   clock: () => 500,

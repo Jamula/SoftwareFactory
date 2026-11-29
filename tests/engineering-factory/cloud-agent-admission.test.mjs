@@ -23,6 +23,10 @@ import {
   evaluateCloudAgentAdmission,
   evaluateUniversalIssueClaim
 } from '../../tools/engineering-factory/cloud-agent-admission.mjs';
+import {
+  claimAutonomousIssueLease,
+  createInMemoryWorkQueueRefStore
+} from '../../tools/engineering-coordinator/work-queue-cas.mjs';
 import {createExecutionReceipt, telemetrySummary} from '../../tools/engineering-factory/telemetry.mjs';
 
 function makeMeters(overrides = {}) {
@@ -1801,6 +1805,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   for (const invalidLeases of [
     'not-an-array',
     [{...baseWorkLease, status: 'invalid'}],
+    [{...baseWorkLease, leaseExpiresAtMs: nowMs + 200_000, executionDeadlineMs: nowMs + 100_000}],
     [{...baseWorkLease, harness: undefined, agentLogin: 'copilot-swe-agent[bot]'}],
     [{...baseWorkLease, targetType: 'pull_request', issueNumber: 7, pullNumber: 10}],
     [baseWorkLease, baseWorkLease]
@@ -1810,5 +1815,90 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
       'WORK_QUEUE_LEASES_INVALID'
     );
   }
+});
+
+test('accepts canonical work-queue-cas.mjs refStore.readRef().state.entries directly in evaluateAutonomousCloudAgentAdmission', async () => {
+  const spellbookRepoId = 3030;
+  const nowMs = 1_764_200_000_000;
+  const consent = {
+    repository: 'Jamula/Spellbook',
+    repositoryId: spellbookRepoId,
+    stage: 'STAGE_2_AUTONOMOUS_ACCEPTED',
+    userGoApproved: true,
+    approvedBy: 'cyrusjamula',
+    approvedAtMs: nowMs - 10_000,
+    milestonesReviewed: true,
+    sharedWorkflowAvailable: true,
+    approvedIssues: [7, 11]
+  };
+  const casStore = createInMemoryWorkQueueRefStore();
+  const claimed11 = await claimAutonomousIssueLease({
+    refStore: casStore,
+    config: {
+      schemaVersion: 1,
+      project: {key: 'spellbook', repository: 'Jamula/Spellbook', defaultBranch: 'main'},
+      execution: {enabled: true, mode: 'shadow', stop: false},
+      limits: {maxConcurrentLanes: 2, leaseMs: 60_000, maxAttempts: 2, baseDelayMs: 100, maxDelayMs: 1_000},
+      adapters: {workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite'},
+      lanes: [
+        {id: 'docs-lane', owners: ['docs'], prompt: 'docs/prompts/docs.md', specialist: 'docs'},
+        {id: 'admission', owners: ['tools/engineering-factory'], prompt: 'docs/prompts/f.md', specialist: 'infra'}
+      ]
+    },
+    candidate: {
+      targetType: 'issue',
+      repository: 'Jamula/Spellbook',
+      repositoryId: spellbookRepoId,
+      issueNumber: 11,
+      lane: 'docs-lane',
+      ownedPaths: ['docs/readme.md'],
+      workerId: 'spellbook-w1',
+      runId: 9001,
+      leaseTtlMs: 60_000,
+      maxExecutionMs: 120_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 11, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: consent,
+    nowMs: nowMs - 5_000
+  });
+  assert.equal(claimed11.ok, true);
+
+  const canonicalEntries = casStore.readRef().state.entries;
+  const defaultPool = makeFixture().workerPool;
+  const admitted = evaluateAutonomousCloudAgentAdmission({
+    ...makeFixture({
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      repositoryVisibility: 'private',
+      workerPool: {
+        ...defaultPool,
+        reservations: defaultPool.reservations.map(r => ({...r, repositoryId: spellbookRepoId}))
+      },
+      candidate: {
+        issue: 7,
+        pr: null,
+        lane: 'admission',
+        paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+        leaseGeneration: 3,
+        leaseExpiresAtMs: nowMs + 300_000,
+        githubIssue: {
+          number: 7,
+          state: 'open',
+          assignees: [],
+          labels: ['P0'],
+          openLinkedPullRequests: []
+        }
+      }
+    }),
+    billingEntitlement: {
+      ...makeFixture().billingEntitlement,
+      attributedRepositoryId: spellbookRepoId
+    },
+    onboardingConsent: consent,
+    workQueueLeases: canonicalEntries
+  });
+  assert.equal(admitted.admitted, true);
+  assert.equal(admitted.repositoryId, spellbookRepoId);
 });
 

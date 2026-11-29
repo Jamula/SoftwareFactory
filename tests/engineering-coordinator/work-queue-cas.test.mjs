@@ -3259,6 +3259,8 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     withoutApprovedBy,
     {...approvedConsent, approvedBy: 'copilot-swe-agent[bot]'},
     {...approvedConsent, approvedBy: 'copilot-swe-agent'},
+    {...approvedConsent, approvedBy: 'github-actions'},
+    {...approvedConsent, approvedBy: 'copilot-pull-request-reviewer'},
     {...approvedConsent, approvedIssues: [77, 77]},
     {...approvedConsent, approvedIssues: Array.from({length: 102}, (_, idx) => idx + 1)},
     {...approvedConsent, stage: 'UNKNOWN'},
@@ -3414,7 +3416,8 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     ...makeConfig({
       lanes: [
         {id: 'ios', owners: ['ios'], prompt: 'docs/prompts/ios.md', specialist: 'ui'},
-        {id: 'src', owners: ['src'], prompt: 'docs/prompts/src.md', specialist: 'api'}
+        {id: 'src', owners: ['src'], prompt: 'docs/prompts/src.md', specialist: 'api'},
+        {id: 'docs', owners: ['docs'], prompt: 'docs/prompts/docs.md', specialist: 'docs'}
       ]
     }),
     project: {key: 'spellbook', repository: spellbookRepo, defaultBranch: 'main'}
@@ -3775,16 +3778,16 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     assert.equal(buildIssueClaimStampPayload(badStamp).reason, expectedReason);
   }
 
-  // 5. planUnifiedWorkQueue preserves active lane/path reservations AND accepted prerequisites while blocking claimed/unapproved pickups!
+  // 5. planUnifiedWorkQueue represents native GitHub claims as active lane/path reservations while keeping closed/unapproved tasks blocked!
   const planWithActiveAndAccepted = planUnifiedWorkQueue({
-    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 2}},
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
     shadowInput: {
       enabled: true,
       stop: false,
-      capacity: 2,
+      capacity: 3,
       quotaVerified: true,
       tasks: [
-        // Completed prerequisite #50 (closed on GitHub, not in approvedIssues) -> MUST stay 'accepted' so #77's dependency resolves!
+        // Completed prerequisite #50 (closed on GitHub, not in approvedIssues) -> stays 'accepted' so #77's dependency resolves!
         {
           id: 50,
           priority: 0,
@@ -3793,16 +3796,34 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
           paths: ['src/base.ts'],
           githubIssue: {number: 50, state: 'closed', assignees: [], labels: [], openLinkedPullRequests: []}
         },
-        // Active human-owned task #60 in 'ios' lane (assigned to human on GitHub, no separate CAS lease) -> MUST reserve 'ios' lane so #99 cannot overlap!
+        // Explicit active task #60 in 'docs' lane -> stays 'active' and reserves 'docs' lane!
         {
           id: 60,
           priority: 0,
           state: 'active',
           dependencies: [],
-          paths: ['ios/ActiveFeature.swift'],
+          paths: ['docs/guide.md'],
           githubIssue: {number: 60, state: 'open', assignees: ['cyrusjamula'], labels: ['in-progress'], openLinkedPullRequests: []}
         },
-        // Candidate #99 in 'ios' lane -> blocked by #60's active 'ios' lane reservation!
+        // Approved task #88 in 'ios' lane claimed on GitHub (no CAS lease, state still 'approved') -> MUST reserve 'ios' lane as active so #99 cannot overlap!
+        {
+          id: 88,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/Claimed.swift'],
+          githubIssue: {number: 88, state: 'open', assignees: ['cyrusjamula'], labels: [], openLinkedPullRequests: []}
+        },
+        // Second GitHub-claimed task #89 in already-reserved 'ios' lane -> blocked without INVALID_ACTIVE_LANE!
+        {
+          id: 89,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/SecondClaimed.swift'],
+          githubIssue: {number: 89, state: 'open', assignees: [], labels: ['in-progress'], openLinkedPullRequests: []}
+        },
+        // Candidate #99 in 'ios' lane -> MUST be blocked because #88's native GitHub claim reserves 'ios' lane!
         {
           id: 99,
           priority: 0,
@@ -3810,6 +3831,23 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
           dependencies: [],
           paths: ['ios/View.swift'],
           githubIssue: {number: 99, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}
+        },
+        // Closed issue #403 and unapproved #404 in 'src' lane -> stay 'blocked' WITHOUT reserving 'src' lane, so #77 in 'src' lane CAN be scheduled!
+        {
+          id: 403,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['src/closed.ts'],
+          githubIssue: {number: 403, state: 'closed', assignees: [], labels: [], openLinkedPullRequests: []}
+        },
+        {
+          id: 404,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['src/unapproved.ts'],
+          githubIssue: {number: 404, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}
         },
         // Candidate #77 in 'src' lane (depends on accepted #50) -> scheduled cleanly!
         {
@@ -3819,24 +3857,6 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
           dependencies: [50],
           paths: ['src/app.ts'],
           githubIssue: openUnclaimedIssue
-        },
-        // Candidate #88 -> blocked by ISSUE_ALREADY_ASSIGNED
-        {
-          id: 88,
-          priority: 0,
-          state: 'approved',
-          dependencies: [],
-          paths: ['src/claimed.ts'],
-          githubIssue: {number: 88, state: 'open', assignees: ['cyrusjamula'], labels: [], openLinkedPullRequests: []}
-        },
-        // Candidate #404 -> blocked by ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE
-        {
-          id: 404,
-          priority: 0,
-          state: 'approved',
-          dependencies: [],
-          paths: ['src/unapproved.ts'],
-          githubIssue: {number: 404, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}
         }
       ]
     },
@@ -3845,23 +3865,47 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
       agingMs: 60_000,
       riskCeiling: 'high',
       ready: [
-        {id: 99, readySince: 10_000, risk: 'low'},
-        {id: 77, readySince: 10_000, risk: 'low'},
         {id: 88, readySince: 10_000, risk: 'low'},
-        {id: 404, readySince: 10_000, risk: 'low'}
+        {id: 89, readySince: 10_000, risk: 'low'},
+        {id: 99, readySince: 10_000, risk: 'low'},
+        {id: 403, readySince: 10_000, risk: 'low'},
+        {id: 404, readySince: 10_000, risk: 'low'},
+        {id: 77, readySince: 10_000, risk: 'low'}
       ]
     },
-    onboardingConsent: approvedConsent,
+    onboardingConsent: {...approvedConsent, approvedIssues: [88, 89, 77, 99, 403]},
+    repositoryId: spellbookRepoId,
     activeLeases: [],
     enforceUniversalClaim: true,
     nowMs: 20_000
   });
   assert.deepEqual(planWithActiveAndAccepted.readyIds, [77]);
   assert.equal(planWithActiveAndAccepted.blockedTasks.some(b => b.id === 88 && b.reason === 'ISSUE_ALREADY_ASSIGNED'), true);
+  assert.equal(planWithActiveAndAccepted.blockedTasks.some(b => b.id === 89 && b.reason === 'ISSUE_CLAIM_LABEL_ACTIVE'), true);
+  assert.equal(planWithActiveAndAccepted.blockedTasks.some(b => b.id === 403 && b.reason === 'ISSUE_NOT_OPEN'), true);
   assert.equal(planWithActiveAndAccepted.blockedTasks.some(b => b.id === 404 && b.reason === 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE'), true);
+
+  // Strict planUnifiedWorkQueue requires positive repositoryId and verifies consent.repositoryId + lease.repositoryId against it
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  }).reason, 'INVALID_UNIFIED_PLAN_INPUT');
 
   assert.equal(planUnifiedWorkQueue({
     config: spellbookConfig,
+    repositoryId: REPO_ID,
+    shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
+    onboardingConsent: approvedConsent,
+    activeLeases: [],
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  }).reason, 'CROSS_REPO_CANDIDATE_REJECTED');
+
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    repositoryId: spellbookRepoId,
     shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
     enforceUniversalClaim: true,
     nowMs: 20_000
@@ -3869,6 +3913,7 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
 
   assert.equal(planUnifiedWorkQueue({
     config: spellbookConfig,
+    repositoryId: spellbookRepoId,
     shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
     onboardingConsent: approvedConsent,
     enforceUniversalClaim: true,
@@ -3877,6 +3922,7 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
 
   assert.equal(planUnifiedWorkQueue({
     config: spellbookConfig,
+    repositoryId: spellbookRepoId,
     shadowInput: {
       enabled: true,
       stop: false,
@@ -3892,6 +3938,7 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
 
   assert.equal(planUnifiedWorkQueue({
     config: spellbookConfig,
+    repositoryId: spellbookRepoId,
     shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
     onboardingConsent: {...approvedConsent, userGoApproved: false},
     nowMs: 20_000

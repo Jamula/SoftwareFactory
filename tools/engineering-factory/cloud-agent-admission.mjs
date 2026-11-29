@@ -6,6 +6,7 @@ import {
   buildIssueClaimStampPayload,
   evaluateGitHubIssueSignals,
   evaluateUniversalIssueClaim,
+  isValidWorkQueueLeaseEntry,
   validateOnboardingConsent
 } from '../engineering-coordinator/work-queue-cas.mjs';
 
@@ -415,22 +416,26 @@ function evaluateWorkQueueLeasesForAdmission(
   const seenWorkIds = new Set();
   for (let i = 0; i < workQueueLeases.length; i++) {
     const entry = workQueueLeases[i];
-    if (!plainObject(entry, WORK_QUEUE_LEASE_KEYS) ||
-        typeof entry.workId !== 'string' || entry.workId.length === 0 || entry.workId.length > 160 ||
-        seenWorkIds.has(entry.workId) ||
-        !positive(entry.repositoryId) ||
-        (entry.targetType !== 'issue' && entry.targetType !== 'pull_request') ||
-        (entry.targetType === 'issue' ? (!positive(entry.issueNumber) || (Object.hasOwn(entry, 'pullNumber') && entry.pullNumber !== null))
-          : (!positive(entry.pullNumber) || (Object.hasOwn(entry, 'issueNumber') && entry.issueNumber !== null))) ||
-        !validLane(entry.lane) ||
-        !validPathList(entry.ownedPaths) ||
-        !WORK_QUEUE_STATUSES.has(entry.status) ||
-        !positive(entry.generation) ||
-        !nonneg(entry.leaseExpiresAtMs) ||
-        !nonneg(entry.executionDeadlineMs) ||
-        (Object.hasOwn(entry, 'harness') && !SUPPORTED_HARNESSES.includes(entry.harness)) ||
-        (Object.hasOwn(entry, 'agentLogin') &&
-          (!Object.hasOwn(entry, 'harness') || typeof entry.agentLogin !== 'string'))) {
+    const validCanonical = isValidWorkQueueLeaseEntry(entry);
+    const validProjected = !validCanonical &&
+      plainObject(entry, WORK_QUEUE_LEASE_KEYS) &&
+      typeof entry.workId === 'string' && entry.workId.length > 0 && entry.workId.length <= 160 &&
+      positive(entry.repositoryId) &&
+      (entry.targetType === 'issue' || entry.targetType === 'pull_request') &&
+      (entry.targetType === 'issue'
+        ? (positive(entry.issueNumber) && (!Object.hasOwn(entry, 'pullNumber') || entry.pullNumber === null))
+        : (positive(entry.pullNumber) && (!Object.hasOwn(entry, 'issueNumber') || entry.issueNumber === null))) &&
+      validLane(entry.lane) &&
+      validPathList(entry.ownedPaths) &&
+      WORK_QUEUE_STATUSES.has(entry.status) &&
+      positive(entry.generation) &&
+      nonneg(entry.leaseExpiresAtMs) &&
+      nonneg(entry.executionDeadlineMs) &&
+      entry.leaseExpiresAtMs <= entry.executionDeadlineMs &&
+      (!Object.hasOwn(entry, 'harness') || SUPPORTED_HARNESSES.includes(entry.harness)) &&
+      (!Object.hasOwn(entry, 'agentLogin') ||
+        (Object.hasOwn(entry, 'harness') && typeof entry.agentLogin === 'string'));
+    if ((!validCanonical && !validProjected) || seenWorkIds.has(entry.workId)) {
       return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_INVALID', actualWorkerMax)};
     }
     seenWorkIds.add(entry.workId);

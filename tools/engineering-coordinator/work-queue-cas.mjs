@@ -26,7 +26,14 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WORKER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const LANE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(?:\[bot\])?$/;
+const BOT_LOGIN_RE =
+  /\[bot\]$|^(?:copilot-swe-agent|copilot-pull-request-reviewer|anthropic-code-agent|openai-code-agent|github-actions|chatgpt-codex-connector)$/i;
 const CLAIM_LABEL_SET = new Set(ACTIVE_ISSUE_CLAIM_LABELS);
+const NATIVE_CLAIM_HOLD_REASONS = new Set([
+  'ISSUE_ALREADY_ASSIGNED',
+  'ISSUE_CLAIM_LABEL_ACTIVE',
+  'ACTIVE_LINKED_PR_EXISTS'
+]);
 const CLAIM_HARNESS_SET = new Set(SUPPORTED_CLAIM_HARNESSES);
 const ACTOR_KIND_SET = new Set(['human', 'local-session', 'cloud-agent']);
 const ONBOARDING_STAGE_SET = new Set([
@@ -54,7 +61,7 @@ const isRepoName = value => typeof value === 'string' && !value.includes('..') &
 const isWorkerId = value => typeof value === 'string' && WORKER_ID_RE.test(value);
 const isLaneId = value => typeof value === 'string' && LANE_ID_RE.test(value);
 const isGitHubLogin = value => typeof value === 'string' && !value.includes('..') && GITHUB_LOGIN_RE.test(value);
-const isBotLogin = value => value.toLowerCase().endsWith('[bot]') || value.toLowerCase() === 'copilot-swe-agent';
+const isBotLogin = value => BOT_LOGIN_RE.test(value);
 const isSafeLabel = value => typeof value === 'string' && value.trim().length > 0 &&
   value.length <= 80 && !/[\u0000-\u001f\u007f]/.test(value);
 
@@ -229,6 +236,10 @@ function isValidQueueEntry(entry) {
   if (entry.agentLogin !== undefined && (entry.harness === undefined || !isGitHubLogin(entry.agentLogin))) return false;
   if (entry.priorRuns !== undefined && !isValidPriorRuns(entry.priorRuns, entry)) return false;
   return true;
+}
+
+export function isValidWorkQueueLeaseEntry(entry) {
+  return isValidQueueEntry(entry);
 }
 
 function isValidReceipt(receipt) {
@@ -791,8 +802,9 @@ export function planUnifiedWorkQueue(input) {
   if (!isPlainRecord(
     input,
     ['config', 'shadowInput', 'nowMs'],
-    ['activeLeases', 'policy', 'onboardingConsent', 'enforceUniversalClaim']
+    ['repositoryId', 'activeLeases', 'policy', 'onboardingConsent', 'enforceUniversalClaim']
   ) ||
+      (input.repositoryId !== undefined && !positive(input.repositoryId)) ||
       (input.enforceUniversalClaim !== undefined && typeof input.enforceUniversalClaim !== 'boolean')) {
     return denyPlan('INVALID_UNIFIED_PLAN_INPUT');
   }
@@ -812,10 +824,11 @@ export function planUnifiedWorkQueue(input) {
   const enforceConsent = input.enforceUniversalClaim === true || input.onboardingConsent !== undefined;
   let consentCheck = {ok: true, enforced: false, approvedIssues: null};
   if (enforceConsent) {
+    if (input.repositoryId === undefined) return denyPlan('INVALID_UNIFIED_PLAN_INPUT');
     consentCheck = validateOnboardingConsent(
       input.onboardingConsent,
       input.config.project.repository,
-      null,
+      input.repositoryId,
       null
     );
     if (!consentCheck.ok) return denyPlan(consentCheck.reason);
@@ -835,7 +848,8 @@ export function planUnifiedWorkQueue(input) {
   for (let i = 0; i < rawLeases.length; i++) {
     const lease = rawLeases[i];
     if (!isValidQueueEntry(lease)) return denyPlan('INVALID_ACTIVE_LEASES');
-    if (lease.repository !== input.config.project.repository) {
+    if (lease.repository !== input.config.project.repository ||
+        (input.repositoryId !== undefined && lease.repositoryId !== input.repositoryId)) {
       return denyPlan('CROSS_REPO_CANDIDATE_REJECTED');
     }
     if (!isLeaseActive(lease, input.nowMs)) continue;
@@ -846,6 +860,21 @@ export function planUnifiedWorkQueue(input) {
       paths: [...lease.ownedPaths]
     });
     if (activeReservations.length > 32) return denyPlan('INVALID_ACTIVE_LEASES');
+  }
+
+  const reservedLaneSet = new Set(activeReservations.map(r => r.lane));
+  const reservedPathsList = activeReservations.flatMap(r => r.paths);
+  for (let i = 0; i < shadow.tasks.length; i++) {
+    const rawTask = shadow.tasks[i];
+    if (isPlainRecord(rawTask, ['id', 'priority', 'state', 'dependencies', 'paths'], ['lane', 'githubIssue']) &&
+        rawTask.state === 'active' &&
+        isValidPathSet(rawTask.paths)) {
+      const explicitLane = resolveLaneForPaths(input.config.lanes, rawTask.paths);
+      if (explicitLane !== null) {
+        reservedLaneSet.add(explicitLane);
+        reservedPathsList.push(...rawTask.paths);
+      }
+    }
   }
 
   const normalizedTasks = [];
@@ -903,13 +932,22 @@ export function planUnifiedWorkQueue(input) {
     if (preBlockedReason !== null) {
       preBlockedReasonById.set(task.id, preBlockedReason);
       if (task.state === 'approved') demotedFromApprovedIds.add(task.id);
+      const boundedPriority = Number.isSafeInteger(effectivePriority) &&
+        effectivePriority >= 0 && effectivePriority <= 100
+        ? effectivePriority
+        : 0;
+      const reservesClaimedLane = NATIVE_CLAIM_HOLD_REASONS.has(preBlockedReason) &&
+        !reservedLaneSet.has(inferredLane) &&
+        !task.paths.some(p => reservedPathsList.some(rp => pathsOverlap(p, rp)));
+      if (reservesClaimedLane) {
+        reservedLaneSet.add(inferredLane);
+        reservedPathsList.push(...task.paths);
+      }
       normalizedTasks.push({
         id: task.id,
         lane: inferredLane,
-        state: 'blocked',
-        priority: Number.isSafeInteger(effectivePriority) && effectivePriority >= 0 && effectivePriority <= 100
-          ? effectivePriority
-          : 0,
+        state: reservesClaimedLane ? 'active' : 'blocked',
+        priority: boundedPriority,
         dependencies: [...task.dependencies],
         paths: [...task.paths]
       });

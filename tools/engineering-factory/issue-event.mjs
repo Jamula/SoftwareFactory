@@ -233,7 +233,7 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
       : readIssueIdentityCore(number, request, {
         repository: resolved.repository, repositoryId,
         branch: resolved.branch, workflowPath: resolved.workflowPath
-      }, enforceUniversalClaim));
+      }, strictMode));
     if (resolvedLinkedPrs === undefined && typeof readLinkedPullRequests === 'function') {
       resolvedLinkedPrs = await readLinkedPullRequests(number);
     }
@@ -257,7 +257,7 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
 
   const rawAssignees = readOwn(current, 'assignees');
   const rawClaimLabels = readOwn(current, 'claimLabels');
-  if (enforceUniversalClaim && current.state === 'open' &&
+  if (strictMode && current.state === 'open' &&
       (rawAssignees === undefined || rawClaimLabels === undefined)) {
     return blockedTrigger('IDENTITY_UNKNOWN');
   }
@@ -285,7 +285,7 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
       state: current.state,
       assignees,
       labels: claimLabels,
-      openLinkedPullRequests: resolvedLinkedPrs ?? []
+      openLinkedPullRequests: resolvedLinkedPrs === undefined ? [] : resolvedLinkedPrs
     };
     if (resolvedActiveLeases !== undefined) {
       const claimInput = {
