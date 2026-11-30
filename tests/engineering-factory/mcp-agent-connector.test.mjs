@@ -29,11 +29,13 @@ import {
   PROVIDER_ADAPTERS,
   SUPPORTED_MCP_TRANSPORTS,
   SUPPORTED_PROVIDER_FAMILIES,
+  bindOnboardingSuccessToPlan,
   createCopilotOnlyRollbackState,
   createMcpHttpServer,
   evaluateCrossModelReviewEligibility,
   handleMcpConnectorRequest,
   handleMcpFetchRequest,
+  hasOnboardingPlanSuccessMismatch,
   isValidTraceparent,
   processMcpFramedMessages,
   runMcpCli,
@@ -4112,6 +4114,282 @@ test('review regressions: Content-Type-first framing, serialized board cooldowns
     );
     assert.equal(res.status, expectedStatus, `${url} with Host: ${hostHeader}`);
   }
+
+  // 5. Accept specificity honors explicit JSON q=0 over wildcards and matches response media parameters (charset=utf-8)
+  for (const [acceptVal, expectedAcceptStatus] of [
+    ['application/json;q=0, */*;q=1', 406],
+    ['*/*;q=1, application/json;q=0', 406],
+    ['application/*;q=0, */*;q=1', 406],
+    ['application/json;q=1, application/json;q=0', 406],
+    ['*/*;q=0, application/json;q=0.5', 200],
+    ['application/json;profile="other";q=0, application/json;q=1', 200],
+    ['application/json;profile="other;version,v2";q=0, application/json;q=1', 200],
+    ['application/json;profile="escaped\\"quote;semi";q=0, application/json;q=1', 200],
+    ['application/json;charset=utf-8;q=1, application/json;q=0', 200],
+    ['application/json;q=0., application/json;charset=utf-8;q=1.', 200],
+    ['application/json;q=0, application/json;q=1;charset="UTF-8"', 200],
+    ['application/json;', 200],
+    ['application/json;;charset=utf-8;q=1', 200],
+    [', application/json;q=1', 200],
+    ['application/json;charset=utf-8;q=0, application/json;q=1', 406],
+    ['application/json;q=0.', 406],
+    ['application/json;charset = utf-8', 406],
+    ['application/json;profile=bad value, application/json;q=1', 406],
+    ['application/json;charset=iso-8859-1;q=1', 406],
+    ['application/json;q=1;charset=iso-8859-1', 406],
+    ['application/json;q=1;ext=1', 406],
+    ['application/json;q=1;q=0.5', 406],
+    ['*/json, application/json;q=1', 406],
+    ['bad media, application/json;q=1', 406],
+    ['application/json;bad key=1', 406],
+    ['application/json;malformedparam', 406],
+    ['application/json;charset=', 406],
+    ['application/json;profile="unclosed, application/json;q=1', 406],
+    ['application/json;profile="a"b;q=1', 406],
+    ['application/json;profile=bad"quote;q=1', 406],
+    ['application/json;q="1"', 406]
+  ]) {
+    const accRes = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
+      method: 'POST',
+      headers: { accept: acceptVal, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
+    }));
+    assert.equal(accRes.status, expectedAcceptStatus, acceptVal);
+  }
+
+  // 6. Locked Request body returns 400 MALFORMED_JSON instead of rejecting with TypeError
+  const lockedReq = new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
+  });
+  const heldReader = lockedReq.body.getReader();
+  try {
+    const lockedRes = await handleMcpFetchRequest(lockedReq);
+    assert.equal(lockedRes.status, 400);
+    assert.equal((await lockedRes.json()).error.data.reason, 'MALFORMED_JSON');
+  } finally {
+    await heldReader.cancel().catch(() => {});
+  }
+
+  // 7. Fetch AbortSignal and Node socket disconnects cancel in-flight board reads and skip queued reads
+  let fetchAborted = false;
+  let queuedStarted = false;
+  let notifyInFlight;
+  const inFlightStarted = new Promise(resolve => { notifyInFlight = resolve; });
+  const abortableTransport = {
+    request: (_url, opts) => new Promise(() => {
+      if (!fetchAborted) {
+        notifyInFlight();
+        opts.signal.addEventListener('abort', () => { fetchAborted = true; }, { once: true });
+      } else {
+        queuedStarted = true;
+      }
+    })
+  };
+  const abortAc1 = new AbortController();
+  const abortAc2 = new AbortController();
+  const abortCtx = { ...authorizedContext(), boardTransport: abortableTransport };
+  const makeAbortBoardReq = (id, signal) => new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'get_factory_board_snapshot', arguments: { repositoryId: FACTORY_REPO_ID } }
+    }),
+    signal
+  });
+  const pending1 = handleMcpFetchRequest(makeAbortBoardReq('ab-1', abortAc1.signal), { context: abortCtx });
+  const pending2 = handleMcpFetchRequest(makeAbortBoardReq('ab-2', abortAc2.signal), { context: abortCtx });
+  await inFlightStarted;
+  abortAc2.abort();
+  const resAb2 = await pending2;
+  assert.equal(resAb2.status, 400);
+  assert.equal((await resAb2.json()).error.data.reason, 'REQUEST_ABORTED');
+  abortAc1.abort();
+  const resAb1 = await pending1;
+  assert.equal(resAb1.status, 400);
+  assert.equal(fetchAborted, true);
+  assert.equal(queuedStarted, false);
+
+  // Observed 429 and 403 rate-limit cooldowns each survive client disconnect with fresh transport state
+  for (const [rlStatus, rlHeaders] of [
+    [429, { 'retry-after': '60' }],
+    [403, { 'x-ratelimit-remaining': '0' }],
+    [403, { 'retry-after': '60' }]
+  ]) {
+    let cancelCooldownSubCalls = 0;
+    const observedStatuses = [];
+    let notifyObserved;
+    const observedResponse = new Promise(resolve => { notifyObserved = resolve; });
+    const cancelCooldownTransport = {
+      request: () => {
+        cancelCooldownSubCalls++;
+        observedStatuses.push(rlStatus);
+        queueMicrotask(() => notifyObserved());
+        return Promise.resolve(new Response('rate limited', { status: rlStatus, headers: rlHeaders }));
+      }
+    };
+    const cancelCooldownCtx = { ...authorizedContext(), boardTransport: cancelCooldownTransport };
+    const cancelCooldownAc = new AbortController();
+    const pendingCooldown = handleMcpFetchRequest(
+      makeAbortBoardReq(`ab-rl-${rlStatus}-1`, cancelCooldownAc.signal),
+      { context: cancelCooldownCtx }
+    );
+    await observedResponse;
+    cancelCooldownAc.abort();
+    const resCooldownAborted = await pendingCooldown;
+    assert.equal(resCooldownAborted.status, 400);
+    assert.deepEqual(observedStatuses, [rlStatus]);
+    assert.equal(cancelCooldownSubCalls, 1);
+    const resCooldownNext = await handleMcpFetchRequest(makeAbortBoardReq(`ab-rl-${rlStatus}-2`), {
+      context: cancelCooldownCtx
+    });
+    assert.equal(resCooldownNext.status, 200);
+    const nextBody = await resCooldownNext.json();
+    assert.equal(nextBody.result.isError, true);
+    assert.equal(nextBody.result.structuredContent.reason, 'BOARD_READ_FAILED');
+    assert.equal(cancelCooldownSubCalls, 1);
+  }
+
+  let nodeSocketAborted = false;
+  let notifyNodeBoard;
+  const nodeBoardStarted = new Promise(resolve => { notifyNodeBoard = resolve; });
+  const nodeAbortServer = createMcpHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    context: {
+      ...authorizedContext(),
+      boardTransport: {
+        request: (_url, opts) => new Promise(() => {
+          notifyNodeBoard();
+          opts.signal.addEventListener('abort', () => { nodeSocketAborted = true; }, { once: true });
+        })
+      }
+    }
+  });
+  const nodeAbortInfo = await nodeAbortServer.start();
+  try {
+    const bodyText = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'node-ab',
+      method: 'tools/call',
+      params: { name: 'get_factory_board_snapshot', arguments: { repositoryId: FACTORY_REPO_ID } }
+    });
+    const sock = netConnect(nodeAbortInfo.port, '127.0.0.1', () => {
+      sock.write(
+        `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${nodeAbortInfo.port}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(bodyText)}\r\n\r\n${bodyText}`
+      );
+    });
+    await nodeBoardStarted;
+    sock.destroy();
+    for (let i = 0; i < 20 && !nodeSocketAborted; i++) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    assert.equal(nodeSocketAborted, true);
+  } finally {
+    await nodeAbortServer.stop();
+  }
 });
+
+test('build_consumer_onboarding_plan rejects caller-injected discoveryPlan and binds success scoring to discovery plan selections and file count', () => {
+  const peer = syntheticOnboardingPackage('Synthetic/Peer', CONSUMER_REPO_ID + 1);
+  const good = syntheticOnboardingPackage('Synthetic/Spellbook', CONSUMER_REPO_ID, 97, 92);
+  const validSuccess = syntheticSuccess(good, peer);
+  const discovery = {
+    repository: 'Synthetic/Spellbook',
+    repositoryId: CONSUMER_REPO_ID,
+    pinnedFactorySha: 'afc3d223f287b029db32672908097efc67a259c9',
+    stackProfile: 'baseline-95-90',
+    discoveredRepository: {
+      defaultBranch: 'main',
+      mergeMethod: 'squash',
+      checks: [{ name: 'build-test', appId: 12345 }],
+      reviewers: ['synthetic-reviewer'],
+      owners: [{ prefix: 'src/', owner: 'synthetic-owner' }],
+      coverage: { line: 97, branch: 92 },
+      maxConcurrency: 1,
+      existingFiles: []
+    }
+  };
+
+  // Reject non-plain or caller-forged discoveryPlan on args.success
+  for (const badSuccessArg of [
+    null,
+    [],
+    'not-an-object',
+    { ...validSuccess, discoveryPlan: { valid: true } }
+  ]) {
+    const forged = mcpCall('build_consumer_onboarding_plan', {
+      repositoryId: CONSUMER_REPO_ID,
+      discovery,
+      success: badSuccessArg
+    });
+    assert.equal(forged.isError, true);
+    assert.equal(forged.structuredContent.reason, 'INVALID_ONBOARDING_ARGUMENTS');
+  }
+
+  // Verify bindOnboardingSuccessToPlan attaches discoveryPlan: plan when supported and preserves raw input otherwise
+  const samplePlan = buildReadOnlyOnboardingPlan(discovery);
+  assert.equal(samplePlan.valid, true);
+  const boundEnabled = bindOnboardingSuccessToPlan(validSuccess, samplePlan, true);
+  assert.equal(boundEnabled.discoveryPlan, samplePlan);
+  assert.equal(bindOnboardingSuccessToPlan(validSuccess, samplePlan, false), validSuccess);
+  assert.equal(bindOnboardingSuccessToPlan(validSuccess, { valid: false }, true), validSuccess);
+  assert.equal(bindOnboardingSuccessToPlan(null, samplePlan, true), null);
+
+  // Verify hasOnboardingPlanSuccessMismatch across file counts, optInComponents, and includeDependabot
+  const fourFilePlan = {
+    ...samplePlan,
+    plannedFiles: [
+      ...samplePlan.plannedFiles,
+      { path: '.github/workflows/copilot-setup-steps.yml', content: '' },
+      { path: '.github/dependabot.yml', content: '' }
+    ],
+    optInSelection: {
+      selectedComponents: ['copilot-setup-steps'],
+      includeDependabot: true
+    }
+  };
+  assert.equal(hasOnboardingPlanSuccessMismatch(null, discovery, validSuccess), false);
+  assert.equal(hasOnboardingPlanSuccessMismatch(samplePlan, discovery, validSuccess), false);
+  // 4-file plan paired with 2-file success scorecard omitting Copilot setup + Dependabot fails closed
+  assert.equal(hasOnboardingPlanSuccessMismatch(fourFilePlan, discovery, validSuccess), true);
+  // Matching 4-file scorecard with identical opt-in components and Dependabot selection passes
+  const matchingFourFileSuccess = {
+    ...validSuccess,
+    optInComponents: ['copilot-setup-steps'],
+    includeDependabot: true,
+    usability: { ...validSuccess.usability, generatedFileCount: 4 }
+  };
+  assert.equal(hasOnboardingPlanSuccessMismatch(fourFilePlan, discovery, matchingFourFileSuccess), false);
+  // Mismatched component ID or Dependabot flag fails closed even when file count matches
+  assert.equal(
+    hasOnboardingPlanSuccessMismatch(fourFilePlan, discovery, {
+      ...matchingFourFileSuccess,
+      optInComponents: ['other-component']
+    }),
+    true
+  );
+  assert.equal(
+    hasOnboardingPlanSuccessMismatch(fourFilePlan, discovery, {
+      ...matchingFourFileSuccess,
+      includeDependabot: false
+    }),
+    true
+  );
+  // Discovery fallback path when plan.optInSelection is absent
+  assert.equal(
+    hasOnboardingPlanSuccessMismatch(
+      { ...samplePlan, plannedFiles: fourFilePlan.plannedFiles },
+      { ...discovery, optInComponents: ['copilot-setup-steps'], includeDependabot: true },
+      validSuccess
+    ),
+    true
+  );
+});
+
 
 
