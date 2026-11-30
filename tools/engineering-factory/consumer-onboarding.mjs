@@ -1,9 +1,5 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
-import {
-  ZERO_GIT_OID,
-  createInMemoryWorkQueueRefStore
-} from '../engineering-coordinator/work-queue-cas.mjs';
 import { evaluate, validPolicy } from './core.mjs';
 
 export const CONSUMER_CONTRACT_VERSION = 1;
@@ -2003,6 +1999,122 @@ const validIssueEntry = item =>
     (dense(item.unacceptedDependencyIssues, 32) &&
       item.unacceptedDependencyIssues.every(dep => posInt(dep) && dep !== item.number)));
 
+const ZERO_WORK_QUEUE_OID = '0'.repeat(40);
+const MAX_WORK_QUEUE_TTL_MS = 3_600_000;
+const WORK_QUEUE_LEDGER_REQUIRED = [
+  'schemaVersion', 'protocol', 'sequence', 'nextGeneration', 'entries', 'recoveryReceipts'
+];
+const WORK_QUEUE_LEDGER_KEYS = new Set([...WORK_QUEUE_LEDGER_REQUIRED, 'archivedTerminal']);
+const WORK_QUEUE_ENTRY_REQUIRED = [
+  'workId', 'targetType', 'repository', 'repositoryId', 'issueNumber', 'pullNumber', 'headSha',
+  'lane', 'ownedPaths', 'status', 'generation', 'attempts', 'maxAttempts', 'workerId', 'runId',
+  'runAttempt', 'claimedAtMs', 'leaseTtlMs', 'leaseExpiresAtMs', 'maxExecutionMs', 'executionDeadlineMs'
+];
+const WORK_QUEUE_ENTRY_KEYS = new Set([...WORK_QUEUE_ENTRY_REQUIRED, 'traceparent', 'lockSha256', 'priorRuns']);
+const WORK_QUEUE_STATUSES = new Set(['leased', 'requeued', 'completed', 'cancelled', 'exhausted']);
+const WORK_QUEUE_TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'exhausted']);
+const WORK_QUEUE_RECEIPT_KEYS = [
+  'workId', 'repositoryId', 'targetType', 'runState', 'conclusion', 'previousRunId',
+  'previousRunAttempt', 'previousGeneration', 'reclaimedGeneration', 'attempts', 'maxAttempts',
+  'outcome', 'reclaimedAtMs'
+];
+const WORK_QUEUE_RUN_STATES = new Set([
+  'launch_failed', 'worker_terminated', 'run_terminal', 'run_missing', 'lease_expired'
+]);
+const WORK_QUEUE_CONCLUSIONS = new Set([
+  'success', 'failure', 'neutral', 'cancelled', 'skipped',
+  'timed_out', 'action_required', 'stale', 'startup_failure'
+]);
+
+const validWorkQueueEntry = (entry, nextGen) => {
+  if (!plainAllowed(entry, WORK_QUEUE_ENTRY_KEYS) ||
+      !WORK_QUEUE_ENTRY_REQUIRED.every(k => Object.hasOwn(entry, k)) ||
+      !repoSlug(entry.repository) || !posInt(entry.repositoryId) ||
+      typeof entry.lane !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.lane) ||
+      !dense(entry.ownedPaths, 64) || entry.ownedPaths.length === 0 ||
+      !entry.ownedPaths.every(p => repoPath(p) && !p.includes(':') && /^[A-Za-z0-9._/-]+$/.test(p)) ||
+      !unique(entry.ownedPaths) ||
+      !WORK_QUEUE_STATUSES.has(entry.status) ||
+      !posInt(entry.generation) || entry.generation >= nextGen ||
+      !posInt(entry.attempts) || !Number.isSafeInteger(entry.maxAttempts) ||
+      entry.maxAttempts < 1 || entry.maxAttempts > 5 || entry.attempts > entry.maxAttempts ||
+      typeof entry.workerId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(entry.workerId) ||
+      !posInt(entry.runId) || !posInt(entry.runAttempt) ||
+      !nonNegInt(entry.claimedAtMs) ||
+      !Number.isSafeInteger(entry.leaseTtlMs) || entry.leaseTtlMs < 1 || entry.leaseTtlMs > MAX_WORK_QUEUE_TTL_MS ||
+      !Number.isSafeInteger(entry.maxExecutionMs) || entry.maxExecutionMs < entry.leaseTtlMs || entry.maxExecutionMs > MAX_WORK_QUEUE_TTL_MS ||
+      !nonNegInt(entry.leaseExpiresAtMs) || !nonNegInt(entry.executionDeadlineMs) ||
+      entry.executionDeadlineMs !== entry.claimedAtMs + entry.maxExecutionMs ||
+      entry.leaseExpiresAtMs > entry.executionDeadlineMs) {
+    return false;
+  }
+  const validTarget = entry.targetType === 'issue'
+    ? (posInt(entry.issueNumber) && entry.pullNumber === null && entry.headSha === null &&
+        entry.workId === `${entry.repositoryId}:issue:${entry.issueNumber}`)
+    : (entry.targetType === 'pull_request' && posInt(entry.pullNumber) && sha40(entry.headSha) &&
+        entry.issueNumber === null &&
+        entry.workId === `${entry.repositoryId}:pr:${entry.pullNumber}:${entry.headSha}`);
+  if (!validTarget) return false;
+  if (Object.hasOwn(entry, 'traceparent') &&
+      (typeof entry.traceparent !== 'string' ||
+        !/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/.test(entry.traceparent))) {
+    return false;
+  }
+  if (Object.hasOwn(entry, 'lockSha256') &&
+      (typeof entry.lockSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.lockSha256))) {
+    return false;
+  }
+  if (Object.hasOwn(entry, 'priorRuns')) {
+    const pr = entry.priorRuns;
+    if (!dense(pr, 4) || pr.length === 0 || pr.length >= entry.attempts ||
+        !pr.every(r => exact(r, ['runId', 'runAttempt']) && posInt(r.runId) && posInt(r.runAttempt)) ||
+        !unique([`${entry.runId}:${entry.runAttempt}`, ...pr.map(r => `${r.runId}:${r.runAttempt}`)])) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const validWorkQueueReceipt = (r, nextGen) =>
+  exact(r, WORK_QUEUE_RECEIPT_KEYS) &&
+  text(r.workId, 160) && posInt(r.repositoryId) &&
+  (r.targetType === 'issue' || r.targetType === 'pull_request') &&
+  WORK_QUEUE_RUN_STATES.has(r.runState) &&
+  (r.conclusion === null || WORK_QUEUE_CONCLUSIONS.has(r.conclusion)) &&
+  posInt(r.previousRunId) && posInt(r.previousRunAttempt) &&
+  posInt(r.previousGeneration) && posInt(r.reclaimedGeneration) &&
+  r.reclaimedGeneration > r.previousGeneration && r.reclaimedGeneration < nextGen &&
+  posInt(r.attempts) && Number.isSafeInteger(r.maxAttempts) &&
+  r.maxAttempts >= 1 && r.maxAttempts <= 5 &&
+  ['requeued', 'exhausted', 'completed'].includes(r.outcome) &&
+  nonNegInt(r.reclaimedAtMs);
+
+const validWorkQueueLedger = ledger => {
+  if (!plainAllowed(ledger, WORK_QUEUE_LEDGER_KEYS) ||
+      !WORK_QUEUE_LEDGER_REQUIRED.every(k => Object.hasOwn(ledger, k)) ||
+      ledger.schemaVersion !== 1 ||
+      (ledger.protocol !== 'v3' && ledger.protocol !== 'v4') ||
+      !nonNegInt(ledger.sequence) || !posInt(ledger.nextGeneration) ||
+      !dense(ledger.entries, 250) || !dense(ledger.recoveryReceipts, 250) ||
+      !ledger.entries.every(e => validWorkQueueEntry(e, ledger.nextGeneration)) ||
+      !ledger.recoveryReceipts.every(r => validWorkQueueReceipt(r, ledger.nextGeneration))) {
+    return false;
+  }
+  const seenWorkIds = new Set(ledger.entries.map(e => e.workId));
+  if (seenWorkIds.size !== ledger.entries.length) return false;
+  if (Object.hasOwn(ledger, 'archivedTerminal')) {
+    if (!dense(ledger.archivedTerminal, 2000)) return false;
+    for (const item of ledger.archivedTerminal) {
+      if (!exact(item, ['workId', 'status']) || !text(item.workId, 160) ||
+          !WORK_QUEUE_TERMINAL_STATUSES.has(item.status) || seenWorkIds.has(item.workId)) {
+        return false;
+      }
+      seenWorkIds.add(item.workId);
+    }
+  }
+  return true;
+};
+
 export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope = null) {
   const denyBacklog = reason =>
     Object.freeze({
@@ -2059,26 +2171,23 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
       return denyBacklog('BACKLOG_REPO_SCOPE_MISMATCH');
     }
     if (wq.state === 'verified') {
-      if (!sha40(wq.refOid) || wq.refOid === ZERO_GIT_OID || !nonNegInt(wq.nowMs) || wq.ledger === null) {
+      if (!sha40(wq.refOid) ||
+          wq.refOid === ZERO_WORK_QUEUE_OID ||
+          !nonNegInt(wq.nowMs) ||
+          !validWorkQueueLedger(wq.ledger)) {
         return denyBacklog('BACKLOG_DISCOVERY_INVALID');
       }
-      let validatedLedger;
-      try {
-        validatedLedger = createInMemoryWorkQueueRefStore(wq.ledger).readRef().state;
-      } catch {
-        return denyBacklog('BACKLOG_DISCOVERY_INVALID');
-      }
-      if (validatedLedger.entries.some(
+      if (wq.ledger.entries.some(
             entry => identity(entry.repository) !== identity(wq.repository) ||
               entry.repositoryId !== wq.repositoryId
           )) {
         return denyBacklog('BACKLOG_REPO_SCOPE_MISMATCH');
       }
-      if (validatedLedger.entries.some(entry => wq.nowMs < entry.claimedAtMs)) {
+      if (wq.ledger.entries.some(entry => wq.nowMs < entry.claimedAtMs)) {
         queueLeaseState = 'unknown';
       } else {
         queueLeaseState = 'verified';
-        for (const entry of validatedLedger.entries) {
+        for (const entry of wq.ledger.entries) {
           if (entry.targetType === 'issue' &&
               entry.status === 'leased' &&
               entry.leaseExpiresAtMs > wq.nowMs &&

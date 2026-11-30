@@ -3194,15 +3194,55 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       nowMs: 10_000,
       ledger: {
         schemaVersion: 1,
-        protocol: 'v3',
+        protocol: 'v4',
         sequence: 3,
-        nextGeneration: 4,
+        nextGeneration: 5,
         entries: [
-          makeIssueQueueEntry(23, { generation: 1, claimedAtMs: 1_000, leaseExpiresAtMs: 61_000 }),
+          {
+            ...makeIssueQueueEntry(23, { generation: 1, claimedAtMs: 1_000, leaseExpiresAtMs: 61_000 }),
+            attempts: 2,
+            priorRuns: [{ runId: 400, runAttempt: 1 }],
+            traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+            lockSha256: 'e'.repeat(64)
+          },
           makeIssueQueueEntry(18, { generation: 2, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
           prQueueEntry
         ],
-        recoveryReceipts: []
+        recoveryReceipts: [
+          {
+            workId: '900202:issue:23',
+            repositoryId: 900202,
+            targetType: 'issue',
+            runState: 'lease_expired',
+            conclusion: null,
+            previousRunId: 400,
+            previousRunAttempt: 1,
+            previousGeneration: 1,
+            reclaimedGeneration: 4,
+            attempts: 2,
+            maxAttempts: 3,
+            outcome: 'requeued',
+            reclaimedAtMs: 5_000
+          },
+          {
+            workId: `900202:pr:99:${head}`,
+            repositoryId: 900202,
+            targetType: 'pull_request',
+            runState: 'run_terminal',
+            conclusion: 'failure',
+            previousRunId: 399,
+            previousRunAttempt: 1,
+            previousGeneration: 1,
+            reclaimedGeneration: 2,
+            attempts: 1,
+            maxAttempts: 3,
+            outcome: 'requeued',
+            reclaimedAtMs: 4_000
+          }
+        ],
+        archivedTerminal: [
+          { workId: '900202:issue:5', status: 'completed' }
+        ]
       }
     },
     milestones: [
@@ -3374,7 +3414,65 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     { ...spellbookBacklog.workQueueLeases, refOid: 'not-sha' },
     { ...spellbookBacklog.workQueueLeases, nowMs: -1 },
     { ...spellbookBacklog.workQueueLeases, ledger: null },
-    { ...spellbookBacklog.workQueueLeases, ledger: { schemaVersion: 99 } }
+    { ...spellbookBacklog.workQueueLeases, ledger: undefined },
+    { ...spellbookBacklog.workQueueLeases, ledger: { schemaVersion: 99 } },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        protocol: 'v3',
+        entries: [makeIssueQueueEntry(23, { generation: 99 })]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        entries: [{ ...makeIssueQueueEntry(23), targetType: 'unknown' }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        entries: [{ ...makeIssueQueueEntry(23), traceparent: 'bad-trace' }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        entries: [{ ...makeIssueQueueEntry(23), lockSha256: 'bad-sha' }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        entries: [{ ...makeIssueQueueEntry(23), attempts: 2, priorRuns: [{ runId: 523, runAttempt: 1 }] }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        entries: [makeIssueQueueEntry(23), makeIssueQueueEntry(23, { generation: 2 })]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        archivedTerminal: 'bad'
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        archivedTerminal: [{ workId: '900202:issue:23', status: 'completed' }]
+      }
+    }
   ]) {
     assert.equal(
       prioritizeConsumerOnboardingBacklog({
@@ -3384,6 +3482,33 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       'BACKLOG_DISCOVERY_INVALID'
     );
   }
+
+  // Inherited toJSON hooks on Object/Array/String/Number/Boolean prototypes never execute on verified workQueueLeases
+  let toJsonHooks = 0;
+  const throwToJson = () => {
+    toJsonHooks += 1;
+    throw new Error('inherited toJSON hook must not execute');
+  };
+  const protoTargets = [
+    Object.prototype,
+    Array.prototype,
+    String.prototype,
+    Number.prototype,
+    Boolean.prototype
+  ];
+  try {
+    for (const proto of protoTargets) {
+      Object.defineProperty(proto, 'toJSON', { get: throwToJson, configurable: true });
+    }
+    const hookFreeResult = prioritizeConsumerOnboardingBacklog(spellbookBacklog);
+    assert.equal(hookFreeResult.valid, true);
+    assert.deepEqual(hookFreeResult.eligibleIssues.map(i => i.number), [17, 18, 20, 25]);
+  } finally {
+    for (const proto of protoTargets) {
+      delete proto.toJSON;
+    }
+  }
+  assert.equal(toJsonHooks, 0);
 
   // Prototype pollution cannot synthesize missing issue evidence fields
   try {
