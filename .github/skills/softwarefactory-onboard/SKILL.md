@@ -13,10 +13,14 @@ Use this skill to inspect a greenfield or existing GitHub repository in **read-o
 Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositories (`copiedMjsFiles === 0`) and external remote MCP hosting (`remote-mcp`) remains blocked (`COMPONENT_CONTRACT_UNAVAILABLE`, pending `#197`), a consumer checkout containing only `.github/{skills,agents,prompts}/softwarefactory-onboard*` does **not** carry `tools/engineering-factory/consumer-onboarding.mjs` locally, and `bin/softwarefactory-mcp.mjs` enrolls **only** `Jamula/SoftwareFactory` (`1471342715`) by default (`UNAUTHORIZED_REPOSITORY` for unenrolled consumer `repositoryId`s). Execute deterministic validation through one of two verified paths, and **fail closed** if neither is reachable:
 
 1. **Path A — Verified `Jamula/SoftwareFactory` evaluator checkout via `execute` (full evaluator suite):**
-   Run from a `Jamula/SoftwareFactory` checkout (inspecting target `{owner}/{repo}` remotely via read-only `gh api`), or from a target-repo session on a host with a read-only `Jamula/SoftwareFactory` checkout `$SF_ROOT` verified at a **separately reviewed 40-lowercase-hex `<verifiedEvaluatorSha>`** (`test "$(git -C "$SF_ROOT" rev-parse HEAD)" = "$SF_VERIFIED_EVALUATOR_SHA" && test -f "$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs"`), keeping `pinnedFactorySha` strictly for the generated `shadow-tests.yml@<pinnedFactorySha>` workflow caller (for example, cataloged workflow pin `afc3d223f287b029db32672908097efc67a259c9` predates `consumer-onboarding.mjs` and must not be used as `$SF_ROOT`):
+   Run from a `Jamula/SoftwareFactory` checkout (inspecting target `{owner}/{repo}` remotely via read-only `gh api`), or from a target-repo session on a host with a clean read-only `Jamula/SoftwareFactory` checkout `$SF_ROOT` verified at a **separately reviewed 40-lowercase-hex `<verifiedEvaluatorSha>`** (requiring a configured 40-hex `SF_VERIFIED_EVALUATOR_SHA`, non-empty `$SF_ROOT/.git`, a resolved `sf_head="$(git -C "$SF_ROOT" rev-parse --verify 'HEAD^{commit}')"` matching `$SF_VERIFIED_EVALUATOR_SHA`, and a clean `sf_status="$(git -C "$SF_ROOT" status --porcelain)"` before importing `$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs`), keeping `pinnedFactorySha` strictly for the generated `shadow-tests.yml@<pinnedFactorySha>` workflow caller (for example, cataloged workflow pin `afc3d223f287b029db32672908097efc67a259c9` predates `consumer-onboarding.mjs` and must not be used as `$SF_ROOT`):
    ```bash
-   test "$(git -C "$SF_ROOT" rev-parse HEAD)" = "$SF_VERIFIED_EVALUATOR_SHA" && \
-   SF_ONBOARDING_MOD="$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" \
+   [[ -n "$SF_ROOT" && -e "$SF_ROOT/.git" && ${#SF_VERIFIED_EVALUATOR_SHA} -eq 40 && "$SF_VERIFIED_EVALUATOR_SHA" =~ ^[0123456789abcdef]{40}$ ]] && \
+     sf_head="$(git -C "$SF_ROOT" rev-parse --verify 'HEAD^{commit}')" && \
+     [[ "$sf_head" == "$SF_VERIFIED_EVALUATOR_SHA" ]] && \
+     sf_status="$(git -C "$SF_ROOT" status --porcelain)" && [[ -z "$sf_status" ]] && \
+     [[ -f "$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" ]] && \
+     SF_ONBOARDING_MOD="$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" \
      STAGE0_SNAPSHOT_PATH="/path/to/stage0-discovery.json" \
      node --input-type=module -e '
        import { readFileSync } from "node:fs";

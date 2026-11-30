@@ -3109,6 +3109,8 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
   assert.ok(skillRaw.includes('--paginate'));
   assert.ok(skillRaw.includes('if .due_on != null then {dueOn: .due_on} else {} end'));
   assert.ok(skillRaw.includes('git/blobs/{ledgerBlobSha}'));
+  assert.ok(skillRaw.includes('${#SF_VERIFIED_EVALUATOR_SHA} -eq 40'));
+  assert.ok(skillRaw.includes('sf_head="$(git -C "$SF_ROOT" rev-parse --verify \'HEAD^{commit}\')"'));
   assert.ok(skillRaw.includes('await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href)'));
 
   for (const doc of [skillRaw, agentRaw, promptRaw]) {
