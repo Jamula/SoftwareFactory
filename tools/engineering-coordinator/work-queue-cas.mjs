@@ -145,6 +145,9 @@ function cloneEntry(entry) {
   if (entry.lockSha256 !== undefined) copy.lockSha256 = entry.lockSha256;
   if (entry.harness !== undefined) copy.harness = entry.harness;
   if (entry.agentLogin !== undefined) copy.agentLogin = entry.agentLogin;
+  if (entry.predecessorOwnership !== undefined) {
+    copy.predecessorOwnership = Object.freeze({...entry.predecessorOwnership});
+  }
   if (entry.priorRuns !== undefined) {
     copy.priorRuns = Object.freeze(entry.priorRuns.map(item => Object.freeze({
       runId: item.runId,
@@ -156,6 +159,9 @@ function cloneEntry(entry) {
 
 function copyEntryWith(entry, overrides) {
   const next = {...entry, ownedPaths: [...entry.ownedPaths], ...overrides};
+  if (entry.predecessorOwnership !== undefined && !Object.hasOwn(overrides, 'predecessorOwnership')) {
+    next.predecessorOwnership = {...entry.predecessorOwnership};
+  }
   if (entry.priorRuns !== undefined) {
     next.priorRuns = entry.priorRuns.map(item => ({runId: item.runId, runAttempt: item.runAttempt}));
   }
@@ -202,13 +208,39 @@ function expectedWorkId(entry) {
     : `${entry.repositoryId}:pr:${entry.pullNumber}:${entry.headSha}`;
 }
 
+function isValidPredecessorOwnership(value, entry) {
+  if (!isPlainRecord(value, ['generation', 'harness', 'agentLogin', 'expiresAtMs', 'nonTerminal', 'reclaimedBotClaim'])) {
+    return false;
+  }
+  if (!positive(value.generation) || value.generation >= entry.generation ||
+      (value.harness !== null && !CLAIM_HARNESS_SET.has(value.harness)) ||
+      (value.agentLogin !== null && !isGitHubLogin(value.agentLogin)) ||
+      (value.harness === null && value.agentLogin !== null) ||
+      !nonnegative(value.expiresAtMs) ||
+      typeof value.nonTerminal !== 'boolean' ||
+      typeof value.reclaimedBotClaim !== 'boolean') {
+    return false;
+  }
+  if (value.reclaimedBotClaim) {
+    if (!value.nonTerminal ||
+        value.harness === null ||
+        value.agentLogin !== AUTHORIZED_CLAIM_BOT_LOGIN ||
+        value.expiresAtMs > entry.claimedAtMs ||
+        entry.harness !== value.harness ||
+        entry.agentLogin !== AUTHORIZED_CLAIM_BOT_LOGIN) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isValidQueueEntry(entry) {
   const required = [
     'workId', 'targetType', 'repository', 'repositoryId', 'issueNumber', 'pullNumber', 'headSha',
     'lane', 'ownedPaths', 'status', 'generation', 'attempts', 'maxAttempts', 'workerId', 'runId', 'runAttempt',
     'claimedAtMs', 'leaseTtlMs', 'leaseExpiresAtMs', 'maxExecutionMs', 'executionDeadlineMs'
   ];
-  if (!isPlainRecord(entry, required, ['traceparent', 'lockSha256', 'priorRuns', 'harness', 'agentLogin'])) return false;
+  if (!isPlainRecord(entry, required, ['traceparent', 'lockSha256', 'priorRuns', 'harness', 'agentLogin', 'predecessorOwnership'])) return false;
   if (!isRepoName(entry.repository) || !positive(entry.repositoryId) ||
       !isLaneId(entry.lane) || !isValidPathSet(entry.ownedPaths) ||
       !VALID_ENTRY_STATUSES.has(entry.status) || !positive(entry.generation) ||
@@ -234,6 +266,10 @@ function isValidQueueEntry(entry) {
   if (entry.lockSha256 !== undefined && !isHex64(entry.lockSha256)) return false;
   if (entry.harness !== undefined && !CLAIM_HARNESS_SET.has(entry.harness)) return false;
   if (entry.agentLogin !== undefined && (entry.harness === undefined || !isGitHubLogin(entry.agentLogin))) return false;
+  if (entry.predecessorOwnership !== undefined &&
+      (entry.targetType !== 'issue' || !isValidPredecessorOwnership(entry.predecessorOwnership, entry))) {
+    return false;
+  }
   if (entry.priorRuns !== undefined && !isValidPriorRuns(entry.priorRuns, entry)) return false;
   return true;
 }
@@ -492,13 +528,18 @@ function snapshotGitHubIssue(githubIssue) {
 }
 
 function isValidPersistedOwnership(value) {
-  return isPlainRecord(value, ['repositoryId', 'generation', 'harness', 'agentLogin', 'expired', 'nonTerminal']) &&
+  return isPlainRecord(
+    value,
+    ['repositoryId', 'generation', 'harness', 'agentLogin', 'expired', 'nonTerminal'],
+    ['expiresAtMs']
+  ) &&
     positive(value.repositoryId) &&
     positive(value.generation) &&
     (value.harness === null || CLAIM_HARNESS_SET.has(value.harness)) &&
     (value.agentLogin === null || isGitHubLogin(value.agentLogin)) &&
     typeof value.expired === 'boolean' &&
-    typeof value.nonTerminal === 'boolean';
+    typeof value.nonTerminal === 'boolean' &&
+    (value.expiresAtMs === undefined || nonnegative(value.expiresAtMs));
 }
 
 export function evaluateGitHubIssueSignals(githubIssue, reclaimOptions = null) {
@@ -547,6 +588,7 @@ export function evaluateGitHubIssueSignals(githubIssue, reclaimOptions = null) {
         if (checkedLease.generation !== persisted.generation ||
             !persisted.nonTerminal ||
             !persisted.expired ||
+            (persisted.expiresAtMs !== undefined && checkedLease.expiresAtMs !== persisted.expiresAtMs) ||
             persisted.harness !== checkedLease.harness ||
             persisted.agentLogin !== checkedLease.agentLogin) {
           return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
@@ -657,7 +699,8 @@ export function evaluateUniversalIssueClaim(input) {
         harness: entry.harness ?? null,
         agentLogin: entry.agentLogin ?? null,
         expired: entry.leaseExpiresAtMs <= input.nowMs,
-        nonTerminal: !TERMINAL_ENTRY_STATUSES.has(entry.status)
+        nonTerminal: !TERMINAL_ENTRY_STATUSES.has(entry.status),
+        expiresAtMs: entry.leaseExpiresAtMs
       };
     }
   }
@@ -805,6 +848,9 @@ export function buildIssueClaimStampPayload(request) {
           return denyStamp('PATH_CONFLICT');
         }
       }
+      if (request.nowMs < heldActiveIssueLease.claimedAtMs) {
+        return denyStamp('CLOCK_SKEW_REJECTED');
+      }
       const reclaimOpts = {
         candidateGeneration: request.leaseGeneration,
         nowMs: request.nowMs,
@@ -813,15 +859,23 @@ export function buildIssueClaimStampPayload(request) {
       if (request.harness !== undefined) reclaimOpts.harness = request.harness;
       if (request.expiredBotLease !== undefined) {
         reclaimOpts.expiredBotLease = request.expiredBotLease;
-      } else if (heldActiveIssueLease.attempts > 1 && heldActiveIssueLease.harness !== undefined) {
+      }
+      const prior = heldActiveIssueLease.predecessorOwnership;
+      if (prior !== undefined) {
+        const canReclaimPriorBotClaim = prior.reclaimedBotClaim &&
+          prior.nonTerminal &&
+          prior.expiresAtMs <= request.nowMs;
         reclaimOpts.persistedOwnership = {
           repositoryId: request.repositoryId,
-          generation: heldActiveIssueLease.generation - 1,
-          harness: heldActiveIssueLease.harness,
-          agentLogin: heldActiveIssueLease.agentLogin ?? null,
-          expired: true,
-          nonTerminal: true
+          generation: prior.generation,
+          harness: prior.harness,
+          agentLogin: prior.agentLogin,
+          expired: canReclaimPriorBotClaim,
+          nonTerminal: canReclaimPriorBotClaim,
+          expiresAtMs: prior.expiresAtMs
         };
+      } else if (request.expiredBotLease !== undefined) {
+        return denyStamp('INVALID_ISSUE_CLAIM_STATE');
       }
       const signalCheck = evaluateGitHubIssueSignals(snapIssue, reclaimOpts);
       if (!signalCheck.ok) return denyStamp(signalCheck.reason);
@@ -1566,14 +1620,17 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
       return item;
     });
 
+    let validatedPredecessorOwnership = null;
     if (snapGitHubIssue !== null) {
       if (snapExpiredBotLease !== null) {
         if (snapExpiredBotLease.repositoryId !== snapCandidate.repositoryId) {
           return {abort: true, result: denyMutation('CROSS_REPO_CANDIDATE_REJECTED')};
         }
+        if (snapExpiredBotLease.issueNumber !== snapCandidate.issueNumber) {
+          return {abort: true, result: denyMutation('INVALID_ISSUE_CLAIM_STATE')};
+        }
         if (existing === null &&
             snapHarness !== undefined &&
-            snapExpiredBotLease.issueNumber === snapCandidate.issueNumber &&
             snapExpiredBotLease.harness === snapHarness &&
             snapExpiredBotLease.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN &&
             snapExpiredBotLease.expiresAtMs <= claimNowMs) {
@@ -1595,7 +1652,8 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
           harness: existing.harness ?? null,
           agentLogin: existing.agentLogin ?? null,
           expired: existing.leaseExpiresAtMs <= claimNowMs,
-          nonTerminal: !TERMINAL_ENTRY_STATUSES.has(existing.status)
+          nonTerminal: !TERMINAL_ENTRY_STATUSES.has(existing.status),
+          expiresAtMs: existing.leaseExpiresAtMs
         };
       }
       if (snapHarness !== undefined) reclaimOpts.harness = snapHarness;
@@ -1603,6 +1661,28 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
       const signalCheck = evaluateGitHubIssueSignals(snapGitHubIssue, reclaimOpts);
       if (!signalCheck.ok) {
         return {abort: true, result: denyMutation(signalCheck.reason)};
+      }
+      if (existing !== null) {
+        validatedPredecessorOwnership = {
+          generation: existing.generation,
+          harness: existing.harness ?? null,
+          agentLogin: existing.agentLogin ?? null,
+          expiresAtMs: existing.leaseExpiresAtMs,
+          nonTerminal: !TERMINAL_ENTRY_STATUSES.has(existing.status),
+          reclaimedBotClaim: signalCheck.reclaimedExpiredBotLease === true
+        };
+      } else if (snapExpiredBotLease !== null) {
+        if (signalCheck.reclaimedExpiredBotLease !== true) {
+          return {abort: true, result: denyMutation('INVALID_ISSUE_CLAIM_STATE')};
+        }
+        validatedPredecessorOwnership = {
+          generation: snapExpiredBotLease.generation,
+          harness: snapExpiredBotLease.harness,
+          agentLogin: snapExpiredBotLease.agentLogin,
+          expiresAtMs: snapExpiredBotLease.expiresAtMs,
+          nonTerminal: true,
+          reclaimedBotClaim: true
+        };
       }
     }
 
@@ -1671,6 +1751,9 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
     if (snapCandidate.lockSha256 !== undefined) nextEntry.lockSha256 = snapCandidate.lockSha256;
     if (snapHarness !== undefined) nextEntry.harness = snapHarness;
     if (snapAgentLogin !== undefined) nextEntry.agentLogin = snapAgentLogin;
+    if (validatedPredecessorOwnership !== null) {
+      nextEntry.predecessorOwnership = validatedPredecessorOwnership;
+    }
     if (existing !== null) {
       nextEntry.priorRuns = [
         ...(existing.priorRuns === undefined

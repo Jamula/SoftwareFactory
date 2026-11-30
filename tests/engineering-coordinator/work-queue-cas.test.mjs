@@ -4721,6 +4721,272 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     activeLeases: 'invalid',
     nowMs: 20_000
   }).reason, 'INVALID_ACTIVE_LEASES');
+
+  // 11. Regression: persisted predecessorOwnership prevents inventing expired bot ownership after a harness change
+  // on an unclaimed snapshot AND prevents superseded/unpersisted expiredBotLease records in post-claim stamping!
+  assert.deepEqual(supersededStore.readRef().state.entries[0].predecessorOwnership, {
+    generation: 1,
+    harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]',
+    expiresAtMs: 11_000,
+    nonTerminal: true,
+    reclaimedBotClaim: false
+  });
+  // Unclaimed snapshot still stamps cleanly for gen2Sdk:
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-sdk',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-w-gen2',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: openUnclaimedIssue,
+    activeLeases: supersededStore.readRef().state.entries,
+    nowMs: 16_000
+  }).reason, 'CLAIM_STAMP_READY');
+  // Later bot claim signals MUST NOT be treated as reclaimable by gen2Sdk (acquired against unclaimed snapshot after harness change):
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-sdk',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-w-gen2',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    activeLeases: supersededStore.readRef().state.entries,
+    nowMs: 16_000
+  }).reason, 'ISSUE_ALREADY_ASSIGNED');
+  // Forged/mismatched expiredBotLease on gen2Sdk MUST be rejected against persisted predecessorOwnership:
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-sdk',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-w-gen2',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...staleGen1Evidence, harness: 'copilot-sdk'},
+    activeLeases: supersededStore.readRef().state.entries,
+    nowMs: 16_000
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  // Fresh Attempt-1 lease (no predecessorOwnership) rejects caller-injected expiredBotLease AND clock skew:
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 88,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-issue-worker',
+    lane: 'ios',
+    ownedPaths: ['ios/App.swift'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {...validExpiredBotLease, issueNumber: 88, generation: 1, expiresAtMs: 5_000},
+    activeLeases: prCollisionStore.readRef().state.entries,
+    nowMs: 20_000
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 88,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-issue-worker',
+    lane: 'ios',
+    ownedPaths: ['ios/App.swift'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    activeLeases: prCollisionStore.readRef().state.entries,
+    nowMs: 9_999
+  }).reason, 'CLOCK_SKEW_REJECTED');
+
+  // Fresh-queue reclaim (freshQueueStore) persists validated predecessorOwnership and enforces it in both stamp branches:
+  assert.deepEqual(freshQueueStore.readRef().state.entries[0].predecessorOwnership, {
+    generation: 2,
+    harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]',
+    expiresAtMs: 10_000,
+    nonTerminal: true,
+    reclaimedBotClaim: true
+  });
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-fresh-reclaim',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    activeLeases: freshQueueStore.readRef().state.entries,
+    nowMs: 10_000
+  }).reason, 'CLAIM_STAMP_READY');
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-fresh-reclaim',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: validExpiredBotLease,
+    activeLeases: freshQueueStore.readRef().state.entries,
+    nowMs: 10_000
+  }).reason, 'CLAIM_STAMP_READY');
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-fresh-reclaim',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, generation: 1},
+    activeLeases: freshQueueStore.readRef().state.entries,
+    nowMs: 10_000
+  }).reason, 'STALE_GENERATION');
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-fresh-reclaim',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, expiresAtMs: 9_000},
+    activeLeases: freshQueueStore.readRef().state.entries,
+    nowMs: 10_000
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  // Unclaimed fresh-queue claim rejects extraneous/mismatched expiredBotLease and forged predecessorOwnership entries:
+  const emptyUnclaimedStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: emptyUnclaimedStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-unclaimed-with-expired',
+      runId: 7001,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: openUnclaimedIssue,
+    expiredBotLease: validExpiredBotLease,
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  })).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: emptyUnclaimedStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-wrong-issue-expired',
+      runId: 7002,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, issueNumber: 88},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  })).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  const validReclaimEntry = freshQueueStore.readRef().state.entries[0];
+  for (const badPredecessor of [
+    null,
+    {...validReclaimEntry.predecessorOwnership, generation: 3},
+    {...validReclaimEntry.predecessorOwnership, harness: null, reclaimedBotClaim: false},
+    {...validReclaimEntry.predecessorOwnership, harness: 'copilot-sdk'},
+    {...validReclaimEntry.predecessorOwnership, expiresAtMs: 10_001}
+  ]) {
+    assert.equal(
+      buildIssueClaimStampPayload({
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        approvedRepositoryId: spellbookRepoId,
+        issueNumber: 77,
+        actorKind: 'cloud-agent',
+        harness: 'copilot-cloud-agent',
+        assignee: 'copilot-swe-agent[bot]',
+        workerId: 'spellbook-fresh-reclaim',
+        lane: 'src',
+        ownedPaths: ['src/index.ts'],
+        leaseGeneration: 3,
+        stop: false,
+        onboardingConsent: approvedConsent,
+        githubIssue: botClaimedIssue,
+        activeLeases: [{...validReclaimEntry, predecessorOwnership: badPredecessor}],
+        nowMs: 10_000
+      }).reason,
+      'INVALID_ACTIVE_LEASES'
+    );
+  }
 });
 
 
