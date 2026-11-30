@@ -4278,6 +4278,154 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
   ]) {
     assert.equal((await claimWorkQueueLease(invalidClaimOpt)).reason, expectedReason);
   }
+
+  // 7. Regression: approved task matching its own active issue CAS lease stays 'active' (preserving unrelated lanes AND planner path-consistency check)
+  const matchingActiveIssuePlan = planUnifiedWorkQueue({
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 2}},
+    repositoryId: spellbookRepoId,
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 2,
+      quotaVerified: true,
+      tasks: [
+        {
+          id: 88,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/App.swift'],
+          githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []}
+        },
+        {
+          id: 77,
+          priority: 1,
+          state: 'approved',
+          dependencies: [],
+          paths: ['src/app.ts'],
+          githubIssue: openUnclaimedIssue
+        }
+      ]
+    },
+    onboardingConsent: approvedConsent,
+    activeLeases: activeSpellbookLeases,
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  });
+  assert.deepEqual(matchingActiveIssuePlan.readyIds, [77]);
+
+  const mismatchedLeasePathsPlan = planUnifiedWorkQueue({
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 2}},
+    repositoryId: spellbookRepoId,
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 2,
+      quotaVerified: true,
+      tasks: [
+        {
+          id: 88,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/Different.swift'],
+          githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []}
+        }
+      ]
+    },
+    onboardingConsent: approvedConsent,
+    activeLeases: activeSpellbookLeases,
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  });
+  assert.equal(mismatchedLeasePathsPlan.reason, 'INVALID_ACTIVE_LANE');
+
+  // 8. Regression: foreign-repository CAS entries in refStore are rejected before any CAS fencing or write
+  const foreignBefore = spellbookStore.readRef();
+  const foreignClaimAttempt = await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: makeConfig(),
+    candidate: makeIssueCandidate({issueNumber: 42, lane: 'factory', ownedPaths: ['tools/engineering-factory/core.mjs']}),
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 42, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: {
+      ...approvedConsent,
+      repository: REPO,
+      repositoryId: REPO_ID,
+      approvedIssues: [42]
+    },
+    nowMs: 200_000
+  });
+  assert.equal(foreignClaimAttempt.reason, 'CROSS_REPO_CANDIDATE_REJECTED');
+  assert.equal(spellbookStore.readRef().oid, foreignBefore.oid);
+
+  // 9. Regression: fresh empty queue (nextGeneration: 1) advances CAS generation above validated matching expiredBotLease
+  const freshQueueStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: freshQueueStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-fresh-reclaim',
+      runId: 4000,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, repositoryId: REPO_ID},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  })).reason, 'CROSS_REPO_CANDIDATE_REJECTED');
+
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: freshQueueStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-fresh-reclaim',
+      runId: 4001,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, generation: Number.MAX_SAFE_INTEGER - 1},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  })).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  const freshReclaimRes = await claimAutonomousIssueLease({
+    refStore: freshQueueStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-fresh-reclaim',
+      runId: 4002,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: validExpiredBotLease,
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  });
+  assert.equal(freshReclaimRes.ok, true);
+  assert.equal(freshReclaimRes.lease.generation, 3);
+  assert.equal(freshQueueStore.readRef().state.nextGeneration, 4);
 });
 
 

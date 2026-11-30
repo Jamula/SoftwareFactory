@@ -845,6 +845,7 @@ export function planUnifiedWorkQueue(input) {
   if (rawLeases === null || !isDenseArray(rawLeases, MAX_ENTRIES)) return denyPlan('INVALID_ACTIVE_LEASES');
 
   const activeReservations = [];
+  const activeIssueLeaseIds = new Set();
   for (let i = 0; i < rawLeases.length; i++) {
     const lease = rawLeases[i];
     if (!isValidQueueEntry(lease)) return denyPlan('INVALID_ACTIVE_LEASES');
@@ -853,6 +854,7 @@ export function planUnifiedWorkQueue(input) {
       return denyPlan('CROSS_REPO_CANDIDATE_REJECTED');
     }
     if (!isLeaseActive(lease, input.nowMs)) continue;
+    if (lease.targetType === 'issue') activeIssueLeaseIds.add(lease.issueNumber);
     const reservationId = lease.targetType === 'issue' ? lease.issueNumber : lease.pullNumber;
     activeReservations.push({
       id: reservationId,
@@ -936,10 +938,12 @@ export function planUnifiedWorkQueue(input) {
         effectivePriority >= 0 && effectivePriority <= 100
         ? effectivePriority
         : 0;
+      const matchesActiveIssueLease = activeIssueLeaseIds.has(task.id);
       const reservesClaimedLane = NATIVE_CLAIM_HOLD_REASONS.has(preBlockedReason) &&
-        !reservedLaneSet.has(inferredLane) &&
-        !task.paths.some(p => reservedPathsList.some(rp => pathsOverlap(p, rp)));
-      if (reservesClaimedLane) {
+        (matchesActiveIssueLease ||
+          (!reservedLaneSet.has(inferredLane) &&
+           !task.paths.some(p => reservedPathsList.some(rp => pathsOverlap(p, rp)))));
+      if (reservesClaimedLane && !matchesActiveIssueLease) {
         reservedLaneSet.add(inferredLane);
         reservedPathsList.push(...task.paths);
       }
@@ -1314,10 +1318,15 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
   });
 
   return executeCasTransition(refStore, maxCasAttempts, state => {
+    const archivedList = state.archivedTerminal ?? [];
+    if (state.entries.some(item => item.repository !== snapCandidate.repository || item.repositoryId !== snapCandidate.repositoryId) ||
+        state.recoveryReceipts.some(rec => rec.repositoryId !== snapCandidate.repositoryId) ||
+        archivedList.some(arc => !arc.workId.startsWith(`${snapCandidate.repositoryId}:`))) {
+      return {abort: true, result: denyMutation('CROSS_REPO_CANDIDATE_REJECTED')};
+    }
     if (state.entries.some(item => claimNowMs < item.claimedAtMs)) {
       return {abort: true, result: denyMutation('CLOCK_SKEW_REJECTED')};
     }
-    const archivedList = state.archivedTerminal ?? [];
     const existingIndex = state.entries.findIndex(item => item.workId === snapCandidate.workId);
     const existing = existingIndex >= 0 ? state.entries[existingIndex] : null;
     const effectiveMaxAttempts = existing === null
@@ -1392,6 +1401,21 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
     });
 
     if (snapGitHubIssue !== null) {
+      if (snapExpiredBotLease !== null) {
+        if (snapExpiredBotLease.repositoryId !== snapCandidate.repositoryId) {
+          return {abort: true, result: denyMutation('CROSS_REPO_CANDIDATE_REJECTED')};
+        }
+        if (snapHarness !== undefined &&
+            snapExpiredBotLease.issueNumber === snapCandidate.issueNumber &&
+            snapExpiredBotLease.harness === snapHarness &&
+            snapExpiredBotLease.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN &&
+            snapExpiredBotLease.expiresAtMs <= claimNowMs) {
+          if (!Number.isSafeInteger(snapExpiredBotLease.generation + 2)) {
+            return {abort: true, result: denyMutation('INVALID_ISSUE_CLAIM_STATE')};
+          }
+          nextGenCursor = Math.max(nextGenCursor, snapExpiredBotLease.generation + 1);
+        }
+      }
       const casEntryReclaimAuthorized = existing !== null &&
         !TERMINAL_ENTRY_STATUSES.has(existing.status) &&
         existing.leaseExpiresAtMs <= claimNowMs &&
