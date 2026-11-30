@@ -3105,6 +3105,7 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
   assert.ok(skillRaw.includes('docs/CODEOWNERS'));
   assert.ok(skillRaw.includes('--paginate'));
   assert.ok(skillRaw.includes('if .due_on != null then {dueOn: .due_on} else {} end'));
+  assert.ok(skillRaw.includes('git/blobs/{ledgerBlobSha}'));
 
   for (const doc of [skillRaw, agentRaw, promptRaw]) {
     for (const comp of ONBOARDING_OPT_IN_COMPONENTS) {
@@ -3126,13 +3127,83 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
   assert.equal(Object.isFrozen(ONBOARDING_LIFECYCLE_PHASES), true);
   assert.deepEqual(ACTIVE_ISSUE_CLAIM_LABELS, ['in-progress', 'claimed', 'agent-working']);
 
+  const makeIssueQueueEntry = (issueNumber, {
+    repository = 'example/spellbook',
+    repositoryId = 900202,
+    status = 'leased',
+    generation = 1,
+    claimedAtMs = 1_000,
+    leaseTtlMs = 60_000,
+    leaseExpiresAtMs = 61_000,
+    maxExecutionMs = 120_000
+  } = {}) => ({
+    workId: `${repositoryId}:issue:${issueNumber}`,
+    targetType: 'issue',
+    repository,
+    repositoryId,
+    issueNumber,
+    pullNumber: null,
+    headSha: null,
+    lane: 'app-lane',
+    ownedPaths: ['src/app.ts'],
+    status,
+    generation,
+    attempts: 1,
+    maxAttempts: 3,
+    workerId: 'copilot-cloud-1',
+    runId: 500 + issueNumber,
+    runAttempt: 1,
+    claimedAtMs,
+    leaseTtlMs,
+    leaseExpiresAtMs,
+    maxExecutionMs,
+    executionDeadlineMs: claimedAtMs + maxExecutionMs
+  });
+
+  const prQueueEntry = {
+    workId: `900202:pr:99:${head}`,
+    targetType: 'pull_request',
+    repository: 'example/spellbook',
+    repositoryId: 900202,
+    issueNumber: null,
+    pullNumber: 99,
+    headSha: head,
+    lane: 'pr-lane',
+    ownedPaths: ['ios/bridge.ts'],
+    status: 'leased',
+    generation: 3,
+    attempts: 1,
+    maxAttempts: 3,
+    workerId: 'copilot-cloud-2',
+    runId: 777,
+    runAttempt: 1,
+    claimedAtMs: 1_000,
+    leaseTtlMs: 60_000,
+    leaseExpiresAtMs: 61_000,
+    maxExecutionMs: 120_000,
+    executionDeadlineMs: 121_000
+  };
+
   const spellbookBacklog = {
     inventoryComplete: true,
     workQueueLeases: {
       repository: 'example/spellbook',
       repositoryId: 900202,
       state: 'verified',
-      activeIssueNumbers: [23]
+      refOid: '9'.repeat(40),
+      nowMs: 10_000,
+      ledger: {
+        schemaVersion: 1,
+        protocol: 'v3',
+        sequence: 3,
+        nextGeneration: 4,
+        entries: [
+          makeIssueQueueEntry(23, { generation: 1, claimedAtMs: 1_000, leaseExpiresAtMs: 61_000 }),
+          makeIssueQueueEntry(18, { generation: 2, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
+          prQueueEntry
+        ],
+        recoveryReceipts: []
+      }
     },
     milestones: [
       { number: 4, title: 'Phase4 0.4.x', state: 'open', openIssues: 0, closedIssues: 2, dueOn: null },
@@ -3223,8 +3294,7 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     workQueueLeases: {
       repository: 'example/spellbook',
       repositoryId: 900202,
-      state: 'absent',
-      activeIssueNumbers: []
+      state: 'absent'
     },
     milestones: [],
     issues: [],
@@ -3232,27 +3302,88 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
   });
   assert.equal(emptyGreenfieldAgreed.valid, true);
   assert.equal(emptyGreenfieldAgreed.planApprovalReady, true);
+
+  // Clock skew on ledger entries downgrades queueLeaseState to unknown -> WORK_QUEUE_LEASE_UNKNOWN
+  const skewedLeases = prioritizeConsumerOnboardingBacklog({
+    ...spellbookBacklog,
+    priorReadinessIssues: [],
+    workQueueLeases: {
+      ...spellbookBacklog.workQueueLeases,
+      nowMs: 500
+    }
+  });
+  assert.equal(skewedLeases.valid, true);
+  assert.equal(skewedLeases.planApprovalReady, false);
+  assert.equal(
+    skewedLeases.deferredIssues.find(d => d.number === 17)?.reason,
+    'WORK_QUEUE_LEASE_UNKNOWN'
+  );
+
+  // Cross-repo ledger entry inside verified work-queue state fails closed with BACKLOG_REPO_SCOPE_MISMATCH
   assert.equal(
     prioritizeConsumerOnboardingBacklog({
       ...spellbookBacklog,
-      workQueueLeases: { repository: 'Jamula/SoftwareFactory', repositoryId: 900202, state: 'absent', activeIssueNumbers: [] }
+      workQueueLeases: {
+        ...spellbookBacklog.workQueueLeases,
+        ledger: {
+          ...spellbookBacklog.workQueueLeases.ledger,
+          entries: [
+            makeIssueQueueEntry(23, { repository: 'example/family-tree', repositoryId: 900101 })
+          ]
+        }
+      }
+    }).reason,
+    'BACKLOG_REPO_SCOPE_MISMATCH'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      workQueueLeases: {
+        ...spellbookBacklog.workQueueLeases,
+        ledger: {
+          ...spellbookBacklog.workQueueLeases.ledger,
+          entries: [
+            makeIssueQueueEntry(23, { repository: 'example/spellbook', repositoryId: 900101 })
+          ]
+        }
+      }
+    }).reason,
+    'BACKLOG_REPO_SCOPE_MISMATCH'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      workQueueLeases: { repository: 'Jamula/SoftwareFactory', repositoryId: 900202, state: 'absent' }
     }).reason,
     'INVALID_CONSUMER_POLICY'
   );
   assert.equal(
     prioritizeConsumerOnboardingBacklog({
       ...spellbookBacklog,
-      workQueueLeases: { repository: 'example/spellbook', repositoryId: FACTORY_REPOSITORY_ID, state: 'absent', activeIssueNumbers: [] }
+      workQueueLeases: { repository: 'example/spellbook', repositoryId: FACTORY_REPOSITORY_ID, state: 'absent' }
     }).reason,
     'INVALID_CONSUMER_POLICY'
   );
-  assert.equal(
-    prioritizeConsumerOnboardingBacklog({
-      ...spellbookBacklog,
-      workQueueLeases: { repository: 'example/spellbook', repositoryId: 900202, state: 'absent', activeIssueNumbers: [17] }
-    }).reason,
-    'BACKLOG_DISCOVERY_INVALID'
-  );
+  for (const badWq of [
+    null,
+    { repository: 'example/spellbook', repositoryId: 900202, state: 'bad-state' },
+    { repository: 'example/spellbook', repositoryId: 900202, state: 'absent', extra: 1 },
+    { repository: 'invalid-slug', repositoryId: 900202, state: 'absent' },
+    { repository: 'example/spellbook', repositoryId: 0, state: 'absent' },
+    { ...spellbookBacklog.workQueueLeases, refOid: '0'.repeat(40) },
+    { ...spellbookBacklog.workQueueLeases, refOid: 'not-sha' },
+    { ...spellbookBacklog.workQueueLeases, nowMs: -1 },
+    { ...spellbookBacklog.workQueueLeases, ledger: null },
+    { ...spellbookBacklog.workQueueLeases, ledger: { schemaVersion: 99 } }
+  ]) {
+    assert.equal(
+      prioritizeConsumerOnboardingBacklog({
+        ...spellbookBacklog,
+        workQueueLeases: badWq
+      }).reason,
+      'BACKLOG_DISCOVERY_INVALID'
+    );
+  }
 
   // Prototype pollution cannot synthesize missing issue evidence fields
   try {
@@ -3460,8 +3591,7 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
       workQueueLeases: {
         repository: 'example/spellbook',
         repositoryId: 900202,
-        state: 'absent',
-        activeIssueNumbers: []
+        state: 'absent'
       },
       milestones: [{ number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 1, closedIssues: 0 }],
       issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] }],
@@ -3480,8 +3610,23 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
         workQueueLeases: {
           repository: 'example/family-tree',
           repositoryId: 900101,
-          state: 'absent',
-          activeIssueNumbers: []
+          state: 'absent'
+        },
+        milestones: [],
+        issues: []
+      }
+    }).reason,
+    'BACKLOG_REPO_SCOPE_MISMATCH'
+  );
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...baseDiscovery,
+      backlogDiscovery: {
+        inventoryComplete: true,
+        workQueueLeases: {
+          repository: 'example/spellbook',
+          repositoryId: 900101,
+          state: 'absent'
         },
         milestones: [],
         issues: []
@@ -3510,8 +3655,7 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
               workQueueLeases: {
                 repository: 'example/spellbook',
                 repositoryId: 900202,
-                state: 'absent',
-                activeIssueNumbers: []
+                state: 'absent'
               },
               milestones: [{ number: 1, title: 'Phase1 0.1.x', state: 'open', openIssues: 1, closedIssues: 0 }],
               issues: [{ number: 17, title: 'Bounded pilot candidate', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] }],

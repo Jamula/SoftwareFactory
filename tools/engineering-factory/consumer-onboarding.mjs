@@ -1,5 +1,9 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
+import {
+  ZERO_GIT_OID,
+  createInMemoryWorkQueueRefStore
+} from '../engineering-coordinator/work-queue-cas.mjs';
 import { evaluate, validPolicy } from './core.mjs';
 
 export const CONSUMER_CONTRACT_VERSION = 1;
@@ -2034,14 +2038,15 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
   let activeQueueLeaseIssues = new Set();
   if (Object.hasOwn(backlogInput, 'workQueueLeases')) {
     const wq = backlogInput.workQueueLeases;
-    if (!exact(wq, ['repository', 'repositoryId', 'state', 'activeIssueNumbers']) ||
-        !repoSlug(wq.repository) ||
-        !posInt(wq.repositoryId) ||
-        !WORK_QUEUE_LEASE_STATES.has(wq.state) ||
-        !dense(wq.activeIssueNumbers, 256) ||
-        !wq.activeIssueNumbers.every(posInt) ||
-        !unique(wq.activeIssueNumbers) ||
-        (wq.state !== 'verified' && wq.activeIssueNumbers.length > 0)) {
+    if (wq === null || typeof wq !== 'object' || types.isProxy(wq) ||
+        Object.getPrototypeOf(wq) !== Object.prototype ||
+        !ownData(wq, 'state') || !WORK_QUEUE_LEASE_STATES.has(wq.state)) {
+      return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+    }
+    const reqKeys = wq.state === 'verified'
+      ? ['repository', 'repositoryId', 'state', 'refOid', 'nowMs', 'ledger']
+      : ['repository', 'repositoryId', 'state'];
+    if (!exact(wq, reqKeys) || !repoSlug(wq.repository) || !posInt(wq.repositoryId)) {
       return denyBacklog('BACKLOG_DISCOVERY_INVALID');
     }
     if (identity(wq.repository) === identity(FACTORY_REPOSITORY) ||
@@ -2053,8 +2058,38 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
           wq.repositoryId !== expectedScope.repositoryId)) {
       return denyBacklog('BACKLOG_REPO_SCOPE_MISMATCH');
     }
-    queueLeaseState = wq.state;
-    activeQueueLeaseIssues = new Set(wq.activeIssueNumbers);
+    if (wq.state === 'verified') {
+      if (!sha40(wq.refOid) || wq.refOid === ZERO_GIT_OID || !nonNegInt(wq.nowMs) || wq.ledger === null) {
+        return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+      }
+      let validatedLedger;
+      try {
+        validatedLedger = createInMemoryWorkQueueRefStore(wq.ledger).readRef().state;
+      } catch {
+        return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+      }
+      if (validatedLedger.entries.some(
+            entry => identity(entry.repository) !== identity(wq.repository) ||
+              entry.repositoryId !== wq.repositoryId
+          )) {
+        return denyBacklog('BACKLOG_REPO_SCOPE_MISMATCH');
+      }
+      if (validatedLedger.entries.some(entry => wq.nowMs < entry.claimedAtMs)) {
+        queueLeaseState = 'unknown';
+      } else {
+        queueLeaseState = 'verified';
+        for (const entry of validatedLedger.entries) {
+          if (entry.targetType === 'issue' &&
+              entry.status === 'leased' &&
+              entry.leaseExpiresAtMs > wq.nowMs &&
+              entry.executionDeadlineMs > wq.nowMs) {
+            activeQueueLeaseIssues.add(entry.issueNumber);
+          }
+        }
+      }
+    } else {
+      queueLeaseState = wq.state;
+    }
   }
 
   let unmetReadiness = [];
