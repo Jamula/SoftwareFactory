@@ -2907,10 +2907,103 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
   assert.equal(
     evaluateConsumerOnboardingSuccess({
       ...baseSuccess,
-      discoveryPlan: { valid: false }
+      discoveryPlan: { ...fullReadyOptIn, repositoryId: 999999 },
+      optInComponents: ['copilot-setup-steps'],
+      includeDependabot: true,
+      usability: { ...baseSuccess.usability, generatedFileCount: 4 }
     }).reason,
-    'SUCCESS_INPUT_INVALID'
+    'PLAN_SUCCESS_SELECTION_MISMATCH'
   );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: {
+        ...fullReadyOptIn,
+        plannedFiles: fullReadyOptIn.plannedFiles.slice(0, 3),
+        optInSelection: { ...fullReadyOptIn.optInSelection, includeDependabot: false }
+      },
+      optInComponents: ['copilot-setup-steps'],
+      includeDependabot: false,
+      usability: { ...baseSuccess.usability, generatedFileCount: 3 }
+    }).stage,
+    'STAGE_1_SHADOW_ONBOARDED'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: {
+        ...fullReadyOptIn,
+        plannedFiles: fullReadyOptIn.plannedFiles.slice(0, 3),
+        optInSelection: { ...fullReadyOptIn.optInSelection, selectedComponents: [] }
+      },
+      optInComponents: ['copilot-setup-steps'],
+      includeDependabot: false,
+      usability: { ...baseSuccess.usability, generatedFileCount: 3 }
+    }).reason,
+    'PLAN_SUCCESS_SELECTION_MISMATCH'
+  );
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: {
+        ...fullReadyOptIn,
+        plannedFiles: fullReadyOptIn.plannedFiles.slice(0, 3)
+      },
+      optInComponents: ['copilot-setup-steps'],
+      includeDependabot: false,
+      usability: { ...baseSuccess.usability, generatedFileCount: 3 }
+    }).reason,
+    'PLAN_SUCCESS_SELECTION_MISMATCH'
+  );
+
+  // Accessor/Proxy traps on discoveryPlan.optInSelection or onboardingPackage never execute
+  const getterOptInPlan = { ...defaultPlan };
+  Object.defineProperty(getterOptInPlan, 'optInSelection', {
+    enumerable: true,
+    get: failTrap
+  });
+  const innerGetterOptIn = { ...fullReadyOptIn.optInSelection };
+  Object.defineProperty(innerGetterOptIn, 'selectedComponents', {
+    enumerable: true,
+    get: failTrap
+  });
+  for (const badDp of [
+    null,
+    new Proxy({ ...defaultPlan }, { get: failTrap }),
+    { valid: false },
+    getterOptInPlan,
+    { ...fullReadyOptIn, optInSelection: null },
+    { ...fullReadyOptIn, optInSelection: new Proxy({ ...fullReadyOptIn.optInSelection }, { get: failTrap }) },
+    { ...fullReadyOptIn, optInSelection: innerGetterOptIn },
+    { ...fullReadyOptIn, optInSelection: { ...fullReadyOptIn.optInSelection, selectedComponents: [''] } },
+    { ...fullReadyOptIn, optInSelection: { ...fullReadyOptIn.optInSelection, includeDependabot: 'yes' } }
+  ]) {
+    assert.equal(
+      evaluateConsumerOnboardingSuccess({ ...baseSuccess, discoveryPlan: badDp }).reason,
+      'SUCCESS_INPUT_INVALID'
+    );
+  }
+  const getterPkgRepoId = { ...baseSuccess.onboardingPackage };
+  Object.defineProperty(getterPkgRepoId, 'repositoryId', { enumerable: true, get: failTrap });
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: defaultPlan,
+      onboardingPackage: getterPkgRepoId
+    }).reason,
+    'PACKAGE_INVALID'
+  );
+  const getterPolicyRepo = { ...baseSuccess.onboardingPackage.policy };
+  Object.defineProperty(getterPolicyRepo, 'repository', { enumerable: true, get: failTrap });
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: defaultPlan,
+      onboardingPackage: { ...baseSuccess.onboardingPackage, policy: getterPolicyRepo }
+    }).reason,
+    'INVALID_CONSUMER_POLICY'
+  );
+  assert.equal(traps, 0);
   assert.equal(
     evaluateConsumerOnboardingSuccess({
       ...baseSuccess,
@@ -3195,6 +3288,28 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     }).reason,
     'BACKLOG_INVENTORY_INCOMPLETE'
   );
+
+  // Proxy/getter expectedScope is rejected deterministically without invoking traps
+  let scopeTraps = 0;
+  const throwScopeTrap = () => {
+    scopeTraps += 1;
+    throw new Error('expectedScope trap must not execute');
+  };
+  const getterScope = { repository: 'example/spellbook', repositoryId: 900202 };
+  Object.defineProperty(getterScope, 'repository', { enumerable: true, get: throwScopeTrap });
+  for (const badScope of [
+    new Proxy({ repository: 'example/spellbook', repositoryId: 900202 }, { get: throwScopeTrap }),
+    getterScope,
+    { repository: 'invalid-slug', repositoryId: 900202 },
+    { repository: 'example/spellbook', repositoryId: 0 },
+    { repository: 'example/spellbook' }
+  ]) {
+    assert.equal(
+      prioritizeConsumerOnboardingBacklog(spellbookBacklog, badScope).reason,
+      'BACKLOG_DISCOVERY_INVALID'
+    );
+  }
+  assert.equal(scopeTraps, 0);
 
   for (const badBacklog of [
     null,

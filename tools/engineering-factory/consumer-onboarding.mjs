@@ -1537,6 +1537,42 @@ const validRollbackProofShape = rp =>
   nonNegInt(rp.commitsToRevert) &&
   typeof rp.factoryRepositoryUntouched === 'boolean';
 
+const parseDiscoveryPlanSnapshot = dp => {
+  if (dp === null || typeof dp !== 'object' || types.isProxy(dp) ||
+      Object.getPrototypeOf(dp) !== Object.prototype ||
+      !Reflect.ownKeys(dp).every(key => typeof key === 'string' && ownData(dp, key)) ||
+      !ownData(dp, 'valid') || dp.valid !== true ||
+      !ownData(dp, 'plannedFiles') || !dense(dp.plannedFiles, 16) ||
+      !ownData(dp, 'repositoryId') || !posInt(dp.repositoryId) ||
+      !ownData(dp, 'repository') || !repoSlug(dp.repository)) {
+    return null;
+  }
+  let selectedComponents = [];
+  let includeDependabot = false;
+  if (Object.getOwnPropertyDescriptor(dp, 'optInSelection') !== undefined) {
+    const sel = dp.optInSelection;
+    if (sel === null || typeof sel !== 'object' || types.isProxy(sel) ||
+        Object.getPrototypeOf(sel) !== Object.prototype ||
+        !Reflect.ownKeys(sel).every(key => typeof key === 'string' && ownData(sel, key)) ||
+        !ownData(sel, 'selectedComponents') ||
+        !dense(sel.selectedComponents, 16) ||
+        !sel.selectedComponents.every(item => text(item, 80)) ||
+        !ownData(sel, 'includeDependabot') ||
+        typeof sel.includeDependabot !== 'boolean') {
+      return null;
+    }
+    selectedComponents = sel.selectedComponents;
+    includeDependabot = sel.includeDependabot;
+  }
+  return {
+    repository: dp.repository,
+    repositoryId: dp.repositoryId,
+    plannedFileCount: dp.plannedFiles.length,
+    selectedComponents,
+    includeDependabot
+  };
+};
+
 const validAutonomousProofShape = ap =>
   exact(ap, [
     'repository',
@@ -1610,6 +1646,14 @@ export function evaluateConsumerOnboardingSuccess(input) {
     return denyBeforeStage1('SUCCESS_INPUT_INVALID');
   }
 
+  let parsedPlan = null;
+  if (Object.hasOwn(input, 'discoveryPlan')) {
+    parsedPlan = parseDiscoveryPlanSnapshot(input.discoveryPlan);
+    if (parsedPlan === null) {
+      return denyBeforeStage1('SUCCESS_INPUT_INVALID');
+    }
+  }
+
   const optIn = parseOptInSelection(input);
   if (!optIn.ok) {
     if (optIn.kind === 'invalid') return denyBeforeStage1('SUCCESS_INPUT_INVALID');
@@ -1631,36 +1675,6 @@ export function evaluateConsumerOnboardingSuccess(input) {
     (optIn.includeDependabot ? 1 : 0);
   if (u.generatedFileCount !== expectedGeneratedFiles) {
     return denyBeforeStage1('GENERATED_FILES_COUNT_INVALID');
-  }
-  if (Object.hasOwn(input, 'discoveryPlan')) {
-    const dp = input.discoveryPlan;
-    if (dp === null || typeof dp !== 'object' || types.isProxy(dp) ||
-        Object.getPrototypeOf(dp) !== Object.prototype ||
-        !ownData(dp, 'valid') || dp.valid !== true ||
-        !ownData(dp, 'plannedFiles') || !dense(dp.plannedFiles, 16) ||
-        !ownData(dp, 'repositoryId') || !ownData(dp, 'repository') ||
-        typeof dp.repository !== 'string') {
-      return denyBeforeStage1('SUCCESS_INPUT_INVALID');
-    }
-    const planSelected = Object.hasOwn(dp, 'optInSelection') &&
-      dp.optInSelection !== null && typeof dp.optInSelection === 'object' &&
-      !types.isProxy(dp.optInSelection) && ownData(dp.optInSelection, 'selectedComponents') &&
-      dense(dp.optInSelection.selectedComponents, 16)
-      ? dp.optInSelection.selectedComponents
-      : [];
-    const planDependabot = Object.hasOwn(dp, 'optInSelection') &&
-      dp.optInSelection !== null && typeof dp.optInSelection === 'object' &&
-      !types.isProxy(dp.optInSelection) && ownData(dp.optInSelection, 'includeDependabot')
-      ? dp.optInSelection.includeDependabot === true
-      : false;
-    if (dp.plannedFiles.length !== expectedGeneratedFiles ||
-        planDependabot !== optIn.includeDependabot ||
-        !sameData(planSelected, optIn.selectedComponents) ||
-        dp.repositoryId !== input.onboardingPackage?.repositoryId ||
-        (typeof input.onboardingPackage?.policy?.repository === 'string' &&
-          identity(dp.repository) !== identity(input.onboardingPackage.policy.repository))) {
-      return denyBeforeStage1('PLAN_SUCCESS_SELECTION_MISMATCH');
-    }
   }
   if (u.discoveryAndPlanDurationMs > ONBOARDING_SUCCESS_THRESHOLDS.maxDiscoveryAndPlanDurationMs) {
     return denyBeforeStage1('DISCOVERY_DURATION_EXCEEDED');
@@ -1693,12 +1707,19 @@ export function evaluateConsumerOnboardingSuccess(input) {
   if (!pkgCheck.valid) {
     return denyBeforeStage1(pkgCheck.reason);
   }
+  const pkg = input.onboardingPackage;
+  if (parsedPlan !== null &&
+      (parsedPlan.plannedFileCount !== expectedGeneratedFiles ||
+        parsedPlan.includeDependabot !== optIn.includeDependabot ||
+        !sameData(parsedPlan.selectedComponents, optIn.selectedComponents) ||
+        parsedPlan.repositoryId !== pkg.repositoryId ||
+        identity(parsedPlan.repository) !== identity(pkg.policy.repository))) {
+    return denyBeforeStage1('PLAN_SUCCESS_SELECTION_MISMATCH');
+  }
   const catalogedCheckoutSha = TRUSTED_WORKFLOW_CHECKOUT_PINS[pkgCheck.pinnedWorkflowSha];
   if (catalogedCheckoutSha !== undefined && pkgCheck.pinnedCheckoutSha !== catalogedCheckoutSha) {
     return denyBeforeStage1('PIN_SHA_MISMATCH');
   }
-
-  const pkg = input.onboardingPackage;
   if (!Object.hasOwn(ONBOARDING_STACK_PROFILES, pkg.stackProfile)) {
     return denyBeforeStage1('UNSUPPORTED_STACK_PROFILE');
   }
@@ -1973,6 +1994,13 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
       liveDispatch: false,
       telemetryPermissionInferred: false
     });
+
+  if (expectedScope !== null &&
+      (!exact(expectedScope, ['repository', 'repositoryId']) ||
+        !repoSlug(expectedScope.repository) ||
+        !posInt(expectedScope.repositoryId))) {
+    return denyBacklog('BACKLOG_DISCOVERY_INVALID');
+  }
 
   if (!plainAllowed(backlogInput, BACKLOG_INPUT_KEYS) ||
       (Object.hasOwn(backlogInput, 'inventoryComplete') &&
