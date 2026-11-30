@@ -191,10 +191,13 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
   const activeLeases = readOwn(options, 'activeLeases');
   const readLinkedPullRequests = readOwn(options, 'readLinkedPullRequests');
   const readActiveLeases = readOwn(options, 'readActiveLeases');
+  const expiredBotLease = readOwn(options, 'expiredBotLease');
   const strictMode = enforceUniversalClaim ||
     onboardingConsent !== undefined ||
     readLinkedPullRequests !== undefined ||
-    readActiveLeases !== undefined;
+    readActiveLeases !== undefined ||
+    activeLeases !== undefined ||
+    expiredBotLease !== undefined;
 
   if (strictMode) {
     const consentCheck = validateOnboardingConsent(
@@ -213,7 +216,6 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
   const candidatePaths = readOwn(options, 'candidatePaths');
   const candidateGeneration = readOwn(options, 'candidateGeneration');
   const harness = readOwn(options, 'harness');
-  const expiredBotLease = readOwn(options, 'expiredBotLease');
 
   const startedAt = clock();
   const event = {
@@ -276,7 +278,10 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
     expiredBotLease !== undefined;
 
   if (current.state === 'open' && hasClaimInputs) {
-    if (enforceUniversalClaim) {
+    if (expiredBotLease !== undefined && resolvedActiveLeases === undefined) {
+      return blockedTrigger('ACTIVE_LEASES_REQUIRED');
+    }
+    if (strictMode) {
       if (resolvedLinkedPrs === undefined) return blockedTrigger('LINKED_PR_INVENTORY_REQUIRED');
       if (resolvedActiveLeases === undefined) return blockedTrigger('ACTIVE_LEASES_REQUIRED');
     }
@@ -307,9 +312,9 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
       const claimDecision = evaluateUniversalIssueClaim(claimInput);
       if (!claimDecision.eligible) return blockedTrigger(claimDecision.reason);
     } else {
-      if (expiredBotLease !== undefined) return blockedTrigger('ACTIVE_LEASES_REQUIRED');
       const signalCheck = evaluateGitHubIssueSignals(githubIssue);
       if (!signalCheck.ok) return blockedTrigger(signalCheck.reason);
+      if (resolvedLinkedPrs !== undefined) return blockedTrigger('ACTIVE_LEASES_REQUIRED');
     }
   }
 

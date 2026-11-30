@@ -312,6 +312,7 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   clock: () => 500,
   readIdentity: async () => ({...identity, assignees: [], claimLabels: []}),
   onboardingConsent: validSpellbookConsent,
+  openLinkedPullRequests: [],
   activeLeases: [baseCasEntry],
   candidateLane: 'src',
   candidatePaths: ['src/main.ts'],
@@ -323,6 +324,7 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   clock: () => 500,
   readIdentity: async () => ({...identity, assignees: [], claimLabels: []}),
   onboardingConsent: validSpellbookConsent,
+  openLinkedPullRequests: [],
   activeLeases: [{...baseCasEntry, workId: '3030:issue:11', issueNumber: 11}],
   candidateLane: 'ios',
   candidatePaths: ['ios/Other.swift'],
@@ -479,6 +481,7 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
    claimLabels: ['in-progress']
   }),
   onboardingConsent: validSpellbookConsent,
+  openLinkedPullRequests: [],
   activeLeases: [],
   candidateLane: 'ios',
   candidatePaths: ['ios/App.swift'],
@@ -506,6 +509,7 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
    claimLabels: ['in-progress']
   }),
   onboardingConsent: validSpellbookConsent,
+  openLinkedPullRequests: [],
   activeLeases: [baseCasEntry],
   candidateLane: 'ios',
   candidatePaths: ['ios/App.swift'],
@@ -514,4 +518,18 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
  });
  assert.equal(reclaimedWithCas.reconciled, true);
  assert.equal(reclaimedWithCas.reason, 'ISSUE_IDENTITY_MATCHED');
+
+ // Missing lease inventory with openLinkedPullRequests or onboardingConsent MUST fail closed with ACTIVE_LEASES_REQUIRED
+ deny(await reconcileIssueTrigger(baseEnv, {
+  clock: () => 200,
+  readIdentity: async () => ({...identity, assignees: [], claimLabels: []}),
+  openLinkedPullRequests: []
+ }), 'ACTIVE_LEASES_REQUIRED');
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 500,
+  readIdentity: async () => ({...identity, assignees: [], claimLabels: []}),
+  onboardingConsent: validSpellbookConsent,
+  openLinkedPullRequests: []
+ }), 'ACTIVE_LEASES_REQUIRED');
 });

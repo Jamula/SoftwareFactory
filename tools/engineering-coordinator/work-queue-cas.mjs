@@ -690,14 +690,18 @@ export function evaluateUniversalIssueClaim(input) {
     }
     if (entry.targetType === 'issue' && entry.issueNumber === input.candidate.issueNumber &&
         !isLeaseActive(entry, input.nowMs)) {
+      if (entry.status === 'completed') return denyUniversalClaim('WORK_ALREADY_COMPLETED');
+      if (entry.status === 'cancelled') return denyUniversalClaim('WORK_CANCELLED');
+      if (entry.status === 'exhausted') return denyUniversalClaim('RETRY_CEILING_EXHAUSTED');
       if (input.candidate.generation <= entry.generation) {
         return denyUniversalClaim('STALE_GENERATION');
       }
+      const completeBotIdentity = entry.harness !== undefined && entry.agentLogin !== undefined;
       persistedOwnership = {
         repositoryId: entry.repositoryId,
         generation: entry.generation,
-        harness: entry.harness ?? null,
-        agentLogin: entry.agentLogin ?? null,
+        harness: completeBotIdentity ? entry.harness : null,
+        agentLogin: completeBotIdentity ? entry.agentLogin : null,
         expired: entry.leaseExpiresAtMs <= input.nowMs,
         nonTerminal: !TERMINAL_ENTRY_STATUSES.has(entry.status),
         expiresAtMs: entry.leaseExpiresAtMs
@@ -797,113 +801,127 @@ export function buildIssueClaimStampPayload(request) {
   if (snapIssue === null || snapIssue.number !== request.issueNumber) {
     return denyStamp('INVALID_ISSUE_CLAIM_STATE');
   }
-  if (request.expiredBotLease !== undefined || request.activeLeases !== undefined) {
-    if (request.activeLeases === undefined) {
-      return denyStamp('ACTIVE_LEASES_REQUIRED');
-    }
-    if (!nonnegative(request.nowMs) || !positive(request.leaseGeneration)) {
-      return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
-    }
-    const rawLeases = request.activeLeases;
-    if (!isDenseArray(rawLeases, MAX_ENTRIES)) {
+  if (request.activeLeases === undefined) {
+    return denyStamp('ACTIVE_LEASES_REQUIRED');
+  }
+  if (!nonnegative(request.nowMs) ||
+      (request.expiredBotLease !== undefined && !positive(request.leaseGeneration))) {
+    return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
+  }
+  const rawLeases = request.activeLeases;
+  if (!isDenseArray(rawLeases, MAX_ENTRIES)) {
+    return denyStamp('INVALID_ACTIVE_LEASES');
+  }
+  const seenWorkIds = new Set();
+  let heldActiveIssueLease = null;
+  let inactiveIssueLease = null;
+  for (let i = 0; i < rawLeases.length; i++) {
+    const entry = rawLeases[i];
+    if (!isValidQueueEntry(entry) || seenWorkIds.has(entry.workId)) {
       return denyStamp('INVALID_ACTIVE_LEASES');
     }
-    const seenWorkIds = new Set();
-    let heldActiveIssueLease = null;
+    seenWorkIds.add(entry.workId);
+    if (entry.repositoryId !== request.repositoryId || entry.repository !== request.repository) {
+      return denyStamp('CROSS_REPO_CANDIDATE_REJECTED');
+    }
+    if (entry.targetType === 'issue' && entry.issueNumber === request.issueNumber) {
+      if (isLeaseActive(entry, request.nowMs)) {
+        heldActiveIssueLease = entry;
+      } else {
+        inactiveIssueLease = entry;
+      }
+    }
+  }
+
+  if (heldActiveIssueLease !== null) {
+    const harnessMatches = request.actorKind === 'cloud-agent'
+      ? (heldActiveIssueLease.harness === request.harness &&
+         heldActiveIssueLease.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN)
+      : (heldActiveIssueLease.harness === undefined && heldActiveIssueLease.agentLogin === undefined);
+    const callerOwnsHeldLease = request.workerId !== undefined &&
+      positive(request.leaseGeneration) &&
+      heldActiveIssueLease.workerId === request.workerId &&
+      heldActiveIssueLease.generation === request.leaseGeneration &&
+      heldActiveIssueLease.lane === request.lane &&
+      heldActiveIssueLease.ownedPaths.length === request.ownedPaths.length &&
+      heldActiveIssueLease.ownedPaths.every(p => request.ownedPaths.includes(p)) &&
+      harnessMatches;
+    if (!callerOwnsHeldLease) {
+      return denyStamp('DUPLICATE_ISSUE_CLAIM');
+    }
     for (let i = 0; i < rawLeases.length; i++) {
       const entry = rawLeases[i];
-      if (!isValidQueueEntry(entry) || seenWorkIds.has(entry.workId)) {
-        return denyStamp('INVALID_ACTIVE_LEASES');
-      }
-      seenWorkIds.add(entry.workId);
-      if (entry.repositoryId !== request.repositoryId || entry.repository !== request.repository) {
-        return denyStamp('CROSS_REPO_CANDIDATE_REJECTED');
-      }
-      if (entry.targetType === 'issue' && entry.issueNumber === request.issueNumber &&
-          isLeaseActive(entry, request.nowMs)) {
-        heldActiveIssueLease = entry;
+      if (entry.workId === heldActiveIssueLease.workId || !isLeaseActive(entry, request.nowMs)) continue;
+      if (entry.lane === request.lane ||
+          request.ownedPaths.some(cp => entry.ownedPaths.some(ap => pathsOverlap(cp, ap)))) {
+        return denyStamp('PATH_CONFLICT');
       }
     }
-
-    if (heldActiveIssueLease !== null) {
-      const harnessMatches = request.actorKind === 'cloud-agent'
-        ? (heldActiveIssueLease.harness === request.harness &&
-           heldActiveIssueLease.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN)
-        : (heldActiveIssueLease.harness === undefined && heldActiveIssueLease.agentLogin === undefined);
-      const callerOwnsHeldLease = request.workerId !== undefined &&
-        heldActiveIssueLease.workerId === request.workerId &&
-        heldActiveIssueLease.generation === request.leaseGeneration &&
-        heldActiveIssueLease.lane === request.lane &&
-        heldActiveIssueLease.ownedPaths.length === request.ownedPaths.length &&
-        heldActiveIssueLease.ownedPaths.every(p => request.ownedPaths.includes(p)) &&
-        harnessMatches;
-      if (!callerOwnsHeldLease) {
-        return denyStamp('DUPLICATE_ISSUE_CLAIM');
-      }
-      for (let i = 0; i < rawLeases.length; i++) {
-        const entry = rawLeases[i];
-        if (entry.workId === heldActiveIssueLease.workId || !isLeaseActive(entry, request.nowMs)) continue;
-        if (entry.lane === request.lane ||
-            request.ownedPaths.some(cp => entry.ownedPaths.some(ap => pathsOverlap(cp, ap)))) {
-          return denyStamp('PATH_CONFLICT');
-        }
-      }
-      if (request.nowMs < heldActiveIssueLease.claimedAtMs) {
-        return denyStamp('CLOCK_SKEW_REJECTED');
-      }
-      const reclaimOpts = {
-        candidateGeneration: request.leaseGeneration,
-        nowMs: request.nowMs,
-        expectedRepositoryId: request.repositoryId
-      };
-      if (request.harness !== undefined) reclaimOpts.harness = request.harness;
-      if (request.expiredBotLease !== undefined) {
-        reclaimOpts.expiredBotLease = request.expiredBotLease;
-      }
-      const prior = heldActiveIssueLease.predecessorOwnership;
-      if (prior !== undefined) {
-        const canReclaimPriorBotClaim = prior.reclaimedBotClaim &&
-          prior.nonTerminal &&
-          prior.expiresAtMs <= request.nowMs;
-        reclaimOpts.persistedOwnership = {
-          repositoryId: request.repositoryId,
-          generation: prior.generation,
-          harness: prior.harness,
-          agentLogin: prior.agentLogin,
-          expired: canReclaimPriorBotClaim,
-          nonTerminal: canReclaimPriorBotClaim,
-          expiresAtMs: prior.expiresAtMs
-        };
-      } else if (request.expiredBotLease !== undefined) {
-        return denyStamp('INVALID_ISSUE_CLAIM_STATE');
-      }
-      const signalCheck = evaluateGitHubIssueSignals(snapIssue, reclaimOpts);
-      if (!signalCheck.ok) return denyStamp(signalCheck.reason);
-    } else {
-      const claimCheck = evaluateUniversalIssueClaim({
-        repository: request.repository,
+    if (request.nowMs < heldActiveIssueLease.claimedAtMs) {
+      return denyStamp('CLOCK_SKEW_REJECTED');
+    }
+    const reclaimOpts = {
+      candidateGeneration: request.leaseGeneration,
+      nowMs: request.nowMs,
+      expectedRepositoryId: request.repositoryId
+    };
+    if (request.harness !== undefined) reclaimOpts.harness = request.harness;
+    if (request.expiredBotLease !== undefined) {
+      reclaimOpts.expiredBotLease = request.expiredBotLease;
+    }
+    const prior = heldActiveIssueLease.predecessorOwnership;
+    if (prior !== undefined) {
+      const canReclaimPriorBotClaim = prior.reclaimedBotClaim &&
+        prior.nonTerminal &&
+        prior.expiresAtMs <= request.nowMs;
+      reclaimOpts.persistedOwnership = {
         repositoryId: request.repositoryId,
-        candidate: {
-          issueNumber: request.issueNumber,
-          lane: request.lane,
-          ownedPaths: request.ownedPaths,
-          generation: request.leaseGeneration
-        },
-        githubIssue: snapIssue,
-        activeLeases: rawLeases,
-        onboardingConsent: request.onboardingConsent,
-        nowMs: request.nowMs,
-        ...(request.harness !== undefined ? {harness: request.harness} : {}),
-        ...(request.expiredBotLease !== undefined ? {expiredBotLease: request.expiredBotLease} : {})
-      });
-      if (!claimCheck.eligible) return denyStamp(claimCheck.reason);
+        generation: prior.generation,
+        harness: prior.harness,
+        agentLogin: prior.agentLogin,
+        expired: canReclaimPriorBotClaim,
+        nonTerminal: canReclaimPriorBotClaim,
+        expiresAtMs: prior.expiresAtMs
+      };
+    } else if (request.expiredBotLease !== undefined) {
+      return denyStamp('INVALID_ISSUE_CLAIM_STATE');
     }
+    const signalCheck = evaluateGitHubIssueSignals(snapIssue, reclaimOpts);
+    if (!signalCheck.ok) return denyStamp(signalCheck.reason);
+  } else if (request.leaseGeneration !== undefined) {
+    const claimCheck = evaluateUniversalIssueClaim({
+      repository: request.repository,
+      repositoryId: request.repositoryId,
+      candidate: {
+        issueNumber: request.issueNumber,
+        lane: request.lane,
+        ownedPaths: request.ownedPaths,
+        generation: request.leaseGeneration
+      },
+      githubIssue: snapIssue,
+      activeLeases: rawLeases,
+      onboardingConsent: request.onboardingConsent,
+      nowMs: request.nowMs,
+      ...(request.harness !== undefined ? {harness: request.harness} : {}),
+      ...(request.expiredBotLease !== undefined ? {expiredBotLease: request.expiredBotLease} : {})
+    });
+    if (!claimCheck.eligible) return denyStamp(claimCheck.reason);
   } else {
-    if (request.nowMs !== undefined && !nonnegative(request.nowMs)) {
-      return denyStamp('INVALID_CLAIM_STAMP_REQUEST');
+    if (inactiveIssueLease !== null) {
+      if (inactiveIssueLease.status === 'completed') return denyStamp('WORK_ALREADY_COMPLETED');
+      if (inactiveIssueLease.status === 'cancelled') return denyStamp('WORK_CANCELLED');
+      if (inactiveIssueLease.status === 'exhausted') return denyStamp('RETRY_CEILING_EXHAUSTED');
     }
     const signalCheck = evaluateGitHubIssueSignals(snapIssue, {expectedRepositoryId: request.repositoryId});
     if (!signalCheck.ok) return denyStamp(signalCheck.reason);
+    for (let i = 0; i < rawLeases.length; i++) {
+      const entry = rawLeases[i];
+      if (!isLeaseActive(entry, request.nowMs)) continue;
+      if (entry.lane === request.lane ||
+          request.ownedPaths.some(cp => entry.ownedPaths.some(ap => pathsOverlap(cp, ap)))) {
+        return denyStamp('PATH_CONFLICT');
+      }
+    }
   }
 
   return Object.freeze({
@@ -1021,7 +1039,7 @@ export function planUnifiedWorkQueue(input) {
   if (!isDenseArray(shadow.tasks, MAX_ENTRIES)) return denyPlan('INVALID_TASKS');
 
   const rawLeases = input.activeLeases === undefined
-    ? (input.enforceUniversalClaim === true ? null : [])
+    ? (enforceConsent ? null : [])
     : input.activeLeases;
   if (rawLeases === null || !isDenseArray(rawLeases, MAX_ENTRIES)) return denyPlan('INVALID_ACTIVE_LEASES');
 
@@ -1646,11 +1664,12 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
         expectedRepositoryId: snapCandidate.repositoryId
       };
       if (existing !== null) {
+        const existingCompleteBot = existing.harness !== undefined && existing.agentLogin !== undefined;
         reclaimOpts.persistedOwnership = {
           repositoryId: existing.repositoryId,
           generation: existing.generation,
-          harness: existing.harness ?? null,
-          agentLogin: existing.agentLogin ?? null,
+          harness: existingCompleteBot ? existing.harness : null,
+          agentLogin: existingCompleteBot ? existing.agentLogin : null,
           expired: existing.leaseExpiresAtMs <= claimNowMs,
           nonTerminal: !TERMINAL_ENTRY_STATUSES.has(existing.status),
           expiresAtMs: existing.leaseExpiresAtMs
@@ -1663,10 +1682,11 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
         return {abort: true, result: denyMutation(signalCheck.reason)};
       }
       if (existing !== null) {
+        const existingCompleteBot = existing.harness !== undefined && existing.agentLogin !== undefined;
         validatedPredecessorOwnership = {
           generation: existing.generation,
-          harness: existing.harness ?? null,
-          agentLogin: existing.agentLogin ?? null,
+          harness: existingCompleteBot ? existing.harness : null,
+          agentLogin: existingCompleteBot ? existing.agentLogin : null,
           expiresAtMs: existing.leaseExpiresAtMs,
           nonTerminal: !TERMINAL_ENTRY_STATUSES.has(existing.status),
           reclaimedBotClaim: signalCheck.reclaimedExpiredBotLease === true

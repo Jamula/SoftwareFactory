@@ -1435,6 +1435,11 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     evaluateAutonomousCloudAgentAdmission(missingLeases).admissionCode,
     'WORK_QUEUE_LEASES_REQUIRED'
   );
+  // evaluateCloudAgentAdmission ALSO requires workQueueLeases whenever universal claim inputs (githubIssue / onboardingConsent) are present!
+  assert.equal(
+    evaluateCloudAgentAdmission(missingLeases).admissionCode,
+    'WORK_QUEUE_LEASES_REQUIRED'
+  );
   const missingIssueSnap = makeSpellbookFixture({
     candidate: {
       issue: 7,
@@ -1984,6 +1989,110 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     }
   }));
   assert.equal(sameGenPoolCasConflict.admissionCode, 'ISSUE_ALREADY_ASSIGNED');
+
+  // Incomplete pool record (harness without agentLogin) or human/unattributed CAS record at same generation MUST NOT authorize bot reclamation!
+  assert.equal(evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
+    workerPool: {
+      ...makeFixture().workerPool,
+      reservations: [
+        {...makeFixture().workerPool.reservations[0], repositoryId: spellbookRepoId},
+        {
+          reservationId: 'res-expired-incomplete-7',
+          repositoryId: spellbookRepoId,
+          issue: 7,
+          pr: null,
+          lane: 'admission',
+          paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+          leaseGeneration: 2,
+          expiresAtMs: nowMs,
+          harness: 'copilot-cloud-agent'
+        }
+      ]
+    },
+    workQueueLeases: [
+      {
+        workId: '3030:issue:7',
+        targetType: 'issue',
+        repositoryId: spellbookRepoId,
+        issueNumber: 7,
+        pullNumber: null,
+        lane: 'admission',
+        ownedPaths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+        status: 'requeued',
+        generation: 2,
+        leaseExpiresAtMs: nowMs,
+        executionDeadlineMs: nowMs + 60_000,
+        harness: 'copilot-cloud-agent',
+        agentLogin: 'copilot-swe-agent[bot]'
+      }
+    ],
+    candidate: {
+      issue: 7,
+      pr: null,
+      lane: 'admission',
+      paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+      leaseGeneration: 3,
+      leaseExpiresAtMs: nowMs + 300_000,
+      githubIssue: {
+        number: 7,
+        state: 'open',
+        assignees: ['copilot-swe-agent[bot]'],
+        labels: ['in-progress'],
+        openLinkedPullRequests: []
+      }
+    }
+  })).admissionCode, 'ISSUE_ALREADY_ASSIGNED');
+
+  assert.equal(evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
+    workerPool: {
+      ...makeFixture().workerPool,
+      reservations: [
+        {...makeFixture().workerPool.reservations[0], repositoryId: spellbookRepoId},
+        {
+          reservationId: 'res-expired-bot-7',
+          repositoryId: spellbookRepoId,
+          issue: 7,
+          pr: null,
+          lane: 'admission',
+          paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+          leaseGeneration: 2,
+          expiresAtMs: nowMs,
+          harness: 'copilot-cloud-agent',
+          agentLogin: 'copilot-swe-agent[bot]'
+        }
+      ]
+    },
+    workQueueLeases: [
+      {
+        workId: '3030:issue:7',
+        targetType: 'issue',
+        repositoryId: spellbookRepoId,
+        issueNumber: 7,
+        pullNumber: null,
+        lane: 'admission',
+        ownedPaths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+        status: 'requeued',
+        generation: 2,
+        leaseExpiresAtMs: nowMs,
+        executionDeadlineMs: nowMs + 60_000
+      }
+    ],
+    candidate: {
+      issue: 7,
+      pr: null,
+      lane: 'admission',
+      paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+      leaseGeneration: 3,
+      leaseExpiresAtMs: nowMs + 300_000,
+      githubIssue: {
+        number: 7,
+        state: 'open',
+        assignees: ['copilot-swe-agent[bot]'],
+        labels: ['in-progress'],
+        openLinkedPullRequests: []
+      }
+    }
+  })).admissionCode, 'ISSUE_ALREADY_ASSIGNED');
 
   // workQueueLeases: DUPLICATE_ISSUE_CLAIM, PATH_CONFLICT, STALE_FENCED_GENERATION, CROSS_REPO_WORK_QUEUE_LEASE, future requeued / missing harness denial, reclamation, and invalid
   const baseWorkLease = {

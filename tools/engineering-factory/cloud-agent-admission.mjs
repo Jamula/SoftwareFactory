@@ -400,13 +400,20 @@ function mergePoolIssueOwnership(a, b) {
   if (b === null) return a;
   if (a.generation > b.generation) return a;
   if (b.generation > a.generation) return b;
+  const bothCompleteMatch = a.harness !== null &&
+    a.harness === b.harness &&
+    a.agentLogin !== null &&
+    a.agentLogin === b.agentLogin;
+  const sameExpiry = a.expiresAtMs === b.expiresAtMs;
   return {
     repositoryId: a.repositoryId,
     generation: a.generation,
-    harness: a.harness === b.harness ? a.harness : null,
-    agentLogin: a.agentLogin === b.agentLogin ? a.agentLogin : null,
-    expired: a.expired && b.expired,
-    nonTerminal: a.nonTerminal && b.nonTerminal
+    harness: bothCompleteMatch ? a.harness : null,
+    agentLogin: bothCompleteMatch ? a.agentLogin : null,
+    hasIdentityFields: Boolean(a.hasIdentityFields || b.hasIdentityFields),
+    expired: a.expired && b.expired && sameExpiry,
+    nonTerminal: a.nonTerminal && b.nonTerminal,
+    ...(sameExpiry && a.expiresAtMs !== undefined ? {expiresAtMs: a.expiresAtMs} : {})
   };
 }
 
@@ -415,15 +422,20 @@ function reconcilePoolAndCasOwnership(poolOwn, casOwn) {
   if (poolOwn === null) return casOwn;
   if (casOwn.generation > poolOwn.generation) return casOwn;
   if (poolOwn.generation > casOwn.generation) return poolOwn;
-  const harnessConflict = poolOwn.harness !== null && casOwn.harness !== null && poolOwn.harness !== casOwn.harness;
-  const loginConflict = poolOwn.agentLogin !== null && casOwn.agentLogin !== null && poolOwn.agentLogin !== casOwn.agentLogin;
+  const casHasCompleteBot = casOwn.harness !== null && casOwn.agentLogin !== null;
+  const poolCompatible = !poolOwn.hasIdentityFields ||
+    (poolOwn.harness === casOwn.harness && poolOwn.agentLogin === casOwn.agentLogin);
+  const sameBotIdentity = casHasCompleteBot && poolCompatible;
+  const sameExpiry = poolOwn.expiresAtMs === casOwn.expiresAtMs;
   return {
     repositoryId: casOwn.repositoryId,
     generation: casOwn.generation,
-    harness: harnessConflict || loginConflict ? null : (casOwn.harness ?? poolOwn.harness),
-    agentLogin: harnessConflict || loginConflict ? null : (casOwn.agentLogin ?? poolOwn.agentLogin),
-    expired: poolOwn.expired && casOwn.expired,
-    nonTerminal: poolOwn.nonTerminal && casOwn.nonTerminal
+    harness: sameBotIdentity ? casOwn.harness : null,
+    agentLogin: sameBotIdentity ? casOwn.agentLogin : null,
+    hasIdentityFields: Boolean(poolOwn.hasIdentityFields || casOwn.hasIdentityFields),
+    expired: poolOwn.expired && casOwn.expired && sameExpiry,
+    nonTerminal: poolOwn.nonTerminal && casOwn.nonTerminal,
+    ...(sameExpiry && casOwn.expiresAtMs !== undefined ? {expiresAtMs: casOwn.expiresAtMs} : {})
   };
 }
 
@@ -504,13 +516,17 @@ function evaluateWorkQueueLeasesForAdmission(
       if (candidate.leaseGeneration <= entry.generation) {
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
       }
+      const hasIdentityFields = Object.hasOwn(entry, 'harness') || Object.hasOwn(entry, 'agentLogin');
+      const completeBotIdentity = Object.hasOwn(entry, 'harness') && Object.hasOwn(entry, 'agentLogin');
       persistedOwnership = mergePoolIssueOwnership(persistedOwnership, {
         repositoryId: entry.repositoryId,
         generation: entry.generation,
-        harness: Object.hasOwn(entry, 'harness') ? entry.harness : null,
-        agentLogin: Object.hasOwn(entry, 'agentLogin') ? entry.agentLogin : null,
+        harness: completeBotIdentity ? entry.harness : null,
+        agentLogin: completeBotIdentity ? entry.agentLogin : null,
+        hasIdentityFields,
         expired: entry.leaseExpiresAtMs <= nowMs,
-        nonTerminal: !TERMINAL_WORK_QUEUE_STATUSES.has(entry.status)
+        nonTerminal: !TERMINAL_WORK_QUEUE_STATUSES.has(entry.status),
+        expiresAtMs: entry.leaseExpiresAtMs
       });
     }
   }
@@ -570,7 +586,7 @@ function evaluateCandidateAndPool(
         !positive(r.leaseGeneration) || !nonneg(r.expiresAtMs) ||
         (Object.hasOwn(r, 'repositoryId') && !positive(r.repositoryId)) ||
         (Object.hasOwn(r, 'harness') && !SUPPORTED_HARNESSES.includes(r.harness)) ||
-        (Object.hasOwn(r, 'agentLogin') && typeof r.agentLogin !== 'string')) {
+        (Object.hasOwn(r, 'agentLogin') && (!Object.hasOwn(r, 'harness') || typeof r.agentLogin !== 'string'))) {
       return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORKER_POOL_OR_RESERVATIONS_INVALID')};
     }
     if (Object.hasOwn(r, 'repositoryId')) {
@@ -592,14 +608,20 @@ function evaluateCandidateAndPool(
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION')};
       }
       if (r.issue === candidate.issue) {
-        const repoScoped = Object.hasOwn(r, 'repositoryId') && r.repositoryId === expectedRepositoryId;
+        const hasIdentityFields = Object.hasOwn(r, 'harness') || Object.hasOwn(r, 'agentLogin');
+        const completeBotIdentity = Object.hasOwn(r, 'repositoryId') &&
+          r.repositoryId === expectedRepositoryId &&
+          Object.hasOwn(r, 'harness') &&
+          Object.hasOwn(r, 'agentLogin');
         poolPersistedOwnership = mergePoolIssueOwnership(poolPersistedOwnership, {
           repositoryId: expectedRepositoryId,
           generation: r.leaseGeneration,
-          harness: repoScoped && Object.hasOwn(r, 'harness') ? r.harness : null,
-          agentLogin: repoScoped && Object.hasOwn(r, 'agentLogin') ? r.agentLogin : null,
+          harness: completeBotIdentity ? r.harness : null,
+          agentLogin: completeBotIdentity ? r.agentLogin : null,
+          hasIdentityFields,
           expired: true,
-          nonTerminal: true
+          nonTerminal: true,
+          expiresAtMs: r.expiresAtMs
         });
       }
       continue;
@@ -697,7 +719,10 @@ function evaluateCandidateAndPool(
       nowMs,
       expectedRepositoryId
     };
-    if (persistedOwnership !== null) reclaimOpts.persistedOwnership = persistedOwnership;
+    if (persistedOwnership !== null) {
+      const {hasIdentityFields: _hasIdentityFields, ...cleanPersistedOwnership} = persistedOwnership;
+      reclaimOpts.persistedOwnership = cleanPersistedOwnership;
+    }
     if (Object.hasOwn(candidate, 'expiredBotLease')) {
       reclaimOpts.expiredBotLease = candidate.expiredBotLease;
     }
@@ -818,7 +843,16 @@ function evaluateCloudAgentAdmissionCore(input, forceAutonomous) {
   const modelDenial = evaluateModelCapability(input.model);
   if (modelDenial) return modelDenial;
 
-  const requireUniversalBundle = forceAutonomous || input.enforceUniversalClaim === true;
+  const candidateHasUniversalFields = input.candidate !== null &&
+    typeof input.candidate === 'object' &&
+    !types.isProxy(input.candidate) &&
+    Object.getPrototypeOf(input.candidate) === Object.prototype &&
+    (Object.hasOwn(input.candidate, 'githubIssue') || Object.hasOwn(input.candidate, 'expiredBotLease'));
+  const requireUniversalBundle = forceAutonomous ||
+    input.enforceUniversalClaim === true ||
+    Object.hasOwn(input, 'onboardingConsent') ||
+    Object.hasOwn(input, 'workQueueLeases') ||
+    candidateHasUniversalFields;
 
   const billingCheck = evaluateBillingAndCredits(
     input.billingEntitlement,

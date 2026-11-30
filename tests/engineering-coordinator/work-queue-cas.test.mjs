@@ -3593,6 +3593,7 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     traceparent: TRACE,
     onboardingConsent: approvedConsent,
     githubIssue: openUnclaimedIssue,
+    activeLeases: [],
     nowMs: 20_000
   });
   assert.deepEqual(localStamp, {
@@ -3719,6 +3720,21 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
       onboardingConsent: approvedConsent,
       githubIssue: openUnclaimedIssue,
       stop: false,
+      nowMs: 20_000
+    }, 'ACTIVE_LEASES_REQUIRED'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      onboardingConsent: approvedConsent,
+      githubIssue: openUnclaimedIssue,
+      activeLeases: [],
+      stop: false,
       nowMs: -1
     }, 'INVALID_CLAIM_STAMP_REQUEST'],
     [{
@@ -3791,7 +3807,9 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
       ownedPaths: ['src/index.ts'],
       stop: false,
       onboardingConsent: approvedConsent,
-      githubIssue: {...openUnclaimedIssue, assignees: ['other-dev']}
+      githubIssue: {...openUnclaimedIssue, assignees: ['other-dev']},
+      activeLeases: [],
+      nowMs: 20_000
     }, 'ISSUE_ALREADY_ASSIGNED']
   ]) {
     assert.equal(buildIssueClaimStampPayload(badStamp).reason, expectedReason);
@@ -4986,6 +5004,62 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
       }).reason,
       'INVALID_ACTIVE_LEASES'
     );
+  }
+
+  // Local/human pre-CAS stamp checks activeLeases for PATH_CONFLICT and terminal issue statuses!
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'local-session',
+    assignee: 'cyrusjamula',
+    lane: 'ios',
+    ownedPaths: ['ios/Other.swift'],
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: openUnclaimedIssue,
+    activeLeases: prCollisionStore.readRef().state.entries,
+    nowMs: 20_000
+  }).reason, 'PATH_CONFLICT');
+  for (const [terminalStatus, expectedCode] of [
+    ['completed', 'WORK_ALREADY_COMPLETED'],
+    ['cancelled', 'WORK_CANCELLED'],
+    ['exhausted', 'RETRY_CEILING_EXHAUSTED']
+  ]) {
+    const terminalEntry = {
+      ...prCollisionStore.readRef().state.entries[1],
+      workId: '3030:issue:77',
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      status: terminalStatus,
+      leaseExpiresAtMs: 10_000
+    };
+    assert.equal(evaluateUniversalIssueClaim({
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 5},
+      githubIssue: openUnclaimedIssue,
+      activeLeases: [terminalEntry],
+      onboardingConsent: approvedConsent,
+      nowMs: 20_000
+    }).reason, expectedCode);
+    assert.equal(buildIssueClaimStampPayload({
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      stop: false,
+      onboardingConsent: approvedConsent,
+      githubIssue: openUnclaimedIssue,
+      activeLeases: [terminalEntry],
+      nowMs: 20_000
+    }).reason, expectedCode);
   }
 });
 
