@@ -1556,7 +1556,8 @@ const parseDiscoveryPlanSnapshot = dp => {
       !unique(dp.plannedFiles.map(f => identity(f.path))) ||
       !ownData(dp, 'repositoryId') || !posInt(dp.repositoryId) ||
       !ownData(dp, 'repository') || !repoSlug(dp.repository) ||
-      !ownData(dp, 'stackProfile') || !Object.hasOwn(ONBOARDING_STACK_PROFILES, dp.stackProfile) ||
+      !ownData(dp, 'stackProfile') || !text(dp.stackProfile, 80) ||
+      !Object.hasOwn(ONBOARDING_STACK_PROFILES, dp.stackProfile) ||
       !ownData(dp, 'workflowPin') || !verifyWorkflowPin(dp.workflowPin).valid ||
       !ownData(dp, 'policy') || !strictPolicyShape(dp.policy) ||
       dp.policy.mode !== 'disabled' || dp.policy.killSwitch !== true ||

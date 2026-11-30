@@ -2985,6 +2985,8 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     { ...defaultPlan, plannedFiles: [{ path: '../escape.yml', content: 'x' }, defaultPlan.plannedFiles[1]] },
     { ...defaultPlan, plannedFiles: [defaultPlan.plannedFiles[0], { ...defaultPlan.plannedFiles[0] }] },
     { ...defaultPlan, stackProfile: 'unknown-profile' },
+    { ...defaultPlan, stackProfile: { [Symbol.toPrimitive]: failTrap, toString: failTrap } },
+    { ...defaultPlan, stackProfile: new Proxy({}, { get: failTrap }) },
     { ...defaultPlan, workflowPin: { ...defaultPlan.workflowPin, reviewedWorkflowSha: 'bad' } },
     { ...defaultPlan, policy: null },
     { ...defaultPlan, policy: { ...defaultPlan.policy, mode: 'shadow' } },
