@@ -2976,13 +2976,29 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     { ...fullReadyOptIn, optInSelection: new Proxy({ ...fullReadyOptIn.optInSelection }, { get: failTrap }) },
     { ...fullReadyOptIn, optInSelection: innerGetterOptIn },
     { ...fullReadyOptIn, optInSelection: { ...fullReadyOptIn.optInSelection, selectedComponents: [''] } },
-    { ...fullReadyOptIn, optInSelection: { ...fullReadyOptIn.optInSelection, includeDependabot: 'yes' } }
+    { ...fullReadyOptIn, optInSelection: { ...fullReadyOptIn.optInSelection, includeDependabot: 'yes' } },
+    { ...defaultPlan, plannedFiles: [null, null] },
+    { ...defaultPlan, plannedFiles: [{ path: '../escape.yml', content: 'x' }, defaultPlan.plannedFiles[1]] },
+    { ...defaultPlan, plannedFiles: [defaultPlan.plannedFiles[0], { ...defaultPlan.plannedFiles[0] }] }
   ]) {
     assert.equal(
       evaluateConsumerOnboardingSuccess({ ...baseSuccess, discoveryPlan: badDp }).reason,
       'SUCCESS_INPUT_INVALID'
     );
   }
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      discoveryPlan: {
+        ...defaultPlan,
+        plannedFiles: [
+          { path: '.github/workflows/unexpected.yml', content: 'name: bad\n' },
+          defaultPlan.plannedFiles[1]
+        ]
+      }
+    }).reason,
+    'PLAN_SUCCESS_SELECTION_MISMATCH'
+  );
   const getterPkgRepoId = { ...baseSuccess.onboardingPackage };
   Object.defineProperty(getterPkgRepoId, 'repositoryId', { enumerable: true, get: failTrap });
   assert.equal(
@@ -3182,7 +3198,7 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
   );
 
   // Missing or unknown workQueueLeases defers candidates with WORK_QUEUE_LEASE_UNKNOWN and keeps planApprovalReady === false
-  const missingLeaseEvidence = { ...spellbookBacklog, priorReadinessIssues: [], userAgreedPriorityIssueNumbers: [] };
+  const missingLeaseEvidence = { ...spellbookBacklog, priorReadinessIssues: [] };
   delete missingLeaseEvidence.workQueueLeases;
   const unknownLeasesResult = prioritizeConsumerOnboardingBacklog(missingLeaseEvidence);
   assert.equal(unknownLeasesResult.valid, true);
@@ -3192,6 +3208,30 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     unknownLeasesResult.deferredIssues.find(d => d.number === 17)?.reason,
     'WORK_QUEUE_LEASE_UNKNOWN'
   );
+  // Empty userAgreedPriorityIssueNumbers on a nonempty backlog fails closed instead of marking planApprovalReady: true
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      priorReadinessIssues: [],
+      userAgreedPriorityIssueNumbers: []
+    }).reason,
+    'EMPTY_USER_PRIORITY_AGREEMENT'
+  );
+  // Empty userAgreedPriorityIssueNumbers on an empty greenfield backlog is valid
+  const emptyGreenfieldAgreed = prioritizeConsumerOnboardingBacklog({
+    inventoryComplete: true,
+    workQueueLeases: {
+      repository: 'example/spellbook',
+      repositoryId: 900202,
+      state: 'absent',
+      activeIssueNumbers: []
+    },
+    milestones: [],
+    issues: [],
+    userAgreedPriorityIssueNumbers: []
+  });
+  assert.equal(emptyGreenfieldAgreed.valid, true);
+  assert.equal(emptyGreenfieldAgreed.planApprovalReady, true);
   assert.equal(
     prioritizeConsumerOnboardingBacklog({
       ...spellbookBacklog,

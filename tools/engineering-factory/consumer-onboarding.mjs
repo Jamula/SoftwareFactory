@@ -1543,6 +1543,14 @@ const parseDiscoveryPlanSnapshot = dp => {
       !Reflect.ownKeys(dp).every(key => typeof key === 'string' && ownData(dp, key)) ||
       !ownData(dp, 'valid') || dp.valid !== true ||
       !ownData(dp, 'plannedFiles') || !dense(dp.plannedFiles, 16) ||
+      !dp.plannedFiles.every(
+        f => exact(f, ['path', 'content']) &&
+          repoPath(f.path) &&
+          typeof f.content === 'string' &&
+          f.content.length > 0 &&
+          f.content.length <= 65_536
+      ) ||
+      !unique(dp.plannedFiles.map(f => identity(f.path))) ||
       !ownData(dp, 'repositoryId') || !posInt(dp.repositoryId) ||
       !ownData(dp, 'repository') || !repoSlug(dp.repository)) {
     return null;
@@ -1567,7 +1575,7 @@ const parseDiscoveryPlanSnapshot = dp => {
   return {
     repository: dp.repository,
     repositoryId: dp.repositoryId,
-    plannedFileCount: dp.plannedFiles.length,
+    plannedPaths: dp.plannedFiles.map(f => f.path),
     selectedComponents,
     includeDependabot
   };
@@ -1707,9 +1715,15 @@ export function evaluateConsumerOnboardingSuccess(input) {
   if (!pkgCheck.valid) {
     return denyBeforeStage1(pkgCheck.reason);
   }
+  const expectedPlannedPaths = [
+    WORKFLOW_FILE_PATH,
+    POLICY_FILE_PATH,
+    ...(optIn.selectedComponents.includes('copilot-setup-steps') ? [COPILOT_SETUP_STEPS_PATH] : []),
+    ...(optIn.includeDependabot ? [DEPENDABOT_FILE_PATH] : [])
+  ];
   const pkg = input.onboardingPackage;
   if (parsedPlan !== null &&
-      (parsedPlan.plannedFileCount !== expectedGeneratedFiles ||
+      (!sameData(parsedPlan.plannedPaths, expectedPlannedPaths) ||
         parsedPlan.includeDependabot !== optIn.includeDependabot ||
         !sameData(parsedPlan.selectedComponents, optIn.selectedComponents) ||
         parsedPlan.repositoryId !== pkg.repositoryId ||
@@ -2066,6 +2080,9 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
 
   if (!Object.hasOwn(backlogInput, 'inventoryComplete') || !backlogInput.inventoryComplete) {
     return denyBacklog('BACKLOG_INVENTORY_INCOMPLETE');
+  }
+  if (hasUserAgreed && backlogInput.issues.length > 0 && agreedList.length === 0) {
+    return denyBacklog('EMPTY_USER_PRIORITY_AGREEMENT');
   }
 
   const issueNumberSet = new Set(backlogInput.issues.map(i => i.number));
