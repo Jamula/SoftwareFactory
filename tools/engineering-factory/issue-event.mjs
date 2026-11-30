@@ -307,17 +307,8 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
       const claimDecision = evaluateUniversalIssueClaim(claimInput);
       if (!claimDecision.eligible) return blockedTrigger(claimDecision.reason);
     } else {
-      let reclaimOpts = null;
-      if (expiredBotLease !== undefined || harness !== undefined || candidateGeneration !== undefined) {
-        reclaimOpts = {
-          nowMs: finishedAt,
-          expectedRepositoryId: repositoryId
-        };
-        if (harness !== undefined) reclaimOpts.harness = harness;
-        if (expiredBotLease !== undefined) reclaimOpts.expiredBotLease = expiredBotLease;
-        if (candidateGeneration !== undefined) reclaimOpts.candidateGeneration = candidateGeneration;
-      }
-      const signalCheck = evaluateGitHubIssueSignals(githubIssue, reclaimOpts);
+      if (expiredBotLease !== undefined) return blockedTrigger('ACTIVE_LEASES_REQUIRED');
+      const signalCheck = evaluateGitHubIssueSignals(githubIssue);
       if (!signalCheck.ok) return blockedTrigger(signalCheck.reason);
     }
   }

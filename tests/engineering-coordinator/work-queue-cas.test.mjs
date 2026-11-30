@@ -3636,6 +3636,7 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     onboardingConsent: approvedConsent,
     githubIssue: botClaimedIssue,
     expiredBotLease: validExpiredBotLease,
+    activeLeases: [],
     nowMs: 10_000
   });
   assert.equal(cloudReclaimStamp.ok, true);
@@ -3730,10 +3731,28 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
       assignee: 'copilot-swe-agent[bot]',
       lane: 'src',
       ownedPaths: ['src/index.ts'],
+      leaseGeneration: 3,
+      nowMs: 10_000,
       stop: false,
       onboardingConsent: approvedConsent,
       githubIssue: botClaimedIssue,
       expiredBotLease: validExpiredBotLease
+    }, 'ACTIVE_LEASES_REQUIRED'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'cloud-agent',
+      harness: 'copilot-cloud-agent',
+      assignee: 'copilot-swe-agent[bot]',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      stop: false,
+      onboardingConsent: approvedConsent,
+      githubIssue: botClaimedIssue,
+      expiredBotLease: validExpiredBotLease,
+      activeLeases: []
     }, 'INVALID_CLAIM_STAMP_REQUEST'],
     [{
       repository: spellbookRepo,
@@ -4526,12 +4545,19 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     nowMs: 30_000,
     expectedRepositoryId: spellbookRepoId,
     persistedOwnership: {
+      repositoryId: spellbookRepoId,
       generation: 2,
       harness: 'copilot-sdk',
       agentLogin: 'copilot-swe-agent[bot]',
       expired: true,
       nonTerminal: true
     }
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  // Bare casEntryReclaimAuthorized boolean bypass is rejected fail-closed
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    casEntryReclaimAuthorized: true
   }).reason, 'INVALID_ISSUE_CLAIM_STATE');
 
   assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
@@ -4541,6 +4567,81 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
     expectedRepositoryId: spellbookRepoId,
     persistedOwnership: {bad: true}
   }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  // Pre-stamp CAS-vs-GitHub scheduling race & PR-number vs issue-ID collision do NOT halt unrelated lanes!
+  const prCollisionStore = createInMemoryWorkQueueRefStore();
+  await claimWorkQueueLease({
+    refStore: prCollisionStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'pull_request',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      pullNumber: 77,
+      headSha: HEAD_A,
+      lane: 'docs',
+      ownedPaths: ['docs/guide.md'],
+      workerId: 'spellbook-pr-worker',
+      runId: 6001,
+      leaseTtlMs: 60_000
+    },
+    nowMs: 10_000
+  });
+  await claimAutonomousIssueLease({
+    refStore: prCollisionStore,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 88,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-issue-worker',
+      runId: 6002,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  });
+
+  const raceSafePlan = planUnifiedWorkQueue({
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    repositoryId: spellbookRepoId,
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 3,
+      quotaVerified: true,
+      tasks: [
+        // Issue #88 has an active CAS lease, but GitHub issue snapshot has NOT been stamped yet (assignees: [], labels: [])!
+        {
+          id: 88,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/App.swift'],
+          githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}
+        },
+        // Issue #77 shares numeric ID 77 with active PR #77 in 'docs' lane -> schedules cleanly on 'src' lane!
+        {
+          id: 77,
+          priority: 1,
+          state: 'approved',
+          dependencies: [],
+          paths: ['src/app.ts'],
+          githubIssue: openUnclaimedIssue
+        }
+      ]
+    },
+    onboardingConsent: approvedConsent,
+    activeLeases: prCollisionStore.readRef().state.entries,
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  });
+  assert.deepEqual(raceSafePlan.readyIds, [77]);
 });
 
 

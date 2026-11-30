@@ -447,7 +447,29 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   readIdentity: async () => getterCurrent
  }), 'IDENTITY_UNKNOWN');
 
- // Reclaims expired bot lease owned by the same authorized harness with newer generation
+ // Reclaiming expiredBotLease without activeLeases fails closed with ACTIVE_LEASES_REQUIRED
+ deny(await reconcileIssueTrigger(spellbookEnv, {
+  scope: spellbookScope,
+  clock: () => 70_000,
+  readIdentity: async () => ({
+   ...identity,
+   assignees: ['copilot-swe-agent[bot]'],
+   claimLabels: ['in-progress']
+  }),
+  onboardingConsent: validSpellbookConsent,
+  harness: 'copilot-cloud-agent',
+  candidateGeneration: 2,
+  expiredBotLease: {
+   repositoryId: 3030,
+   issueNumber: 42,
+   harness: 'copilot-cloud-agent',
+   agentLogin: 'copilot-swe-agent[bot]',
+   generation: 1,
+   expiresAtMs: 60_100
+  }
+ }), 'ACTIVE_LEASES_REQUIRED');
+
+ // Reclaims expired bot lease owned by the same authorized harness with newer generation AND verified activeLeases
  const reclaimed = await reconcileIssueTrigger(spellbookEnv, {
   scope: spellbookScope,
   clock: () => 70_000,
@@ -457,6 +479,9 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
    claimLabels: ['in-progress']
   }),
   onboardingConsent: validSpellbookConsent,
+  activeLeases: [],
+  candidateLane: 'ios',
+  candidatePaths: ['ios/App.swift'],
   harness: 'copilot-cloud-agent',
   candidateGeneration: 2,
   expiredBotLease: {

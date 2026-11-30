@@ -401,6 +401,7 @@ function mergePoolIssueOwnership(a, b) {
   if (a.generation > b.generation) return a;
   if (b.generation > a.generation) return b;
   return {
+    repositoryId: a.repositoryId,
     generation: a.generation,
     harness: a.harness === b.harness ? a.harness : null,
     agentLogin: a.agentLogin === b.agentLogin ? a.agentLogin : null,
@@ -417,6 +418,7 @@ function reconcilePoolAndCasOwnership(poolOwn, casOwn) {
   const harnessConflict = poolOwn.harness !== null && casOwn.harness !== null && poolOwn.harness !== casOwn.harness;
   const loginConflict = poolOwn.agentLogin !== null && casOwn.agentLogin !== null && poolOwn.agentLogin !== casOwn.agentLogin;
   return {
+    repositoryId: casOwn.repositoryId,
     generation: casOwn.generation,
     harness: harnessConflict || loginConflict ? null : (casOwn.harness ?? poolOwn.harness),
     agentLogin: harnessConflict || loginConflict ? null : (casOwn.agentLogin ?? poolOwn.agentLogin),
@@ -503,6 +505,7 @@ function evaluateWorkQueueLeasesForAdmission(
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
       }
       persistedOwnership = mergePoolIssueOwnership(persistedOwnership, {
+        repositoryId: entry.repositoryId,
         generation: entry.generation,
         harness: Object.hasOwn(entry, 'harness') ? entry.harness : null,
         agentLogin: Object.hasOwn(entry, 'agentLogin') ? entry.agentLogin : null,
@@ -591,6 +594,7 @@ function evaluateCandidateAndPool(
       if (r.issue === candidate.issue) {
         const repoScoped = Object.hasOwn(r, 'repositoryId') && r.repositoryId === expectedRepositoryId;
         poolPersistedOwnership = mergePoolIssueOwnership(poolPersistedOwnership, {
+          repositoryId: expectedRepositoryId,
           generation: r.leaseGeneration,
           harness: repoScoped && Object.hasOwn(r, 'harness') ? r.harness : null,
           agentLogin: repoScoped && Object.hasOwn(r, 'agentLogin') ? r.agentLogin : null,
