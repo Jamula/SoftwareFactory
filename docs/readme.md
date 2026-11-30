@@ -1,6 +1,6 @@
 # SoftwareFactory Documentation Index
 
-Complete index of all shipped guides under `docs/`, organized by domain. See also [Repository README](../README.md) · [Contributing](../CONTRIBUTING.md) · [Agent rules](../AGENTS.md) · [Security policy](../SECURITY.md).
+Complete index of all shipped guides under `docs/`, organized by domain. See also [Repository README](../README.md) · [Decentralized onboarding](onboarding.md) · [KPI & telemetry spec](kpi-metrics.md) · [Contributing](../CONTRIBUTING.md) · [Agent rules](../AGENTS.md) · [Security policy](../SECURITY.md).
 
 ## 1. Core architecture, roadmap, and standards
 
@@ -41,15 +41,17 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Portable Engineering Coordinator](engineering-coordinator.md) | Engineers | Provider-neutral lane planner (`planner.mjs`), bounded TTL runner (`coordinator.mjs`), and closed project schema |
 | [Coordinator event journal](coordinator-event-journal.md) | Engineers | Bounded 10,000-entry deduplicated local SQLite reconciliation journal (`event-journal.mjs`) |
 | [Coordinator review provider](coordinator-review-provider.md) | Engineers | Atomic `repo:pr:head` Copilot review-request intent store and capacity-gated shadow review provider |
+| [Chief-of-staff handoff validation](chief-of-staff.md) | Orchestration engineers | `#214` bounded offline handoff-reference evaluator verifying identity, freshness, and observations without treating session summaries as authority |
 | [Durable local shadow host](local-shadow-host.md) | Developers | Local SQLite-fenced shadow tick harness (`local-shadow-host.mjs`) for offline testing |
 | [SoftwareFactory live board Canvas](factory-board-canvas.md) | Developers / operators | `#135` read-only `.github/extensions/factory-board` live milestones, issue activity, PR checks/reviews, and merge-queue status board |
 | [Hosted Live Board dashboard](hosted-dashboard.md) | Operators / stakeholders | `#180` zero-spend CSP-hardened static GitHub Pages bundle for the SoftwareFactory Live Board |
 | [MCP server and multi-agent isolation connector](mcp-multi-agent-connector.md) | Engineers | `#136` (`M02.06 P2` deferred) read-only MCP tool boundary and external-gate isolation for Codex/Claude connectors |
 
-## 4. Observability, Aspire `17.0.0`, CI acceleration, and Kaizen (`M01.02` / `M02`)
+## 4. KPIs, observability, Aspire `17.0.0`, CI acceleration, and Kaizen (`M01.02` / `M02`)
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
+| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, repo-context usage attribution vs. account-level `$0` billing boundary, per-repo Live Board & `stdio` / loopback HTTP MCP surfaces, and centralized cumulative Kaizen learning (implemented vs. planned) |
 | [Local development and observability](local-development.md) | Developers / operators | Aspire `17.0.0` AppHost (`apphost.cs`), loopback OTLP traces/metrics/logs, and zero-Python verification |
 | [Local Aspire synthetic smoke](aspire-synthetic-smoke.md) | Developers | Step-by-step local Aspire AppHost launch, `STOPPED` + `LOCAL_SDK_SHUTDOWN_COMPLETE` markers, and clean stop |
 | [Local telemetry acceptance](aspire-telemetry-acceptance.md) | Platform engineers | `#17` / `#118` Linux ZIP export, Windows HTTPS API readback, and `Run`-mode SQLite metric persistence verification |
@@ -65,11 +67,12 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Historical GitHub timing proxies](historical-github-proxies.md) | Analysts | Pre-autonomy historical GitHub PR/check timing proxy dataset and caveats |
 | [Verified outcome reporting](verified-outcome-reporting.md) | Owners / maintainers | Cohort reporting rules (`>=5` comparable accepted units), censored-work disclosure, and zero-fabrication policy |
 
-## 5. Consumer onboarding (`M03` → `M04` → `M05`)
+## 5. Decentralized repository onboarding (`M03`–`M05` & opt-in repos)
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Consumer onboarding guide](consumer-onboarding.md) | Repository owners | `#13` 3-stage onboarding journey (`Discovery <=5 min` → `Stage 1 Shadow PR <=15 min` → `Stage 2 @copilot Merge`), public/private matrix, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
+| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (implemented vs. planned): independent repo-owned workflows/policies/pins/approvals/budgets, shared-workflow availability dependency, durable `"go"` gate, per-repo Live Board, and `1`-commit rollback |
+| [Consumer onboarding reference](consumer-onboarding.md) | Repository owners / maintainers | `#13` 3-stage onboarding rubric (`Discovery <=5 min` → `Stage 1 Shadow PR <=15 min` → `Stage 2 @copilot Merge`), public/private matrix, and `M03` Spellbook / `M04` FamilyTree / `M05` FamilyHub pilot gates |
 | [Consumer adoption contract](consumer-adoption-contract.md) | Security / consumer leads | Version-1 onboarding package verification, dual 40-hex SHA pins (`consumer-shadow-tests.yml`), 6 shadow denials, and `1`-commit independent rollback |
 
 Reusable caller example: [`consumer-shadow-tests.yml`](consumer-shadow-tests.yml).
