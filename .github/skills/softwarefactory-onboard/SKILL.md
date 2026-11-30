@@ -19,11 +19,12 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
      STAGE0_SNAPSHOT_PATH="/path/to/stage0-discovery.json" \
      node --input-type=module -e '
        import { readFileSync } from "node:fs";
-       import {
+       import { pathToFileURL } from "node:url";
+       const {
          buildReadOnlyOnboardingPlan,
          evaluateValueMilestonePlan,
          evaluateConsumerGoApproval
-       } from process.env.SF_ONBOARDING_MOD;
+       } = await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href);
        const snap = JSON.parse(readFileSync(process.env.STAGE0_SNAPSHOT_PATH, "utf8"));
        console.log(JSON.stringify({
          plan: buildReadOnlyOnboardingPlan(snap.discovery),

@@ -3109,6 +3109,7 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
   assert.ok(skillRaw.includes('--paginate'));
   assert.ok(skillRaw.includes('if .due_on != null then {dueOn: .due_on} else {} end'));
   assert.ok(skillRaw.includes('git/blobs/{ledgerBlobSha}'));
+  assert.ok(skillRaw.includes('await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href)'));
 
   for (const doc of [skillRaw, agentRaw, promptRaw]) {
     for (const comp of ONBOARDING_OPT_IN_COMPONENTS) {
