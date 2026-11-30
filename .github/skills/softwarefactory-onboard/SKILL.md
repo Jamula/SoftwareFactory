@@ -28,6 +28,7 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
        const mod = await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href);
        const requiredExports = [
          "buildReadOnlyOnboardingPlan",
+         "evaluateConsumerOnboardingSuccess",
          "prioritizeConsumerOnboardingBacklog",
          "evaluateValueMilestonePlan",
          "evaluateConsumerGoApproval",
@@ -37,8 +38,19 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
          throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
        }
        const snap = JSON.parse(readFileSync(process.env.STAGE0_SNAPSHOT_PATH, "utf8"));
+       if (snap === null || typeof snap !== "object" || Array.isArray(snap)) {
+         throw new Error("DISCOVERY_INPUT_INVALID");
+       }
+       const plan = mod.buildReadOnlyOnboardingPlan(snap.discovery);
+       const success = !Object.hasOwn(snap, "success")
+         ? null
+         : (!plan.valid || snap.success === null || typeof snap.success !== "object" ||
+             Array.isArray(snap.success) || Object.hasOwn(snap.success, "discoveryPlan"))
+           ? { valid: false, accepted: false, shadowOnboarded: false, reason: plan.valid ? "INVALID_ONBOARDING_ARGUMENTS" : plan.reason }
+           : mod.evaluateConsumerOnboardingSuccess({ ...snap.success, discoveryPlan: plan });
        console.log(JSON.stringify({
-         plan: mod.buildReadOnlyOnboardingPlan(snap.discovery),
+         plan,
+         success,
          milestones: snap.valueMilestonePlan ? mod.evaluateValueMilestonePlan(snap.valueMilestonePlan) : null,
          goBoundary: snap.goApproval ? mod.evaluateConsumerGoApproval(snap.goApproval) : null
        }, null, 2));
@@ -47,7 +59,7 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
 2. **Path B — Operator-enrolled local MCP `build_consumer_onboarding_plan` (`softwarefactory/*` or `softwarefactory-http/*`):**
    Available when a trusted local operator starts `bin/softwarefactory-mcp.mjs` (`--transport stdio` or loopback `127.0.0.1:3847/mcp`) with `SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` explicitly enrolling the target consumer `{ "repositoryId": <id>, "repository": "<owner>/<repo>", "defaultBranch": "<branch>" }` (plus `{ "repositoryId": 1471342715, "repository": "Jamula/SoftwareFactory" }` if factory tools are also needed). `build_consumer_onboarding_plan` runs `buildReadOnlyOnboardingPlan` (including embedded `backlogDiscovery` via `prioritizeConsumerOnboardingBacklog` and `telemetryOptIn` via `evaluateCrossRepoLearningConsent`) plus optional `evaluateConsumerOnboardingSuccess`; standalone `evaluateValueMilestonePlan` and `evaluateConsumerGoApproval` require Path A because they are not exposed as separate MCP tools today.
 3. **Fail-closed stop when neither Path A nor Path B is available:**
-   If running inside a consumer checkout or cloud sandbox that lacks both a `<verifiedEvaluatorSha>`-verified `consumer-onboarding.mjs` runtime exporting all five evaluators (separate from workflow-caller `pinnedFactorySha`) and an operator-enrolled `SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` MCP connection (`UNAUTHORIZED_REPOSITORY` / `COMPONENT_CONTRACT_UNAVAILABLE`), **never prose-simulate, approximate, or waive evaluator checks**—report the read-only GitHub discovery snapshot and stop fail-closed (`EVALUATOR_RUNTIME_UNAVAILABLE` or `UNAUTHORIZED_REPOSITORY`) before proposing Stage 1 PR writes.
+   If running inside a consumer checkout or cloud sandbox that lacks both a `<verifiedEvaluatorSha>`-verified `consumer-onboarding.mjs` runtime exporting all six evaluators (`buildReadOnlyOnboardingPlan`, `evaluateConsumerOnboardingSuccess`, `prioritizeConsumerOnboardingBacklog`, `evaluateValueMilestonePlan`, `evaluateConsumerGoApproval`, `evaluateCrossRepoLearningConsent`, separate from workflow-caller `pinnedFactorySha`) and an operator-enrolled `SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` MCP connection (`UNAUTHORIZED_REPOSITORY` / `COMPONENT_CONTRACT_UNAVAILABLE`), **never prose-simulate, approximate, or waive evaluator checks**—report the read-only GitHub discovery snapshot and stop fail-closed (`EVALUATOR_RUNTIME_UNAVAILABLE` or `UNAUTHORIZED_REPOSITORY`) before proposing Stage 1 PR writes.
 
 ## Non-negotiable safety & governance invariants
 

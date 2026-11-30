@@ -2983,13 +2983,122 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     { ...fullReadyOptIn, optInSelection: { ...fullReadyOptIn.optInSelection, includeDependabot: 'yes' } },
     { ...defaultPlan, plannedFiles: [null, null] },
     { ...defaultPlan, plannedFiles: [{ path: '../escape.yml', content: 'x' }, defaultPlan.plannedFiles[1]] },
-    { ...defaultPlan, plannedFiles: [defaultPlan.plannedFiles[0], { ...defaultPlan.plannedFiles[0] }] }
+    { ...defaultPlan, plannedFiles: [defaultPlan.plannedFiles[0], { ...defaultPlan.plannedFiles[0] }] },
+    { ...defaultPlan, stackProfile: 'unknown-profile' },
+    { ...defaultPlan, workflowPin: { ...defaultPlan.workflowPin, reviewedWorkflowSha: 'bad' } },
+    { ...defaultPlan, policy: null },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, mode: 'shadow' } },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, killSwitch: false } },
+    { ...defaultPlan, localGates: null },
+    { ...defaultPlan, localGates: { ...defaultPlan.localGates, requireExplicitApproval: false } },
+    { ...defaultPlan, localGates: { ...defaultPlan.localGates, requireStrictUpToDate: false } }
   ]) {
     assert.equal(
       evaluateConsumerOnboardingSuccess({ ...baseSuccess, discoveryPlan: badDp }).reason,
       'SUCCESS_INPUT_INVALID'
     );
   }
+  const altPinSha = '1'.repeat(40);
+  const altCheckoutSha = '2'.repeat(40);
+  for (const mismatchDp of [
+    { ...defaultPlan, stackProfile: 'ios-webkit-97-90' },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, repository: 'example/other-repo' } },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, defaultBranch: 'trunk' } },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, mergeMethod: 'merge' } },
+    {
+      ...defaultPlan,
+      workflowPin: {
+        ...defaultPlan.workflowPin,
+        uses: `${REUSABLE_WORKFLOW_PREFIX}${altPinSha}`,
+        reviewedWorkflowSha: altPinSha
+      }
+    },
+    {
+      ...defaultPlan,
+      workflowPin: {
+        ...defaultPlan.workflowPin,
+        checkoutRef: altCheckoutSha,
+        reviewedCheckoutSha: altCheckoutSha
+      }
+    },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, creditLimit: 1 } },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, riskClasses: ['low'] } },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, reviewers: ['other-reviewer'] } },
+    {
+      ...defaultPlan,
+      policy: {
+        ...defaultPlan.policy,
+        owners: [...defaultPlan.policy.owners, { prefix: 'docs/', owner: 'other-owner' }]
+      }
+    },
+    {
+      ...defaultPlan,
+      policy: {
+        ...defaultPlan.policy,
+        owners: [{ prefix: defaultPlan.policy.owners[0].prefix, owner: 'other-owner' }]
+      }
+    },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, coverage: { line: 99, branch: 90 } } },
+    { ...defaultPlan, policy: { ...defaultPlan.policy, coverage: { line: 95, branch: 99 } } },
+    { ...defaultPlan, localGates: { ...defaultPlan.localGates, minLineCoverage: 99 } },
+    { ...defaultPlan, localGates: { ...defaultPlan.localGates, minBranchCoverage: 99 } },
+    {
+      ...defaultPlan,
+      policy: { ...defaultPlan.policy, maxActive: 2 },
+      localGates: { ...defaultPlan.localGates, maxConcurrency: 2 }
+    },
+    {
+      ...defaultPlan,
+      localGates: {
+        ...defaultPlan.localGates,
+        requiredChecks: [...defaultPlan.localGates.requiredChecks, { name: 'extra-check', appId: 15368 }]
+      }
+    }
+  ]) {
+    const mismatchTarget = mismatchDp.policy.maxActive === 2
+      ? {
+          ...baseSuccess,
+          onboardingPackage: planToOnboardingPackage(
+            buildReadOnlyOnboardingPlan({
+              ...baseDiscovery,
+              stackProfile: 'ios-webkit-97-90'
+            })
+          )
+        }
+      : baseSuccess;
+    const targetPlan = mismatchDp.policy.maxActive === 2
+      ? {
+          ...buildReadOnlyOnboardingPlan({ ...baseDiscovery, stackProfile: 'ios-webkit-97-90' }),
+          policy: {
+            ...buildReadOnlyOnboardingPlan({ ...baseDiscovery, stackProfile: 'ios-webkit-97-90' }).policy,
+            maxActive: 1
+          }
+        }
+      : mismatchDp;
+    assert.equal(
+      evaluateConsumerOnboardingSuccess({
+        ...mismatchTarget,
+        discoveryPlan: targetPlan
+      }).reason,
+      'ONBOARDING_IDENTITY_OR_GATE_MISMATCH'
+    );
+  }
+  const twoActivePlan = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    stackProfile: 'ios-webkit-97-90'
+  });
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...baseSuccess,
+      onboardingPackage: planToOnboardingPackage(twoActivePlan),
+      discoveryPlan: {
+        ...twoActivePlan,
+        policy: { ...twoActivePlan.policy, maxActive: 2 },
+        localGates: { ...twoActivePlan.localGates, maxConcurrency: 1 }
+      }
+    }).reason,
+    'ONBOARDING_IDENTITY_OR_GATE_MISMATCH'
+  );
   assert.equal(
     evaluateConsumerOnboardingSuccess({
       ...baseSuccess,

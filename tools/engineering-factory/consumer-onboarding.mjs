@@ -425,6 +425,20 @@ const validRegistryEntry = entry =>
   posInt(entry.repositoryId) &&
   text(entry.credentialId);
 
+const validLocalGatesShape = gates =>
+  exact(gates, [
+    'minLineCoverage', 'minBranchCoverage', 'maxConcurrency',
+    'requiredChecks', 'requireExplicitApproval', 'requireStrictUpToDate'
+  ]) &&
+  pct(gates.minLineCoverage) &&
+  pct(gates.minBranchCoverage) &&
+  posInt(gates.maxConcurrency) &&
+  dense(gates.requiredChecks) &&
+  gates.requiredChecks.length > 0 &&
+  gates.requiredChecks.every(c => exact(c, ['name', 'appId']) && text(c.name) && posInt(c.appId)) &&
+  typeof gates.requireExplicitApproval === 'boolean' &&
+  typeof gates.requireStrictUpToDate === 'boolean';
+
 export function verifyConsumerOnboardingPackage(pkg, registry = []) {
   if (!exact(pkg, [
     'contractVersion', 'repositoryId', 'stackProfile', 'ownerAuthorized',
@@ -466,18 +480,7 @@ export function verifyConsumerOnboardingPackage(pkg, registry = []) {
   }
 
   const gates = pkg.localGates;
-  if (!exact(gates, [
-    'minLineCoverage', 'minBranchCoverage', 'maxConcurrency',
-    'requiredChecks', 'requireExplicitApproval', 'requireStrictUpToDate'
-  ]) ||
-      !pct(gates.minLineCoverage) ||
-      !pct(gates.minBranchCoverage) ||
-      !posInt(gates.maxConcurrency) ||
-      !dense(gates.requiredChecks) ||
-      gates.requiredChecks.length === 0 ||
-      !gates.requiredChecks.every(c => exact(c, ['name', 'appId']) && text(c.name) && posInt(c.appId)) ||
-      typeof gates.requireExplicitApproval !== 'boolean' ||
-      typeof gates.requireStrictUpToDate !== 'boolean') {
+  if (!validLocalGatesShape(gates)) {
     return denyOnboarding('LOCAL_GATES_INVALID');
   }
 
@@ -1552,7 +1555,13 @@ const parseDiscoveryPlanSnapshot = dp => {
       ) ||
       !unique(dp.plannedFiles.map(f => identity(f.path))) ||
       !ownData(dp, 'repositoryId') || !posInt(dp.repositoryId) ||
-      !ownData(dp, 'repository') || !repoSlug(dp.repository)) {
+      !ownData(dp, 'repository') || !repoSlug(dp.repository) ||
+      !ownData(dp, 'stackProfile') || !Object.hasOwn(ONBOARDING_STACK_PROFILES, dp.stackProfile) ||
+      !ownData(dp, 'workflowPin') || !verifyWorkflowPin(dp.workflowPin).valid ||
+      !ownData(dp, 'policy') || !strictPolicyShape(dp.policy) ||
+      dp.policy.mode !== 'disabled' || dp.policy.killSwitch !== true ||
+      !ownData(dp, 'localGates') || !validLocalGatesShape(dp.localGates) ||
+      !dp.localGates.requireExplicitApproval || !dp.localGates.requireStrictUpToDate) {
     return null;
   }
   let selectedComponents = [];
@@ -1575,11 +1584,45 @@ const parseDiscoveryPlanSnapshot = dp => {
   return {
     repository: dp.repository,
     repositoryId: dp.repositoryId,
+    stackProfile: dp.stackProfile,
+    workflowPin: dp.workflowPin,
+    policy: dp.policy,
+    localGates: dp.localGates,
     plannedPaths: dp.plannedFiles.map(f => f.path),
     selectedComponents,
     includeDependabot
   };
 };
+
+const matchesDiscoveryPlanGates = (plan, pkg) =>
+  pkg.stackProfile === plan.stackProfile &&
+  identity(plan.policy.repository) === identity(pkg.policy.repository) &&
+  pkg.policy.defaultBranch === plan.policy.defaultBranch &&
+  pkg.policy.mergeMethod === plan.policy.mergeMethod &&
+  pkg.workflowPin.reviewedWorkflowSha === plan.workflowPin.reviewedWorkflowSha &&
+  pkg.workflowPin.reviewedCheckoutSha === plan.workflowPin.reviewedCheckoutSha &&
+  pkg.policy.creditLimit <= plan.policy.creditLimit &&
+  pkg.policy.riskClasses.every(risk => plan.policy.riskClasses.includes(risk)) &&
+  pkg.policy.reviewers.every(
+    reviewer => plan.policy.reviewers.some(auth => identity(auth) === identity(reviewer))
+  ) &&
+  pkg.policy.owners.length === plan.policy.owners.length &&
+  pkg.policy.owners.every(
+    owner => plan.policy.owners.some(
+      expected => expected.prefix === owner.prefix && identity(expected.owner) === identity(owner.owner)
+    )
+  ) &&
+  pkg.policy.coverage.line >= plan.policy.coverage.line &&
+  pkg.policy.coverage.branch >= plan.policy.coverage.branch &&
+  pkg.localGates.minLineCoverage >= plan.localGates.minLineCoverage &&
+  pkg.localGates.minBranchCoverage >= plan.localGates.minBranchCoverage &&
+  pkg.policy.maxActive <= plan.policy.maxActive &&
+  pkg.localGates.maxConcurrency <= plan.localGates.maxConcurrency &&
+  plan.localGates.requiredChecks.every(
+    check => pkg.localGates.requiredChecks.some(
+      candidate => candidate.name === check.name && candidate.appId === check.appId
+    )
+  );
 
 const validAutonomousProofShape = ap =>
   exact(ap, [
@@ -1729,6 +1772,9 @@ export function evaluateConsumerOnboardingSuccess(input) {
         parsedPlan.repositoryId !== pkg.repositoryId ||
         identity(parsedPlan.repository) !== identity(pkg.policy.repository))) {
     return denyBeforeStage1('PLAN_SUCCESS_SELECTION_MISMATCH');
+  }
+  if (parsedPlan !== null && !matchesDiscoveryPlanGates(parsedPlan, pkg)) {
+    return denyBeforeStage1('ONBOARDING_IDENTITY_OR_GATE_MISMATCH');
   }
   const catalogedCheckoutSha = TRUSTED_WORKFLOW_CHECKOUT_PINS[pkgCheck.pinnedWorkflowSha];
   if (catalogedCheckoutSha !== undefined && pkgCheck.pinnedCheckoutSha !== catalogedCheckoutSha) {
