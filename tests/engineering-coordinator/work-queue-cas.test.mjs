@@ -5045,7 +5045,7 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
       onboardingConsent: approvedConsent,
       nowMs: 20_000
     }).reason, expectedCode);
-    assert.equal(buildIssueClaimStampPayload({
+      assert.equal(buildIssueClaimStampPayload({
       repository: spellbookRepo,
       repositoryId: spellbookRepoId,
       approvedRepositoryId: spellbookRepoId,
@@ -5060,6 +5060,74 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
       activeLeases: [terminalEntry],
       nowMs: 20_000
     }).reason, expectedCode);
+  }
+
+  // Order-independent [prLease(88), issueLease(88)] reservation IDs when #88 is NOT in shadow.tasks!
+  const pr88AndIssue88Store = createInMemoryWorkQueueRefStore();
+  await claimWorkQueueLease({
+    refStore: pr88AndIssue88Store,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    candidate: {
+      targetType: 'pull_request',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      pullNumber: 88,
+      headSha: HEAD_A,
+      lane: 'docs',
+      ownedPaths: ['docs/guide.md'],
+      workerId: 'spellbook-pr88-worker',
+      runId: 8001,
+      leaseTtlMs: 60_000
+    },
+    nowMs: 10_000
+  });
+  await claimAutonomousIssueLease({
+    refStore: pr88AndIssue88Store,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 88,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-issue88-worker',
+      runId: 8002,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  });
+  const forwardLeases = pr88AndIssue88Store.readRef().state.entries;
+  const reversedLeases = [...forwardLeases].reverse();
+  for (const leaseOrder of [forwardLeases, reversedLeases]) {
+    const orderIndependentPlan = planUnifiedWorkQueue({
+      config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+      repositoryId: spellbookRepoId,
+      shadowInput: {
+        enabled: true,
+        stop: false,
+        capacity: 3,
+        quotaVerified: true,
+        tasks: [
+          {
+            id: 77,
+            priority: 0,
+            state: 'approved',
+            dependencies: [],
+            paths: ['src/app.ts'],
+            githubIssue: openUnclaimedIssue
+          }
+        ]
+      },
+      onboardingConsent: approvedConsent,
+      activeLeases: leaseOrder,
+      enforceUniversalClaim: true,
+      nowMs: 20_000
+    });
+    assert.deepEqual(orderIndependentPlan.readyIds, [77]);
   }
 });
 

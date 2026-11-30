@@ -2186,6 +2186,25 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   }));
   assert.equal(reclaimedViaWorkQueue.admitted, true);
 
+  // Terminal / exhausted CAS entries MUST NEVER be re-admitted even when githubIssue appears unclaimed!
+  for (const [terminalStatus, expectedAdmissionCode, expectedTelemetryCategory] of [
+    ['completed', 'WORK_ALREADY_COMPLETED', 'LEASE'],
+    ['cancelled', 'WORK_CANCELLED', 'LEASE'],
+    ['exhausted', 'RETRY_CEILING_EXHAUSTED', 'POLICY']
+  ]) {
+    const terminalDenied = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
+      workQueueLeases: [{
+        ...baseWorkLease,
+        status: terminalStatus,
+        generation: 2,
+        leaseExpiresAtMs: nowMs
+      }]
+    }));
+    assert.equal(terminalDenied.admitted, false);
+    assert.equal(terminalDenied.admissionCode, expectedAdmissionCode);
+    assertCleanTelemetry(terminalDenied, 'blocked', expectedTelemetryCategory);
+  }
+
   for (const invalidLeases of [
     'not-an-array',
     [{...baseWorkLease, status: 'invalid'}],

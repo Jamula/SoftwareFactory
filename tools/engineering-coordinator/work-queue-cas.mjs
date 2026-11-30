@@ -1045,48 +1045,60 @@ export function planUnifiedWorkQueue(input) {
 
   const taskIdSet = new Set();
   let maxKnownId = 0;
-  let explicitActiveCount = 0;
   for (let i = 0; i < shadow.tasks.length; i++) {
     const rawTask = shadow.tasks[i];
     if (isPlainRecord(rawTask, ['id', 'priority', 'state', 'dependencies', 'paths'], ['lane', 'githubIssue']) &&
         positive(rawTask.id)) {
       taskIdSet.add(rawTask.id);
       if (rawTask.id > maxKnownId) maxKnownId = rawTask.id;
-      if (rawTask.state === 'active') explicitActiveCount += 1;
-    }
-  }
-  for (let i = 0; i < rawLeases.length; i++) {
-    const rawLease = rawLeases[i];
-    if (rawLease !== null && typeof rawLease === 'object' && !types.isProxy(rawLease)) {
-      const candidateMax = isOwnEnumerableData(rawLease, 'issueNumber') && positive(rawLease.issueNumber)
-        ? rawLease.issueNumber
-        : (isOwnEnumerableData(rawLease, 'pullNumber') && positive(rawLease.pullNumber) ? rawLease.pullNumber : 0);
-      if (candidateMax > maxKnownId) maxKnownId = candidateMax;
     }
   }
 
-  const activeReservations = [];
-  const activeIssueLeaseIds = new Set();
-  const usedReservationIds = new Set();
-  let nextSyntheticReservationId = maxKnownId + 1;
+  const seenLeaseWorkIds = new Set();
+  const activeIssueLeaseById = new Map();
+  const terminalIssueReasonById = new Map();
   for (let i = 0; i < rawLeases.length; i++) {
     const lease = rawLeases[i];
-    if (!isValidQueueEntry(lease)) return denyPlan('INVALID_ACTIVE_LEASES');
+    if (!isValidQueueEntry(lease) || seenLeaseWorkIds.has(lease.workId)) {
+      return denyPlan('INVALID_ACTIVE_LEASES');
+    }
+    seenLeaseWorkIds.add(lease.workId);
     if (lease.repository !== input.config.project.repository ||
         (input.repositoryId !== undefined && lease.repositoryId !== input.repositoryId)) {
       return denyPlan('CROSS_REPO_CANDIDATE_REJECTED');
     }
+    const candidateMax = lease.targetType === 'issue' ? lease.issueNumber : lease.pullNumber;
+    if (candidateMax > maxKnownId) maxKnownId = candidateMax;
+    if (isLeaseActive(lease, input.nowMs)) {
+      if (lease.targetType === 'issue') {
+        activeIssueLeaseById.set(lease.issueNumber, lease);
+      }
+    } else if (lease.targetType === 'issue') {
+      if (lease.status === 'completed') terminalIssueReasonById.set(lease.issueNumber, 'WORK_ALREADY_COMPLETED');
+      else if (lease.status === 'cancelled') terminalIssueReasonById.set(lease.issueNumber, 'WORK_CANCELLED');
+      else if (lease.status === 'exhausted') terminalIssueReasonById.set(lease.issueNumber, 'RETRY_CEILING_EXHAUSTED');
+    }
+  }
+
+  const activeReservations = [];
+  const usedReservationIds = new Set(activeIssueLeaseById.keys());
+  let nextSyntheticReservationId = maxKnownId + 1;
+  for (let i = 0; i < rawLeases.length; i++) {
+    const lease = rawLeases[i];
     if (!isLeaseActive(lease, input.nowMs)) continue;
     let reservationId;
     if (lease.targetType === 'issue') {
       reservationId = lease.issueNumber;
-      activeIssueLeaseIds.add(lease.issueNumber);
     } else if (!taskIdSet.has(lease.pullNumber) && !usedReservationIds.has(lease.pullNumber)) {
       reservationId = lease.pullNumber;
+      usedReservationIds.add(reservationId);
     } else {
+      if (!Number.isSafeInteger(nextSyntheticReservationId)) {
+        return denyPlan('INVALID_ACTIVE_LEASES');
+      }
       reservationId = nextSyntheticReservationId++;
+      usedReservationIds.add(reservationId);
     }
-    usedReservationIds.add(reservationId);
     activeReservations.push({
       id: reservationId,
       lane: lease.lane,
@@ -1097,11 +1109,14 @@ export function planUnifiedWorkQueue(input) {
 
   const reservedLaneSet = new Set(activeReservations.map(r => r.lane));
   const reservedPathsList = activeReservations.flatMap(r => r.paths);
+  let nonCasReservedCount = 0;
   for (let i = 0; i < shadow.tasks.length; i++) {
     const rawTask = shadow.tasks[i];
     if (isPlainRecord(rawTask, ['id', 'priority', 'state', 'dependencies', 'paths'], ['lane', 'githubIssue']) &&
         rawTask.state === 'active' &&
+        positive(rawTask.id) &&
         isValidPathSet(rawTask.paths)) {
+      if (!activeIssueLeaseById.has(rawTask.id)) nonCasReservedCount += 1;
       const explicitLane = resolveLaneForPaths(input.config.lanes, rawTask.paths);
       if (explicitLane !== null) {
         reservedLaneSet.add(explicitLane);
@@ -1109,7 +1124,6 @@ export function planUnifiedWorkQueue(input) {
       }
     }
   }
-  let nonCasReservedCount = explicitActiveCount;
 
   const normalizedTasks = [];
   const preBlockedReasonById = new Map();
@@ -1163,7 +1177,12 @@ export function planUnifiedWorkQueue(input) {
       }
     }
 
-    const matchesActiveIssueLease = activeIssueLeaseIds.has(task.id);
+    const terminalIssueReason = terminalIssueReasonById.get(task.id);
+    if (terminalIssueReason !== undefined && preBlockedReason === null) {
+      preBlockedReason = terminalIssueReason;
+    }
+    const matchingActiveIssueLease = activeIssueLeaseById.get(task.id) ?? null;
+    const matchesActiveIssueLease = matchingActiveIssueLease !== null;
     if (matchesActiveIssueLease && preBlockedReason === null) {
       preBlockedReason = 'DUPLICATE_ISSUE_CLAIM';
     }
@@ -1185,13 +1204,16 @@ export function planUnifiedWorkQueue(input) {
         reservedLaneSet.add(inferredLane);
         reservedPathsList.push(...task.paths);
       }
+      const sameOwnedPathSet = matchesActiveIssueLease &&
+        matchingActiveIssueLease.ownedPaths.length === task.paths.length &&
+        task.paths.every(p => matchingActiveIssueLease.ownedPaths.includes(p));
       normalizedTasks.push({
         id: task.id,
         lane: inferredLane,
         state: reservesClaimedLane ? 'active' : 'blocked',
         priority: boundedPriority,
         dependencies: [...task.dependencies],
-        paths: [...task.paths]
+        paths: sameOwnedPathSet ? [...matchingActiveIssueLease.ownedPaths] : [...task.paths]
       });
       continue;
     }

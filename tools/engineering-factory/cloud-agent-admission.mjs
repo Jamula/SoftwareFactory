@@ -484,6 +484,7 @@ function evaluateWorkQueueLeasesForAdmission(
     }
     seenWorkIds.add(entry.workId);
   }
+  const candidatePr = Object.hasOwn(candidate, 'pr') ? candidate.pr : null;
   const consumedPoolIndices = new Set();
   let persistedOwnership = null;
   for (let i = 0; i < workQueueLeases.length; i++) {
@@ -492,9 +493,15 @@ function evaluateWorkQueueLeasesForAdmission(
       return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_WORK_QUEUE_LEASE', actualWorkerMax)};
     }
     const active = entry.status === 'leased' && entry.leaseExpiresAtMs > nowMs && entry.executionDeadlineMs > nowMs;
+    const matchesCandidateTarget = entry.targetType === 'issue'
+      ? entry.issueNumber === candidate.issue
+      : (candidatePr !== null && entry.pullNumber === candidatePr);
     if (active) {
       if (entry.targetType === 'issue' && entry.issueNumber === candidate.issue) {
         return {error: deny('LANE_OR_PATH_RESERVED', 'DUPLICATE_ISSUE_CLAIM', actualWorkerMax)};
+      }
+      if (entry.targetType === 'pull_request' && matchesCandidateTarget) {
+        return {error: deny('LANE_OR_PATH_RESERVED', 'DUPLICATE_PR_RESERVATION', actualWorkerMax)};
       }
       if (entry.lane === candidate.lane ||
           candidate.paths.some(p => entry.ownedPaths.some(ep => pathsOverlap(p, ep)))) {
@@ -512,22 +519,33 @@ function evaluateWorkQueueLeasesForAdmission(
         return {error: deny('WORK_RESERVATION_UNKNOWN', 'UNRECONCILED_ACTIVE_WORK_QUEUE_LEASE', actualWorkerMax)};
       }
       consumedPoolIndices.add(matchIdx);
-    } else if (entry.targetType === 'issue' && entry.issueNumber === candidate.issue) {
+    } else if (matchesCandidateTarget) {
+      if (entry.status === 'completed') {
+        return {error: deny('STALE_CHECKPOINT', 'WORK_ALREADY_COMPLETED', actualWorkerMax)};
+      }
+      if (entry.status === 'cancelled') {
+        return {error: deny('STALE_CHECKPOINT', 'WORK_CANCELLED', actualWorkerMax)};
+      }
+      if (entry.status === 'exhausted') {
+        return {error: deny('POLICY_UNKNOWN', 'RETRY_CEILING_EXHAUSTED', actualWorkerMax)};
+      }
       if (candidate.leaseGeneration <= entry.generation) {
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
       }
-      const hasIdentityFields = Object.hasOwn(entry, 'harness') || Object.hasOwn(entry, 'agentLogin');
-      const completeBotIdentity = Object.hasOwn(entry, 'harness') && Object.hasOwn(entry, 'agentLogin');
-      persistedOwnership = mergePoolIssueOwnership(persistedOwnership, {
-        repositoryId: entry.repositoryId,
-        generation: entry.generation,
-        harness: completeBotIdentity ? entry.harness : null,
-        agentLogin: completeBotIdentity ? entry.agentLogin : null,
-        hasIdentityFields,
-        expired: entry.leaseExpiresAtMs <= nowMs,
-        nonTerminal: !TERMINAL_WORK_QUEUE_STATUSES.has(entry.status),
-        expiresAtMs: entry.leaseExpiresAtMs
-      });
+      if (entry.targetType === 'issue') {
+        const hasIdentityFields = Object.hasOwn(entry, 'harness') || Object.hasOwn(entry, 'agentLogin');
+        const completeBotIdentity = Object.hasOwn(entry, 'harness') && Object.hasOwn(entry, 'agentLogin');
+        persistedOwnership = mergePoolIssueOwnership(persistedOwnership, {
+          repositoryId: entry.repositoryId,
+          generation: entry.generation,
+          harness: completeBotIdentity ? entry.harness : null,
+          agentLogin: completeBotIdentity ? entry.agentLogin : null,
+          hasIdentityFields,
+          expired: entry.leaseExpiresAtMs <= nowMs,
+          nonTerminal: !TERMINAL_WORK_QUEUE_STATUSES.has(entry.status),
+          expiresAtMs: entry.leaseExpiresAtMs
+        });
+      }
     }
   }
   return {error: null, persistedOwnership};
