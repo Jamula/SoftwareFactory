@@ -2013,6 +2013,7 @@ const WORK_QUEUE_ENTRY_REQUIRED = [
 const WORK_QUEUE_ENTRY_KEYS = new Set([...WORK_QUEUE_ENTRY_REQUIRED, 'traceparent', 'lockSha256', 'priorRuns']);
 const WORK_QUEUE_STATUSES = new Set(['leased', 'requeued', 'completed', 'cancelled', 'exhausted']);
 const WORK_QUEUE_TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'exhausted']);
+const WORK_QUEUE_WORK_ID_RE = /^[1-9][0-9]*:(?:issue:[1-9][0-9]*|pr:[1-9][0-9]*:[0-9a-f]{40})$/;
 const WORK_QUEUE_RECEIPT_KEYS = [
   'workId', 'repositoryId', 'targetType', 'runState', 'conclusion', 'previousRunId',
   'previousRunAttempt', 'previousGeneration', 'reclaimedGeneration', 'attempts', 'maxAttempts',
@@ -2077,8 +2078,9 @@ const validWorkQueueEntry = (entry, nextGen) => {
 
 const validWorkQueueReceipt = (r, nextGen) =>
   exact(r, WORK_QUEUE_RECEIPT_KEYS) &&
-  text(r.workId, 160) && posInt(r.repositoryId) &&
+  typeof r.workId === 'string' && WORK_QUEUE_WORK_ID_RE.test(r.workId) && posInt(r.repositoryId) &&
   (r.targetType === 'issue' || r.targetType === 'pull_request') &&
+  r.workId.startsWith(`${r.repositoryId}:${r.targetType === 'issue' ? 'issue' : 'pr'}:`) &&
   WORK_QUEUE_RUN_STATES.has(r.runState) &&
   (r.conclusion === null || WORK_QUEUE_CONCLUSIONS.has(r.conclusion)) &&
   posInt(r.previousRunId) && posInt(r.previousRunAttempt) &&
@@ -2105,7 +2107,8 @@ const validWorkQueueLedger = ledger => {
   if (Object.hasOwn(ledger, 'archivedTerminal')) {
     if (!dense(ledger.archivedTerminal, 2000)) return false;
     for (const item of ledger.archivedTerminal) {
-      if (!exact(item, ['workId', 'status']) || !text(item.workId, 160) ||
+      if (!exact(item, ['workId', 'status']) || typeof item.workId !== 'string' ||
+          !WORK_QUEUE_WORK_ID_RE.test(item.workId) ||
           !WORK_QUEUE_TERMINAL_STATUSES.has(item.status) || seenWorkIds.has(item.workId)) {
         return false;
       }
@@ -2184,11 +2187,13 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
             entry => identity(entry.repository) !== identity(wq.repository) ||
               entry.repositoryId !== wq.repositoryId
           ) ||
+          wq.ledger.recoveryReceipts.some(receipt => receipt.repositoryId !== wq.repositoryId) ||
           (Object.hasOwn(wq.ledger, 'archivedTerminal') &&
             wq.ledger.archivedTerminal.some(item => !item.workId.startsWith(repoAnyPrefix)))) {
         return denyBacklog('BACKLOG_REPO_SCOPE_MISMATCH');
       }
-      if (wq.ledger.entries.some(entry => wq.nowMs < entry.claimedAtMs)) {
+      if (wq.ledger.entries.some(entry => wq.nowMs < entry.claimedAtMs) ||
+          wq.ledger.recoveryReceipts.some(receipt => wq.nowMs < receipt.reclaimedAtMs)) {
         queueLeaseState = 'unknown';
       } else {
         queueLeaseState = 'verified';

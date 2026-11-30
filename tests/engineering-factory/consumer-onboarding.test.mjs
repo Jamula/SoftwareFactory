@@ -3410,11 +3410,44 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
         ...spellbookBacklog.workQueueLeases,
         ledger: {
           ...spellbookBacklog.workQueueLeases.ledger,
+          recoveryReceipts: [
+            {
+              ...spellbookBacklog.workQueueLeases.ledger.recoveryReceipts[0],
+              workId: '900101:issue:23',
+              repositoryId: 900101
+            }
+          ]
+        }
+      }
+    }).reason,
+    'BACKLOG_REPO_SCOPE_MISMATCH'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      workQueueLeases: {
+        ...spellbookBacklog.workQueueLeases,
+        ledger: {
+          ...spellbookBacklog.workQueueLeases.ledger,
           archivedTerminal: [{ workId: '900101:issue:5', status: 'completed' }]
         }
       }
     }).reason,
     'BACKLOG_REPO_SCOPE_MISMATCH'
+  );
+  const receiptSkewedLeases = prioritizeConsumerOnboardingBacklog({
+    ...spellbookBacklog,
+    priorReadinessIssues: [],
+    workQueueLeases: {
+      ...spellbookBacklog.workQueueLeases,
+      nowMs: 3_000
+    }
+  });
+  assert.equal(receiptSkewedLeases.valid, true);
+  assert.equal(receiptSkewedLeases.planApprovalReady, false);
+  assert.equal(
+    receiptSkewedLeases.deferredIssues.find(d => d.number === 17)?.reason,
+    'WORK_QUEUE_LEASE_UNKNOWN'
   );
   const ledgerWithoutArchive = { ...spellbookBacklog.workQueueLeases.ledger };
   delete ledgerWithoutArchive.archivedTerminal;
@@ -3501,7 +3534,70 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       ...spellbookBacklog.workQueueLeases,
       ledger: {
         ...spellbookBacklog.workQueueLeases.ledger,
+        recoveryReceipts: [
+          {
+            ...spellbookBacklog.workQueueLeases.ledger.recoveryReceipts[0],
+            workId: 123
+          }
+        ]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        recoveryReceipts: [
+          {
+            ...spellbookBacklog.workQueueLeases.ledger.recoveryReceipts[0],
+            workId: 'bad-work-id'
+          }
+        ]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        recoveryReceipts: [
+          {
+            ...spellbookBacklog.workQueueLeases.ledger.recoveryReceipts[0],
+            workId: '900101:issue:23',
+            repositoryId: 900202
+          }
+        ]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        recoveryReceipts: [
+          {
+            ...spellbookBacklog.workQueueLeases.ledger.recoveryReceipts[0],
+            targetType: 'pull_request'
+          }
+        ]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
         archivedTerminal: 'bad'
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        archivedTerminal: [{ workId: 123, status: 'completed' }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        archivedTerminal: [{ workId: '900202:issue:bad', status: 'completed' }]
       }
     },
     {
