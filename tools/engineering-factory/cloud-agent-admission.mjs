@@ -395,11 +395,40 @@ function evaluateOnboardingConsentForAdmission(onboardingConsent, expectedReposi
   return deny('EVIDENCE_UNKNOWN', 'ONBOARDING_CONSENT_INVALID');
 }
 
+function mergePoolIssueOwnership(a, b) {
+  if (a === null) return b;
+  if (b === null) return a;
+  if (a.generation > b.generation) return a;
+  if (b.generation > a.generation) return b;
+  return {
+    generation: a.generation,
+    harness: a.harness === b.harness ? a.harness : null,
+    agentLogin: a.agentLogin === b.agentLogin ? a.agentLogin : null,
+    expired: a.expired && b.expired,
+    nonTerminal: a.nonTerminal && b.nonTerminal
+  };
+}
+
+function reconcilePoolAndCasOwnership(poolOwn, casOwn) {
+  if (casOwn === null) return poolOwn;
+  if (poolOwn === null) return casOwn;
+  if (casOwn.generation > poolOwn.generation) return casOwn;
+  if (poolOwn.generation > casOwn.generation) return poolOwn;
+  const harnessConflict = poolOwn.harness !== null && casOwn.harness !== null && poolOwn.harness !== casOwn.harness;
+  const loginConflict = poolOwn.agentLogin !== null && casOwn.agentLogin !== null && poolOwn.agentLogin !== casOwn.agentLogin;
+  return {
+    generation: casOwn.generation,
+    harness: harnessConflict || loginConflict ? null : (casOwn.harness ?? poolOwn.harness),
+    agentLogin: harnessConflict || loginConflict ? null : (casOwn.agentLogin ?? poolOwn.agentLogin),
+    expired: poolOwn.expired && casOwn.expired,
+    nonTerminal: poolOwn.nonTerminal && casOwn.nonTerminal
+  };
+}
+
 function evaluateWorkQueueLeasesForAdmission(
   workQueueLeases,
   candidate,
   expectedRepositoryId,
-  harnessKind,
   nowMs,
   actualWorkerMax,
   requireUniversalBundle,
@@ -409,7 +438,7 @@ function evaluateWorkQueueLeasesForAdmission(
     if (requireUniversalBundle) {
       return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_REQUIRED', actualWorkerMax)};
     }
-    return {error: null, casEntryReclaimAuthorized: false};
+    return {error: null, persistedOwnership: null};
   }
   if (!denseArray(workQueueLeases, 250)) {
     return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_INVALID', actualWorkerMax)};
@@ -441,7 +470,8 @@ function evaluateWorkQueueLeasesForAdmission(
     }
     seenWorkIds.add(entry.workId);
   }
-  let casEntryReclaimAuthorized = false;
+  const consumedPoolIndices = new Set();
+  let persistedOwnership = null;
   for (let i = 0; i < workQueueLeases.length; i++) {
     const entry = workQueueLeases[i];
     if (entry.repositoryId !== expectedRepositoryId) {
@@ -456,29 +486,32 @@ function evaluateWorkQueueLeasesForAdmission(
           candidate.paths.some(p => entry.ownedPaths.some(ep => pathsOverlap(p, ep)))) {
         return {error: deny('LANE_OR_PATH_RESERVED', 'PATH_CONFLICT', actualWorkerMax)};
       }
-      const reconciledInPool = activePoolReservations.some(r =>
+      const matchIdx = activePoolReservations.findIndex((r, idx) =>
+        !consumedPoolIndices.has(idx) &&
         r.lane === entry.lane &&
         r.leaseGeneration === entry.generation &&
         (entry.targetType === 'issue' ? r.issue === entry.issueNumber : r.pr === entry.pullNumber) &&
         r.paths.length === entry.ownedPaths.length &&
         entry.ownedPaths.every(ep => r.paths.includes(ep))
       );
-      if (!reconciledInPool) {
+      if (matchIdx === -1) {
         return {error: deny('WORK_RESERVATION_UNKNOWN', 'UNRECONCILED_ACTIVE_WORK_QUEUE_LEASE', actualWorkerMax)};
       }
+      consumedPoolIndices.add(matchIdx);
     } else if (entry.targetType === 'issue' && entry.issueNumber === candidate.issue) {
       if (candidate.leaseGeneration <= entry.generation) {
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
       }
-      if (!TERMINAL_WORK_QUEUE_STATUSES.has(entry.status) &&
-          entry.leaseExpiresAtMs <= nowMs &&
-          Object.hasOwn(entry, 'harness') && entry.harness === harnessKind &&
-          Object.hasOwn(entry, 'agentLogin') && entry.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN) {
-        casEntryReclaimAuthorized = true;
-      }
+      persistedOwnership = mergePoolIssueOwnership(persistedOwnership, {
+        generation: entry.generation,
+        harness: Object.hasOwn(entry, 'harness') ? entry.harness : null,
+        agentLogin: Object.hasOwn(entry, 'agentLogin') ? entry.agentLogin : null,
+        expired: entry.leaseExpiresAtMs <= nowMs,
+        nonTerminal: !TERMINAL_WORK_QUEUE_STATUSES.has(entry.status)
+      });
     }
   }
-  return {error: null, casEntryReclaimAuthorized};
+  return {error: null, persistedOwnership};
 }
 
 function evaluateCandidateAndPool(
@@ -524,7 +557,7 @@ function evaluateCandidateAndPool(
   let dailyCommittedAiCredits = 0;
   let committedPremiumRequests = 0;
   let invalidActiveCommitments = false;
-  let sameHarnessExpiredPoolLease = false;
+  let poolPersistedOwnership = null;
 
   for (let i = 0; i < workerPool.reservations.length; i++) {
     const r = workerPool.reservations[i];
@@ -555,11 +588,15 @@ function evaluateCandidateAndPool(
       if (r.issue === candidate.issue && candidate.leaseGeneration <= r.leaseGeneration) {
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION')};
       }
-      if (r.issue === candidate.issue &&
-          Object.hasOwn(r, 'repositoryId') && r.repositoryId === expectedRepositoryId &&
-          Object.hasOwn(r, 'harness') && r.harness === harnessKind &&
-          Object.hasOwn(r, 'agentLogin') && r.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN) {
-        sameHarnessExpiredPoolLease = true;
+      if (r.issue === candidate.issue) {
+        const repoScoped = Object.hasOwn(r, 'repositoryId') && r.repositoryId === expectedRepositoryId;
+        poolPersistedOwnership = mergePoolIssueOwnership(poolPersistedOwnership, {
+          generation: r.leaseGeneration,
+          harness: repoScoped && Object.hasOwn(r, 'harness') ? r.harness : null,
+          agentLogin: repoScoped && Object.hasOwn(r, 'agentLogin') ? r.agentLogin : null,
+          expired: true,
+          nonTerminal: true
+        });
       }
       continue;
     }
@@ -631,7 +668,6 @@ function evaluateCandidateAndPool(
     workQueueLeases,
     candidate,
     expectedRepositoryId,
-    harnessKind,
     nowMs,
     actualWorkerMax,
     requireUniversalBundle,
@@ -647,18 +683,25 @@ function evaluateCandidateAndPool(
         rawIssue.number !== candidate.issue) {
       return {error: deny('INVALID_CANDIDATE', 'INVALID_ISSUE_CLAIM_STATE', actualWorkerMax)};
     }
+    const persistedOwnership = reconcilePoolAndCasOwnership(
+      poolPersistedOwnership,
+      casCheck.persistedOwnership
+    );
     const reclaimOpts = {
       harness: harnessKind,
       candidateGeneration: candidate.leaseGeneration,
       nowMs,
-      casEntryReclaimAuthorized: sameHarnessExpiredPoolLease || casCheck.casEntryReclaimAuthorized,
       expectedRepositoryId
     };
+    if (persistedOwnership !== null) reclaimOpts.persistedOwnership = persistedOwnership;
     if (Object.hasOwn(candidate, 'expiredBotLease')) {
       reclaimOpts.expiredBotLease = candidate.expiredBotLease;
     }
     const signalRes = evaluateGitHubIssueSignals(rawIssue, reclaimOpts);
     if (!signalRes.ok) {
+      if (signalRes.reason === 'STALE_GENERATION') {
+        return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
+      }
       if (signalRes.reason === 'CROSS_REPO_CANDIDATE_REJECTED') {
         return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_CANDIDATE_REJECTED', actualWorkerMax)};
       }

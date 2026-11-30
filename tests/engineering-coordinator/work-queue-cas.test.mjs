@@ -4426,6 +4426,121 @@ test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, a
   assert.equal(freshReclaimRes.ok, true);
   assert.equal(freshReclaimRes.lease.generation, 3);
   assert.equal(freshQueueStore.readRef().state.nextGeneration, 4);
+
+  // 10. Regression: external expiredBotLease superseded by newer persisted CAS entry (e.g. gen-1 cloud-agent -> gen-2 copilot-sdk)
+  // MUST be rejected as STALE_GENERATION across evaluateGitHubIssueSignals, evaluateUniversalIssueClaim, and claimAutonomousIssueLease!
+  const supersededStore = createInMemoryWorkQueueRefStore();
+  const gen1Agent = await claimAutonomousIssueLease({
+    refStore: supersededStore,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxAttempts: 4}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-w-gen1',
+      runId: 5001,
+      leaseTtlMs: 10_000,
+      maxExecutionMs: 30_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: openUnclaimedIssue,
+    onboardingConsent: approvedConsent,
+    nowMs: 1_000
+  });
+  assert.equal(gen1Agent.ok, true);
+  assert.equal(gen1Agent.lease.generation, 1);
+
+  const gen2Sdk = await claimAutonomousIssueLease({
+    refStore: supersededStore,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxAttempts: 4}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-w-gen2',
+      runId: 5002,
+      leaseTtlMs: 10_000,
+      maxExecutionMs: 30_000
+    },
+    harness: 'copilot-sdk',
+    githubIssue: openUnclaimedIssue,
+    onboardingConsent: approvedConsent,
+    nowMs: 15_000
+  });
+  assert.equal(gen2Sdk.ok, true);
+  assert.equal(gen2Sdk.lease.generation, 2);
+
+  const staleGen1Evidence = {
+    repositoryId: spellbookRepoId,
+    issueNumber: 77,
+    harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]',
+    generation: 1,
+    expiresAtMs: 11_000
+  };
+
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: supersededStore,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxAttempts: 4}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-w-gen3',
+      runId: 5003,
+      leaseTtlMs: 10_000,
+      maxExecutionMs: 30_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: staleGen1Evidence,
+    onboardingConsent: approvedConsent,
+    nowMs: 30_000
+  })).reason, 'STALE_GENERATION');
+
+  assert.equal(evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 3},
+    githubIssue: botClaimedIssue,
+    activeLeases: supersededStore.readRef().state.entries,
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: staleGen1Evidence,
+    onboardingConsent: approvedConsent,
+    nowMs: 30_000
+  }).reason, 'STALE_GENERATION');
+
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: {...staleGen1Evidence, generation: 2},
+    candidateGeneration: 3,
+    nowMs: 30_000,
+    expectedRepositoryId: spellbookRepoId,
+    persistedOwnership: {
+      generation: 2,
+      harness: 'copilot-sdk',
+      agentLogin: 'copilot-swe-agent[bot]',
+      expired: true,
+      nonTerminal: true
+    }
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    candidateGeneration: 3,
+    nowMs: 30_000,
+    expectedRepositoryId: spellbookRepoId,
+    persistedOwnership: {bad: true}
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
 });
 
 

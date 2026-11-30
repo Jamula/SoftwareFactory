@@ -491,6 +491,15 @@ function snapshotGitHubIssue(githubIssue) {
   };
 }
 
+function isValidPersistedOwnership(value) {
+  return isPlainRecord(value, ['generation', 'harness', 'agentLogin', 'expired', 'nonTerminal']) &&
+    positive(value.generation) &&
+    (value.harness === null || CLAIM_HARNESS_SET.has(value.harness)) &&
+    (value.agentLogin === null || isGitHubLogin(value.agentLogin)) &&
+    typeof value.expired === 'boolean' &&
+    typeof value.nonTerminal === 'boolean';
+}
+
 export function evaluateGitHubIssueSignals(githubIssue, reclaimOptions = null) {
   const snap = snapshotGitHubIssue(githubIssue);
   if (snap === null) return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
@@ -501,13 +510,15 @@ export function evaluateGitHubIssueSignals(githubIssue, reclaimOptions = null) {
     if (!isPlainRecord(
       reclaimOptions,
       [],
-      ['harness', 'expiredBotLease', 'candidateGeneration', 'nowMs', 'casEntryReclaimAuthorized', 'expectedRepositoryId']
+      ['harness', 'expiredBotLease', 'candidateGeneration', 'nowMs', 'casEntryReclaimAuthorized', 'expectedRepositoryId', 'persistedOwnership']
     )) {
       return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
     }
     const harness = reclaimOptions.harness;
+    const persisted = reclaimOptions.persistedOwnership;
     if ((harness !== undefined && !CLAIM_HARNESS_SET.has(harness)) ||
-        (reclaimOptions.expectedRepositoryId !== undefined && !positive(reclaimOptions.expectedRepositoryId))) {
+        (reclaimOptions.expectedRepositoryId !== undefined && !positive(reclaimOptions.expectedRepositoryId)) ||
+        (persisted !== undefined && !isValidPersistedOwnership(persisted))) {
       return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
     }
     if (reclaimOptions.expiredBotLease !== undefined) {
@@ -519,12 +530,32 @@ export function evaluateGitHubIssueSignals(githubIssue, reclaimOptions = null) {
       if (checkedLease.repositoryId !== reclaimOptions.expectedRepositoryId) {
         return {ok: false, reason: 'CROSS_REPO_CANDIDATE_REJECTED'};
       }
+      if (persisted !== undefined) {
+        if (checkedLease.generation < persisted.generation) {
+          return {ok: false, reason: 'STALE_GENERATION'};
+        }
+        if (checkedLease.generation !== persisted.generation ||
+            !persisted.nonTerminal ||
+            !persisted.expired ||
+            persisted.harness !== checkedLease.harness ||
+            persisted.agentLogin !== checkedLease.agentLogin) {
+          return {ok: false, reason: 'INVALID_ISSUE_CLAIM_STATE'};
+        }
+      }
       reclaimAuthorized = harness !== undefined &&
         checkedLease.issueNumber === snap.number &&
         checkedLease.harness === harness &&
         checkedLease.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN &&
         checkedLease.expiresAtMs <= reclaimOptions.nowMs &&
         reclaimOptions.candidateGeneration > checkedLease.generation;
+    } else if (persisted !== undefined) {
+      reclaimAuthorized = harness !== undefined &&
+        persisted.nonTerminal &&
+        persisted.expired &&
+        persisted.harness === harness &&
+        persisted.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN &&
+        positive(reclaimOptions.candidateGeneration) &&
+        reclaimOptions.candidateGeneration > persisted.generation;
     } else if (reclaimOptions.casEntryReclaimAuthorized === true && harness !== undefined) {
       reclaimAuthorized = true;
     }
@@ -597,10 +628,14 @@ export function evaluateUniversalIssueClaim(input) {
     return denyUniversalClaim('INVALID_ACTIVE_LEASES');
   }
 
-  let casEntryReclaimAuthorized = false;
+  const seenWorkIds = new Set();
+  let persistedOwnership;
   for (let i = 0; i < rawLeases.length; i++) {
     const entry = rawLeases[i];
-    if (!isValidQueueEntry(entry)) return denyUniversalClaim('INVALID_ACTIVE_LEASES');
+    if (!isValidQueueEntry(entry) || seenWorkIds.has(entry.workId)) {
+      return denyUniversalClaim('INVALID_ACTIVE_LEASES');
+    }
+    seenWorkIds.add(entry.workId);
     if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository) {
       return denyUniversalClaim('CROSS_REPO_CANDIDATE_REJECTED');
     }
@@ -609,22 +644,22 @@ export function evaluateUniversalIssueClaim(input) {
       if (input.candidate.generation <= entry.generation) {
         return denyUniversalClaim('STALE_GENERATION');
       }
-      if (!TERMINAL_ENTRY_STATUSES.has(entry.status) &&
-          entry.leaseExpiresAtMs <= input.nowMs &&
-          input.harness !== undefined &&
-          entry.harness === input.harness &&
-          entry.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN) {
-        casEntryReclaimAuthorized = true;
-      }
+      persistedOwnership = {
+        generation: entry.generation,
+        harness: entry.harness ?? null,
+        agentLogin: entry.agentLogin ?? null,
+        expired: entry.leaseExpiresAtMs <= input.nowMs,
+        nonTerminal: !TERMINAL_ENTRY_STATUSES.has(entry.status)
+      };
     }
   }
 
   const reclaimOpts = {
     candidateGeneration: input.candidate.generation,
     nowMs: input.nowMs,
-    casEntryReclaimAuthorized,
     expectedRepositoryId: input.repositoryId
   };
+  if (persistedOwnership !== undefined) reclaimOpts.persistedOwnership = persistedOwnership;
   if (input.harness !== undefined) reclaimOpts.harness = input.harness;
   if (input.expiredBotLease !== undefined) reclaimOpts.expiredBotLease = input.expiredBotLease;
 
@@ -1405,7 +1440,8 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
         if (snapExpiredBotLease.repositoryId !== snapCandidate.repositoryId) {
           return {abort: true, result: denyMutation('CROSS_REPO_CANDIDATE_REJECTED')};
         }
-        if (snapHarness !== undefined &&
+        if (existing === null &&
+            snapHarness !== undefined &&
             snapExpiredBotLease.issueNumber === snapCandidate.issueNumber &&
             snapExpiredBotLease.harness === snapHarness &&
             snapExpiredBotLease.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN &&
@@ -1416,19 +1452,20 @@ async function claimWorkQueueLeaseCore(options, forceAutonomousIssue) {
           nextGenCursor = Math.max(nextGenCursor, snapExpiredBotLease.generation + 1);
         }
       }
-      const casEntryReclaimAuthorized = existing !== null &&
-        !TERMINAL_ENTRY_STATUSES.has(existing.status) &&
-        existing.leaseExpiresAtMs <= claimNowMs &&
-        snapHarness !== undefined &&
-        existing.harness === snapHarness &&
-        existing.agentLogin === AUTHORIZED_CLAIM_BOT_LOGIN &&
-        nextGenCursor > existing.generation;
       const reclaimOpts = {
         candidateGeneration: nextGenCursor,
         nowMs: claimNowMs,
-        casEntryReclaimAuthorized,
         expectedRepositoryId: snapCandidate.repositoryId
       };
+      if (existing !== null) {
+        reclaimOpts.persistedOwnership = {
+          generation: existing.generation,
+          harness: existing.harness ?? null,
+          agentLogin: existing.agentLogin ?? null,
+          expired: existing.leaseExpiresAtMs <= claimNowMs,
+          nonTerminal: !TERMINAL_ENTRY_STATUSES.has(existing.status)
+        };
+      }
       if (snapHarness !== undefined) reclaimOpts.harness = snapHarness;
       if (snapExpiredBotLease !== null) reclaimOpts.expiredBotLease = snapExpiredBotLease;
       const signalCheck = evaluateGitHubIssueSignals(snapGitHubIssue, reclaimOpts);
