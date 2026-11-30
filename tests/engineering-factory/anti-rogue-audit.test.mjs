@@ -2001,6 +2001,126 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
   ];
   assert.equal(verifyCausalProvenanceChain(staleNormalizedApproval).code, 'REVIEW_NOT_ACCEPTABLE');
 
+  // Distinct human and bot logins sharing a base name ('release-reviewer' vs 'release-reviewer[bot]') stay separate:
+  // a later bot APPROVED never overwrites a human CHANGES_REQUESTED, and a PR authored by 'release-helper[bot]'
+  // does not discard an allowlisted human 'release-helper' approval or branchless justification as self-review
+  assert.equal(
+    validateRepositoryGatePolicy({...baseCompact, reviewers: ['copilot-pull-request-reviewer', 'copilot-pull-request-reviewer[bot]']}).reason,
+    'INVALID_REVIEWERS'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({...baseCompact, reviewers: ['release-helper', 'release-helper[bot]']}).valid,
+    true
+  );
+
+  const botCannotOverwriteHumanChangesRequested = evaluateShadowPullRequestsForPolicy({
+    policy: {...sfPolicy, reviewers: ['cyrusjamula', 'release-reviewer', 'copilot-pull-request-reviewer[bot]']},
+    mainHealth: makeMainHealth(),
+    pullRequests: [
+      makePr({
+        reviews: [
+          ...makePr().reviews,
+          {
+            id: 301,
+            reviewerLogin: 'release-reviewer',
+            reviewerIsBot: false,
+            state: 'CHANGES_REQUESTED',
+            commitOid: COMMIT_SHA,
+            body: 'Blocking human review'
+          },
+          {
+            id: 302,
+            reviewerLogin: 'release-reviewer[bot]',
+            reviewerIsBot: true,
+            state: 'APPROVED',
+            commitOid: COMMIT_SHA,
+            body: 'Bot with same base name must not overwrite human decision'
+          }
+        ]
+      })
+    ],
+    coverageByPr: makeCov()
+  });
+  assert.equal(botCannotOverwriteHumanChangesRequested.decisions[0].reason, 'CHANGES_REQUESTED');
+
+  const botAuthorHumanSameBaseApproved = evaluateShadowPullRequestsForPolicy({
+    policy: {...sfPolicy, reviewers: ['release-helper', 'copilot-pull-request-reviewer[bot]']},
+    mainHealth: makeMainHealth(),
+    pullRequests: [
+      makePr({
+        authorLogin: 'release-helper[bot]',
+        authorIsBot: true,
+        reviews: [
+          {
+            id: 303,
+            reviewerLogin: 'release-helper',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: COMMIT_SHA,
+            body: 'Distinct human reviewer with same base name as bot author'
+          }
+        ]
+      })
+    ],
+    coverageByPr: makeBranchlessCov('release-helper')
+  });
+  assert.equal(botAuthorHumanSameBaseApproved.shadowEligibleCount, 1);
+
+  const provenanceDistinctHumanFromBotAuthor = structuredClone(allowedPolicyBranchlessChain);
+  provenanceDistinctHumanFromBotAuthor.policy = {
+    ...sfPolicy,
+    reviewers: ['release-helper', 'copilot-pull-request-reviewer[bot]']
+  };
+  provenanceDistinctHumanFromBotAuthor.stages.independentReview.authorIdentity = 'release-helper[bot]';
+  provenanceDistinctHumanFromBotAuthor.stages.independentReview.reviewerIdentity = 'release-helper';
+  provenanceDistinctHumanFromBotAuthor.stages.independentReview.reviewState = 'APPROVED';
+  provenanceDistinctHumanFromBotAuthor.stages.independentReview.authorizedReviewers = [
+    'release-helper',
+    'copilot-pull-request-reviewer[bot]'
+  ];
+  provenanceDistinctHumanFromBotAuthor.stages.exactHeadValidation.branchless[0].reviewedBy = 'release-helper';
+  assert.equal(verifyCausalProvenanceChain(provenanceDistinctHumanFromBotAuthor).code, 'PROVENANCE_CHAIN_VERIFIED');
+
+  // Compact policies omitting reviewers preserve optional-allowlist behavior for ordinary reviews,
+  // but reject non-empty branchless exemptions without a policy reviewer allowlist
+  const compactMainHealth = makeMainHealth([{name: 'build', appId: GITHUB_ACTIONS_APP_ID}]);
+  const compactPr = makePr({
+    headRepositoryId: CONSUMER_REPO_ID,
+    files: ['Spellbook/App.cs'],
+    reviews: [
+      {
+        id: 304,
+        reviewerLogin: 'independent-maintainer',
+        reviewerIsBot: false,
+        state: 'APPROVED',
+        commitOid: COMMIT_SHA,
+        body: 'Formal approval on exact head'
+      }
+    ],
+    checkRuns: [
+      {name: 'build', status: 'completed', conclusion: 'success', appId: GITHUB_ACTIONS_APP_ID, headSha: COMMIT_SHA},
+      {name: 'CodeQL', status: 'completed', conclusion: 'success', appId: GITHUB_CODE_SCANNING_APP_ID, headSha: COMMIT_SHA}
+    ]
+  });
+  assert.equal(
+    evaluateShadowPullRequestsForPolicy({
+      policy: baseCompact,
+      mainHealth: compactMainHealth,
+      pullRequests: [compactPr],
+      coverageByPr: makeCov()
+    }).shadowEligibleCount,
+    1
+  );
+  assert.equal(
+    evaluateShadowPullRequestsForPolicy({
+      policy: baseCompact,
+      mainHealth: compactMainHealth,
+      pullRequests: [compactPr],
+      coverageByPr: makeBranchlessCov('independent-maintainer')
+    }).decisions[0].reason,
+    'BRANCHLESS_REVIEWER_UNAUTHORIZED'
+  );
+
   // Invalid inputs fail closed
   for (const badInput of [
     null,
