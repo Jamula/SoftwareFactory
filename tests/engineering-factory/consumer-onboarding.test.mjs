@@ -3122,6 +3122,7 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.ok(doc.includes('#195'));
     assert.ok(doc.includes('#197'));
     assert.ok(doc.includes('buildReadOnlyOnboardingPlan'));
+    assert.ok(doc.includes('verifiedEvaluatorSha'));
     assert.ok(doc.includes('SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES'));
     assert.ok(doc.includes('UNAUTHORIZED_REPOSITORY'));
     assert.ok(doc.includes('EVALUATOR_RUNTIME_UNAVAILABLE'));
