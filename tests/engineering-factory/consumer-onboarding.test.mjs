@@ -3381,6 +3381,86 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
   assert.equal(mcpOutcome.result.structuredContent.plan.valid, true);
   assert.equal(mcpOutcome.result.structuredContent.plan.telemetryConsent.reason, 'TELEMETRY_CONSENT_DEFAULT_OFF_VERIFIED');
 
+  // Integrated MCP wrapper binds args.success to args.discovery opt-in selection & file count (PR #221 + #212)
+  const spellbookOptInPlan = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    optInComponents: ['copilot-setup-steps'],
+    includeDependabot: true
+  });
+  const spellbookOptInPkg = planToOnboardingPackage(spellbookOptInPlan);
+  const twoFileSuccess = makeSuccessScorecardInput({
+    pkg: spellbookOptInPkg,
+    peerPkg: familyTreePkg,
+    existingGates: {
+      lineCoverage: 97,
+      branchCoverage: 90,
+      requiredChecks: [],
+      maxConcurrency: 2
+    }
+  });
+  delete twoFileSuccess.autonomousProof;
+  const mcpAuthCtx = {
+    authorizedRepositories: [
+      {
+        repositoryId: 900202,
+        repository: 'example/spellbook',
+        defaultBranch: 'main',
+        coverage: { line: 97, branch: 90 }
+      }
+    ]
+  };
+  const mcpMismatch = handleMcpConnectorRequest(
+    {
+      jsonrpc: '2.0',
+      id: 43,
+      method: 'tools/call',
+      params: {
+        name: 'build_consumer_onboarding_plan',
+        arguments: {
+          repositoryId: 900202,
+          discovery: {
+            ...baseDiscovery,
+            optInComponents: ['copilot-setup-steps'],
+            includeDependabot: true
+          },
+          success: twoFileSuccess
+        }
+      }
+    },
+    mcpAuthCtx
+  );
+  assert.equal(mcpMismatch.result.isError, true);
+  assert.equal(mcpMismatch.result.structuredContent.reason, 'PLAN_SUCCESS_SELECTION_MISMATCH');
+
+  const mcpMatched = handleMcpConnectorRequest(
+    {
+      jsonrpc: '2.0',
+      id: 44,
+      method: 'tools/call',
+      params: {
+        name: 'build_consumer_onboarding_plan',
+        arguments: {
+          repositoryId: 900202,
+          discovery: {
+            ...baseDiscovery,
+            optInComponents: ['copilot-setup-steps'],
+            includeDependabot: true
+          },
+          success: {
+            ...twoFileSuccess,
+            optInComponents: ['copilot-setup-steps'],
+            includeDependabot: true,
+            usability: { ...twoFileSuccess.usability, generatedFileCount: 4 }
+          }
+        }
+      }
+    },
+    mcpAuthCtx
+  );
+  assert.equal(mcpMatched.result.isError, false);
+  assert.equal(mcpMatched.result.structuredContent.success.stage, 'STAGE_1_SHADOW_ONBOARDED');
+  assert.equal(mcpMatched.result.structuredContent.success.metrics.generatedFileCount, 4);
+
   const blockedTelemetryPlan = buildReadOnlyOnboardingPlan({
     ...baseDiscovery,
     telemetryOptIn: { ...validDefaultOffConsent, enabled: true, explicitOwnerConsent: true }
