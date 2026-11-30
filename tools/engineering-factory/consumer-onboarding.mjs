@@ -2060,7 +2060,14 @@ const WORK_QUEUE_ENTRY_REQUIRED = [
 const WORK_QUEUE_ENTRY_KEYS = new Set([...WORK_QUEUE_ENTRY_REQUIRED, 'traceparent', 'lockSha256', 'priorRuns']);
 const WORK_QUEUE_STATUSES = new Set(['leased', 'requeued', 'completed', 'cancelled', 'exhausted']);
 const WORK_QUEUE_TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'exhausted']);
-const WORK_QUEUE_WORK_ID_RE = /^[1-9][0-9]*:(?:issue:[1-9][0-9]*|pr:[1-9][0-9]*:[0-9a-f]{40})$/;
+const validCanonicalWorkId = value => {
+  if (typeof value !== 'string' || value.length > 160) return false;
+  const match = /^([1-9][0-9]*):(issue|pr):([1-9][0-9]*)(?::([0-9a-f]{40}))?$/.exec(value);
+  if (match === null) return false;
+  const [, repoStr, kind, numStr, sha] = match;
+  return posInt(Number(repoStr)) && posInt(Number(numStr)) &&
+    (kind === 'issue' ? sha === undefined : sha !== undefined);
+};
 const WORK_QUEUE_RECEIPT_KEYS = [
   'workId', 'repositoryId', 'targetType', 'runState', 'conclusion', 'previousRunId',
   'previousRunAttempt', 'previousGeneration', 'reclaimedGeneration', 'attempts', 'maxAttempts',
@@ -2077,10 +2084,10 @@ const WORK_QUEUE_CONCLUSIONS = new Set([
 const validWorkQueueEntry = (entry, nextGen) => {
   if (!plainAllowed(entry, WORK_QUEUE_ENTRY_KEYS) ||
       !WORK_QUEUE_ENTRY_REQUIRED.every(k => Object.hasOwn(entry, k)) ||
-      !repoSlug(entry.repository) || !posInt(entry.repositoryId) ||
+      !repoSlug(entry.repository) || entry.repository.includes('..') || !posInt(entry.repositoryId) ||
       typeof entry.lane !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.lane) ||
       !dense(entry.ownedPaths, 64) || entry.ownedPaths.length === 0 ||
-      !entry.ownedPaths.every(p => repoPath(p) && !p.includes(':') && /^[A-Za-z0-9._/-]+$/.test(p)) ||
+      !entry.ownedPaths.every(p => repoPath(p) && p.length <= 200 && !p.includes(':') && /^[A-Za-z0-9._/-]+$/.test(p)) ||
       !unique(entry.ownedPaths) ||
       !WORK_QUEUE_STATUSES.has(entry.status) ||
       !posInt(entry.generation) || entry.generation >= nextGen ||
@@ -2125,7 +2132,7 @@ const validWorkQueueEntry = (entry, nextGen) => {
 
 const validWorkQueueReceipt = (r, nextGen) =>
   exact(r, WORK_QUEUE_RECEIPT_KEYS) &&
-  typeof r.workId === 'string' && WORK_QUEUE_WORK_ID_RE.test(r.workId) && posInt(r.repositoryId) &&
+  validCanonicalWorkId(r.workId) && posInt(r.repositoryId) &&
   (r.targetType === 'issue' || r.targetType === 'pull_request') &&
   r.workId.startsWith(`${r.repositoryId}:${r.targetType === 'issue' ? 'issue' : 'pr'}:`) &&
   WORK_QUEUE_RUN_STATES.has(r.runState) &&
@@ -2154,8 +2161,7 @@ const validWorkQueueLedger = ledger => {
   if (Object.hasOwn(ledger, 'archivedTerminal')) {
     if (!dense(ledger.archivedTerminal, 2000)) return false;
     for (const item of ledger.archivedTerminal) {
-      if (!exact(item, ['workId', 'status']) || typeof item.workId !== 'string' ||
-          !WORK_QUEUE_WORK_ID_RE.test(item.workId) ||
+      if (!exact(item, ['workId', 'status']) || !validCanonicalWorkId(item.workId) ||
           !WORK_QUEUE_TERMINAL_STATUSES.has(item.status) || seenWorkIds.has(item.workId)) {
         return false;
       }
@@ -2209,7 +2215,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
     const reqKeys = wq.state === 'verified'
       ? ['repository', 'repositoryId', 'state', 'refOid', 'nowMs', 'ledger']
       : ['repository', 'repositoryId', 'state'];
-    if (!exact(wq, reqKeys) || !repoSlug(wq.repository) || !posInt(wq.repositoryId)) {
+    if (!exact(wq, reqKeys) || !repoSlug(wq.repository) || wq.repository.includes('..') ||
+        !posInt(wq.repositoryId)) {
       return denyBacklog('BACKLOG_DISCOVERY_INVALID');
     }
     if (identity(wq.repository) === identity(FACTORY_REPOSITORY) ||

@@ -3639,10 +3639,53 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     { repository: 'example/spellbook', repositoryId: 900202, state: 'bad-state' },
     { repository: 'example/spellbook', repositoryId: 900202, state: 'absent', extra: 1 },
     { repository: 'invalid-slug', repositoryId: 900202, state: 'absent' },
+    { repository: 'example/a..b', repositoryId: 900202, state: 'absent' },
     { repository: 'example/spellbook', repositoryId: 0, state: 'absent' },
     { ...spellbookBacklog.workQueueLeases, refOid: '0'.repeat(40) },
     { ...spellbookBacklog.workQueueLeases, refOid: 'not-sha' },
     { ...spellbookBacklog.workQueueLeases, nowMs: -1 },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        entries: [{ ...makeIssueQueueEntry(23), repository: 'example/a..b' }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        entries: [{ ...makeIssueQueueEntry(23), ownedPaths: [`src/${'a'.repeat(197)}.ts`] }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        archivedTerminal: [{ workId: `900202:issue:${'9'.repeat(160)}`, status: 'completed' }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        archivedTerminal: [{ workId: `900202:issue:${'9'.repeat(20)}`, status: 'completed' }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        archivedTerminal: [{ workId: `900202:issue:5:${head}`, status: 'completed' }]
+      }
+    },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        archivedTerminal: [{ workId: '900202:pr:98', status: 'completed' }]
+      }
+    },
     { ...spellbookBacklog.workQueueLeases, ledger: null },
     { ...spellbookBacklog.workQueueLeases, ledger: undefined },
     { ...spellbookBacklog.workQueueLeases, ledger: { schemaVersion: 99 } },
