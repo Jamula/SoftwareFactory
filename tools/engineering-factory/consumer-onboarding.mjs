@@ -2147,7 +2147,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
   }
 
   let queueLeaseState = 'unknown';
-  let activeQueueLeaseIssues = new Set();
+  const activeQueueLeaseIssues = new Set();
+  const terminalQueueIssues = new Set();
   if (Object.hasOwn(backlogInput, 'workQueueLeases')) {
     const wq = backlogInput.workQueueLeases;
     if (wq === null || typeof wq !== 'object' || types.isProxy(wq) ||
@@ -2177,10 +2178,14 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
           !validWorkQueueLedger(wq.ledger)) {
         return denyBacklog('BACKLOG_DISCOVERY_INVALID');
       }
+      const repoIssuePrefix = `${wq.repositoryId}:issue:`;
+      const repoAnyPrefix = `${wq.repositoryId}:`;
       if (wq.ledger.entries.some(
             entry => identity(entry.repository) !== identity(wq.repository) ||
               entry.repositoryId !== wq.repositoryId
-          )) {
+          ) ||
+          (Object.hasOwn(wq.ledger, 'archivedTerminal') &&
+            wq.ledger.archivedTerminal.some(item => !item.workId.startsWith(repoAnyPrefix)))) {
         return denyBacklog('BACKLOG_REPO_SCOPE_MISMATCH');
       }
       if (wq.ledger.entries.some(entry => wq.nowMs < entry.claimedAtMs)) {
@@ -2188,11 +2193,21 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
       } else {
         queueLeaseState = 'verified';
         for (const entry of wq.ledger.entries) {
-          if (entry.targetType === 'issue' &&
-              entry.status === 'leased' &&
+          if (entry.targetType !== 'issue') continue;
+          if (entry.status === 'leased' &&
               entry.leaseExpiresAtMs > wq.nowMs &&
               entry.executionDeadlineMs > wq.nowMs) {
             activeQueueLeaseIssues.add(entry.issueNumber);
+          } else if (WORK_QUEUE_TERMINAL_STATUSES.has(entry.status) ||
+                     entry.attempts >= entry.maxAttempts) {
+            terminalQueueIssues.add(entry.issueNumber);
+          }
+        }
+        if (Object.hasOwn(wq.ledger, 'archivedTerminal')) {
+          for (const archived of wq.ledger.archivedTerminal) {
+            if (archived.workId.startsWith(repoIssuePrefix)) {
+              terminalQueueIssues.add(Number(archived.workId.slice(repoIssuePrefix.length)));
+            }
           }
         }
       }
@@ -2249,6 +2264,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
       skipReason = 'ACTIVE_LINKED_PR_EXISTS';
     } else if (activeQueueLeaseIssues.has(issue.number)) {
       skipReason = 'ACTIVE_WORK_QUEUE_LEASE';
+    } else if (terminalQueueIssues.has(issue.number)) {
+      skipReason = 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED';
     } else if (Object.hasOwn(issue, 'touchesProtectedControlPlane') && issue.touchesProtectedControlPlane) {
       skipReason = 'PROTECTED_CONTROL_PLANE_ISSUE';
     } else if (!issue.boundedScope) {

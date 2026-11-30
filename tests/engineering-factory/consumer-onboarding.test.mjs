@@ -3196,7 +3196,7 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
         schemaVersion: 1,
         protocol: 'v4',
         sequence: 3,
-        nextGeneration: 5,
+        nextGeneration: 6,
         entries: [
           {
             ...makeIssueQueueEntry(23, { generation: 1, claimedAtMs: 1_000, leaseExpiresAtMs: 61_000 }),
@@ -3206,6 +3206,12 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
             lockSha256: 'e'.repeat(64)
           },
           makeIssueQueueEntry(18, { generation: 2, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
+          makeIssueQueueEntry(26, { status: 'completed', generation: 4, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
+          {
+            ...makeIssueQueueEntry(27, { status: 'requeued', generation: 5, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
+            attempts: 3,
+            maxAttempts: 3
+          },
           prQueueEntry
         ],
         recoveryReceipts: [
@@ -3241,7 +3247,8 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
           }
         ],
         archivedTerminal: [
-          { workId: '900202:issue:5', status: 'completed' }
+          { workId: '900202:issue:5', status: 'completed' },
+          { workId: `900202:pr:98:${head}`, status: 'cancelled' }
         ]
       }
     },
@@ -3258,6 +3265,9 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       { number: 12, title: 'Claimed issue', state: 'open', assignees: [], labels: ['Claimed'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 13, title: 'Linked PR issue', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: true, boundedScope: true },
       { number: 23, title: 'Active work-queue CAS lease issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 26, title: 'Terminal completed queue issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 27, title: 'Retry-exhausted requeued issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 5, title: 'Archived terminal queue issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
       { number: 14, title: 'Workflow control-plane edit', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: true },
       { number: 15, title: 'Broad unbounded epic', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: false },
       { number: 16, title: 'Blocked on prerequisite', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: false, boundedScope: true, unacceptedDependencyIssues: [103] },
@@ -3299,6 +3309,9 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       [12, 'ISSUE_CLAIM_LABEL_ACTIVE'],
       [13, 'ACTIVE_LINKED_PR_EXISTS'],
       [23, 'ACTIVE_WORK_QUEUE_LEASE'],
+      [26, 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED'],
+      [27, 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED'],
+      [5, 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED'],
       [14, 'PROTECTED_CONTROL_PLANE_ISSUE'],
       [15, 'UNBOUNDED_ISSUE_SCOPE'],
       [16, 'ISSUE_DEPENDENCIES_UNRESOLVED'],
@@ -3389,6 +3402,31 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       }
     }).reason,
     'BACKLOG_REPO_SCOPE_MISMATCH'
+  );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      workQueueLeases: {
+        ...spellbookBacklog.workQueueLeases,
+        ledger: {
+          ...spellbookBacklog.workQueueLeases.ledger,
+          archivedTerminal: [{ workId: '900101:issue:5', status: 'completed' }]
+        }
+      }
+    }).reason,
+    'BACKLOG_REPO_SCOPE_MISMATCH'
+  );
+  const ledgerWithoutArchive = { ...spellbookBacklog.workQueueLeases.ledger };
+  delete ledgerWithoutArchive.archivedTerminal;
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      workQueueLeases: {
+        ...spellbookBacklog.workQueueLeases,
+        ledger: ledgerWithoutArchive
+      }
+    }).valid,
+    true
   );
   assert.equal(
     prioritizeConsumerOnboardingBacklog({
