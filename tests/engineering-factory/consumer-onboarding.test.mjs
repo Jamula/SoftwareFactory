@@ -3092,7 +3092,10 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
   const agent = parseFrontmatter(agentRaw);
   assert.equal(agent.fields.name, 'softwarefactory-onboard');
   assert.ok(agent.fields.description.length > 20);
-  assert.match(agent.fields.tools, /\["read",\s*"search",\s*"execute",\s*"edit",\s*"github\/\*"\]/);
+  assert.match(
+    agent.fields.tools,
+    /\["read",\s*"search",\s*"execute",\s*"edit",\s*"github\/\*",\s*"softwarefactory\/\*",\s*"softwarefactory-http\/\*"\]/
+  );
   assert.ok(agent.body.length <= 30_000);
 
   const prompt = parseFrontmatter(promptRaw);
@@ -3118,6 +3121,9 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.ok(doc.includes('#195'));
     assert.ok(doc.includes('#197'));
     assert.ok(doc.includes('buildReadOnlyOnboardingPlan'));
+    assert.ok(doc.includes('SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES'));
+    assert.ok(doc.includes('UNAUTHORIZED_REPOSITORY'));
+    assert.ok(doc.includes('EVALUATOR_RUNTIME_UNAVAILABLE'));
     assert.ok(doc.includes('github-actions'));
   }
 });

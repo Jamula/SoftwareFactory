@@ -6,7 +6,36 @@ license: Apache-2.0
 
 # SoftwareFactory Zero-Copy Onboarding Skill (`softwarefactory-onboard`)
 
-Use this skill to inspect a greenfield or existing GitHub repository in **read-only Stage 0 discovery** and produce a deterministic, conflict-checked onboarding plan via `buildReadOnlyOnboardingPlan` (`tools/engineering-factory/consumer-onboarding.mjs` or MCP `build_consumer_onboarding_plan`) without copying code or mutating live repository state.
+Use this skill to inspect a greenfield or existing GitHub repository in **read-only Stage 0 discovery** and produce a deterministic, conflict-checked onboarding plan via `buildReadOnlyOnboardingPlan` without copying `.mjs` / `.cs` code or mutating live repository state.
+
+## Execution paths & zero-copy runtime boundary
+
+Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositories (`copiedMjsFiles === 0`) and external remote MCP hosting (`remote-mcp`) remains blocked (`COMPONENT_CONTRACT_UNAVAILABLE`, pending `#197`), a consumer checkout containing only `.github/{skills,agents,prompts}/softwarefactory-onboard*` does **not** carry `tools/engineering-factory/consumer-onboarding.mjs` locally, and `bin/softwarefactory-mcp.mjs` enrolls **only** `Jamula/SoftwareFactory` (`1471342715`) by default (`UNAUTHORIZED_REPOSITORY` for unenrolled consumer `repositoryId`s). Execute deterministic validation through one of two verified paths, and **fail closed** if neither is reachable:
+
+1. **Path A — Verified `Jamula/SoftwareFactory` checkout via `execute` (full evaluator suite):**
+   Run from a `Jamula/SoftwareFactory` checkout (inspecting target `{owner}/{repo}` remotely via read-only `gh api`), or from a target-repo session on a host with a read-only `Jamula/SoftwareFactory` checkout `$SF_ROOT` verified at `<pinnedFactorySha>` (`test "$(git -C "$SF_ROOT" rev-parse HEAD)" = "<pinnedFactorySha>"`), invoking `buildReadOnlyOnboardingPlan`, `prioritizeConsumerOnboardingBacklog`, `evaluateValueMilestonePlan`, `evaluateConsumerGoApproval`, and `evaluateCrossRepoLearningConsent` directly:
+   ```bash
+   SF_ONBOARDING_MOD="$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" \
+     STAGE0_SNAPSHOT_PATH="/path/to/stage0-discovery.json" \
+     node --input-type=module -e '
+       import { readFileSync } from "node:fs";
+       import {
+         buildReadOnlyOnboardingPlan,
+         evaluateValueMilestonePlan,
+         evaluateConsumerGoApproval
+       } from process.env.SF_ONBOARDING_MOD;
+       const snap = JSON.parse(readFileSync(process.env.STAGE0_SNAPSHOT_PATH, "utf8"));
+       console.log(JSON.stringify({
+         plan: buildReadOnlyOnboardingPlan(snap.discovery),
+         milestones: snap.valueMilestonePlan ? evaluateValueMilestonePlan(snap.valueMilestonePlan) : null,
+         goBoundary: snap.goApproval ? evaluateConsumerGoApproval(snap.goApproval) : null
+       }, null, 2));
+     '
+   ```
+2. **Path B — Operator-enrolled local MCP `build_consumer_onboarding_plan` (`softwarefactory/*` or `softwarefactory-http/*`):**
+   Available when a trusted local operator starts `bin/softwarefactory-mcp.mjs` (`--transport stdio` or loopback `127.0.0.1:3847/mcp`) with `SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` explicitly enrolling the target consumer `{ "repositoryId": <id>, "repository": "<owner>/<repo>", "defaultBranch": "<branch>" }` (plus `{ "repositoryId": 1471342715, "repository": "Jamula/SoftwareFactory" }` if factory tools are also needed). `build_consumer_onboarding_plan` runs `buildReadOnlyOnboardingPlan` (including embedded `backlogDiscovery` via `prioritizeConsumerOnboardingBacklog` and `telemetryOptIn` via `evaluateCrossRepoLearningConsent`) plus optional `evaluateConsumerOnboardingSuccess`; standalone `evaluateValueMilestonePlan` and `evaluateConsumerGoApproval` require Path A because they are not exposed as separate MCP tools today.
+3. **Fail-closed stop when neither Path A nor Path B is available:**
+   If running inside a consumer checkout or cloud sandbox that lacks both a `<pinnedFactorySha>`-verified `consumer-onboarding.mjs` module and an operator-enrolled `SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` MCP connection (`UNAUTHORIZED_REPOSITORY` / `COMPONENT_CONTRACT_UNAVAILABLE`), **never prose-simulate, approximate, or waive evaluator checks**—report the read-only GitHub discovery snapshot and stop fail-closed (`EVALUATOR_RUNTIME_UNAVAILABLE` or `UNAUTHORIZED_REPOSITORY`) before proposing Stage 1 PR writes.
 
 ## Non-negotiable safety & governance invariants
 
