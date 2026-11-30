@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ACTIVE_ISSUE_CLAIM_LABELS,
   CONSUMER_BASELINE_COVERAGE,
@@ -3129,6 +3133,40 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.ok(doc.includes('UNAUTHORIZED_REPOSITORY'));
     assert.ok(doc.includes('EVALUATOR_RUNTIME_UNAVAILABLE'));
     assert.ok(doc.includes('github-actions'));
+  }
+
+  const pathAMatch = skillRaw.match(/node --input-type=module -e '([\s\S]*?)'\r?\n   ```/);
+  assert.ok(pathAMatch, 'SKILL.md must include the executable Path A node snippet');
+  const tmpDir = await mkdtemp(join(tmpdir(), 'sf-onboard-path-a-'));
+  try {
+    const snapFile = join(tmpDir, 'stage0-discovery.json');
+    await writeFile(
+      snapFile,
+      JSON.stringify({
+        discovery: {
+          repository: 'example/greenfield-app',
+          repositoryId: 991100,
+          pinnedFactorySha: Object.keys(TRUSTED_WORKFLOW_CHECKOUT_PINS)[0],
+          stackProfile: 'baseline-95-90'
+        }
+      }),
+      'utf8'
+    );
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', pathAMatch[1]], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        SF_ONBOARDING_MOD: fileURLToPath(
+          new URL('../../tools/engineering-factory/consumer-onboarding.mjs', import.meta.url)
+        ),
+        STAGE0_SNAPSHOT_PATH: snapFile
+      }
+    });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.plan.valid, true);
+    assert.equal(parsed.plan.reason, 'READ_ONLY_ONBOARDING_PLAN_READY');
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
   }
 });
 
