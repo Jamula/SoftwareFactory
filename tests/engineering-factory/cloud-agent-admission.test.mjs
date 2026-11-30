@@ -1451,7 +1451,57 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   );
 
   // Independent consumer repo admits via evaluateAutonomousCloudAgentAdmission with complete repo-scoped bundle
+  // and rejects active CAS leases that are missing from workerPool.reservations (preventing concurrency/budget bypass)
+  const unrepresentedCasLease = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
+    workerPool: {
+      requestedWorkers: 1,
+      verifiedPriorWorkerTier: 0,
+      repoConcurrencyCap: 1,
+      verifiedWorkerCeiling: 1,
+      remainingIncludedSlots: 1,
+      reservations: []
+    },
+    workQueueLeases: [
+      {
+        workId: '3030:pr:90:a',
+        targetType: 'pull_request',
+        repositoryId: spellbookRepoId,
+        issueNumber: null,
+        pullNumber: 90,
+        lane: 'docs-lane',
+        ownedPaths: ['docs/readme.md'],
+        status: 'leased',
+        generation: 1,
+        leaseExpiresAtMs: nowMs + 60_000,
+        executionDeadlineMs: nowMs + 120_000,
+        harness: 'copilot-cloud-agent',
+        agentLogin: 'copilot-swe-agent[bot]'
+      }
+    ]
+  }));
+  assert.equal(unrepresentedCasLease.admitted, false);
+  assert.equal(unrepresentedCasLease.admissionCode, 'UNRECONCILED_ACTIVE_WORK_QUEUE_LEASE');
+  assertCleanTelemetry(unrepresentedCasLease, 'blocked', 'LEASE');
+
   const cleanConsumerRes = evaluateAutonomousCloudAgentAdmission(makeSpellbookFixture({
+    workerPool: {
+      ...makeFixture().workerPool,
+      reservations: [
+        ...makeFixture().workerPool.reservations.map(r => ({...r, repositoryId: spellbookRepoId})),
+        {
+          reservationId: 'res-active-pr-90',
+          repositoryId: spellbookRepoId,
+          issue: 90,
+          pr: 90,
+          lane: 'docs-lane',
+          paths: ['docs/readme.md'],
+          leaseGeneration: 1,
+          expiresAtMs: nowMs + 60_000,
+          reservedAiCredits: 25,
+          reservedPremiumRequests: 2
+        }
+      ]
+    },
     workQueueLeases: [
       {
         workId: '3030:pr:90:a',
@@ -1472,6 +1522,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   }));
   assert.equal(cleanConsumerRes.admitted, true);
   assert.equal(cleanConsumerRes.repositoryId, spellbookRepoId);
+  assert.equal(cleanConsumerRes.workers.activeReservations, 2);
   assertCleanTelemetry(cleanConsumerRes, 'eligible', 'NONE');
 
   // Billing attribution to SoftwareFactory (1471342715) from consumer (3030) or invalid ID fails closed
@@ -1873,7 +1924,21 @@ test('accepts canonical work-queue-cas.mjs refStore.readRef().state.entries dire
       repositoryVisibility: 'private',
       workerPool: {
         ...defaultPool,
-        reservations: defaultPool.reservations.map(r => ({...r, repositoryId: spellbookRepoId}))
+        reservations: [
+          ...defaultPool.reservations.map(r => ({...r, repositoryId: spellbookRepoId})),
+          {
+            reservationId: 'res-canonical-11',
+            repositoryId: spellbookRepoId,
+            issue: 11,
+            pr: null,
+            lane: 'docs-lane',
+            paths: ['docs/readme.md'],
+            leaseGeneration: 1,
+            expiresAtMs: claimed11.lease.leaseExpiresAtMs,
+            reservedAiCredits: 25,
+            reservedPremiumRequests: 2
+          }
+        ]
       },
       candidate: {
         issue: 7,

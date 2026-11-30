@@ -402,7 +402,8 @@ function evaluateWorkQueueLeasesForAdmission(
   harnessKind,
   nowMs,
   actualWorkerMax,
-  requireUniversalBundle
+  requireUniversalBundle,
+  activePoolReservations
 ) {
   if (workQueueLeases === undefined) {
     if (requireUniversalBundle) {
@@ -455,6 +456,16 @@ function evaluateWorkQueueLeasesForAdmission(
           candidate.paths.some(p => entry.ownedPaths.some(ep => pathsOverlap(p, ep)))) {
         return {error: deny('LANE_OR_PATH_RESERVED', 'PATH_CONFLICT', actualWorkerMax)};
       }
+      const reconciledInPool = activePoolReservations.some(r =>
+        r.lane === entry.lane &&
+        r.leaseGeneration === entry.generation &&
+        (entry.targetType === 'issue' ? r.issue === entry.issueNumber : r.pr === entry.pullNumber) &&
+        r.paths.length === entry.ownedPaths.length &&
+        entry.ownedPaths.every(ep => r.paths.includes(ep))
+      );
+      if (!reconciledInPool) {
+        return {error: deny('WORK_RESERVATION_UNKNOWN', 'UNRECONCILED_ACTIVE_WORK_QUEUE_LEASE', actualWorkerMax)};
+      }
     } else if (entry.targetType === 'issue' && entry.issueNumber === candidate.issue) {
       if (candidate.leaseGeneration <= entry.generation) {
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
@@ -505,6 +516,7 @@ function evaluateCandidateAndPool(
   const activePrs = new Set();
   const activeLanes = new Set();
   const activePaths = [];
+  const activePoolReservations = [];
   const netAlreadyDeducted = accounting.netOfReservationsVerified === true;
   const dailyAlreadyIncludesReservations = accounting.dailyUsageIncludesReservations === true;
   let activeReservationCount = 0;
@@ -583,6 +595,13 @@ function evaluateCandidateAndPool(
     if (rPr !== null) activePrs.add(rPr);
     activeLanes.add(r.lane);
     activePaths.push(...r.paths);
+    activePoolReservations.push({
+      issue: r.issue,
+      pr: rPr,
+      lane: r.lane,
+      leaseGeneration: r.leaseGeneration,
+      paths: r.paths
+    });
   }
 
   const grossCeiling = Math.min(
@@ -615,7 +634,8 @@ function evaluateCandidateAndPool(
     harnessKind,
     nowMs,
     actualWorkerMax,
-    requireUniversalBundle
+    requireUniversalBundle,
+    activePoolReservations
   );
   if (casCheck.error) return {error: casCheck.error};
 
