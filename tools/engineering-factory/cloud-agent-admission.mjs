@@ -1,4 +1,22 @@
 import {types} from 'node:util';
+import {
+  ACTIVE_ISSUE_CLAIM_LABELS,
+  AUTHORIZED_CLAIM_BOT_LOGIN,
+  PRIMARY_ISSUE_CLAIM_LABEL,
+  buildIssueClaimStampPayload,
+  evaluateGitHubIssueSignals,
+  evaluateUniversalIssueClaim,
+  isValidWorkQueueLeaseEntry,
+  validateOnboardingConsent
+} from '../engineering-coordinator/work-queue-cas.mjs';
+
+export {
+  ACTIVE_ISSUE_CLAIM_LABELS,
+  AUTHORIZED_CLAIM_BOT_LOGIN,
+  PRIMARY_ISSUE_CLAIM_LABEL,
+  buildIssueClaimStampPayload,
+  evaluateUniversalIssueClaim
+};
 
 export const AI_CREDIT_USD_CENTS = 1;
 export const PINNED_COPILOT_SDK_VERSION = '2.0.3';
@@ -36,7 +54,10 @@ const TOP_LEVEL_KEYS = new Set([
   'billingEntitlement',
   'runner',
   'workerPool',
-  'candidate'
+  'candidate',
+  'onboardingConsent',
+  'workQueueLeases',
+  'enforceUniversalClaim'
 ]);
 const MODEL_KEYS = new Set(['id', 'allowlist', 'verifiedAvailable', 'provider']);
 const HARNESS_KEYS = new Set(['kind', 'verified', 'sdkVersion', 'agentLogin']);
@@ -47,6 +68,7 @@ const BILLING_KEYS = new Set([
   'incrementalBilledUsdCents',
   'maxQuotaAgeMs',
   'hardStopObservedAtMs',
+  'attributedRepositoryId',
   'meters',
   'accounting',
   'ghAwCaps'
@@ -79,6 +101,7 @@ const WORKER_POOL_KEYS = new Set([
 ]);
 const RESERVATION_KEYS = new Set([
   'reservationId',
+  'repositoryId',
   'issue',
   'pr',
   'lane',
@@ -86,7 +109,9 @@ const RESERVATION_KEYS = new Set([
   'leaseGeneration',
   'expiresAtMs',
   'reservedAiCredits',
-  'reservedPremiumRequests'
+  'reservedPremiumRequests',
+  'harness',
+  'agentLogin'
 ]);
 const CANDIDATE_KEYS = new Set([
   'issue',
@@ -94,8 +119,27 @@ const CANDIDATE_KEYS = new Set([
   'lane',
   'paths',
   'leaseGeneration',
-  'leaseExpiresAtMs'
+  'leaseExpiresAtMs',
+  'githubIssue',
+  'expiredBotLease'
 ]);
+const WORK_QUEUE_LEASE_KEYS = new Set([
+  'workId',
+  'targetType',
+  'repositoryId',
+  'issueNumber',
+  'pullNumber',
+  'lane',
+  'ownedPaths',
+  'status',
+  'generation',
+  'leaseExpiresAtMs',
+  'executionDeadlineMs',
+  'harness',
+  'agentLogin'
+]);
+const WORK_QUEUE_STATUSES = new Set(['leased', 'requeued', 'completed', 'cancelled', 'exhausted']);
+const TERMINAL_WORK_QUEUE_STATUSES = new Set(['completed', 'cancelled', 'exhausted']);
 
 const nonneg = n => Number.isSafeInteger(n) && n >= 0;
 const positive = n => nonneg(n) && n > 0;
@@ -237,12 +281,22 @@ function evaluateModelCapability(model) {
   return null;
 }
 
-function evaluateBillingAndCredits(billing, nowMs) {
+function evaluateBillingAndCredits(billing, nowMs, expectedRepositoryId, requireRepoAttribution) {
   if (billing === undefined || billing === null) {
     return {error: deny('BUDGET_UNKNOWN', 'ACCOUNTING_ESTIMATED_OR_MISSING')};
   }
   if (!plainObject(billing, BILLING_KEYS)) {
     return {error: deny('EVIDENCE_UNKNOWN', 'BILLING_CAPABILITY_INVALID')};
+  }
+  if (Object.hasOwn(billing, 'attributedRepositoryId')) {
+    if (!positive(billing.attributedRepositoryId)) {
+      return {error: deny('EVIDENCE_UNKNOWN', 'BILLING_CAPABILITY_INVALID')};
+    }
+    if (billing.attributedRepositoryId !== expectedRepositoryId) {
+      return {error: deny('PROVENANCE_MISMATCH', 'BILLING_REPO_ATTRIBUTION_MISMATCH')};
+    }
+  } else if (requireRepoAttribution) {
+    return {error: deny('BUDGET_UNKNOWN', 'BILLING_REPO_ATTRIBUTION_MISSING')};
   }
   let maxQuotaAgeMs = DEFAULT_MAX_QUOTA_AGE_MS;
   if (Object.hasOwn(billing, 'maxQuotaAgeMs')) {
@@ -323,11 +377,196 @@ function validOptionalPr(obj) {
   return !Object.hasOwn(obj, 'pr') || obj.pr === null || positive(obj.pr);
 }
 
-function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAwCaps) {
+function evaluateOnboardingConsentForAdmission(onboardingConsent, expectedRepositoryId, issueNumber) {
+  const consentRes = validateOnboardingConsent(onboardingConsent, null, expectedRepositoryId, issueNumber);
+  if (consentRes.ok) return null;
+  if (consentRes.reason === 'CROSS_REPO_CANDIDATE_REJECTED') {
+    return deny('PROVENANCE_MISMATCH', 'ONBOARDING_REPO_MISMATCH');
+  }
+  if (consentRes.reason === 'SHARED_WORKFLOW_UNAVAILABLE') {
+    return deny('CAPACITY_UNVERIFIED', 'SHARED_WORKFLOW_UNAVAILABLE');
+  }
+  if (consentRes.reason === 'PRE_GO_ONBOARDING_CONSENT_REQUIRED') {
+    return deny('SEPARATE_AUTHORIZATION_REQUIRED', 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+  }
+  if (consentRes.reason === 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE') {
+    return deny('POLICY_UNKNOWN', 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE');
+  }
+  return deny('EVIDENCE_UNKNOWN', 'ONBOARDING_CONSENT_INVALID');
+}
+
+function mergePoolIssueOwnership(a, b) {
+  if (a === null) return b;
+  if (b === null) return a;
+  if (a.generation > b.generation) return a;
+  if (b.generation > a.generation) return b;
+  const bothCompleteMatch = a.harness !== null &&
+    a.harness === b.harness &&
+    a.agentLogin !== null &&
+    a.agentLogin === b.agentLogin;
+  const sameExpiry = a.expiresAtMs === b.expiresAtMs;
+  return {
+    repositoryId: a.repositoryId,
+    generation: a.generation,
+    harness: bothCompleteMatch ? a.harness : null,
+    agentLogin: bothCompleteMatch ? a.agentLogin : null,
+    hasIdentityFields: Boolean(a.hasIdentityFields || b.hasIdentityFields),
+    expired: a.expired && b.expired && sameExpiry,
+    nonTerminal: a.nonTerminal && b.nonTerminal,
+    ...(sameExpiry && a.expiresAtMs !== undefined ? {expiresAtMs: a.expiresAtMs} : {})
+  };
+}
+
+function reconcilePoolAndCasOwnership(poolOwn, casOwn) {
+  if (casOwn === null) return poolOwn;
+  if (poolOwn === null) return casOwn;
+  if (casOwn.generation > poolOwn.generation) return casOwn;
+  if (poolOwn.generation > casOwn.generation) return poolOwn;
+  const casHasCompleteBot = casOwn.harness !== null && casOwn.agentLogin !== null;
+  const poolCompatible = !poolOwn.hasIdentityFields ||
+    (poolOwn.harness === casOwn.harness && poolOwn.agentLogin === casOwn.agentLogin);
+  const sameBotIdentity = casHasCompleteBot && poolCompatible;
+  const sameExpiry = poolOwn.expiresAtMs === casOwn.expiresAtMs;
+  return {
+    repositoryId: casOwn.repositoryId,
+    generation: casOwn.generation,
+    harness: sameBotIdentity ? casOwn.harness : null,
+    agentLogin: sameBotIdentity ? casOwn.agentLogin : null,
+    hasIdentityFields: Boolean(poolOwn.hasIdentityFields || casOwn.hasIdentityFields),
+    expired: poolOwn.expired && casOwn.expired && sameExpiry,
+    nonTerminal: poolOwn.nonTerminal && casOwn.nonTerminal,
+    ...(sameExpiry && casOwn.expiresAtMs !== undefined ? {expiresAtMs: casOwn.expiresAtMs} : {})
+  };
+}
+
+function evaluateWorkQueueLeasesForAdmission(
+  workQueueLeases,
+  candidate,
+  expectedRepositoryId,
+  nowMs,
+  actualWorkerMax,
+  requireUniversalBundle,
+  activePoolReservations
+) {
+  if (workQueueLeases === undefined) {
+    if (requireUniversalBundle) {
+      return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_REQUIRED', actualWorkerMax)};
+    }
+    return {error: null, persistedOwnership: null};
+  }
+  if (!denseArray(workQueueLeases, 250)) {
+    return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_INVALID', actualWorkerMax)};
+  }
+  const seenWorkIds = new Set();
+  for (let i = 0; i < workQueueLeases.length; i++) {
+    const entry = workQueueLeases[i];
+    const validCanonical = isValidWorkQueueLeaseEntry(entry);
+    const validProjected = !validCanonical &&
+      plainObject(entry, WORK_QUEUE_LEASE_KEYS) &&
+      typeof entry.workId === 'string' && entry.workId.length > 0 && entry.workId.length <= 160 &&
+      positive(entry.repositoryId) &&
+      (entry.targetType === 'issue' || entry.targetType === 'pull_request') &&
+      (entry.targetType === 'issue'
+        ? (positive(entry.issueNumber) && (!Object.hasOwn(entry, 'pullNumber') || entry.pullNumber === null))
+        : (positive(entry.pullNumber) && (!Object.hasOwn(entry, 'issueNumber') || entry.issueNumber === null))) &&
+      validLane(entry.lane) &&
+      validPathList(entry.ownedPaths) &&
+      WORK_QUEUE_STATUSES.has(entry.status) &&
+      positive(entry.generation) &&
+      nonneg(entry.leaseExpiresAtMs) &&
+      nonneg(entry.executionDeadlineMs) &&
+      entry.leaseExpiresAtMs <= entry.executionDeadlineMs &&
+      (!Object.hasOwn(entry, 'harness') || SUPPORTED_HARNESSES.includes(entry.harness)) &&
+      (!Object.hasOwn(entry, 'agentLogin') ||
+        (Object.hasOwn(entry, 'harness') && typeof entry.agentLogin === 'string'));
+    if ((!validCanonical && !validProjected) || seenWorkIds.has(entry.workId)) {
+      return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORK_QUEUE_LEASES_INVALID', actualWorkerMax)};
+    }
+    seenWorkIds.add(entry.workId);
+  }
+  const candidatePr = Object.hasOwn(candidate, 'pr') ? candidate.pr : null;
+  const consumedPoolIndices = new Set();
+  let persistedOwnership = null;
+  for (let i = 0; i < workQueueLeases.length; i++) {
+    const entry = workQueueLeases[i];
+    if (entry.repositoryId !== expectedRepositoryId) {
+      return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_WORK_QUEUE_LEASE', actualWorkerMax)};
+    }
+    const active = entry.status === 'leased' && entry.leaseExpiresAtMs > nowMs && entry.executionDeadlineMs > nowMs;
+    const matchesCandidateTarget = entry.targetType === 'issue'
+      ? entry.issueNumber === candidate.issue
+      : (candidatePr !== null && entry.pullNumber === candidatePr);
+    if (active) {
+      if (entry.targetType === 'issue' && entry.issueNumber === candidate.issue) {
+        return {error: deny('LANE_OR_PATH_RESERVED', 'DUPLICATE_ISSUE_CLAIM', actualWorkerMax)};
+      }
+      if (entry.targetType === 'pull_request' && matchesCandidateTarget) {
+        return {error: deny('LANE_OR_PATH_RESERVED', 'DUPLICATE_PR_RESERVATION', actualWorkerMax)};
+      }
+      if (entry.lane === candidate.lane ||
+          candidate.paths.some(p => entry.ownedPaths.some(ep => pathsOverlap(p, ep)))) {
+        return {error: deny('LANE_OR_PATH_RESERVED', 'PATH_CONFLICT', actualWorkerMax)};
+      }
+      const matchIdx = activePoolReservations.findIndex((r, idx) =>
+        !consumedPoolIndices.has(idx) &&
+        r.lane === entry.lane &&
+        r.leaseGeneration === entry.generation &&
+        (entry.targetType === 'issue' ? r.issue === entry.issueNumber : r.pr === entry.pullNumber) &&
+        r.paths.length === entry.ownedPaths.length &&
+        entry.ownedPaths.every(ep => r.paths.includes(ep))
+      );
+      if (matchIdx === -1) {
+        return {error: deny('WORK_RESERVATION_UNKNOWN', 'UNRECONCILED_ACTIVE_WORK_QUEUE_LEASE', actualWorkerMax)};
+      }
+      consumedPoolIndices.add(matchIdx);
+    } else if (matchesCandidateTarget) {
+      if (entry.status === 'completed') {
+        return {error: deny('STALE_CHECKPOINT', 'WORK_ALREADY_COMPLETED', actualWorkerMax)};
+      }
+      if (entry.status === 'cancelled') {
+        return {error: deny('STALE_CHECKPOINT', 'WORK_CANCELLED', actualWorkerMax)};
+      }
+      if (entry.status === 'exhausted') {
+        return {error: deny('POLICY_UNKNOWN', 'RETRY_CEILING_EXHAUSTED', actualWorkerMax)};
+      }
+      if (candidate.leaseGeneration <= entry.generation) {
+        return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
+      }
+      if (entry.targetType === 'issue') {
+        const hasIdentityFields = Object.hasOwn(entry, 'harness') || Object.hasOwn(entry, 'agentLogin');
+        const completeBotIdentity = Object.hasOwn(entry, 'harness') && Object.hasOwn(entry, 'agentLogin');
+        persistedOwnership = mergePoolIssueOwnership(persistedOwnership, {
+          repositoryId: entry.repositoryId,
+          generation: entry.generation,
+          harness: completeBotIdentity ? entry.harness : null,
+          agentLogin: completeBotIdentity ? entry.agentLogin : null,
+          hasIdentityFields,
+          expired: entry.leaseExpiresAtMs <= nowMs,
+          nonTerminal: !TERMINAL_WORK_QUEUE_STATUSES.has(entry.status),
+          expiresAtMs: entry.leaseExpiresAtMs
+        });
+      }
+    }
+  }
+  return {error: null, persistedOwnership};
+}
+
+function evaluateCandidateAndPool(
+  candidate,
+  workerPool,
+  nowMs,
+  accounting,
+  ghAwCaps,
+  expectedRepositoryId,
+  harnessKind,
+  workQueueLeases,
+  requireUniversalBundle
+) {
   if (!plainObject(candidate, CANDIDATE_KEYS) || !positive(candidate.issue) ||
       !validOptionalPr(candidate) || !validLane(candidate.lane) ||
       !validPathList(candidate.paths) || !positive(candidate.leaseGeneration) ||
-      !positive(candidate.leaseExpiresAtMs)) {
+      !positive(candidate.leaseExpiresAtMs) ||
+      (Object.hasOwn(candidate, 'expiredBotLease') && !Object.hasOwn(candidate, 'githubIssue'))) {
     return {error: deny('INVALID_CANDIDATE', 'CANDIDATE_INVALID')};
   }
   if (candidate.leaseExpiresAtMs <= nowMs || candidate.leaseExpiresAtMs - nowMs > MAX_LEASE_TTL_MS) {
@@ -347,6 +586,7 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
   const activePrs = new Set();
   const activeLanes = new Set();
   const activePaths = [];
+  const activePoolReservations = [];
   const netAlreadyDeducted = accounting.netOfReservationsVerified === true;
   const dailyAlreadyIncludesReservations = accounting.dailyUsageIncludesReservations === true;
   let activeReservationCount = 0;
@@ -354,14 +594,25 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
   let dailyCommittedAiCredits = 0;
   let committedPremiumRequests = 0;
   let invalidActiveCommitments = false;
+  let poolPersistedOwnership = null;
 
   for (let i = 0; i < workerPool.reservations.length; i++) {
     const r = workerPool.reservations[i];
     if (!plainObject(r, RESERVATION_KEYS) || !validReservationId(r.reservationId) ||
         seenIds.has(r.reservationId) || !positive(r.issue) || !validOptionalPr(r) ||
         !validLane(r.lane) || !validPathList(r.paths) ||
-        !positive(r.leaseGeneration) || !nonneg(r.expiresAtMs)) {
+        !positive(r.leaseGeneration) || !nonneg(r.expiresAtMs) ||
+        (Object.hasOwn(r, 'repositoryId') && !positive(r.repositoryId)) ||
+        (Object.hasOwn(r, 'harness') && !SUPPORTED_HARNESSES.includes(r.harness)) ||
+        (Object.hasOwn(r, 'agentLogin') && (!Object.hasOwn(r, 'harness') || typeof r.agentLogin !== 'string'))) {
       return {error: deny('WORK_RESERVATION_UNKNOWN', 'WORKER_POOL_OR_RESERVATIONS_INVALID')};
+    }
+    if (Object.hasOwn(r, 'repositoryId')) {
+      if (r.repositoryId !== expectedRepositoryId) {
+        return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_WORKER_RESERVATION')};
+      }
+    } else if (requireUniversalBundle) {
+      return {error: deny('WORK_RESERVATION_UNKNOWN', 'RESERVATION_REPO_ATTRIBUTION_MISSING')};
     }
     const hasReservedCredits = Object.hasOwn(r, 'reservedAiCredits');
     const hasReservedRequests = Object.hasOwn(r, 'reservedPremiumRequests');
@@ -373,6 +624,23 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
       }
       if (r.issue === candidate.issue && candidate.leaseGeneration <= r.leaseGeneration) {
         return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION')};
+      }
+      if (r.issue === candidate.issue) {
+        const hasIdentityFields = Object.hasOwn(r, 'harness') || Object.hasOwn(r, 'agentLogin');
+        const completeBotIdentity = Object.hasOwn(r, 'repositoryId') &&
+          r.repositoryId === expectedRepositoryId &&
+          Object.hasOwn(r, 'harness') &&
+          Object.hasOwn(r, 'agentLogin');
+        poolPersistedOwnership = mergePoolIssueOwnership(poolPersistedOwnership, {
+          repositoryId: expectedRepositoryId,
+          generation: r.leaseGeneration,
+          harness: completeBotIdentity ? r.harness : null,
+          agentLogin: completeBotIdentity ? r.agentLogin : null,
+          hasIdentityFields,
+          expired: true,
+          nonTerminal: true,
+          expiresAtMs: r.expiresAtMs
+        });
       }
       continue;
     }
@@ -408,6 +676,13 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
     if (rPr !== null) activePrs.add(rPr);
     activeLanes.add(r.lane);
     activePaths.push(...r.paths);
+    activePoolReservations.push({
+      issue: r.issue,
+      pr: rPr,
+      lane: r.lane,
+      leaseGeneration: r.leaseGeneration,
+      paths: r.paths
+    });
   }
 
   const grossCeiling = Math.min(
@@ -431,6 +706,59 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
   }
   if (candidate.paths.some(p => activePaths.some(ap => pathsOverlap(p, ap)))) {
     return {error: deny('LANE_OR_PATH_RESERVED', 'OVERLAPPING_PATH_RESERVATION', actualWorkerMax)};
+  }
+
+  const casCheck = evaluateWorkQueueLeasesForAdmission(
+    workQueueLeases,
+    candidate,
+    expectedRepositoryId,
+    nowMs,
+    actualWorkerMax,
+    requireUniversalBundle,
+    activePoolReservations
+  );
+  if (casCheck.error) return {error: casCheck.error};
+
+  if (Object.hasOwn(candidate, 'githubIssue')) {
+    const rawIssue = candidate.githubIssue;
+    if (rawIssue === null || typeof rawIssue !== 'object' || types.isProxy(rawIssue) ||
+        Object.getPrototypeOf(rawIssue) !== Object.prototype ||
+        !Object.hasOwn(Object.getOwnPropertyDescriptor(rawIssue, 'number') ?? {}, 'value') ||
+        rawIssue.number !== candidate.issue) {
+      return {error: deny('INVALID_CANDIDATE', 'INVALID_ISSUE_CLAIM_STATE', actualWorkerMax)};
+    }
+    const persistedOwnership = reconcilePoolAndCasOwnership(
+      poolPersistedOwnership,
+      casCheck.persistedOwnership
+    );
+    const reclaimOpts = {
+      harness: harnessKind,
+      candidateGeneration: candidate.leaseGeneration,
+      nowMs,
+      expectedRepositoryId
+    };
+    if (persistedOwnership !== null) {
+      const {hasIdentityFields: _hasIdentityFields, ...cleanPersistedOwnership} = persistedOwnership;
+      reclaimOpts.persistedOwnership = cleanPersistedOwnership;
+    }
+    if (Object.hasOwn(candidate, 'expiredBotLease')) {
+      reclaimOpts.expiredBotLease = candidate.expiredBotLease;
+    }
+    const signalRes = evaluateGitHubIssueSignals(rawIssue, reclaimOpts);
+    if (!signalRes.ok) {
+      if (signalRes.reason === 'STALE_GENERATION') {
+        return {error: deny('STALE_CHECKPOINT', 'STALE_FENCED_GENERATION', actualWorkerMax)};
+      }
+      if (signalRes.reason === 'CROSS_REPO_CANDIDATE_REJECTED') {
+        return {error: deny('PROVENANCE_MISMATCH', 'CROSS_REPO_CANDIDATE_REJECTED', actualWorkerMax)};
+      }
+      if (signalRes.reason === 'INVALID_ISSUE_CLAIM_STATE' || signalRes.reason === 'ISSUE_NOT_OPEN') {
+        return {error: deny('INVALID_CANDIDATE', signalRes.reason, actualWorkerMax)};
+      }
+      return {error: deny('LANE_OR_PATH_RESERVED', signalRes.reason, actualWorkerMax)};
+    }
+  } else if (requireUniversalBundle) {
+    return {error: deny('INVALID_CANDIDATE', 'ISSUE_CLAIM_SNAPSHOT_REQUIRED', actualWorkerMax)};
   }
 
   if (invalidActiveCommitments) {
@@ -492,9 +820,19 @@ function evaluateCandidateAndPool(candidate, workerPool, nowMs, accounting, ghAw
  * Deterministic, read-only, fail-closed admission & capability evaluator for
  * GitHub Copilot Cloud Agent, Cloud Automations, and @microsoft/copilot-sdk v2.0.3.
  */
+export function evaluateAutonomousCloudAgentAdmission(input) {
+  return evaluateCloudAgentAdmissionCore(input, true);
+}
+
 export function evaluateCloudAgentAdmission(input) {
+  return evaluateCloudAgentAdmissionCore(input, false);
+}
+
+function evaluateCloudAgentAdmissionCore(input, forceAutonomous) {
   if (!plainObject(input, TOP_LEVEL_KEYS) || !Object.hasOwn(input, 'stop') ||
-      typeof input.stop !== 'boolean') {
+      typeof input.stop !== 'boolean' ||
+      (Object.hasOwn(input, 'enforceUniversalClaim') && typeof input.enforceUniversalClaim !== 'boolean') ||
+      (forceAutonomous && input.enforceUniversalClaim === false)) {
     return deny('EVIDENCE_UNKNOWN', 'ADMISSION_INPUT_INVALID');
   }
   if (input.stop) {
@@ -523,15 +861,49 @@ export function evaluateCloudAgentAdmission(input) {
   const modelDenial = evaluateModelCapability(input.model);
   if (modelDenial) return modelDenial;
 
-  const billingCheck = evaluateBillingAndCredits(input.billingEntitlement, input.nowMs);
+  const candidateHasUniversalFields = input.candidate !== null &&
+    typeof input.candidate === 'object' &&
+    !types.isProxy(input.candidate) &&
+    Object.getPrototypeOf(input.candidate) === Object.prototype &&
+    (Object.hasOwn(input.candidate, 'githubIssue') || Object.hasOwn(input.candidate, 'expiredBotLease'));
+  const requireUniversalBundle = forceAutonomous ||
+    input.enforceUniversalClaim === true ||
+    Object.hasOwn(input, 'onboardingConsent') ||
+    Object.hasOwn(input, 'workQueueLeases') ||
+    candidateHasUniversalFields;
+
+  const billingCheck = evaluateBillingAndCredits(
+    input.billingEntitlement,
+    input.nowMs,
+    input.repositoryId,
+    requireUniversalBundle
+  );
   if (billingCheck.error) return billingCheck.error;
 
+  const candidateObj = input.candidate;
+  const candidateIssueNum = plainObject(candidateObj, CANDIDATE_KEYS) && positive(candidateObj.issue)
+    ? candidateObj.issue
+    : null;
+  if (requireUniversalBundle || Object.hasOwn(input, 'onboardingConsent')) {
+    const consentDenial = evaluateOnboardingConsentForAdmission(
+      input.onboardingConsent,
+      input.repositoryId,
+      candidateIssueNum
+    );
+    if (consentDenial) return consentDenial;
+  }
+
+  const workQueueLeases = Object.hasOwn(input, 'workQueueLeases') ? input.workQueueLeases : undefined;
   const poolCheck = evaluateCandidateAndPool(
     input.candidate,
     input.workerPool,
     input.nowMs,
     billingCheck.accounting,
-    billingCheck.ghAwCaps
+    billingCheck.ghAwCaps,
+    input.repositoryId,
+    input.harness.kind,
+    workQueueLeases,
+    requireUniversalBundle
   );
   if (poolCheck.error) return poolCheck.error;
 

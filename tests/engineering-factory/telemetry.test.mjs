@@ -545,6 +545,7 @@ test('telemetrySummary maps Wave 2/3 deterministic denials cleanly to canonical 
   ['CROSS_REPO_CANDIDATE_REJECTED','SECURITY'],
   ['PROVENANCE_ISOLATION_VIOLATION','SECURITY'],
   ['SEPARATE_AUTHORIZATION_REQUIRED','SECURITY'],
+  ['PRE_GO_ONBOARDING_CONSENT_REQUIRED','SECURITY'],
   ['AGENT_JOB_WRITE_PERMISSION','SECURITY'],
   ['FRONTMATTER_HASH_MISMATCH','SECURITY'],
   ['MISSING_THREAT_SCAN_GATE','SECURITY'],
@@ -560,6 +561,15 @@ test('telemetrySummary maps Wave 2/3 deterministic denials cleanly to canonical 
   ['MISSING_CONCURRENCY_GUARD','LEASE'],
   ['WORK_QUEUE_PROTOCOL_UNSUPPORTED','LEASE'],
   ['UNAUTHORIZED_CONCURRENT_AGENT_CLAIM','LEASE'],
+  ['ISSUE_ALREADY_ASSIGNED','LEASE'],
+  ['ISSUE_CLAIM_LABEL_ACTIVE','LEASE'],
+  ['ACTIVE_LINKED_PR_EXISTS','LEASE'],
+  ['DUPLICATE_ISSUE_CLAIM','LEASE'],
+  ['DUPLICATE_ACTIVE_CLAIM','LEASE'],
+  ['PATH_CONFLICT','LEASE'],
+  ['OWNED_PATHS_OVERLAP','LEASE'],
+  ['LANE_RESERVED','LEASE'],
+  ['ACTIVE_LEASES_REQUIRED','LEASE'],
   ['LEASE','LEASE'],
   // POLICY
   ['PILOT_ENTRY_BLOCKED','POLICY'],
@@ -574,6 +584,7 @@ test('telemetrySummary maps Wave 2/3 deterministic denials cleanly to canonical 
   ['LIVE_DISPATCH_DISABLED','POLICY'],
   ['SYNTHETIC_CYCLES_NOT_DELIVERED_WORK','POLICY'],
   ['HUMAN_INTERVENTION_NONZERO','POLICY'],
+  ['ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE','POLICY'],
   ['POLICY','POLICY'],
   // REVIEW
   ['SELF_APPROVAL_FORBIDDEN','REVIEW'],
@@ -612,14 +623,27 @@ test('telemetrySummary maps Wave 2/3 deterministic denials cleanly to canonical 
   ['INVALID_MISSION_CONTROL_TASK','INVALID_EVIDENCE'],
   ['PREREQUISITES_UNKNOWN','INVALID_EVIDENCE'],
   ['BATCH_BOUNDARY_UNKNOWN','INVALID_EVIDENCE'],
+  ['INVALID_ONBOARDING_CONSENT','INVALID_EVIDENCE'],
+  ['INVALID_ISSUE_CLAIM_STATE','INVALID_EVIDENCE'],
+  ['ISSUE_NOT_OPEN','INVALID_EVIDENCE'],
+  ['INVALID_UNIVERSAL_CLAIM_INPUT','INVALID_EVIDENCE'],
+  ['INVALID_CLAIM_STAMP_REQUEST','INVALID_EVIDENCE'],
+  ['LINKED_PR_INVENTORY_REQUIRED','INVALID_EVIDENCE'],
+  ['INVALID_ACTIVE_LEASES','INVALID_EVIDENCE'],
+  ['INVALID_CLAIM_OPTIONS','INVALID_EVIDENCE'],
+  ['INVALID_UNIFIED_PLAN_INPUT','INVALID_EVIDENCE'],
+  ['INVALID_SHADOW_INPUT','INVALID_EVIDENCE'],
   ['INVALID_EVIDENCE','INVALID_EVIDENCE']
  ];
  for(const [code,expectedReason] of wave2And3Denials){
   const summary=telemetrySummary({shadow:true,reason:code});
   assert.deepEqual(summary,{outcome:'blocked',reason:expectedReason});
  }
- for(const runtimeCode of ['REF_STORE_UNAVAILABLE','STORE_UNAVAILABLE','EXECUTION_TIMEOUT','RUNTIME']){
+ for(const runtimeCode of ['REF_STORE_UNAVAILABLE','STORE_UNAVAILABLE','EXECUTION_TIMEOUT','SHARED_WORKFLOW_UNAVAILABLE','RUNTIME']){
   assert.deepEqual(telemetrySummary({shadow:true,reason:runtimeCode}),{outcome:'failed',reason:'RUNTIME'});
+ }
+ for(const eligibleCode of ['SHADOW_CLAIM_ELIGIBLE','CLAIM_STAMP_READY']){
+  assert.deepEqual(telemetrySummary({shadow:true,reason:eligibleCode}),{outcome:'eligible',reason:'NONE'});
  }
  // Canonical outcome+reason passthrough (e.g. anti-rogue provenance / circuit-breaker / correlated receipt)
  assert.deepEqual(

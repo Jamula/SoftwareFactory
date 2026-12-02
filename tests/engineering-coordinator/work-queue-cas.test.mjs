@@ -6,16 +6,26 @@ import {openEventJournal} from '../../tools/engineering-coordinator/event-journa
 import {pathsOverlap} from '../../tools/engineering-coordinator/planner.mjs';
 import {createSQLiteStateStore} from '../../tools/engineering-coordinator/sqlite-state-store.mjs';
 import {
+  ACTIVE_ISSUE_CLAIM_LABELS,
+  AUTHORIZED_CLAIM_BOT_LOGIN,
+  MAX_APPROVED_ONBOARDING_ISSUES,
   MAX_LEASE_TTL_MS,
+  PRIMARY_ISSUE_CLAIM_LABEL,
   PROTECTED_WORK_QUEUE_REF,
+  SUPPORTED_CLAIM_HARNESSES,
   ZERO_GIT_OID,
+  buildIssueClaimStampPayload,
+  claimAutonomousIssueLease,
   claimWorkQueueLease,
   createInMemoryWorkQueueRefStore,
+  evaluateGitHubIssueSignals,
+  evaluateUniversalIssueClaim,
   planUnifiedWorkQueue,
   reconcileWorkQueueRunStates,
   renewWorkQueueLease,
   settleWorkQueueLease,
-  simulateDurableCasLifecycle
+  simulateDurableCasLifecycle,
+  validateOnboardingConsent
 } from '../../tools/engineering-coordinator/work-queue-cas.mjs';
 import {PINNED_GHAW_RELEASE} from '../../tools/engineering-factory/gh-aw-lock-verifier.mjs';
 
@@ -3168,6 +3178,1956 @@ test('m01-04-durable-cas-recovery.json deterministically replays protocol v3 git
     runner1Journal.close();
     runner2Sqlite.close();
     runner2Journal.close();
+  }
+});
+
+test('universal GitHub-native issue claim lock, symmetric claim-stamp builder, and independent target-repo consent (#194)', async () => {
+  assert.deepEqual(ACTIVE_ISSUE_CLAIM_LABELS, ['in-progress', 'claimed', 'agent-working']);
+  assert.equal(PRIMARY_ISSUE_CLAIM_LABEL, 'in-progress');
+  assert.deepEqual(SUPPORTED_CLAIM_HARNESSES, ['copilot-cloud-agent', 'copilot-cloud-automation', 'copilot-sdk']);
+  assert.equal(AUTHORIZED_CLAIM_BOT_LOGIN, 'copilot-swe-agent[bot]');
+  assert.equal(MAX_APPROVED_ONBOARDING_ISSUES, 101);
+
+  const spellbookRepo = 'Jamula/Spellbook';
+  const spellbookRepoId = 3030;
+  const openUnclaimedIssue = {
+    number: 77,
+    state: 'open',
+    assignees: [],
+    labels: ['enhancement', 'P0'],
+    openLinkedPullRequests: []
+  };
+  const approvedConsent = {
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    stage: 'STAGE_2_AUTONOMOUS_ACCEPTED',
+    userGoApproved: true,
+    approvedBy: 'cyrusjamula',
+    approvedAtMs: 5_000,
+    milestonesReviewed: true,
+    sharedWorkflowAvailable: true,
+    approvedIssues: [88, 77, 99]
+  };
+
+  // 1. Pre-go / absent / missing-approvedBy / bot-self-approval / unavailable-shared-workflow / >101 rank / cross-repo consent fail closed
+  assert.equal(
+    validateOnboardingConsent(undefined, spellbookRepo, spellbookRepoId, 77).reason,
+    'PRE_GO_ONBOARDING_CONSENT_REQUIRED'
+  );
+  assert.equal(
+    validateOnboardingConsent({...approvedConsent, stage: 'DISCOVERY'}, spellbookRepo, spellbookRepoId, 77).reason,
+    'PRE_GO_ONBOARDING_CONSENT_REQUIRED'
+  );
+  assert.equal(
+    validateOnboardingConsent({...approvedConsent, stage: 'STAGE_1_SHADOW_ONBOARDED'}, spellbookRepo, spellbookRepoId, 77).reason,
+    'PRE_GO_ONBOARDING_CONSENT_REQUIRED'
+  );
+  assert.equal(
+    validateOnboardingConsent({...approvedConsent, userGoApproved: false}, spellbookRepo, spellbookRepoId, 77).reason,
+    'PRE_GO_ONBOARDING_CONSENT_REQUIRED'
+  );
+  assert.equal(
+    validateOnboardingConsent({...approvedConsent, milestonesReviewed: false}, spellbookRepo, spellbookRepoId, 77).reason,
+    'PRE_GO_ONBOARDING_CONSENT_REQUIRED'
+  );
+  assert.equal(
+    validateOnboardingConsent({...approvedConsent, sharedWorkflowAvailable: false}, spellbookRepo, spellbookRepoId, 77).reason,
+    'SHARED_WORKFLOW_UNAVAILABLE'
+  );
+  assert.equal(
+    validateOnboardingConsent({...approvedConsent, repositoryId: REPO_ID}, spellbookRepo, spellbookRepoId, 77).reason,
+    'CROSS_REPO_CANDIDATE_REJECTED'
+  );
+  assert.equal(
+    validateOnboardingConsent(approvedConsent, REPO, spellbookRepoId, 77).reason,
+    'CROSS_REPO_CANDIDATE_REJECTED'
+  );
+  assert.equal(
+    validateOnboardingConsent(approvedConsent, spellbookRepo, spellbookRepoId, 555).reason,
+    'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE'
+  );
+  // 101 issues -> max rank 100 succeeds; 102 issues -> INVALID_ONBOARDING_CONSENT
+  const exact101Issues = Array.from({length: 101}, (_, idx) => idx + 1);
+  assert.equal(
+    validateOnboardingConsent({...approvedConsent, approvedIssues: exact101Issues}, spellbookRepo, spellbookRepoId, 101).priorityRank,
+    100
+  );
+  const withoutApprovedBy = {...approvedConsent};
+  delete withoutApprovedBy.approvedBy;
+  for (const invalidConsent of [
+    null,
+    withoutApprovedBy,
+    {...approvedConsent, approvedBy: 'copilot-swe-agent[bot]'},
+    {...approvedConsent, approvedBy: 'copilot-swe-agent'},
+    {...approvedConsent, approvedBy: 'github-actions'},
+    {...approvedConsent, approvedBy: 'copilot-pull-request-reviewer'},
+    {...approvedConsent, approvedIssues: [77, 77]},
+    {...approvedConsent, approvedIssues: Array.from({length: 102}, (_, idx) => idx + 1)},
+    {...approvedConsent, stage: 'UNKNOWN'},
+    {...approvedConsent, approvedAtMs: -1},
+    {...approvedConsent, sharedWorkflowAvailable: 'yes'}
+  ]) {
+    assert.equal(
+      validateOnboardingConsent(invalidConsent, spellbookRepo, spellbookRepoId, 77).reason,
+      'INVALID_ONBOARDING_CONSENT'
+    );
+  }
+
+  // 2. GitHub-native active-work signals require openLinkedPullRequests and repository-scoped expiredBotLease
+  assert.deepEqual(evaluateGitHubIssueSignals({
+    ...openUnclaimedIssue,
+    openLinkedPullRequests: [
+      {number: 10, isDraft: false, state: 'closed'},
+      {number: 11, isDraft: false, state: 'merged'}
+    ]
+  }), {ok: true, reclaimedExpiredBotLease: false});
+  assert.equal(evaluateGitHubIssueSignals({...openUnclaimedIssue, state: 'closed'}).reason, 'ISSUE_NOT_OPEN');
+  assert.equal(
+    evaluateGitHubIssueSignals({...openUnclaimedIssue, assignees: ['cyrusjamula']}).reason,
+    'ISSUE_ALREADY_ASSIGNED'
+  );
+  for (const activeLabel of ['in-progress', ' CLAIMED ', 'Agent-Working']) {
+    assert.equal(
+      evaluateGitHubIssueSignals({...openUnclaimedIssue, labels: ['P0', activeLabel]}).reason,
+      'ISSUE_CLAIM_LABEL_ACTIVE'
+    );
+  }
+  for (const openPr of [
+    {number: 12, isDraft: true},
+    {number: 13, isDraft: false, state: 'open'}
+  ]) {
+    assert.equal(
+      evaluateGitHubIssueSignals({...openUnclaimedIssue, openLinkedPullRequests: [openPr]}).reason,
+      'ACTIVE_LINKED_PR_EXISTS'
+    );
+  }
+
+  // Expired bot lease reclamation: requires matching repositoryId, same harness, newer generation, expired TTL, bot-only assignee, 0 open PRs
+  const botClaimedIssue = {
+    number: 77,
+    state: 'open',
+    assignees: ['copilot-swe-agent[bot]'],
+    labels: ['P0', 'in-progress'],
+    openLinkedPullRequests: []
+  };
+  const validExpiredBotLease = {
+    repositoryId: spellbookRepoId,
+    issueNumber: 77,
+    harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]',
+    generation: 2,
+    expiresAtMs: 10_000
+  };
+  assert.deepEqual(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: validExpiredBotLease,
+    candidateGeneration: 3,
+    nowMs: 10_000,
+    expectedRepositoryId: spellbookRepoId
+  }), {ok: true, reclaimedExpiredBotLease: true});
+
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-automation',
+    expiredBotLease: validExpiredBotLease,
+    candidateGeneration: 3,
+    nowMs: 10_000,
+    expectedRepositoryId: spellbookRepoId
+  }).reason, 'ISSUE_ALREADY_ASSIGNED');
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: {...validExpiredBotLease, expiresAtMs: 10_001},
+    candidateGeneration: 3,
+    nowMs: 10_000,
+    expectedRepositoryId: spellbookRepoId
+  }).reason, 'ISSUE_ALREADY_ASSIGNED');
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: validExpiredBotLease,
+    candidateGeneration: 2,
+    nowMs: 10_000,
+    expectedRepositoryId: spellbookRepoId
+  }).reason, 'ISSUE_ALREADY_ASSIGNED');
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: {...validExpiredBotLease, repositoryId: REPO_ID},
+    candidateGeneration: 3,
+    nowMs: 10_000,
+    expectedRepositoryId: spellbookRepoId
+  }).reason, 'CROSS_REPO_CANDIDATE_REJECTED');
+  // Missing repositoryId on expiredBotLease or missing expectedRepositoryId fails closed
+  const leaseWithoutRepo = {...validExpiredBotLease};
+  delete leaseWithoutRepo.repositoryId;
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: leaseWithoutRepo,
+    candidateGeneration: 3,
+    nowMs: 10_000,
+    expectedRepositoryId: spellbookRepoId
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: validExpiredBotLease,
+    candidateGeneration: 3,
+    nowMs: 10_000
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  assert.equal(evaluateGitHubIssueSignals({
+    ...botClaimedIssue,
+    assignees: ['copilot-swe-agent[bot]', 'cyrusjamula']
+  }, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: validExpiredBotLease,
+    candidateGeneration: 3,
+    nowMs: 10_000,
+    expectedRepositoryId: spellbookRepoId
+  }).reason, 'ISSUE_ALREADY_ASSIGNED');
+  assert.equal(evaluateGitHubIssueSignals({
+    ...botClaimedIssue,
+    openLinkedPullRequests: [{number: 50, isDraft: true}]
+  }, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: validExpiredBotLease,
+    candidateGeneration: 3,
+    nowMs: 10_000,
+    expectedRepositoryId: spellbookRepoId
+  }).reason, 'ACTIVE_LINKED_PR_EXISTS');
+
+  const issueMissingLinkedPrs = {number: 77, state: 'open', assignees: [], labels: []};
+  for (const badSignals of [
+    null,
+    issueMissingLinkedPrs,
+    {...openUnclaimedIssue, assignees: ['Alice', 'alice']},
+    {...openUnclaimedIssue, labels: ['']},
+    {...openUnclaimedIssue, openLinkedPullRequests: 'bad'},
+    {...openUnclaimedIssue, openLinkedPullRequests: [{number: 1, isDraft: true}, {number: 1, isDraft: false}]}
+  ]) {
+    assert.equal(evaluateGitHubIssueSignals(badSignals).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  }
+  for (const badReclaim of [
+    'bad',
+    {harness: 'unknown'},
+    {harness: 'copilot-cloud-agent', expectedRepositoryId: 0},
+    {harness: 'copilot-cloud-agent', expiredBotLease: {bad: true}, candidateGeneration: 3, nowMs: 10_000, expectedRepositoryId: spellbookRepoId}
+  ]) {
+    assert.equal(evaluateGitHubIssueSignals(openUnclaimedIssue, badReclaim).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  }
+
+  // 3. evaluateUniversalIssueClaim & persisted harness/agentLogin CAS checks
+  const spellbookConfig = {
+    ...makeConfig({
+      lanes: [
+        {id: 'ios', owners: ['ios'], prompt: 'docs/prompts/ios.md', specialist: 'ui'},
+        {id: 'src', owners: ['src'], prompt: 'docs/prompts/src.md', specialist: 'api'},
+        {id: 'docs', owners: ['docs'], prompt: 'docs/prompts/docs.md', specialist: 'docs'}
+      ]
+    }),
+    project: {key: 'spellbook', repository: spellbookRepo, defaultBranch: 'main'}
+  };
+  const spellbookStore = createInMemoryWorkQueueRefStore();
+  const spellbookLeaseRes = await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 88,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-worker-1',
+      runId: 3001,
+      leaseTtlMs: 60_000,
+      maxExecutionMs: 120_000
+    },
+    harness: 'copilot-sdk',
+    agentLogin: 'copilot-swe-agent[bot]',
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  });
+  assert.equal(spellbookLeaseRes.ok, true);
+  assert.equal(spellbookLeaseRes.lease.harness, 'copilot-sdk');
+  assert.equal(spellbookLeaseRes.lease.agentLogin, 'copilot-swe-agent[bot]');
+  const activeSpellbookLeases = spellbookStore.readRef().state.entries;
+
+  const eligibleUniversal = evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 1},
+    githubIssue: openUnclaimedIssue,
+    activeLeases: activeSpellbookLeases,
+    onboardingConsent: approvedConsent,
+    nowMs: 20_000
+  });
+  assert.deepEqual(eligibleUniversal, {
+    shadow: true,
+    eligible: true,
+    liveDispatch: false,
+    reason: 'SHADOW_CLAIM_ELIGIBLE',
+    repositoryId: spellbookRepoId,
+    issueNumber: 77,
+    lane: 'src',
+    generation: 1,
+    reclaimedExpiredBotLease: false
+  });
+
+  // Omitting activeLeases or onboardingConsent on evaluateUniversalIssueClaim fails closed
+  assert.equal(evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 1},
+    githubIssue: openUnclaimedIssue,
+    onboardingConsent: approvedConsent,
+    nowMs: 20_000
+  }).reason, 'INVALID_UNIVERSAL_CLAIM_INPUT');
+
+  assert.equal(evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 1},
+    githubIssue: openUnclaimedIssue,
+    activeLeases: activeSpellbookLeases,
+    nowMs: 20_000
+  }).reason, 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+
+  assert.equal(evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 88, lane: 'src', ownedPaths: ['src/index.ts'], generation: 2},
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    activeLeases: activeSpellbookLeases,
+    onboardingConsent: approvedConsent,
+    nowMs: 20_000
+  }).reason, 'DUPLICATE_ISSUE_CLAIM');
+
+  assert.equal(evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 77, lane: 'ios', ownedPaths: ['ios/Other.swift'], generation: 2},
+    githubIssue: openUnclaimedIssue,
+    activeLeases: activeSpellbookLeases,
+    onboardingConsent: approvedConsent,
+    nowMs: 20_000
+  }).reason, 'PATH_CONFLICT');
+
+  // Expired CAS entry reclamation: STALE_GENERATION fence, cross-harness denial (copilot-sdk != copilot-cloud-agent), and matching-harness success
+  assert.equal(evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 88, lane: 'ios', ownedPaths: ['ios/App.swift'], generation: 1},
+    githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
+    activeLeases: activeSpellbookLeases,
+    harness: 'copilot-sdk',
+    onboardingConsent: approvedConsent,
+    nowMs: 80_000
+  }).reason, 'STALE_GENERATION');
+
+  assert.equal(evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 88, lane: 'ios', ownedPaths: ['ios/App.swift'], generation: 2},
+    githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
+    activeLeases: activeSpellbookLeases,
+    harness: 'copilot-cloud-agent',
+    onboardingConsent: approvedConsent,
+    nowMs: 80_000
+  }).reason, 'ISSUE_ALREADY_ASSIGNED');
+
+  const reclaimedViaCas = evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 88, lane: 'ios', ownedPaths: ['ios/App.swift'], generation: 2},
+    githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
+    activeLeases: activeSpellbookLeases,
+    harness: 'copilot-sdk',
+    onboardingConsent: approvedConsent,
+    nowMs: 80_000
+  });
+  assert.equal(reclaimedViaCas.eligible, true);
+  assert.equal(reclaimedViaCas.reclaimedExpiredBotLease, true);
+
+  for (const invalidUniversal of [
+    null,
+    {repository: spellbookRepo, repositoryId: spellbookRepoId, candidate: null, githubIssue: openUnclaimedIssue, activeLeases: [], nowMs: 1},
+    {
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 1},
+      githubIssue: {...openUnclaimedIssue, number: 99},
+      activeLeases: [],
+      onboardingConsent: approvedConsent,
+      nowMs: 1
+    },
+    {
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 1},
+      githubIssue: openUnclaimedIssue,
+      activeLeases: 'bad',
+      onboardingConsent: approvedConsent,
+      nowMs: 1
+    },
+    {
+      repository: REPO,
+      repositoryId: REPO_ID,
+      candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 1},
+      githubIssue: openUnclaimedIssue,
+      activeLeases: activeSpellbookLeases,
+      onboardingConsent: {...approvedConsent, repository: REPO, repositoryId: REPO_ID},
+      nowMs: 20_000
+    }
+  ]) {
+    assert.equal(evaluateUniversalIssueClaim(invalidUniversal).eligible, false);
+  }
+
+  // 4. Symmetric claim-stamp payload builder requires onboardingConsent + githubIssue (with openLinkedPullRequests)
+  const localStamp = buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'local-session',
+    assignee: 'cyrusjamula',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    stop: false,
+    traceparent: TRACE,
+    onboardingConsent: approvedConsent,
+    githubIssue: openUnclaimedIssue,
+    activeLeases: [],
+    nowMs: 20_000
+  });
+  assert.deepEqual(localStamp, {
+    ok: true,
+    shadow: true,
+    liveDispatch: false,
+    mutatesGitHub: false,
+    reason: 'CLAIM_STAMP_READY',
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    issueNumber: 77,
+    workId: '3030:issue:77',
+    actorKind: 'local-session',
+    assignee: 'cyrusjamula',
+    claimLabel: 'in-progress',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: null,
+    traceparent: TRACE,
+    githubMutationPlan: {
+      endpoint: '/repos/Jamula/Spellbook/issues/77',
+      method: 'PATCH',
+      assigneesToAdd: ['cyrusjamula'],
+      labelsToAdd: ['in-progress'],
+      ghCliArgs: ['issue', 'edit', '77', '--repo', 'Jamula/Spellbook', '--add-assignee', 'cyrusjamula', '--add-label', 'in-progress']
+    }
+  });
+
+  const cloudReclaimStamp = buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: validExpiredBotLease,
+    activeLeases: [],
+    nowMs: 10_000
+  });
+  assert.equal(cloudReclaimStamp.ok, true);
+  assert.equal(cloudReclaimStamp.assignee, 'copilot-swe-agent[bot]');
+  assert.equal(cloudReclaimStamp.leaseGeneration, 3);
+
+  for (const [badStamp, expectedReason] of [
+    [null, 'INVALID_CLAIM_STAMP_REQUEST'],
+    [{...localStamp, ok: undefined}, 'INVALID_CLAIM_STAMP_REQUEST'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      githubIssue: openUnclaimedIssue,
+      stop: true
+    }, 'STOPPED'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: REPO_ID,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      githubIssue: openUnclaimedIssue,
+      stop: false
+    }, 'CROSS_REPO_CANDIDATE_REJECTED'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'copilot-swe-agent[bot]',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      githubIssue: openUnclaimedIssue,
+      stop: false
+    }, 'INVALID_CLAIM_STAMP_REQUEST'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'cloud-agent',
+      harness: 'copilot-cloud-agent',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      githubIssue: openUnclaimedIssue,
+      stop: false
+    }, 'INVALID_CLAIM_STAMP_REQUEST'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      githubIssue: openUnclaimedIssue,
+      stop: false
+    }, 'PRE_GO_ONBOARDING_CONSENT_REQUIRED'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      onboardingConsent: approvedConsent,
+      githubIssue: openUnclaimedIssue,
+      stop: false,
+      nowMs: 20_000
+    }, 'ACTIVE_LEASES_REQUIRED'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      onboardingConsent: approvedConsent,
+      githubIssue: openUnclaimedIssue,
+      activeLeases: [],
+      stop: false,
+      nowMs: -1
+    }, 'INVALID_CLAIM_STAMP_REQUEST'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'cloud-agent',
+      harness: 'copilot-cloud-agent',
+      assignee: 'copilot-swe-agent[bot]',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      leaseGeneration: 3,
+      nowMs: 10_000,
+      stop: false,
+      onboardingConsent: approvedConsent,
+      githubIssue: botClaimedIssue,
+      expiredBotLease: validExpiredBotLease
+    }, 'ACTIVE_LEASES_REQUIRED'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'cloud-agent',
+      harness: 'copilot-cloud-agent',
+      assignee: 'copilot-swe-agent[bot]',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      stop: false,
+      onboardingConsent: approvedConsent,
+      githubIssue: botClaimedIssue,
+      expiredBotLease: validExpiredBotLease,
+      activeLeases: []
+    }, 'INVALID_CLAIM_STAMP_REQUEST'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      stop: false,
+      onboardingConsent: approvedConsent,
+      githubIssue: {...openUnclaimedIssue, number: 12}
+    }, 'INVALID_ISSUE_CLAIM_STATE'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      stop: false,
+      onboardingConsent: {...approvedConsent, userGoApproved: false},
+      githubIssue: openUnclaimedIssue
+    }, 'PRE_GO_ONBOARDING_CONSENT_REQUIRED'],
+    [{
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      stop: false,
+      onboardingConsent: approvedConsent,
+      githubIssue: {...openUnclaimedIssue, assignees: ['other-dev']},
+      activeLeases: [],
+      nowMs: 20_000
+    }, 'ISSUE_ALREADY_ASSIGNED']
+  ]) {
+    assert.equal(buildIssueClaimStampPayload(badStamp).reason, expectedReason);
+  }
+
+  // 5. planUnifiedWorkQueue represents native GitHub claims as active lane/path reservations while keeping closed/unapproved tasks blocked!
+  const planWithActiveAndAccepted = planUnifiedWorkQueue({
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 3,
+      quotaVerified: true,
+      tasks: [
+        // Completed prerequisite #50 (closed on GitHub, not in approvedIssues) -> stays 'accepted' so #77's dependency resolves!
+        {
+          id: 50,
+          priority: 0,
+          state: 'accepted',
+          dependencies: [],
+          paths: ['src/base.ts'],
+          githubIssue: {number: 50, state: 'closed', assignees: [], labels: [], openLinkedPullRequests: []}
+        },
+        // Explicit active task #60 in 'docs' lane -> stays 'active' and reserves 'docs' lane!
+        {
+          id: 60,
+          priority: 0,
+          state: 'active',
+          dependencies: [],
+          paths: ['docs/guide.md'],
+          githubIssue: {number: 60, state: 'open', assignees: ['cyrusjamula'], labels: ['in-progress'], openLinkedPullRequests: []}
+        },
+        // Approved task #88 in 'ios' lane claimed on GitHub (no CAS lease, state still 'approved') -> MUST reserve 'ios' lane as active so #99 cannot overlap!
+        {
+          id: 88,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/Claimed.swift'],
+          githubIssue: {number: 88, state: 'open', assignees: ['cyrusjamula'], labels: [], openLinkedPullRequests: []}
+        },
+        // Second GitHub-claimed task #89 in already-reserved 'ios' lane -> blocked without INVALID_ACTIVE_LANE!
+        {
+          id: 89,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/SecondClaimed.swift'],
+          githubIssue: {number: 89, state: 'open', assignees: [], labels: ['in-progress'], openLinkedPullRequests: []}
+        },
+        // Candidate #99 in 'ios' lane -> MUST be blocked because #88's native GitHub claim reserves 'ios' lane!
+        {
+          id: 99,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/View.swift'],
+          githubIssue: {number: 99, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}
+        },
+        // Closed issue #403 and unapproved #404 in 'src' lane -> stay 'blocked' WITHOUT reserving 'src' lane, so #77 in 'src' lane CAN be scheduled!
+        {
+          id: 403,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['src/closed.ts'],
+          githubIssue: {number: 403, state: 'closed', assignees: [], labels: [], openLinkedPullRequests: []}
+        },
+        {
+          id: 404,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['src/unapproved.ts'],
+          githubIssue: {number: 404, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}
+        },
+        // Candidate #77 in 'src' lane (depends on accepted #50) -> scheduled cleanly!
+        {
+          id: 77,
+          priority: 5,
+          state: 'approved',
+          dependencies: [50],
+          paths: ['src/app.ts'],
+          githubIssue: openUnclaimedIssue
+        }
+      ]
+    },
+    policy: {
+      now: 20_000,
+      agingMs: 60_000,
+      riskCeiling: 'high',
+      ready: [
+        {id: 88, readySince: 10_000, risk: 'low'},
+        {id: 89, readySince: 10_000, risk: 'low'},
+        {id: 99, readySince: 10_000, risk: 'low'},
+        {id: 403, readySince: 10_000, risk: 'low'},
+        {id: 404, readySince: 10_000, risk: 'low'},
+        {id: 77, readySince: 10_000, risk: 'low'}
+      ]
+    },
+    onboardingConsent: {...approvedConsent, approvedIssues: [88, 89, 77, 99, 403]},
+    repositoryId: spellbookRepoId,
+    activeLeases: [],
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  });
+  assert.deepEqual(planWithActiveAndAccepted.readyIds, [77]);
+  assert.equal(planWithActiveAndAccepted.blockedTasks.some(b => b.id === 88 && b.reason === 'ISSUE_ALREADY_ASSIGNED'), true);
+  assert.equal(planWithActiveAndAccepted.blockedTasks.some(b => b.id === 89 && b.reason === 'ISSUE_CLAIM_LABEL_ACTIVE'), true);
+  assert.equal(planWithActiveAndAccepted.blockedTasks.some(b => b.id === 403 && b.reason === 'ISSUE_NOT_OPEN'), true);
+  assert.equal(planWithActiveAndAccepted.blockedTasks.some(b => b.id === 404 && b.reason === 'ISSUE_NOT_IN_APPROVED_ONBOARDING_SCOPE'), true);
+
+  // Strict planUnifiedWorkQueue requires positive repositoryId and verifies consent.repositoryId + lease.repositoryId against it
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  }).reason, 'INVALID_UNIFIED_PLAN_INPUT');
+
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    repositoryId: REPO_ID,
+    shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
+    onboardingConsent: approvedConsent,
+    activeLeases: [],
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  }).reason, 'CROSS_REPO_CANDIDATE_REJECTED');
+
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    repositoryId: spellbookRepoId,
+    shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  }).reason, 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    repositoryId: spellbookRepoId,
+    shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
+    onboardingConsent: approvedConsent,
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  }).reason, 'INVALID_ACTIVE_LEASES');
+
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    repositoryId: spellbookRepoId,
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 1,
+      quotaVerified: true,
+      tasks: [{id: 77, priority: 0, state: 'approved', dependencies: [], paths: ['src/app.ts']}]
+    },
+    onboardingConsent: approvedConsent,
+    activeLeases: [],
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  }).reason, 'INVALID_TASKS');
+
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    repositoryId: spellbookRepoId,
+    shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
+    onboardingConsent: {...approvedConsent, userGoApproved: false},
+    nowMs: 20_000
+  }).reason, 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+
+  assert.equal(planUnifiedWorkQueue({
+    config: makeConfig(),
+    shadowInput: {enabled: true, stop: false, capacity: 1, quotaVerified: true, tasks: []},
+    activeLeases: activeSpellbookLeases,
+    nowMs: 20_000
+  }).reason, 'CROSS_REPO_CANDIDATE_REJECTED');
+
+  assert.equal(planUnifiedWorkQueue({
+    config: spellbookConfig,
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 1,
+      quotaVerified: true,
+      tasks: [{id: 77, priority: 0, state: 'approved', dependencies: [], paths: ['src/app.ts'], githubIssue: {number: 12, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}}]
+    },
+    nowMs: 20_000
+  }).reason, 'INVALID_TASKS');
+
+  // 6. claimAutonomousIssueLease & claimWorkQueueLease universal mode: DUPLICATE_ISSUE_CLAIM, PATH_CONFLICT, getter safety, cross-harness denial, and same-harness CAS reclamation
+  assert.equal((await claimAutonomousIssueLease(null)).reason, 'INVALID_CLAIM_OPTIONS');
+  let getterInvocations = 0;
+  const throwingConfigOpts = {
+    refStore: spellbookStore,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/a.ts'],
+      workerId: 'w',
+      runId: 2999,
+      leaseTtlMs: 60_000
+    },
+    nowMs: 20_000
+  };
+  Object.defineProperty(throwingConfigOpts, 'config', {
+    enumerable: true,
+    get() {
+      getterInvocations++;
+      throw new Error('config getter must never run');
+    }
+  });
+  const proxyCandidateOpts = {
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: new Proxy({}, {
+      get() {
+        getterInvocations++;
+        throw new Error('candidate proxy must never run');
+      }
+    }),
+    nowMs: 20_000
+  };
+  assert.equal((await claimAutonomousIssueLease(throwingConfigOpts)).reason, 'INVALID_CLAIM_OPTIONS');
+  assert.equal((await claimAutonomousIssueLease(proxyCandidateOpts)).reason, 'INVALID_CANDIDATE');
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: makePrCandidate({repository: spellbookRepo, repositoryId: spellbookRepoId, lane: 'src', ownedPaths: ['src/a.ts']}),
+    nowMs: 20_000
+  })).reason, 'INVALID_CLAIM_OPTIONS');
+  assert.equal(getterInvocations, 0);
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/a.ts'],
+      workerId: 'w',
+      runId: 3000,
+      leaseTtlMs: 60_000
+    },
+    githubIssue: openUnclaimedIssue,
+    nowMs: 20_000
+  })).reason, 'PRE_GO_ONBOARDING_CONSENT_REQUIRED');
+
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 88,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-worker-2',
+      runId: 3002,
+      leaseTtlMs: 60_000
+    },
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: approvedConsent,
+    nowMs: 20_000
+  })).reason, 'DUPLICATE_ISSUE_CLAIM');
+
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-worker-2',
+      runId: 3003,
+      leaseTtlMs: 60_000
+    },
+    githubIssue: openUnclaimedIssue,
+    onboardingConsent: approvedConsent,
+    nowMs: 20_000
+  })).reason, 'PATH_CONFLICT');
+
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'ios',
+      ownedPaths: ['ios/Other.swift'],
+      workerId: 'spellbook-worker-2',
+      runId: 3004,
+      leaseTtlMs: 60_000
+    },
+    githubIssue: openUnclaimedIssue,
+    onboardingConsent: approvedConsent,
+    nowMs: 20_000
+  })).reason, 'PATH_CONFLICT');
+
+  // Advance past 60_000ms lease expiry on issue 88 (originally claimed with copilot-sdk):
+  // Different harness (copilot-cloud-agent) MUST be rejected with ISSUE_ALREADY_ASSIGNED!
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 88,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-worker-wrong-harness',
+      runId: 3005,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
+    onboardingConsent: approvedConsent,
+    nowMs: 80_000
+  })).reason, 'ISSUE_ALREADY_ASSIGNED');
+
+  // Same persisted harness (copilot-sdk) succeeds and fences to generation 2!
+  const reclaimedCasClaim = await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 88,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-worker-reclaim',
+      runId: 3006,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-sdk',
+    githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
+    onboardingConsent: approvedConsent,
+    nowMs: 80_000
+  });
+  assert.equal(reclaimedCasClaim.ok, true);
+  assert.equal(reclaimedCasClaim.lease.generation, 2);
+
+  for (const [invalidClaimOpt, expectedReason] of [
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: makePrCandidate({repository: spellbookRepo, repositoryId: spellbookRepoId, lane: 'src', ownedPaths: ['src/a.ts']}),
+      githubIssue: openUnclaimedIssue,
+      nowMs: 90_000
+    }, 'INVALID_CLAIM_OPTIONS'],
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: {
+        targetType: 'issue',
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        issueNumber: 77,
+        lane: 'src',
+        ownedPaths: ['src/a.ts'],
+        workerId: 'w',
+        runId: 3010,
+        leaseTtlMs: 60_000
+      },
+      harness: 'invalid-harness',
+      nowMs: 90_000
+    }, 'INVALID_CLAIM_OPTIONS'],
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: {
+        targetType: 'issue',
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        issueNumber: 77,
+        lane: 'src',
+        ownedPaths: ['src/a.ts'],
+        workerId: 'w',
+        runId: 3010,
+        leaseTtlMs: 60_000
+      },
+      harness: 'copilot-sdk',
+      agentLogin: 'cyrusjamula',
+      nowMs: 90_000
+    }, 'INVALID_CLAIM_OPTIONS'],
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: {
+        targetType: 'issue',
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        issueNumber: 77,
+        lane: 'src',
+        ownedPaths: ['src/a.ts'],
+        workerId: 'w',
+        runId: 3011,
+        leaseTtlMs: 60_000
+      },
+      expiredBotLease: validExpiredBotLease,
+      nowMs: 90_000
+    }, 'INVALID_ISSUE_CLAIM_STATE'],
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: {
+        targetType: 'issue',
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        issueNumber: 77,
+        lane: 'src',
+        ownedPaths: ['src/a.ts'],
+        workerId: 'w',
+        runId: 3011,
+        leaseTtlMs: 60_000
+      },
+      onboardingConsent: approvedConsent,
+      nowMs: 90_000
+    }, 'INVALID_ISSUE_CLAIM_STATE'],
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: {
+        targetType: 'issue',
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        issueNumber: 77,
+        lane: 'src',
+        ownedPaths: ['src/a.ts'],
+        workerId: 'w',
+        runId: 3012,
+        leaseTtlMs: 60_000
+      },
+      githubIssue: {...openUnclaimedIssue, number: 999},
+      nowMs: 90_000
+    }, 'INVALID_ISSUE_CLAIM_STATE'],
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: {
+        targetType: 'issue',
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        issueNumber: 77,
+        lane: 'src',
+        ownedPaths: ['src/a.ts'],
+        workerId: 'w',
+        runId: 3013,
+        leaseTtlMs: 60_000
+      },
+      githubIssue: openUnclaimedIssue,
+      expiredBotLease: {bad: true},
+      nowMs: 90_000
+    }, 'INVALID_ISSUE_CLAIM_STATE'],
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: {
+        targetType: 'issue',
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        issueNumber: 77,
+        lane: 'src',
+        ownedPaths: ['src/a.ts'],
+        workerId: 'w',
+        runId: 3014,
+        leaseTtlMs: 60_000
+      },
+      onboardingConsent: {...approvedConsent, userGoApproved: false},
+      nowMs: 90_000
+    }, 'PRE_GO_ONBOARDING_CONSENT_REQUIRED'],
+    [{
+      refStore: spellbookStore,
+      config: spellbookConfig,
+      candidate: {
+        targetType: 'issue',
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        issueNumber: 77,
+        lane: 'src',
+        ownedPaths: ['src/a.ts'],
+        workerId: 'w',
+        runId: 3015,
+        leaseTtlMs: 60_000
+      },
+      githubIssue: {...openUnclaimedIssue, labels: ['agent-working']},
+      expiredBotLease: validExpiredBotLease,
+      nowMs: 90_000
+    }, 'ISSUE_CLAIM_LABEL_ACTIVE']
+  ]) {
+    assert.equal((await claimWorkQueueLease(invalidClaimOpt)).reason, expectedReason);
+  }
+
+  // 7. Regression: approved task matching its own active issue CAS lease stays 'active' (preserving unrelated lanes AND planner path-consistency check)
+  const matchingActiveIssuePlan = planUnifiedWorkQueue({
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 2}},
+    repositoryId: spellbookRepoId,
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 2,
+      quotaVerified: true,
+      tasks: [
+        {
+          id: 88,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/App.swift'],
+          githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []}
+        },
+        {
+          id: 77,
+          priority: 1,
+          state: 'approved',
+          dependencies: [],
+          paths: ['src/app.ts'],
+          githubIssue: openUnclaimedIssue
+        }
+      ]
+    },
+    onboardingConsent: approvedConsent,
+    activeLeases: activeSpellbookLeases,
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  });
+  assert.deepEqual(matchingActiveIssuePlan.readyIds, [77]);
+
+  const mismatchedLeasePathsPlan = planUnifiedWorkQueue({
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 2}},
+    repositoryId: spellbookRepoId,
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 2,
+      quotaVerified: true,
+      tasks: [
+        {
+          id: 88,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/Different.swift'],
+          githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []}
+        }
+      ]
+    },
+    onboardingConsent: approvedConsent,
+    activeLeases: activeSpellbookLeases,
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  });
+  assert.equal(mismatchedLeasePathsPlan.reason, 'INVALID_ACTIVE_LANE');
+
+  // 8. Regression: foreign-repository CAS entries in refStore are rejected before any CAS fencing or write
+  const foreignBefore = spellbookStore.readRef();
+  const foreignClaimAttempt = await claimAutonomousIssueLease({
+    refStore: spellbookStore,
+    config: makeConfig(),
+    candidate: makeIssueCandidate({issueNumber: 42, lane: 'factory', ownedPaths: ['tools/engineering-factory/core.mjs']}),
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 42, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: {
+      ...approvedConsent,
+      repository: REPO,
+      repositoryId: REPO_ID,
+      approvedIssues: [42]
+    },
+    nowMs: 200_000
+  });
+  assert.equal(foreignClaimAttempt.reason, 'CROSS_REPO_CANDIDATE_REJECTED');
+  assert.equal(spellbookStore.readRef().oid, foreignBefore.oid);
+
+  // 9. Regression: fresh empty queue (nextGeneration: 1) advances CAS generation above validated matching expiredBotLease
+  const freshQueueStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: freshQueueStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-fresh-reclaim',
+      runId: 4000,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, repositoryId: REPO_ID},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  })).reason, 'CROSS_REPO_CANDIDATE_REJECTED');
+
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: freshQueueStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-fresh-reclaim',
+      runId: 4001,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, generation: Number.MAX_SAFE_INTEGER - 1},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  })).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  const freshReclaimRes = await claimAutonomousIssueLease({
+    refStore: freshQueueStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-fresh-reclaim',
+      runId: 4002,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: validExpiredBotLease,
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  });
+  assert.equal(freshReclaimRes.ok, true);
+  assert.equal(freshReclaimRes.lease.generation, 3);
+  assert.equal(freshQueueStore.readRef().state.nextGeneration, 4);
+
+  // 10. Regression: external expiredBotLease superseded by newer persisted CAS entry (e.g. gen-1 cloud-agent -> gen-2 copilot-sdk)
+  // MUST be rejected as STALE_GENERATION across evaluateGitHubIssueSignals, evaluateUniversalIssueClaim, and claimAutonomousIssueLease!
+  const supersededStore = createInMemoryWorkQueueRefStore();
+  const gen1Agent = await claimAutonomousIssueLease({
+    refStore: supersededStore,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxAttempts: 4}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-w-gen1',
+      runId: 5001,
+      leaseTtlMs: 10_000,
+      maxExecutionMs: 30_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: openUnclaimedIssue,
+    onboardingConsent: approvedConsent,
+    nowMs: 1_000
+  });
+  assert.equal(gen1Agent.ok, true);
+  assert.equal(gen1Agent.lease.generation, 1);
+
+  const gen2Sdk = await claimAutonomousIssueLease({
+    refStore: supersededStore,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxAttempts: 4}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-w-gen2',
+      runId: 5002,
+      leaseTtlMs: 10_000,
+      maxExecutionMs: 30_000
+    },
+    harness: 'copilot-sdk',
+    githubIssue: openUnclaimedIssue,
+    onboardingConsent: approvedConsent,
+    nowMs: 15_000
+  });
+  assert.equal(gen2Sdk.ok, true);
+  assert.equal(gen2Sdk.lease.generation, 2);
+
+  const staleGen1Evidence = {
+    repositoryId: spellbookRepoId,
+    issueNumber: 77,
+    harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]',
+    generation: 1,
+    expiresAtMs: 11_000
+  };
+
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: supersededStore,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxAttempts: 4}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-w-gen3',
+      runId: 5003,
+      leaseTtlMs: 10_000,
+      maxExecutionMs: 30_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: staleGen1Evidence,
+    onboardingConsent: approvedConsent,
+    nowMs: 30_000
+  })).reason, 'STALE_GENERATION');
+
+  assert.equal(evaluateUniversalIssueClaim({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 3},
+    githubIssue: botClaimedIssue,
+    activeLeases: supersededStore.readRef().state.entries,
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: staleGen1Evidence,
+    onboardingConsent: approvedConsent,
+    nowMs: 30_000
+  }).reason, 'STALE_GENERATION');
+
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    expiredBotLease: {...staleGen1Evidence, generation: 2},
+    candidateGeneration: 3,
+    nowMs: 30_000,
+    expectedRepositoryId: spellbookRepoId,
+    persistedOwnership: {
+      repositoryId: spellbookRepoId,
+      generation: 2,
+      harness: 'copilot-sdk',
+      agentLogin: 'copilot-swe-agent[bot]',
+      expired: true,
+      nonTerminal: true
+    }
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  // Bare casEntryReclaimAuthorized boolean bypass is rejected fail-closed
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    casEntryReclaimAuthorized: true
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  assert.equal(evaluateGitHubIssueSignals(botClaimedIssue, {
+    harness: 'copilot-cloud-agent',
+    candidateGeneration: 3,
+    nowMs: 30_000,
+    expectedRepositoryId: spellbookRepoId,
+    persistedOwnership: {bad: true}
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  // Pre-stamp CAS-vs-GitHub scheduling race & PR-number vs issue-ID collision do NOT halt unrelated lanes!
+  const prCollisionStore = createInMemoryWorkQueueRefStore();
+  await claimWorkQueueLease({
+    refStore: prCollisionStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'pull_request',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      pullNumber: 77,
+      headSha: HEAD_A,
+      lane: 'docs',
+      ownedPaths: ['docs/guide.md'],
+      workerId: 'spellbook-pr-worker',
+      runId: 6001,
+      leaseTtlMs: 60_000
+    },
+    nowMs: 10_000
+  });
+  await claimAutonomousIssueLease({
+    refStore: prCollisionStore,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 88,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-issue-worker',
+      runId: 6002,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  });
+
+  const raceSafePlan = planUnifiedWorkQueue({
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    repositoryId: spellbookRepoId,
+    shadowInput: {
+      enabled: true,
+      stop: false,
+      capacity: 3,
+      quotaVerified: true,
+      tasks: [
+        // Issue #88 has an active CAS lease, but GitHub issue snapshot has NOT been stamped yet (assignees: [], labels: [])!
+        {
+          id: 88,
+          priority: 0,
+          state: 'approved',
+          dependencies: [],
+          paths: ['ios/App.swift'],
+          githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}
+        },
+        // Issue #77 shares numeric ID 77 with active PR #77 in 'docs' lane -> schedules cleanly on 'src' lane!
+        {
+          id: 77,
+          priority: 1,
+          state: 'approved',
+          dependencies: [],
+          paths: ['src/app.ts'],
+          githubIssue: openUnclaimedIssue
+        }
+      ]
+    },
+    onboardingConsent: approvedConsent,
+    activeLeases: prCollisionStore.readRef().state.entries,
+    enforceUniversalClaim: true,
+    nowMs: 20_000
+  });
+  assert.deepEqual(raceSafePlan.readyIds, [77]);
+
+  // Claim-then-stamp lifecycle: newly acquired lease succeeds for owning worker/generation and rejects competing workers!
+  const postClaimStampOk = buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 88,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-issue-worker',
+    lane: 'ios',
+    ownedPaths: ['ios/App.swift'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    activeLeases: prCollisionStore.readRef().state.entries,
+    nowMs: 20_000
+  });
+  assert.equal(postClaimStampOk.ok, true);
+  assert.equal(postClaimStampOk.reason, 'CLAIM_STAMP_READY');
+
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 88,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'competing-worker',
+    lane: 'ios',
+    ownedPaths: ['ios/App.swift'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    activeLeases: prCollisionStore.readRef().state.entries,
+    nowMs: 20_000
+  }).reason, 'DUPLICATE_ISSUE_CLAIM');
+
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 88,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-sdk',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-worker-reclaim',
+    lane: 'ios',
+    ownedPaths: ['ios/App.swift'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
+    activeLeases: spellbookStore.readRef().state.entries,
+    nowMs: 90_000
+  }).reason, 'CLAIM_STAMP_READY');
+
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 88,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-issue-worker',
+    lane: 'ios',
+    ownedPaths: ['ios/App.swift'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    activeLeases: 'invalid',
+    nowMs: 20_000
+  }).reason, 'INVALID_ACTIVE_LEASES');
+
+  // 11. Regression: persisted predecessorOwnership prevents inventing expired bot ownership after a harness change
+  // on an unclaimed snapshot AND prevents superseded/unpersisted expiredBotLease records in post-claim stamping!
+  assert.deepEqual(supersededStore.readRef().state.entries[0].predecessorOwnership, {
+    generation: 1,
+    harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]',
+    expiresAtMs: 11_000,
+    nonTerminal: true,
+    reclaimedBotClaim: false
+  });
+  // Unclaimed snapshot still stamps cleanly for gen2Sdk:
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-sdk',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-w-gen2',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: openUnclaimedIssue,
+    activeLeases: supersededStore.readRef().state.entries,
+    nowMs: 16_000
+  }).reason, 'CLAIM_STAMP_READY');
+  // Later bot claim signals MUST NOT be treated as reclaimable by gen2Sdk (acquired against unclaimed snapshot after harness change):
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-sdk',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-w-gen2',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    activeLeases: supersededStore.readRef().state.entries,
+    nowMs: 16_000
+  }).reason, 'ISSUE_ALREADY_ASSIGNED');
+  // Forged/mismatched expiredBotLease on gen2Sdk MUST be rejected against persisted predecessorOwnership:
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-sdk',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-w-gen2',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...staleGen1Evidence, harness: 'copilot-sdk'},
+    activeLeases: supersededStore.readRef().state.entries,
+    nowMs: 16_000
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  // Fresh Attempt-1 lease (no predecessorOwnership) rejects caller-injected expiredBotLease AND clock skew:
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 88,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-issue-worker',
+    lane: 'ios',
+    ownedPaths: ['ios/App.swift'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: {number: 88, state: 'open', assignees: ['copilot-swe-agent[bot]'], labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {...validExpiredBotLease, issueNumber: 88, generation: 1, expiresAtMs: 5_000},
+    activeLeases: prCollisionStore.readRef().state.entries,
+    nowMs: 20_000
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 88,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-issue-worker',
+    lane: 'ios',
+    ownedPaths: ['ios/App.swift'],
+    leaseGeneration: 2,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    activeLeases: prCollisionStore.readRef().state.entries,
+    nowMs: 9_999
+  }).reason, 'CLOCK_SKEW_REJECTED');
+
+  // Fresh-queue reclaim (freshQueueStore) persists validated predecessorOwnership and enforces it in both stamp branches:
+  assert.deepEqual(freshQueueStore.readRef().state.entries[0].predecessorOwnership, {
+    generation: 2,
+    harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]',
+    expiresAtMs: 10_000,
+    nonTerminal: true,
+    reclaimedBotClaim: true
+  });
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-fresh-reclaim',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    activeLeases: freshQueueStore.readRef().state.entries,
+    nowMs: 10_000
+  }).reason, 'CLAIM_STAMP_READY');
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-fresh-reclaim',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: validExpiredBotLease,
+    activeLeases: freshQueueStore.readRef().state.entries,
+    nowMs: 10_000
+  }).reason, 'CLAIM_STAMP_READY');
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-fresh-reclaim',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, generation: 1},
+    activeLeases: freshQueueStore.readRef().state.entries,
+    nowMs: 10_000
+  }).reason, 'STALE_GENERATION');
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'cloud-agent',
+    harness: 'copilot-cloud-agent',
+    assignee: 'copilot-swe-agent[bot]',
+    workerId: 'spellbook-fresh-reclaim',
+    lane: 'src',
+    ownedPaths: ['src/index.ts'],
+    leaseGeneration: 3,
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, expiresAtMs: 9_000},
+    activeLeases: freshQueueStore.readRef().state.entries,
+    nowMs: 10_000
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  // Unclaimed fresh-queue claim rejects extraneous/mismatched expiredBotLease and forged predecessorOwnership entries:
+  const emptyUnclaimedStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: emptyUnclaimedStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-unclaimed-with-expired',
+      runId: 7001,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: openUnclaimedIssue,
+    expiredBotLease: validExpiredBotLease,
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  })).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  assert.equal((await claimAutonomousIssueLease({
+    refStore: emptyUnclaimedStore,
+    config: spellbookConfig,
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      workerId: 'spellbook-wrong-issue-expired',
+      runId: 7002,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: botClaimedIssue,
+    expiredBotLease: {...validExpiredBotLease, issueNumber: 88},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  })).reason, 'INVALID_ISSUE_CLAIM_STATE');
+
+  const validReclaimEntry = freshQueueStore.readRef().state.entries[0];
+  for (const badPredecessor of [
+    null,
+    {...validReclaimEntry.predecessorOwnership, generation: 3},
+    {...validReclaimEntry.predecessorOwnership, harness: null, reclaimedBotClaim: false},
+    {...validReclaimEntry.predecessorOwnership, harness: 'copilot-sdk'},
+    {...validReclaimEntry.predecessorOwnership, expiresAtMs: 10_001}
+  ]) {
+    assert.equal(
+      buildIssueClaimStampPayload({
+        repository: spellbookRepo,
+        repositoryId: spellbookRepoId,
+        approvedRepositoryId: spellbookRepoId,
+        issueNumber: 77,
+        actorKind: 'cloud-agent',
+        harness: 'copilot-cloud-agent',
+        assignee: 'copilot-swe-agent[bot]',
+        workerId: 'spellbook-fresh-reclaim',
+        lane: 'src',
+        ownedPaths: ['src/index.ts'],
+        leaseGeneration: 3,
+        stop: false,
+        onboardingConsent: approvedConsent,
+        githubIssue: botClaimedIssue,
+        activeLeases: [{...validReclaimEntry, predecessorOwnership: badPredecessor}],
+        nowMs: 10_000
+      }).reason,
+      'INVALID_ACTIVE_LEASES'
+    );
+  }
+
+  // Local/human pre-CAS stamp checks activeLeases for PATH_CONFLICT and terminal issue statuses!
+  assert.equal(buildIssueClaimStampPayload({
+    repository: spellbookRepo,
+    repositoryId: spellbookRepoId,
+    approvedRepositoryId: spellbookRepoId,
+    issueNumber: 77,
+    actorKind: 'local-session',
+    assignee: 'cyrusjamula',
+    lane: 'ios',
+    ownedPaths: ['ios/Other.swift'],
+    stop: false,
+    onboardingConsent: approvedConsent,
+    githubIssue: openUnclaimedIssue,
+    activeLeases: prCollisionStore.readRef().state.entries,
+    nowMs: 20_000
+  }).reason, 'PATH_CONFLICT');
+  for (const [terminalStatus, expectedCode] of [
+    ['completed', 'WORK_ALREADY_COMPLETED'],
+    ['cancelled', 'WORK_CANCELLED'],
+    ['exhausted', 'RETRY_CEILING_EXHAUSTED']
+  ]) {
+    const terminalEntry = {
+      ...prCollisionStore.readRef().state.entries[1],
+      workId: '3030:issue:77',
+      issueNumber: 77,
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      status: terminalStatus,
+      leaseExpiresAtMs: 10_000
+    };
+    assert.equal(evaluateUniversalIssueClaim({
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      candidate: {issueNumber: 77, lane: 'src', ownedPaths: ['src/index.ts'], generation: 5},
+      githubIssue: openUnclaimedIssue,
+      activeLeases: [terminalEntry],
+      onboardingConsent: approvedConsent,
+      nowMs: 20_000
+    }).reason, expectedCode);
+      assert.equal(buildIssueClaimStampPayload({
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      approvedRepositoryId: spellbookRepoId,
+      issueNumber: 77,
+      actorKind: 'local-session',
+      assignee: 'cyrusjamula',
+      lane: 'src',
+      ownedPaths: ['src/index.ts'],
+      stop: false,
+      onboardingConsent: approvedConsent,
+      githubIssue: openUnclaimedIssue,
+      activeLeases: [terminalEntry],
+      nowMs: 20_000
+    }).reason, expectedCode);
+  }
+
+  // Order-independent [prLease(88), issueLease(88)] reservation IDs when #88 is NOT in shadow.tasks!
+  const pr88AndIssue88Store = createInMemoryWorkQueueRefStore();
+  await claimWorkQueueLease({
+    refStore: pr88AndIssue88Store,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    candidate: {
+      targetType: 'pull_request',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      pullNumber: 88,
+      headSha: HEAD_A,
+      lane: 'docs',
+      ownedPaths: ['docs/guide.md'],
+      workerId: 'spellbook-pr88-worker',
+      runId: 8001,
+      leaseTtlMs: 60_000
+    },
+    nowMs: 10_000
+  });
+  await claimAutonomousIssueLease({
+    refStore: pr88AndIssue88Store,
+    config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+    candidate: {
+      targetType: 'issue',
+      repository: spellbookRepo,
+      repositoryId: spellbookRepoId,
+      issueNumber: 88,
+      lane: 'ios',
+      ownedPaths: ['ios/App.swift'],
+      workerId: 'spellbook-issue88-worker',
+      runId: 8002,
+      leaseTtlMs: 60_000
+    },
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 88, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []},
+    onboardingConsent: approvedConsent,
+    nowMs: 10_000
+  });
+  const forwardLeases = pr88AndIssue88Store.readRef().state.entries;
+  const reversedLeases = [...forwardLeases].reverse();
+  for (const leaseOrder of [forwardLeases, reversedLeases]) {
+    const orderIndependentPlan = planUnifiedWorkQueue({
+      config: {...spellbookConfig, limits: {...spellbookConfig.limits, maxConcurrentLanes: 3}},
+      repositoryId: spellbookRepoId,
+      shadowInput: {
+        enabled: true,
+        stop: false,
+        capacity: 3,
+        quotaVerified: true,
+        tasks: [
+          {
+            id: 77,
+            priority: 0,
+            state: 'approved',
+            dependencies: [],
+            paths: ['src/app.ts'],
+            githubIssue: openUnclaimedIssue
+          }
+        ]
+      },
+      onboardingConsent: approvedConsent,
+      activeLeases: leaseOrder,
+      enforceUniversalClaim: true,
+      nowMs: 20_000
+    });
+    assert.deepEqual(orderIndependentPlan.readyIds, [77]);
   }
 });
 
