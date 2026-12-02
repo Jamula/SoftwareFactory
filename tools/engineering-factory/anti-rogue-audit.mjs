@@ -416,7 +416,7 @@ export function validateRepositoryGatePolicy(rawPolicy, options = {}) {
   if (candidate.reviewers !== undefined) {
     if (!denseDataArray(candidate.reviewers, 64) || candidate.reviewers.length === 0 ||
         !candidate.reviewers.every(identityToken) ||
-        new Set(candidate.reviewers.map(r => r.toLowerCase())).size !== candidate.reviewers.length) {
+        new Set(candidate.reviewers.map(r => canonicalActorKey(r))).size !== candidate.reviewers.length) {
       return policyFail('INVALID_REVIEWERS');
     }
     reviewers = Object.freeze([...candidate.reviewers]);
@@ -615,6 +615,19 @@ const ALLOWED_MAIN_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
 const SHADOW_REVIEW_STATES = new Set(['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED', 'PENDING']);
 const SHADOW_BOT_LOGIN_RE =
   /\[bot\]$|^(?:copilot-swe-agent|copilot-pull-request-reviewer|anthropic-code-agent|openai-code-agent|github-actions)$/i;
+const KNOWN_BOT_BASE_LOGINS = new Set([
+  'copilot-swe-agent',
+  'copilot-pull-request-reviewer',
+  'anthropic-code-agent',
+  'openai-code-agent',
+  'github-actions'
+]);
+const canonicalActorKey = (login, isBot = false) => {
+  const lower = login.toLowerCase();
+  if (lower.endsWith('[bot]')) return `bot:${lower.slice(0, -5)}`;
+  if (isBot === true || KNOWN_BOT_BASE_LOGINS.has(lower)) return `bot:${lower}`;
+  return `user:${lower}`;
+};
 const SHADOW_PR_KEYS = [
   'number', 'headRefOid', 'isDraft', 'baseRefName', 'headRepositoryId', 'mergeQueueEntry',
   'mergeable', 'mergeStateStatus', 'authorLogin', 'authorIsBot', 'changedFilesComplete', 'files',
@@ -695,8 +708,11 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
     return 'COPILOT_REVIEW_IN_PROGRESS';
   }
 
-  const authorLower = pr.authorLogin.toLowerCase();
-  const reviewerAllowlist = policy.reviewers !== null ? new Set(policy.reviewers.map(r => r.toLowerCase())) : null;
+  const authorIsBot = pr.authorIsBot || SHADOW_BOT_LOGIN_RE.test(pr.authorLogin);
+  const authorKey = canonicalActorKey(pr.authorLogin, authorIsBot);
+  const reviewerAllowlist = policy.reviewers !== null
+    ? new Set(policy.reviewers.map(r => canonicalActorKey(r)))
+    : null;
   const latestDecisionByReviewer = new Map();
   let hasPendingReview = false;
   let latestCopilotReview = null;
@@ -705,10 +721,18 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
   for (const rv of pr.reviews) {
     const loginLower = rv.reviewerLogin.toLowerCase();
     const isBot = rv.reviewerIsBot || SHADOW_BOT_LOGIN_RE.test(rv.reviewerLogin);
-    const independent = loginLower !== authorLower;
+    const revKey = canonicalActorKey(rv.reviewerLogin, isBot);
+    const independent = revKey !== authorKey;
     if (rv.state === 'PENDING') hasPendingReview = true;
     if (rv.state === 'APPROVED' || rv.state === 'CHANGES_REQUESTED' || rv.state === 'DISMISSED') {
-      latestDecisionByReviewer.set(loginLower, {state: rv.state, commitOid: rv.commitOid, independent, isBot});
+      latestDecisionByReviewer.set(revKey, {
+        revKey,
+        loginLower,
+        state: rv.state,
+        commitOid: rv.commitOid,
+        independent,
+        isBot
+      });
     }
     if (independent && rv.reviewerIsBot === true && COPILOT_BOT_REVIEWERS.has(loginLower) &&
         (rv.state === 'APPROVED' || rv.state === 'COMMENTED')) {
@@ -718,11 +742,11 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
   }
 
   const approvedHumans = new Set();
-  for (const [revLower, entry] of latestDecisionByReviewer.entries()) {
+  for (const entry of latestDecisionByReviewer.values()) {
     if (entry.state === 'CHANGES_REQUESTED' || entry.state === 'DISMISSED') hasPendingReview = true;
     if (entry.state === 'APPROVED' && entry.commitOid === pr.headRefOid && entry.independent && !entry.isBot &&
-        (reviewerAllowlist === null || reviewerAllowlist.has(revLower))) {
-      approvedHumans.add(revLower);
+        (reviewerAllowlist === null || reviewerAllowlist.has(entry.revKey))) {
+      approvedHumans.add(entry.loginLower);
     }
   }
   if (hasPendingReview) return 'CHANGES_REQUESTED';
@@ -743,7 +767,7 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
   }
 
   const exactHeadCopilotAllowed = latestCopilotExact !== null &&
-    (reviewerAllowlist === null || reviewerAllowlist.has(latestCopilotExact.reviewerLogin.toLowerCase()));
+    (reviewerAllowlist === null || reviewerAllowlist.has(canonicalActorKey(latestCopilotExact.reviewerLogin, true)));
   const reviewSatisfied = policy.requireFormalApproval
     ? approvedHumans.size > 0
     : (approvedHumans.size > 0 || exactHeadCopilotAllowed);
@@ -786,6 +810,12 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
   });
   if (!covVerdict.valid) {
     return covVerdict.reason === 'COMPONENT_BELOW_TARGET' ? 'COVERAGE_BELOW_THRESHOLD' : 'COVERAGE_EVIDENCE_UNVERIFIED';
+  }
+  if (covEntry.branchless !== undefined && covEntry.branchless.length > 0 &&
+      (reviewerAllowlist === null ||
+        covEntry.branchless.some(entry =>
+          SHADOW_BOT_LOGIN_RE.test(entry.reviewedBy) || !approvedHumans.has(entry.reviewedBy.toLowerCase())))) {
+    return 'BRANCHLESS_REVIEWER_UNAUTHORIZED';
   }
   return 'ELIGIBLE';
 }
@@ -1139,7 +1169,7 @@ export function verifyCausalProvenanceChain(chain) {
           !identityToken(stage.implementationAgentIdentity) ||
           !denseDataArray(stage.authorizedReviewers, 64) || stage.authorizedReviewers.length === 0 ||
           !stage.authorizedReviewers.every(identityToken) ||
-          new Set(stage.authorizedReviewers.map(r => r.toLowerCase())).size !== stage.authorizedReviewers.length ||
+          new Set(stage.authorizedReviewers.map(r => canonicalActorKey(r))).size !== stage.authorizedReviewers.length ||
           !REVIEW_STATES.has(stage.reviewState) ||
           typeof stage.reviewHistoryComplete !== 'boolean' ||
           !nonnegInt(stage.outstandingChangesRequested) ||
@@ -1149,7 +1179,7 @@ export function verifyCausalProvenanceChain(chain) {
             stage.normalizedReviews.length === 0 ||
             !stage.normalizedReviews.every(r => exactRecord(r, ['reviewer', 'head', 'state']) &&
               identityToken(r.reviewer) && hex40(r.head) && REVIEW_STATES.has(r.state)) ||
-            new Set(stage.normalizedReviews.map(r => r.reviewer.toLowerCase())).size !==
+            new Set(stage.normalizedReviews.map(r => canonicalActorKey(r.reviewer))).size !==
               stage.normalizedReviews.length)) ||
           !nonnegInt(stage.unresolvedThreads) || typeof stage.summaryFindingsResolved !== 'boolean') {
         return provenanceFail('INVALID_EVIDENCE', 'INVALID_INDEPENDENT_REVIEW', stageName);
@@ -1169,13 +1199,20 @@ export function verifyCausalProvenanceChain(chain) {
             stage.normalizedReviews.some(r => r.state === 'DISMISSED'))) {
         return provenanceFail('REVIEW', 'OUTSTANDING_DISMISSED_REVIEW', stageName);
       }
-      const authorLower = stage.authorIdentity.toLowerCase();
-      const agentLower = stage.implementationAgentIdentity.toLowerCase();
-      if (reviewerLower === authorLower || reviewerLower === agentLower) {
+      const reviewerKey = canonicalActorKey(stage.reviewerIdentity);
+      const authorKey = canonicalActorKey(stage.authorIdentity);
+      const agentKey = canonicalActorKey(stage.implementationAgentIdentity);
+      if (reviewerKey === authorKey || reviewerKey === agentKey) {
         return provenanceFail('REVIEW', 'SELF_REVIEW_FORBIDDEN', stageName);
       }
-      const allowlist = new Set(stage.authorizedReviewers.map(r => r.toLowerCase()));
-      if (!allowlist.has(reviewerLower)) {
+      const stageAllowlist = new Set(stage.authorizedReviewers.map(r => canonicalActorKey(r)));
+      const policyAllowlist = gatePolicy !== null && gatePolicy.reviewers !== null
+        ? new Set(gatePolicy.reviewers.map(r => canonicalActorKey(r)))
+        : null;
+      const allowlist = policyAllowlist === null
+        ? stageAllowlist
+        : new Set([...stageAllowlist].filter(r => policyAllowlist.has(r)));
+      if (!allowlist.has(reviewerKey)) {
         return provenanceFail('REVIEW', 'UNAUTHORIZED_REVIEWER', stageName);
       }
       if (stage.unresolvedThreads !== 0 || stage.summaryFindingsResolved !== true) {
@@ -1184,11 +1221,14 @@ export function verifyCausalProvenanceChain(chain) {
       const formalRequired = repositoryId !== SOFTWARE_FACTORY_REPOSITORY_ID ||
         stage.requireFormalApproval === true ||
         gatePolicy?.requireFormalApproval === true;
-      const acceptableNormalizedEntry = r => r.state === 'APPROVED' ||
-        (!formalRequired && r.state === 'COMMENTED' &&
-          COPILOT_BOT_REVIEWERS.has(r.reviewer.toLowerCase()) &&
-          allowlist.has(r.reviewer.toLowerCase()) &&
-          r.head === commitSha);
+      const acceptableNormalizedEntry = r => {
+        const entryLower = r.reviewer.toLowerCase();
+        const entryKey = canonicalActorKey(r.reviewer);
+        if (!allowlist.has(entryKey) || entryKey === authorKey || entryKey === agentKey || r.head !== commitSha) {
+          return false;
+        }
+        return r.state === 'APPROVED' || (!formalRequired && r.state === 'COMMENTED' && COPILOT_BOT_REVIEWERS.has(entryLower));
+      };
       const stateAcceptable = stage.reviewState === 'APPROVED' ||
         (!formalRequired && stage.reviewState === 'COMMENTED' && COPILOT_BOT_REVIEWERS.has(reviewerLower));
       if (!stateAcceptable ||
@@ -1196,14 +1236,14 @@ export function verifyCausalProvenanceChain(chain) {
         return provenanceFail('REVIEW', 'REVIEW_NOT_ACCEPTABLE', stageName);
       }
       if (stage.normalizedReviews !== undefined) {
-        const selectedEntry = stage.normalizedReviews.find(r => r.reviewer.toLowerCase() === reviewerLower);
+        const selectedEntry = stage.normalizedReviews.find(r => canonicalActorKey(r.reviewer) === reviewerKey);
         if (!selectedEntry || selectedEntry.head !== commitSha || selectedEntry.state !== stage.reviewState) {
           return provenanceFail('REVIEW', 'REVIEW_HISTORY_INCONSISTENT', stageName);
         }
       }
       if (pendingBranchless !== null && pendingBranchless.some(entry => {
-        const by = entry.reviewedBy.toLowerCase();
-        return !allowlist.has(by) || by === authorLower || by === agentLower;
+        const byKey = canonicalActorKey(entry.reviewedBy);
+        return !allowlist.has(byKey) || SHADOW_BOT_LOGIN_RE.test(entry.reviewedBy) || byKey === authorKey || byKey === agentKey;
       })) {
         return provenanceFail('COVERAGE', 'BRANCHLESS_REVIEWER_UNAUTHORIZED', 'exactHeadValidation');
       }
