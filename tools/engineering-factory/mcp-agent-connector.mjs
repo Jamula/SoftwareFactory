@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import { createServer as createNodeHttpServer } from 'node:http';
 import { types } from 'node:util';
 import { planLanes } from '../engineering-coordinator/planner.mjs';
-import { buildReadOnlyOnboardingPlan, evaluateConsumerOnboardingSuccess } from './consumer-onboarding.mjs';
+import * as consumerOnboardingModule from './consumer-onboarding.mjs';
 import { selectScopedGuidanceAndLessons } from './curated-lessons.mjs';
-import { fetchFactoryBoardSnapshot } from './factory-board.mjs';
+import { fetchFactoryBoardSnapshot, parseRateLimitHeaders } from './factory-board.mjs';
 import { startLocalSdk, validateLocalOtlpEnvironment } from './local-otel-sdk.mjs';
 import {
   SPECIALIST_ROLES,
@@ -1377,6 +1377,49 @@ function handleGetBoundedWorkItemContext(args, context) {
   }, false);
 }
 
+const { buildReadOnlyOnboardingPlan, evaluateConsumerOnboardingSuccess } = consumerOnboardingModule;
+
+export function bindOnboardingSuccessToPlan(
+  rawSuccess,
+  plan,
+  supportsDiscoveryPlan = Object.hasOwn(consumerOnboardingModule, 'ONBOARDING_LIFECYCLE_PHASES')
+) {
+  return supportsDiscoveryPlan && isPlainObject(rawSuccess) && isPlainObject(plan) && plan.valid === true
+    ? { ...rawSuccess, discoveryPlan: plan }
+    : rawSuccess;
+}
+
+export function hasOnboardingPlanSuccessMismatch(plan, discovery, rawSuccess) {
+  if (!isPlainObject(plan) || plan.valid !== true || !isPlainObject(rawSuccess)) {
+    return false;
+  }
+  const planSelected = isPlainObject(plan.optInSelection) &&
+    isDenseArray(plan.optInSelection.selectedComponents, 16)
+    ? plan.optInSelection.selectedComponents
+    : isPlainObject(discovery) && isDenseArray(discovery.optInComponents, 16)
+      ? discovery.optInComponents
+      : [];
+  const planDependabot = isPlainObject(plan.optInSelection) &&
+    typeof plan.optInSelection.includeDependabot === 'boolean'
+    ? plan.optInSelection.includeDependabot
+    : isPlainObject(discovery) && discovery.includeDependabot === true;
+  const successSelected = isDenseArray(rawSuccess.optInComponents, 16)
+    ? rawSuccess.optInComponents
+    : [];
+  const successDependabot = rawSuccess.includeDependabot === true;
+  const generatedCount = isPlainObject(rawSuccess.usability)
+    ? rawSuccess.usability.generatedFileCount
+    : undefined;
+  return (
+    (Array.isArray(plan.plannedFiles) &&
+      typeof generatedCount === 'number' &&
+      generatedCount !== plan.plannedFiles.length) ||
+    planDependabot !== successDependabot ||
+    planSelected.length !== successSelected.length ||
+    planSelected.some((item, idx) => item !== successSelected[idx])
+  );
+}
+
 const wrapperDenied = reason => toolCallOutcome({ shadow: true, readOnly: true, reason }, true);
 
 function inspectAdditionalArguments(name, args) {
@@ -1479,7 +1522,11 @@ function handleAdditionalTool(name, args, context) {
   if (name === 'build_consumer_onboarding_plan') {
     if (!hasAllowedKeys(args, ['repositoryId', 'discovery'], ['success']) ||
         !isPlainObject(args.discovery) || args.discovery.repositoryId !== entry.repositoryId ||
-        args.discovery.repository !== entry.repository) return wrapperDenied('INVALID_ONBOARDING_ARGUMENTS');
+        args.discovery.repository !== entry.repository ||
+        (args.success !== undefined &&
+          (!isPlainObject(args.success) || Object.hasOwn(args.success, 'discoveryPlan')))) {
+      return wrapperDenied('INVALID_ONBOARDING_ARGUMENTS');
+    }
     const coverage = args.discovery.stricterCoverageThresholds;
     if (coverage !== undefined && (!hasAllowedKeys(coverage, ['line', 'branch']) ||
         coverage.line < entry.coverageThresholds.line || coverage.branch < entry.coverageThresholds.branch)) {
@@ -1493,8 +1540,8 @@ function handleAdditionalTool(name, args, context) {
         plan.localGates.minBranchCoverage < entry.coverageThresholds.branch)) {
       return wrapperDenied('LOCAL_GATE_BELOW_ENROLLMENT');
     }
-    const success = args.success === undefined ? undefined : evaluateConsumerOnboardingSuccess(args.success);
-    if (success?.valid || success?.shadowOnboarded === true) {
+    const baseSuccess = args.success === undefined ? undefined : evaluateConsumerOnboardingSuccess(args.success);
+    if (baseSuccess?.valid || baseSuccess?.shadowOnboarded === true) {
       const pkg = args.success.onboardingPackage;
       if (!plan.valid || pkg.repositoryId !== entry.repositoryId ||
           pkg.policy.repository !== entry.repository || pkg.policy.defaultBranch !== entry.defaultBranch ||
@@ -1517,6 +1564,32 @@ function handleAdditionalTool(name, args, context) {
           plan.localGates.requiredChecks.some(check => !pkg.localGates.requiredChecks.some(
             candidate => candidate.name === check.name && candidate.appId === check.appId))) {
         return wrapperDenied('ONBOARDING_IDENTITY_OR_GATE_MISMATCH');
+      }
+    }
+    let success = baseSuccess;
+    if (baseSuccess?.valid || baseSuccess?.shadowOnboarded === true) {
+      const boundInput = bindOnboardingSuccessToPlan(args.success, plan);
+      if (boundInput !== args.success) {
+        success = evaluateConsumerOnboardingSuccess(boundInput);
+      }
+      if (hasOnboardingPlanSuccessMismatch(plan, args.discovery, args.success) ||
+          success?.reason === 'PLAN_SUCCESS_SELECTION_MISMATCH') {
+        const failedSuccess = success?.reason === 'PLAN_SUCCESS_SELECTION_MISMATCH'
+          ? success
+          : Object.freeze({
+            ...success,
+            valid: false,
+            accepted: false,
+            shadowOnboarded: false,
+            reason: 'PLAN_SUCCESS_SELECTION_MISMATCH'
+          });
+        return toolCallOutcome(Object.freeze({
+          shadow: true,
+          readOnly: true,
+          reason: 'PLAN_SUCCESS_SELECTION_MISMATCH',
+          plan,
+          success: failedSuccess
+        }), true);
       }
     }
     result = success === undefined ? { plan } : { plan, success };
@@ -1802,34 +1875,52 @@ async function evaluateMcpTextFrame(text, {
     }
     const priorRead = repoQueues.get(entry.repositoryId) ?? Promise.resolve();
     const runSerializedRead = async () => {
+      const preDisconnect = getDisconnectError();
+      if (preDisconnect !== null) throw preDisconnect;
       const callState = {
         blockedUntilMs: Number.isFinite(rateLimitState.blockedUntilMs) ? rateLimitState.blockedUntilMs : 0,
         nextPollAtMs: Number.isFinite(rateLimitState.nextPollAtMs) ? rateLimitState.nextPollAtMs : 0
       };
-      const controller = new AbortController();
-      let timer;
-      let active = true;
-      try {
-        const snapshot = await raceWithDisconnect(Promise.race([
-          fetchFactoryBoardSnapshot({
-            repo: entry.repository,
-            rateLimitState: callState,
-            execGh: async () => { throw new Error('DISABLED'); },
-            request: (url, options) => {
-              if (!active) throw new Error('BOARD_READ_EXPIRED');
-              return transport.request(url, { ...options, signal: controller.signal });
-            }
-          }),
-          new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('BOARD_READ_TIMEOUT')), 5000);
-          })
-        ]));
+      const mergeCallState = () => {
         if (Number.isFinite(callState.blockedUntilMs)) {
           rateLimitState.blockedUntilMs = Math.max(rateLimitState.blockedUntilMs ?? 0, callState.blockedUntilMs);
         }
         if (Number.isFinite(callState.nextPollAtMs)) {
           rateLimitState.nextPollAtMs = Math.max(rateLimitState.nextPollAtMs ?? 0, callState.nextPollAtMs);
         }
+      };
+      const controller = new AbortController();
+      let timer;
+      let active = true;
+      try {
+        const boardPromise = fetchFactoryBoardSnapshot({
+          repo: entry.repository,
+          rateLimitState: callState,
+          execGh: async () => { throw new Error('DISABLED'); },
+          request: async (url, options) => {
+            if (!active) throw new Error('BOARD_READ_EXPIRED');
+            const signal = AbortSignal.any([options?.signal, controller.signal].filter(Boolean));
+            const res = await transport.request(url, { ...options, signal });
+            const nowMs = Date.now();
+            const rl = parseRateLimitHeaders(res?.headers, nowMs);
+            const isRateLimited = res?.status === 429 ||
+              (res?.status === 403 && (rl.remaining === 0 || rl.retryAfterMs !== null)) ||
+              rl.remaining === 0;
+            if (isRateLimited || rl.retryAfterMs !== null) {
+              const deadline = Math.max(rl.retryAfterMs ?? 0, rl.resetAtMs ?? 0) || (nowMs + 60_000);
+              callState.blockedUntilMs = Math.max(callState.blockedUntilMs, deadline);
+              callState.nextPollAtMs = Math.max(callState.nextPollAtMs, deadline);
+              mergeCallState();
+            }
+            return res;
+          }
+        }).finally(mergeCallState);
+        const snapshot = await raceWithDisconnect(Promise.race([
+          boardPromise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('BOARD_READ_TIMEOUT')), 5000);
+          })
+        ]));
         const inspected = inspectBoundedPlainTree(snapshot);
         return snapshot.ok !== true
           ? jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'))
@@ -1842,6 +1933,7 @@ async function evaluateMcpTextFrame(text, {
         if (disconnectError !== null) throw disconnectError;
         return jsonRpcResult(envelope.id, wrapperDenied('BOARD_READ_FAILED'));
       } finally {
+        mergeCallState();
         active = false;
         controller.abort();
         clearTimeout(timer);
@@ -1849,7 +1941,7 @@ async function evaluateMcpTextFrame(text, {
     };
     const currentRead = priorRead.then(runSerializedRead, runSerializedRead);
     repoQueues.set(entry.repositoryId, currentRead.then(() => {}, () => {}));
-    response = await currentRead;
+    response = await raceWithDisconnect(currentRead);
   }
   return response;
 }
@@ -2350,27 +2442,142 @@ function parseLoopbackAllowlists(allowedHosts, allowedOrigins) {
   return { hostsList, originsSet };
 }
 
+function splitUnquotedHeader(text, delimiter) {
+  const parts = [];
+  let inQuotes = false;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '\\') {
+        if (i + 1 >= text.length) return null;
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (inQuotes) return null;
+  parts.push(text.slice(start));
+  return parts;
+}
+
+const HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function decodeHttpParamValue(rawVal) {
+  if (rawVal.length === 0) return null;
+  if (!rawVal.startsWith('"')) {
+    return HTTP_TOKEN_RE.test(rawVal) ? rawVal : null;
+  }
+  if (rawVal.length < 2 || !rawVal.endsWith('"')) return null;
+  let out = '';
+  for (let i = 1; i < rawVal.length - 1; i++) {
+    const ch = rawVal[i];
+    const code = rawVal.charCodeAt(i);
+    if (code !== 9 && (code < 0x20 || code === 0x7f)) return null;
+    if (ch === '\\') {
+      if (i + 1 >= rawVal.length - 1) return null;
+      const nextCode = rawVal.charCodeAt(++i);
+      if (nextCode !== 9 && (nextCode < 0x20 || nextCode === 0x7f)) return null;
+      out += rawVal[i];
+    } else if (ch === '"') {
+      return null;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function isValidMediaRange(media) {
+  const slash = media.indexOf('/');
+  if (slash <= 0 || slash !== media.lastIndexOf('/') || slash === media.length - 1) return false;
+  const type = media.slice(0, slash);
+  const subtype = media.slice(slash + 1);
+  if (type === '*') return subtype === '*';
+  return HTTP_TOKEN_RE.test(type) && (subtype === '*' || HTTP_TOKEN_RE.test(subtype));
+}
+
 function acceptsJsonResponse(acceptHeader) {
   if (acceptHeader === null || acceptHeader === undefined || acceptHeader.trim() === '') return true;
-  for (const part of acceptHeader.split(',')) {
-    const segments = part.trim().split(';').map(seg => seg.trim());
-    const media = segments[0]?.toLowerCase();
-    if (media !== 'application/json' && media !== 'application/*' && media !== '*/*') continue;
+  const clauses = splitUnquotedHeader(acceptHeader, ',');
+  if (!clauses) return false;
+  let bestSpecificity = 0;
+  let bestQ = 1;
+  for (const rawClause of clauses) {
+    const part = rawClause.trim();
+    if (part === '') continue;
+    const segments = splitUnquotedHeader(part, ';');
+    if (!segments) return false;
+    const media = segments[0].trim().toLowerCase();
+    if (!isValidMediaRange(media)) return false;
+    const baseRank = media === 'application/json'
+      ? 30
+      : media === 'application/*'
+        ? 20
+        : media === '*/*'
+          ? 10
+          : 0;
     let q = 1;
-    let validParams = true;
+    let seenQ = false;
+    let hasCharsetUtf8 = false;
+    let mediaParamsMatch = true;
     for (let i = 1; i < segments.length; i++) {
-      const [k, v] = segments[i].split('=').map(s => s?.trim());
-      if (k?.toLowerCase() === 'q') {
-        if (v === undefined || !/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(v)) {
-          validParams = false;
-          break;
+      const seg = segments[i].trim();
+      if (seg === '') continue;
+      const eqIdx = seg.indexOf('=');
+      if (eqIdx <= 0) return false;
+      const rawName = seg.slice(0, eqIdx);
+      const rawVal = seg.slice(eqIdx + 1);
+      if (!HTTP_TOKEN_RE.test(rawName)) return false;
+      const k = rawName.toLowerCase();
+      const decodedVal = decodeHttpParamValue(rawVal);
+      if (decodedVal === null) return false;
+      if (k === 'q') {
+        if (seenQ || rawVal.startsWith('"') || !/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(decodedVal)) {
+          return false;
         }
-        q = Number(v);
+        q = Number(decodedVal);
+        seenQ = true;
+      } else if (k === 'charset' && !hasCharsetUtf8 && decodedVal.toLowerCase() === 'utf-8') {
+        hasCharsetUtf8 = true;
+      } else {
+        mediaParamsMatch = false;
       }
     }
-    if (validParams && q > 0) return true;
+    if (baseRank === 0 || !mediaParamsMatch) continue;
+    const specificity = baseRank + (hasCharsetUtf8 ? 1 : 0);
+    if (specificity > bestSpecificity) {
+      bestSpecificity = specificity;
+      bestQ = q;
+    } else if (specificity === bestSpecificity) {
+      bestQ = Math.min(bestQ, q);
+    }
   }
-  return false;
+  return bestSpecificity > 0 && bestQ > 0;
+}
+
+function createSignalDisconnectHooks(signal) {
+  if (!signal) {
+    return { raceWithDisconnect: promise => promise, getDisconnectError: () => null };
+  }
+  const getDisconnectError = () => (signal.aborted ? new Error('CLIENT_DISCONNECTED') : null);
+  const raceWithDisconnect = promise => {
+    if (signal.aborted) return Promise.reject(new Error('CLIENT_DISCONNECTED'));
+    let onAbort;
+    const race = new Promise((resolve, reject) => {
+      onAbort = () => reject(new Error('CLIENT_DISCONNECTED'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(resolve, reject);
+    });
+    return race.finally(() => signal.removeEventListener('abort', onAbort));
+  };
+  return { raceWithDisconnect, getDisconnectError };
 }
 
 function isJsonContentType(contentTypeHeader) {
@@ -2407,6 +2614,7 @@ async function processMcpHttpExchange({
   getHeader,
   hasDuplicateHeader = () => false,
   readBodyBytes,
+  signal,
   options
 }) {
   if (!isPlainObject(options) || Object.keys(options).some(key => !ALLOWED_HTTP_OPTIONS_KEYS.has(key)) ||
@@ -2552,12 +2760,19 @@ async function processMcpHttpExchange({
     } catch {
       return httpJsonResponse(400, jsonRpcError(null, -32700, 'PARSE_ERROR', 'MALFORMED_JSON'));
     }
-    const rpcResponse = await evaluateMcpTextFrame(text, {
-      requestContext,
-      transport,
-      validTransport,
-      boardRateLimits: resolveBoardRateLimitsMap(options.boardRateLimits, transport, validTransport)
-    });
+    const disconnectHooks = createSignalDisconnectHooks(signal);
+    let rpcResponse;
+    try {
+      rpcResponse = await evaluateMcpTextFrame(text, {
+        requestContext,
+        transport,
+        validTransport,
+        boardRateLimits: resolveBoardRateLimitsMap(options.boardRateLimits, transport, validTransport),
+        ...disconnectHooks
+      });
+    } catch {
+      return httpJsonResponse(400, jsonRpcError(null, -32600, 'INVALID_REQUEST', 'REQUEST_ABORTED'));
+    }
     if (rpcResponse === null) {
       return {
         status: 202,
@@ -2597,7 +2812,12 @@ export async function handleMcpFetchRequest(request, options = {}) {
   }
   const readBodyBytes = async () => {
     if (request.body === null) return { ok: true, bytes: new Uint8Array(0) };
-    const reader = request.body.getReader();
+    let reader;
+    try {
+      reader = request.body.getReader();
+    } catch {
+      return { ok: false, reason: 'MALFORMED_BODY_STREAM' };
+    }
     const parts = [];
     let total = 0;
     try {
@@ -2621,6 +2841,7 @@ export async function handleMcpFetchRequest(request, options = {}) {
     rawUrl: request.url,
     getHeader: name => request.headers.get(name),
     readBodyBytes,
+    signal: request.signal,
     options
   });
   return new Response(out.body, { status: out.status, headers: out.headers });
@@ -2731,6 +2952,12 @@ export function createMcpHttpServer(options = {}) {
       req.on('error', onErr);
     });
 
+    const reqAbort = new AbortController();
+    const onDisconnect = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    req.once('aborted', onDisconnect);
+    res.once('close', onDisconnect);
     const effectiveObserve = options.observe ?? (otelSdk ? otelSdk.observe : undefined);
     const exchangeOptions = {
       context: rawContext,
@@ -2739,15 +2966,22 @@ export function createMcpHttpServer(options = {}) {
       ...(options.allowedOrigins !== undefined ? { allowedOrigins: options.allowedOrigins } : {}),
       ...(effectiveObserve !== undefined ? { observe: effectiveObserve } : {})
     };
-    const out = await processMcpHttpExchange({
-      method: (req.method ?? '').toUpperCase(),
-      rawUrl,
-      getHeader,
-      hasDuplicateHeader,
-      readBodyBytes,
-      options: exchangeOptions
-    });
-    if (!res.headersSent) {
+    let out;
+    try {
+      out = await processMcpHttpExchange({
+        method: (req.method ?? '').toUpperCase(),
+        rawUrl,
+        getHeader,
+        hasDuplicateHeader,
+        readBodyBytes,
+        signal: reqAbort.signal,
+        options: exchangeOptions
+      });
+    } finally {
+      req.off('aborted', onDisconnect);
+      res.off('close', onDisconnect);
+    }
+    if (!res.headersSent && !res.destroyed && !res.writableEnded) {
       res.writeHead(out.status, out.headers);
       res.end(out.body ?? '', () => {
         if (oversizedStream) req.destroy();
