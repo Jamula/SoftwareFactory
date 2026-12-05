@@ -810,7 +810,7 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
   successMetrics: true
  });
 
- for (const empty of ['\u200b\u200d', '...', '<br>', '&nbsp;', '&#160;', '&#x200b;', '- [ ] **', 'T\u200bBD']) {
+ for (const empty of ['\u200b\u200d', '...', '<br>', '&nbsp;', '&nbsp', '&#160;', '&#00000000160;', '&#x200b;', '- [ ] **', 'T\u200bBD']) {
   const res = evaluateIssueReadiness({
    ...validIssue,
    body: `## Entry Criteria\n${empty}\n## Exit Criteria\n${empty}\n## Success Metrics\n${empty}`

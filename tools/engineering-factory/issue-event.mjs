@@ -427,7 +427,7 @@ function hasSubstantiveContent(lines) {
       .replace(/^(?:[-*+]|\d+[.)])\s*/, '')
       .replace(/^\[[ xX]\]\s*/, '')
       .replace(/<[^<>]*>/g, '')
-      .replace(/&(?:[a-z][a-z0-9]{0,31}|#\d{1,8}|#x[\da-f]{1,6});/gi, '')
+      .replace(/&(?:[a-z][a-z0-9]*|#x?[\da-f]+);?/gi, '')
       .replace(/[\p{Cf}\uFE00-\uFE0F]/gu, '')
       .trim();
     let start = 0;
