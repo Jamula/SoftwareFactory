@@ -1,15 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reconstructChiefOfStaff} from '../../tools/engineering-coordinator/chief-of-staff.mjs';
+import {readFileSync} from 'node:fs';
+import {
+  CHIEF_OF_STAFF_CONTRACT_VERSION,
+  CHIEF_OF_STAFF_HOSTED_BLOCKERS,
+  EXPLORATORY_FORECAST_MIN_SAMPLES,
+  reconstructChiefOfStaff,
+  createChiefOfStaffHandoff,
+  resumeChiefOfStaffSession,
+  coordinateChiefOfStaff,
+  evaluateChiefOfStaffMilestones
+} from '../../tools/engineering-coordinator/chief-of-staff.mjs';
 
 const head = 'a'.repeat(40);
+const altHead = 'c'.repeat(40);
 const digest = 'b'.repeat(64);
 const kinds = ['priority', 'milestone', 'ownership', 'dependency', 'blocker',
   'decision', 'evidence', 'approval'];
+
+const makeReferences = () => kinds.map((kind, index) => ({
+  kind, id: index + 1, source: 'issue', sourceId: index + 11, digest
+}));
+
 const fixture = () => {
-  const references = kinds.map((kind, index) => ({
-    kind, id: index + 1, source: 'issue', sourceId: index + 11, digest
-  }));
+  const references = makeReferences();
   return {
     repositoryId: 7, headSha: head, nowMs: 1000, maxAgeMs: 100,
     handoff: {schemaVersion: 1, repositoryId: 7, headSha: head, createdAtMs: 950, references},
@@ -18,6 +32,158 @@ const fixture = () => {
     }))
   };
 };
+
+const handoffInput = () => ({
+  repositoryId: 7,
+  repository: 'example-org/sample-repo',
+  headSha: head,
+  sequence: 4,
+  generation: 2,
+  createdAtMs: 950,
+  maxAgeMs: 100,
+  writer: {
+    source: 'trusted-default-branch-workflow',
+    workflowRunId: 5001,
+    runAttempt: 1,
+    actorType: 'github-actions'
+  },
+  references: makeReferences()
+});
+
+const resumeFixture = () => {
+  const created = createChiefOfStaffHandoff(handoffInput());
+  assert.equal(created.accepted, true);
+  const serialized = JSON.parse(JSON.stringify(created.handoff));
+  return {
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    authorizedRepositoryIds: [7],
+    headSha: head,
+    nowMs: 1000,
+    maxAgeMs: 200,
+    minSequence: 4,
+    minGeneration: 2,
+    handoff: serialized,
+    observations: makeReferences().map(item => ({
+      ...item, repositoryId: 7, observedAtMs: 960, state: 'current'
+    })),
+    nonAuthoritativeHints: [
+      {source: 'session-summary', kind: 'priority', id: 1, claimsApproval: false, claimsCompletion: false},
+      {source: 'copilot-memory', kind: 'blocker', id: 5, claimsApproval: false, claimsCompletion: false}
+    ]
+  };
+};
+
+const validBudget = () => ({
+  includedOnly: true,
+  overageDisabled: true,
+  authorityVerified: true,
+  hardStopEnforced: true,
+  paidUsageMicros: 0,
+  remaining: 20,
+  reserved: 2,
+  active: 1,
+  maxActive: 4,
+  unitsPerRun: 3,
+  observedAtMs: 980
+});
+
+const coordinateFixture = () => ({
+  repositoryId: 7,
+  repository: 'example-org/sample-repo',
+  authorizedRepositoryIds: [7, 9],
+  headSha: head,
+  nowMs: 1000,
+  maxAgeMs: 100,
+  policy: {
+    enabled: true,
+    stop: false,
+    maxConcurrentItems: 2,
+    maxExecutionMs: 60000,
+    requireIndependentReview: true,
+    allowedApprovers: ['repo-owner', 'lead-reviewer'],
+    budget: validBudget()
+  },
+  deliveries: [
+    {deliveryId: 'del-1', repositoryId: 7, kind: 'issue', subjectId: 101, headSha: head, receivedAtMs: 990},
+    {deliveryId: 'del-2', repositoryId: 7, kind: 'pull', subjectId: 201, headSha: head, receivedAtMs: 995}
+  ],
+  seenDeliveries: [
+    {deliveryId: 'del-1', repositoryId: 7, kind: 'issue', subjectId: 101, headSha: head}
+  ],
+  claims: [],
+  approvals: [],
+  workItems: [
+    {
+      id: 1, issueNumber: 100, lane: 'core', ownedPaths: ['src/core'], priority: 0,
+      state: 'accepted', dependencies: [], requiresOwnerApproval: false,
+      reviewState: 'independent-approved', prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
+    },
+    {
+      id: 2, issueNumber: 101, lane: 'api', ownedPaths: ['src/api'], priority: 1,
+      state: 'ready', dependencies: [1], requiresOwnerApproval: false,
+      reviewState: 'pending-independent-review', prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
+    },
+    {
+      id: 3, issueNumber: 102, lane: 'ui', ownedPaths: ['src/ui'], priority: 2,
+      state: 'ready', dependencies: [], requiresOwnerApproval: false,
+      reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+    }
+  ]
+});
+
+const milestoneFixture = () => ({
+  repositoryId: 7,
+  repository: 'example-org/sample-repo',
+  authorizedRepositoryIds: [7],
+  headSha: head,
+  ownerAgreed: true,
+  mutateMilestones: false,
+  milestones: [
+    {
+      milestoneId: 1,
+      repositoryId: 7,
+      priorityOrder: 1,
+      dependsOnMilestones: [],
+      valueOutcomePresent: true,
+      acceptanceCriteriaCount: 3,
+      issueNumbers: [10, 11],
+      ownerTargetMs: 10000,
+      originalForecastMs: 9000,
+      revisedForecastMs: 9500,
+      comparableSampleCount: 5,
+      closedIssueCount: 2,
+      verifiedAcceptedIssueCount: 2,
+      verifiedAcceptedMs: 9800
+    },
+    {
+      milestoneId: 2,
+      repositoryId: 7,
+      priorityOrder: 2,
+      dependsOnMilestones: [1],
+      valueOutcomePresent: true,
+      acceptanceCriteriaCount: 2,
+      issueNumbers: [12, 13],
+      ownerTargetMs: 20000,
+      originalForecastMs: null,
+      revisedForecastMs: null,
+      comparableSampleCount: 2,
+      closedIssueCount: 2,
+      verifiedAcceptedIssueCount: 1,
+      verifiedAcceptedMs: null
+    }
+  ],
+  crossRepoLearning: {
+    enabled: false,
+    explicitOwnerConsent: false,
+    separateFromDeliveryGo: true,
+    singleCommitRevocable: true,
+    sanitizedMetadataOnly: true,
+    includePrivateData: false,
+    transportVerified: false
+  }
+});
+
 const reason = input => reconstructChiefOfStaff(input).reason;
 
 test('reconstructs references after a synthetic serialized handoff without authorizing actions', () => {
@@ -65,7 +231,7 @@ test('rejects missing, malformed, stale, future, or cross-repository handoffs', 
   }
   assert.equal(reason({...input, observations: null}), 'INVALID_HANDOFF');
   assert.equal(reason({...input, handoff: {...input.handoff, repositoryId: 8}}), 'REPOSITORY_MISMATCH');
-  for (const change of [{headSha: 'c'.repeat(40)}, {createdAtMs: 899}, {createdAtMs: 1001}]) {
+  for (const change of [{headSha: altHead}, {createdAtMs: 899}, {createdAtMs: 1001}]) {
     assert.equal(reason({...input, handoff: {...input.handoff, ...change}}), 'STALE_HANDOFF');
   }
   assert.equal(reason({...input, handoff: {...input.handoff, createdAtMs: 900}}), 'SYNTHETIC_CONTEXT_ONLY');
@@ -101,4 +267,487 @@ test('fails closed on missing, conflicting, revoked, stale, duplicate and cross-
   for (const change of [{state: 'unknown'}, {repositoryId: 0}, {observedAtMs: -1}, {id: 0}]) {
     assert.equal(reason(replacing(change)), 'INVALID_OBSERVATION');
   }
+});
+
+test('creates provenance-bound handoff and resumes cleanly across synthetic cold session restart', () => {
+  assert.equal(CHIEF_OF_STAFF_CONTRACT_VERSION, 1);
+  assert.equal(EXPLORATORY_FORECAST_MIN_SAMPLES, 5);
+  assert.ok(CHIEF_OF_STAFF_HOSTED_BLOCKERS.includes('SUPPORTED_HOSTED_EXECUTION_UNVERIFIED'));
+
+  const created = createChiefOfStaffHandoff(handoffInput());
+  assert.equal(created.accepted, true);
+  assert.equal(created.reason, 'SYNTHETIC_HANDOFF_CREATED');
+  assert.equal(created.digestAuthenticatesWriter, false);
+  assert.equal(created.hostedPersistenceVerified, false);
+  assert.equal(created.liveDispatch, false);
+  assert.equal(created.liveMerge, false);
+  assert.match(created.handoff.handoffDigest, /^[a-f0-9]{64}$/);
+
+  const resumed = resumeChiefOfStaffSession(resumeFixture());
+  assert.equal(resumed.accepted, true);
+  assert.equal(resumed.reason, 'SYNTHETIC_RESUME_VERIFIED');
+  assert.equal(resumed.shadow, true);
+  assert.equal(resumed.liveDispatch, false);
+  assert.equal(resumed.liveMerge, false);
+  assert.equal(resumed.credentialsProvisioned, false);
+  assert.equal(resumed.externalCallsMade, false);
+  assert.equal(resumed.hostedPersistenceVerified, false);
+  assert.equal(resumed.sequence, 4);
+  assert.equal(resumed.generation, 2);
+  assert.equal(resumed.reconstructedByKind.priority.length, 1);
+  assert.equal(resumed.reconstructedByKind.approval.length, 1);
+  assert.equal(resumed.nonAuthoritativeHintsIgnored.length, 2);
+  assert.ok(resumed.nonAuthoritativeHintsIgnored.every(h => h.authoritative === false));
+  assert.deepEqual(resumed.ownerDecisionRequests, []);
+});
+
+test('createChiefOfStaffHandoff fails closed on malformed inputs, untrusted writers, and bad references', () => {
+  const base = handoffInput();
+  for (const bad of [
+    null,
+    {...base, repositoryId: 0},
+    {...base, repository: '../bad'},
+    {...base, headSha: 'short'},
+    {...base, sequence: 0},
+    {...base, generation: 0},
+    {...base, createdAtMs: -1},
+    {...base, maxAgeMs: 86400001}
+  ]) {
+    assert.equal(createChiefOfStaffHandoff(bad).reason, 'INVALID_HANDOFF_INPUT');
+  }
+  assert.equal(createChiefOfStaffHandoff({...base, writer: null}).reason, 'INVALID_WRITER');
+  assert.equal(createChiefOfStaffHandoff({
+    ...base, writer: {...base.writer, workflowRunId: 0}
+  }).reason, 'INVALID_WRITER');
+  for (const writer of [
+    {...base.writer, source: 'copilot-memory'},
+    {...base.writer, source: 'session-summary'},
+    {...base.writer, source: 'pull-request-workflow'},
+    {...base.writer, actorType: 'interactive-chat'}
+  ]) {
+    assert.equal(createChiefOfStaffHandoff({...base, writer}).reason, 'UNTRUSTED_HANDOFF_WRITER');
+  }
+  assert.equal(createChiefOfStaffHandoff({...base, references: []}).reason, 'INVALID_HANDOFF');
+  assert.equal(createChiefOfStaffHandoff({...base, references: [base.references[0], base.references[0]]}).reason,
+    'DUPLICATE_REFERENCE');
+});
+
+test('resumeChiefOfStaffSession fails closed on repo auth, tampering, stale fences, hints, and bad evidence', () => {
+  const base = resumeFixture();
+  assert.equal(resumeChiefOfStaffSession(null).reason, 'INVALID_CONTEXT');
+  assert.equal(resumeChiefOfStaffSession({...base, minSequence: -1}).reason, 'INVALID_CONTEXT');
+  assert.equal(resumeChiefOfStaffSession({...base, authorizedRepositoryIds: []}).reason, 'INVALID_AUTHORIZATION_SCOPE');
+  assert.equal(resumeChiefOfStaffSession({...base, authorizedRepositoryIds: [7, 7]}).reason,
+    'INVALID_AUTHORIZATION_SCOPE');
+  // Repository name never grants authorization when numeric repositoryId is not authorized.
+  assert.equal(resumeChiefOfStaffSession({
+    ...base, repository: 'Jamula/SoftwareFactory', authorizedRepositoryIds: [99]
+  }).reason, 'UNAUTHORIZED_REPOSITORY');
+
+  assert.equal(resumeChiefOfStaffSession({...base, handoff: null}).reason, 'INVALID_HANDOFF');
+  assert.equal(resumeChiefOfStaffSession({...base, nonAuthoritativeHints: null}).reason, 'INVALID_HANDOFF');
+  assert.equal(resumeChiefOfStaffSession({
+    ...base, handoff: {...base.handoff, writer: {...base.handoff.writer, source: 'copilot-memory'}}
+  }).reason, 'UNTRUSTED_HANDOFF_WRITER');
+  assert.equal(resumeChiefOfStaffSession({
+    ...base, handoff: {...base.handoff, repositoryId: 8}
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(resumeChiefOfStaffSession({
+    ...base, handoff: {...base.handoff, repository: 'other/repo'}
+  }).reason, 'REPOSITORY_MISMATCH');
+
+  const staleFence = resumeChiefOfStaffSession({...base, minSequence: 5});
+  assert.equal(staleFence.reason, 'STALE_HANDOFF_GENERATION');
+  assert.equal(staleFence.ownerDecisionRequests[0].code, 'STALE_HANDOFF_GENERATION');
+  assert.equal(resumeChiefOfStaffSession({...base, minGeneration: 3}).reason, 'STALE_HANDOFF_GENERATION');
+
+  const staleHead = resumeChiefOfStaffSession({...base, headSha: altHead});
+  assert.equal(staleHead.reason, 'STALE_HANDOFF');
+  assert.equal(staleHead.ownerDecisionRequests[0].code, 'STALE_HANDOFF');
+  // Effective maxAge clamps to handoff.maxAgeMs (100), so nowMs 1051 is stale even though context maxAgeMs is 200.
+  assert.equal(resumeChiefOfStaffSession({...base, nowMs: 1051}).reason, 'STALE_HANDOFF');
+
+  assert.equal(resumeChiefOfStaffSession({
+    ...base, handoff: {...base.handoff, references: []}
+  }).reason, 'INVALID_HANDOFF');
+  const tampered = resumeChiefOfStaffSession({
+    ...base, handoff: {...base.handoff, handoffDigest: 'f'.repeat(64)}
+  });
+  assert.equal(tampered.reason, 'HANDOFF_INTEGRITY_MISMATCH');
+  assert.equal(tampered.ownerDecisionRequests[0].code, 'HANDOFF_INTEGRITY_MISMATCH');
+
+  assert.equal(resumeChiefOfStaffSession({
+    ...base, nonAuthoritativeHints: [{source: 'unknown', kind: 'priority', id: 1, claimsApproval: false, claimsCompletion: false}]
+  }).reason, 'INVALID_HINT');
+  const forgedHint = resumeChiefOfStaffSession({
+    ...base, nonAuthoritativeHints: [{source: 'copilot-memory', kind: 'approval', id: 8, claimsApproval: true, claimsCompletion: false}]
+  });
+  assert.equal(forgedHint.reason, 'UNTRUSTED_HINT_AUTHORITY_FORBIDDEN');
+  assert.equal(forgedHint.ownerDecisionRequests[0].code, 'UNTRUSTED_HINT_AUTHORITY_FORBIDDEN');
+  assert.equal(resumeChiefOfStaffSession({
+    ...base, nonAuthoritativeHints: [{source: 'session-summary', kind: 'evidence', id: 7, claimsApproval: false, claimsCompletion: true}]
+  }).reason, 'UNTRUSTED_HINT_AUTHORITY_FORBIDDEN');
+
+  // Non-authoritative hints never substitute for missing authoritative observations.
+  const missingObs = resumeChiefOfStaffSession({...base, observations: base.observations.slice(1)});
+  assert.equal(missingObs.reason, 'EVIDENCE_MISSING');
+  assert.equal(missingObs.ownerDecisionRequests[0].code, 'EVIDENCE_MISSING');
+});
+
+test('coordinateChiefOfStaff plans bounded non-overlapping work with deduplicated deliveries', () => {
+  const result = coordinateChiefOfStaff(coordinateFixture());
+  assert.equal(result.accepted, true);
+  assert.equal(result.reason, 'SHADOW_COORDINATION_PLAN');
+  assert.equal(result.shadow, true);
+  assert.equal(result.liveDispatch, false);
+  assert.equal(result.liveMerge, false);
+  assert.equal(result.availableCapacity, 2);
+  assert.deepEqual(result.scheduled.map(item => item.issueNumber), [101, 102]);
+  assert.deepEqual(result.deduplicatedDeliveryIds, ['del-1']);
+  assert.deepEqual(result.blockedItems, []);
+  assert.deepEqual(result.ownerDecisionRequests, []);
+});
+
+test('coordinateChiefOfStaff enforces repository isolation, policy kill switch, and $0 budget hard-stop', () => {
+  const base = coordinateFixture();
+  assert.equal(coordinateChiefOfStaff(null).reason, 'INVALID_CONTEXT');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, repository: 'Jamula/SoftwareFactory', authorizedRepositoryIds: [99]
+  }).reason, 'UNAUTHORIZED_REPOSITORY');
+
+  assert.equal(coordinateChiefOfStaff({...base, policy: null}).reason, 'INVALID_POLICY');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, policy: {...base.policy, allowedApprovers: ['owner', 'owner']}
+  }).reason, 'INVALID_POLICY');
+  const stopped = coordinateChiefOfStaff({...base, policy: {...base.policy, stop: true}});
+  assert.equal(stopped.reason, 'STOPPED');
+  assert.equal(stopped.ownerDecisionRequests[0].code, 'STOPPED');
+  assert.equal(coordinateChiefOfStaff({...base, policy: {...base.policy, enabled: false}}).reason, 'STOPPED');
+
+  const withBudget = patch => coordinateChiefOfStaff({
+    ...base, policy: {...base.policy, budget: {...base.policy.budget, ...patch}}
+  });
+  assert.equal(coordinateChiefOfStaff({...base, policy: {...base.policy, budget: null}}).reason, 'BUDGET_UNKNOWN');
+  assert.equal(withBudget({overageDisabled: false}).reason, 'OVERAGE_ENABLED');
+  assert.equal(withBudget({includedOnly: false}).reason, 'BUDGET_UNKNOWN');
+  assert.equal(withBudget({authorityVerified: false}).reason, 'BUDGET_UNKNOWN');
+  assert.equal(withBudget({hardStopEnforced: false}).reason, 'BUDGET_UNKNOWN');
+  assert.equal(withBudget({paidUsageMicros: 1}).reason, 'PAID_USAGE_NONZERO');
+  assert.equal(withBudget({observedAtMs: 899}).reason, 'STALE_BUDGET');
+  assert.equal(withBudget({unitsPerRun: 0}).reason, 'INVALID_BUDGET');
+  assert.equal(withBudget({reserved: 21}).reason, 'INVALID_BUDGET');
+  // Zero remaining capacity yields SHADOW_NO_ELIGIBLE_WORK and CAPACITY_BOUNDED items.
+  const bounded = withBudget({remaining: 2, reserved: 2});
+  assert.equal(bounded.accepted, true);
+  assert.equal(bounded.reason, 'SHADOW_NO_ELIGIBLE_WORK');
+  assert.equal(bounded.availableCapacity, 0);
+  assert.ok(bounded.blockedItems.every(item => item.reason === 'CAPACITY_BOUNDED'));
+});
+
+test('coordinateChiefOfStaff handles duplicate, conflicting, stale, and cross-repository deliveries', () => {
+  const base = coordinateFixture();
+  assert.equal(coordinateChiefOfStaff({...base, seenDeliveries: [null]}).reason, 'INVALID_DELIVERY');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, seenDeliveries: [{...base.seenDeliveries[0], repositoryId: 8}]
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, seenDeliveries: [base.seenDeliveries[0], base.seenDeliveries[0]]
+  }).reason, 'DUPLICATE_SEEN_DELIVERY');
+
+  assert.equal(coordinateChiefOfStaff({...base, deliveries: [null]}).reason, 'INVALID_DELIVERY');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, deliveries: [{...base.deliveries[0], repositoryId: 8}]
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, deliveries: [{...base.deliveries[0], receivedAtMs: 899}]
+  }).reason, 'STALE_DELIVERY');
+  const conflict = coordinateChiefOfStaff({
+    ...base, deliveries: [{...base.deliveries[0], headSha: altHead}]
+  });
+  assert.equal(conflict.reason, 'DELIVERY_CONFLICT');
+  assert.equal(conflict.ownerDecisionRequests[0].code, 'DELIVERY_CONFLICT');
+});
+
+test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expiry, and non-overlapping ownership', () => {
+  const base = coordinateFixture();
+  const makeClaim = patch => ({
+    workId: 'w-1', repositoryId: 7, issueNumber: 101, lane: 'api', ownedPaths: ['src/api'],
+    workerId: 'worker-1', generation: 2, leaseExpiresAtMs: 1200, status: 'leased',
+    githubAssigned: false, hasClaimLabel: false, activeLinkedPr: false, ...patch
+  });
+
+  assert.equal(coordinateChiefOfStaff({...base, claims: [null]}).reason, 'INVALID_CLAIM');
+  assert.equal(coordinateChiefOfStaff({...base, claims: [makeClaim({repositoryId: 8})]}).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claims: [makeClaim({workId: 'w-1'}), makeClaim({workId: 'w-2', issueNumber: 103, ownedPaths: ['src/other']})]
+  }).reason, 'DUPLICATE_ACTIVE_LANE_CLAIM');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claims: [makeClaim({workId: 'w-1', lane: 'a', ownedPaths: ['src/api']}),
+      makeClaim({workId: 'w-2', issueNumber: 103, lane: 'b', ownedPaths: ['src/api/sub']})]
+  }).reason, 'ACTIVE_OWNERSHIP_OVERLAP');
+
+  // Exercise terminal claim, active lease, native claim, expired lease advancing generation,
+  // stale generation fence, lane collision, and path overlap in one deterministic tick.
+  const scenario = {
+    ...base,
+    policy: {...base.policy, maxConcurrentItems: 5},
+    claims: [
+      makeClaim({workId: 'w-term', issueNumber: 103, lane: 'docs', ownedPaths: ['docs'], status: 'completed'}),
+      makeClaim({workId: 'w-active', issueNumber: 104, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500}),
+      makeClaim({workId: 'w-native', issueNumber: 105, lane: 'sec', ownedPaths: ['sec'], status: 'requeued', githubAssigned: true}),
+      makeClaim({workId: 'w-exp', issueNumber: 101, lane: 'api', ownedPaths: ['src/api'], generation: 3, leaseExpiresAtMs: 900}),
+      makeClaim({workId: 'w-stale', issueNumber: 106, lane: 'data', ownedPaths: ['data'], status: 'requeued', generation: 4})
+    ],
+    workItems: [
+      {
+        id: 1, issueNumber: 100, lane: 'core', ownedPaths: ['src/core'], priority: 0,
+        state: 'closed-unverified', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'independent-approved', prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 2, issueNumber: 101, lane: 'api', ownedPaths: ['src/api'], priority: 1,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 3
+      },
+      {
+        id: 3, issueNumber: 102, lane: 'api', ownedPaths: ['src/api-other'], priority: 2,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+      },
+      {
+        id: 4, issueNumber: 103, lane: 'docs', ownedPaths: ['docs'], priority: 3,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+      },
+      {
+        id: 5, issueNumber: 104, lane: 'infra', ownedPaths: ['infra'], priority: 4,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
+      },
+      {
+        id: 6, issueNumber: 105, lane: 'sec', ownedPaths: ['sec'], priority: 5,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
+      },
+      {
+        id: 7, issueNumber: 106, lane: 'data', ownedPaths: ['data'], priority: 6,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
+      },
+      {
+        id: 8, issueNumber: 107, lane: 'extra', ownedPaths: ['src/api/nested'], priority: 7,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+      },
+      {
+        id: 9, issueNumber: 108, lane: 'dep-lane', ownedPaths: ['dep'], priority: 8,
+        state: 'ready', dependencies: [1], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+      }
+    ]
+  };
+  const out = coordinateChiefOfStaff(scenario);
+  assert.equal(out.accepted, true);
+  assert.deepEqual(out.scheduled.map(i => ({issueNumber: i.issueNumber, nextGeneration: i.nextGeneration})),
+    [{issueNumber: 101, nextGeneration: 4}]);
+  assert.equal(out.expiredClaims.length, 1);
+  assert.equal(out.expiredClaims[0].nextGeneration, 4);
+  const blockedByIssue = Object.fromEntries(out.blockedItems.map(item => [item.issueNumber, item.reason]));
+  assert.equal(blockedByIssue[100], 'CLOSED_NOT_VERIFIED_ACCEPTED');
+  assert.equal(blockedByIssue[102], 'LANE_OCCUPIED');
+  assert.equal(blockedByIssue[103], 'WORK_TERMINAL');
+  assert.equal(blockedByIssue[104], 'CLAIM_HELD');
+  assert.equal(blockedByIssue[105], 'NATIVE_CLAIM_ACTIVE');
+  assert.equal(blockedByIssue[106], 'STALE_GENERATION_FENCE');
+  assert.equal(blockedByIssue[107], 'OWNERSHIP_OVERLAP');
+  assert.equal(blockedByIssue[108], 'DEPENDENCY_NOT_ACCEPTED');
+});
+
+test('coordinateChiefOfStaff enforces human-only exact-head approvals, review boundaries, and DAG integrity', () => {
+  const base = coordinateFixture();
+  const makeApproval = patch => ({
+    approvalId: 'apr-1', repositoryId: 7, action: 'coordinate-work', subjectId: 101,
+    headSha: head, approver: 'repo-owner', actorType: 'human', authorLogin: 'dev-a',
+    state: 'approved', approvedAtMs: 990, ...patch
+  });
+
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [null]}).reason, 'INVALID_APPROVAL');
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({repositoryId: 8})]}).reason,
+    'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({actorType: 'agent'})]}).reason,
+    'NON_HUMAN_APPROVAL_FORBIDDEN');
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'stranger'})]}).reason,
+    'UNAUTHORIZED_APPROVER');
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'repo-owner', authorLogin: 'repo-owner'})]}).reason,
+    'SELF_APPROVAL_FORBIDDEN');
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({headSha: altHead})]}).reason,
+    'STALE_APPROVAL_HEAD');
+
+  // Protected path (.github/workflows) and requiresOwnerApproval require valid unrevoked approvals;
+  // moved PR head blocks cleanly with decision request.
+  const gated = coordinateChiefOfStaff({
+    ...base,
+    policy: {...base.policy, maxConcurrentItems: 4},
+    approvals: [
+      makeApproval({approvalId: 'apr-ok', action: 'protected-path', subjectId: 101}),
+      makeApproval({approvalId: 'apr-rev-1', action: 'coordinate-work', subjectId: 102, state: 'approved'}),
+      makeApproval({approvalId: 'apr-rev-2', action: 'coordinate-work', subjectId: 102, state: 'revoked'}),
+      makeApproval({approvalId: 'apr-rev-3', action: 'coordinate-work', subjectId: 102, state: 'approved'}),
+      makeApproval({approvalId: 'apr-pend', action: 'coordinate-work', subjectId: 103, state: 'pending'})
+    ],
+    workItems: [
+      {
+        id: 1, issueNumber: 101, lane: 'wf', ownedPaths: ['.github/workflows/ci.yml'], priority: 1,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'independent-approved', prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 2, issueNumber: 102, lane: 'api', ownedPaths: ['src/api'], priority: 2,
+        state: 'ready', dependencies: [], requiresOwnerApproval: true,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 3, issueNumber: 103, lane: 'ui', ownedPaths: ['src/ui'], priority: 3,
+        state: 'ready', dependencies: [], requiresOwnerApproval: true,
+        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 4, issueNumber: 104, lane: 'docs', ownedPaths: ['docs'], priority: 4,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'independent-approved', prHeadSha: altHead, authorLogin: 'dev-a', expectedGeneration: 0
+      }
+    ]
+  });
+  assert.equal(gated.accepted, true);
+  assert.deepEqual(gated.scheduled.map(i => i.issueNumber), [101]);
+  const gatedBlocked = Object.fromEntries(gated.blockedItems.map(i => [i.issueNumber, i.reason]));
+  assert.equal(gatedBlocked[102], 'APPROVAL_REVOKED');
+  assert.equal(gatedBlocked[103], 'APPROVAL_REQUIRED');
+  assert.equal(gatedBlocked[104], 'MOVED_PR_HEAD');
+  assert.equal(gated.ownerDecisionRequests.length, 3);
+
+  // Review bypass and DAG/work-item errors fail closed.
+  assert.equal(coordinateChiefOfStaff({...base, workItems: [null]}).reason, 'INVALID_WORK_ITEM');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, workItems: [base.workItems[1], {...base.workItems[2], issueNumber: 101}]
+  }).reason, 'DUPLICATE_WORK_ITEM');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, workItems: [base.workItems[1], {...base.workItems[2], id: 2}]
+  }).reason, 'DUPLICATE_WORK_ITEM');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, workItems: [{...base.workItems[1], reviewState: 'self-reviewed'}]
+  }).reason, 'REVIEW_BYPASS_FORBIDDEN');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, workItems: [{...base.workItems[1], reviewState: 'bypassed'}]
+  }).reason, 'REVIEW_BYPASS_FORBIDDEN');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, workItems: [{...base.workItems[1], dependencies: [999]}]
+  }).reason, 'DEPENDENCY_UNKNOWN');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, workItems: [
+      {...base.workItems[1], id: 1, issueNumber: 101, dependencies: [2]},
+      {...base.workItems[2], id: 2, issueNumber: 102, dependencies: [1]}
+    ]
+  }).reason, 'DEPENDENCY_CYCLE');
+});
+
+test('evaluateChiefOfStaffMilestones separates targets, #211 forecasts, verified acceptance, and #205 consent', () => {
+  const result = evaluateChiefOfStaffMilestones(milestoneFixture());
+  assert.equal(result.accepted, true);
+  assert.equal(result.reason, 'SHADOW_MILESTONE_PLAN_VERIFIED');
+  assert.equal(result.mutatesMilestones, false);
+  assert.equal(result.crossRepoExportEnabled, false);
+  assert.equal(result.crossRepoLearningStatus, 'default-off');
+  assert.equal(result.forecastLedgerAuthority, 'issue-211-open');
+  assert.equal(result.calibrationStatus, 'uncalibrated-pending-211');
+  assert.equal(result.milestones[0].status, 'verified-accepted');
+  assert.equal(result.milestones[0].originalForecastDriftMs, 800);
+  assert.equal(result.milestones[0].revisedForecastDriftMs, 300);
+  assert.equal(result.milestones[0].targetVarianceMs, -200);
+  assert.equal(result.milestones[1].status, 'closed-pending-verification');
+  assert.equal(result.milestones[1].originalForecastDriftMs, null);
+  assert.equal(result.ownerDecisionRequests[0].code, 'MILESTONE_CLOSURE_NOT_ACCEPTED');
+
+  // Pending owner agreement and in-progress milestone.
+  const awaiting = evaluateChiefOfStaffMilestones({
+    ...milestoneFixture(),
+    ownerAgreed: false,
+    milestones: [{...milestoneFixture().milestones[1], dependsOnMilestones: [], closedIssueCount: 1}]
+  });
+  assert.equal(awaiting.accepted, true);
+  assert.equal(awaiting.reason, 'SHADOW_MILESTONE_AWAITING_OWNER');
+  assert.equal(awaiting.milestones[0].status, 'in-progress');
+  assert.equal(awaiting.ownerDecisionRequests[0].code, 'MILESTONE_OWNER_AGREEMENT_REQUIRED');
+
+  // Cross-repo learning #205 boundary checks.
+  const withLearning = patch => evaluateChiefOfStaffMilestones({
+    ...milestoneFixture(), crossRepoLearning: {...milestoneFixture().crossRepoLearning, ...patch}
+  });
+  assert.equal(evaluateChiefOfStaffMilestones({...milestoneFixture(), crossRepoLearning: null}).reason,
+    'INVALID_LEARNING_CONSENT');
+  assert.equal(withLearning({includePrivateData: true}).reason, 'PRIVATE_DATA_EXPORT_FORBIDDEN');
+  assert.equal(withLearning({sanitizedMetadataOnly: false}).reason, 'PRIVATE_DATA_EXPORT_FORBIDDEN');
+  assert.equal(withLearning({separateFromDeliveryGo: false}).reason, 'INVALID_LEARNING_CONSENT');
+  assert.equal(withLearning({singleCommitRevocable: false}).reason, 'INVALID_LEARNING_CONSENT');
+  assert.equal(withLearning({enabled: true, explicitOwnerConsent: false}).reason, 'LEARNING_CONSENT_REQUIRED');
+
+  const pending205 = withLearning({enabled: true, explicitOwnerConsent: true, transportVerified: false});
+  assert.equal(pending205.accepted, true);
+  assert.equal(pending205.crossRepoLearningStatus, 'blocked-pending-205');
+  assert.equal(pending205.crossRepoExportEnabled, false);
+  assert.ok(pending205.ownerDecisionRequests.some(r => r.code === 'CROSS_REPO_LEARNING_PENDING_205'));
+
+  const syntheticConsent = withLearning({enabled: true, explicitOwnerConsent: true, transportVerified: true});
+  assert.equal(syntheticConsent.accepted, true);
+  assert.equal(syntheticConsent.crossRepoLearningStatus, 'synthetic-consent-verified-shadow-only');
+  assert.equal(syntheticConsent.crossRepoExportEnabled, false);
+});
+
+test('evaluateChiefOfStaffMilestones fails closed on mutation, isolation, ungrounded forecasts, and invalid DAGs', () => {
+  const base = milestoneFixture();
+  assert.equal(evaluateChiefOfStaffMilestones(null).reason, 'INVALID_MILESTONE_INPUT');
+  assert.equal(evaluateChiefOfStaffMilestones({...base, authorizedRepositoryIds: [99]}).reason,
+    'UNAUTHORIZED_REPOSITORY');
+  assert.equal(evaluateChiefOfStaffMilestones({...base, mutateMilestones: true}).reason,
+    'UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN');
+
+  const withFirst = patch => evaluateChiefOfStaffMilestones({
+    ...base, milestones: [{...base.milestones[0], ...patch}]
+  });
+  assert.equal(evaluateChiefOfStaffMilestones({...base, milestones: [null]}).reason, 'INVALID_MILESTONE_RECORD');
+  assert.equal(withFirst({repositoryId: 8}).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(evaluateChiefOfStaffMilestones({
+    ...base, milestones: [base.milestones[0], {...base.milestones[0], issueNumbers: [99]}]
+  }).reason, 'DUPLICATE_MILESTONE');
+  assert.equal(withFirst({valueOutcomePresent: false}).reason, 'VALUE_OUTCOME_REQUIRED');
+  assert.equal(withFirst({acceptanceCriteriaCount: 0}).reason, 'VALUE_OUTCOME_REQUIRED');
+  assert.equal(evaluateChiefOfStaffMilestones({
+    ...base, milestones: [base.milestones[0], {...base.milestones[1], issueNumbers: [10]}]
+  }).reason, 'DUPLICATE_MILESTONE_ISSUE');
+  assert.equal(withFirst({closedIssueCount: 3}).reason, 'INCONSISTENT_ACCEPTANCE_COUNTS');
+  assert.equal(withFirst({closedIssueCount: 1, verifiedAcceptedIssueCount: 2}).reason,
+    'INCONSISTENT_ACCEPTANCE_COUNTS');
+  assert.equal(withFirst({verifiedAcceptedIssueCount: 1, verifiedAcceptedMs: 9800}).reason,
+    'UNVERIFIED_MILESTONE_COMPLETION');
+  assert.equal(withFirst({originalForecastMs: null, revisedForecastMs: 9500}).reason,
+    'REVISED_WITHOUT_ORIGINAL_FORECAST');
+  assert.equal(withFirst({comparableSampleCount: 4}).reason, 'UNGROUNDED_FORECAST');
+  assert.equal(withFirst({dependsOnMilestones: [99]}).reason, 'INVALID_MILESTONE_DEPENDENCIES');
+  assert.equal(evaluateChiefOfStaffMilestones({
+    ...base, milestones: [
+      {...base.milestones[0], dependsOnMilestones: [2]},
+      {...base.milestones[1], dependsOnMilestones: [1]}
+    ]
+  }).reason, 'INVALID_MILESTONE_DEPENDENCIES');
+});
+
+test('named chief-of-staff role definition documents authoritative reconstruction and non-authorization', () => {
+  const roleDoc = readFileSync(new URL('../../agents/chief-of-staff.md', import.meta.url), 'utf8');
+  assert.match(roleDoc, /chief-of-staff/);
+  assert.match(roleDoc, /Copilot Memory/);
+  assert.match(roleDoc, /#211/);
+  assert.match(roleDoc, /#205/);
+  assert.match(roleDoc, /\$0/);
+  assert.match(roleDoc, /liveDispatch: false/);
+  assert.doesNotMatch(roleDoc, /```mermaid/i);
 });
