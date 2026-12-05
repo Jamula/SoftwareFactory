@@ -2232,20 +2232,23 @@ const parseReadinessSections = (markdown, allowAcceptance = true) => {
     }
     if (indent >= 4 && !inComment) continue;
 
-    const fenceMatch = (!inComment || inFence)
-      ? /^(`{3,}|~{3,})(.*)$/.exec(rawLine.trim())
-      : null;
-    if (fenceMatch !== null) {
-      const [, marker, rest] = fenceMatch;
+    const fenceLine = rawLine.trim();
+    const markerChar = fenceLine[0];
+    let markerLength = 0;
+    if ((!inComment || inFence) && (markerChar === '`' || markerChar === '~')) {
+      while (fenceLine[markerLength] === markerChar) markerLength += 1;
+    }
+    if (markerLength >= 3) {
+      const rest = fenceLine.slice(markerLength);
       if (!inFence) {
-        if (marker[0] !== '`' || !rest.includes('`')) {
+        if (markerChar !== '`' || !rest.includes('`')) {
           inFence = true;
-          fenceChar = marker[0];
-          fenceLength = marker.length;
+          fenceChar = markerChar;
+          fenceLength = markerLength;
           continue;
         }
       } else {
-        if (marker[0] === fenceChar && marker.length >= fenceLength && rest.trim().length === 0) {
+        if (markerChar === fenceChar && markerLength >= fenceLength && rest.trim().length === 0) {
           inFence = false;
           fenceChar = '';
           fenceLength = 0;
@@ -2276,6 +2279,9 @@ const parseReadinessSections = (markdown, allowAcceptance = true) => {
     }
     if (indent >= 4) continue;
     const trimmed = line.trim();
+    if (/^<(?:[a-zA-Z/?!])/.test(trimmed)) {
+      return { entry: false, exit: false, success: false };
+    }
     let level = 0;
     while (level < trimmed.length && trimmed[level] === '#') level += 1;
     if (level > 0 && level <= 6 && /\s/.test(trimmed[level] ?? '')) {

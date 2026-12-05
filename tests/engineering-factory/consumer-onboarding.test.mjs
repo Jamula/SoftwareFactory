@@ -5200,7 +5200,9 @@ test('readiness prose ignores code and formatted placeholders without hiding rea
     sections('Ready', 'Done', 'Success').split('\n').map(line => `\t${line}`).join('\n'),
     sections('**TBD**', '`N/A`', '_No response_'),
     sections('~~TODO~~', '** **', '- [ ] _pending_'),
-    `~~~~html <!--\n<!--\n${sections('Fake', 'Fake', 'Fake')}\n~~~~text\n${sections('Fake', 'Fake', 'Fake')}\n~~~~`
+    `~~~~html <!--\n<!--\n${sections('Fake', 'Fake', 'Fake')}\n~~~~text\n${sections('Fake', 'Fake', 'Fake')}\n~~~~`,
+    `<div>\n    <!--\n${sections('Fake', 'Fake', 'Fake')}\n    -->\n</div>`,
+    `${'~'.repeat(16_000)}\u2028example\n${sections('Fake', 'Fake', 'Fake')}`
   ]) {
     const result = audit(body);
     assert.deepEqual(result.issueFindings[0].reasons, allMissing);
@@ -5952,4 +5954,3 @@ test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and 
     );
   }
 });
-
