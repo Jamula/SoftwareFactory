@@ -312,7 +312,7 @@ jobs:
                     if ((crAppId !== GITHUB_ACTIONS_APP_ID && crAppId !== GITHUB_CODE_SCANNING_APP_ID) || crConclusion !== 'success') {
                       return false;
                     }
-                    if (MAIN_CODEQL_SUCCESS_CHECKS.has(crName)) {
+                    if (MAIN_CODEQL_SUCCESS_CHECKS.has(crName) || (!policy.isFactory && crName === 'Analyze (csharp)')) {
                       hasCodeqlSuccess = true;
                     }
                   }
@@ -851,7 +851,7 @@ jobs:
                   if ((crAppId !== GITHUB_ACTIONS_APP_ID && crAppId !== GITHUB_CODE_SCANNING_APP_ID) || crConclusion !== 'success') {
                     throw new Error('Main health failed: MAIN_CODEQL_CHECK_FAILED');
                   }
-                  if (MAIN_CODEQL_SUCCESS_CHECKS.has(crName)) {
+                  if (MAIN_CODEQL_SUCCESS_CHECKS.has(crName) || (!policy.isFactory && crName === 'Analyze (csharp)')) {
                     hasCodeqlSuccess = true;
                   }
                 }

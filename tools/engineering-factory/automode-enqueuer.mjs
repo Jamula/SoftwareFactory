@@ -68,6 +68,8 @@ const DEFAULT_SOFTWARE_FACTORY_POLICY = Object.freeze({
   }),
   requiredChecks: DEFAULT_FACTORY_REQUIRED_CHECKS,
   mainRequiredChecks: DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS,
+  reviewers: null,
+  owners: null,
   protectedPaths: Object.freeze([])
 });
 
@@ -165,6 +167,14 @@ export function isProtectedAutomodePath(filePath, policy = null) {
     DOTNET_PROTECTED_RE.test(lower) ||
     PROTECTED_ENTRIES.some(e => (e.isPrefix ? lower.startsWith(e.lower) : lower === e.lower)) ||
     (policy !== null && isProtectedPathForPolicy(filePath, policy));
+}
+
+function matchingOwnersForPath(filePath, owners) {
+  const lower = filePath.toLowerCase();
+  return owners.filter(entry => {
+    const p = entry.prefix.toLowerCase();
+    return lower === p || lower.startsWith(`${p}/`);
+  });
 }
 
 export function resolveAutomodePolicy(rawPolicy, expectedRepositoryId) {
@@ -276,7 +286,10 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
 
   const authorIsBot = pr.authorIsBot || BOT_LOGIN_RE.test(pr.authorLogin);
   const authorKey = normalizeActorLogin(pr.authorLogin, authorIsBot);
-  const touchesProtected = pr.files.some(f => isProtectedAutomodePath(f, effectivePolicy));
+  const reviewerAllowlist = effectivePolicy.reviewers !== null
+    ? new Set(effectivePolicy.reviewers.map(r => normalizeActorLogin(r, false)))
+    : null;
+  const protectedFiles = pr.files.filter(f => isProtectedAutomodePath(f, effectivePolicy));
   const latestStateByReviewer = new Map();
   let hasPendingReview = false;
   let latestCopilotReview = null;
@@ -290,6 +303,7 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
       const independent = revKey !== authorKey;
       if (DECISION_REVIEW_STATES.has(rev.state)) {
         latestStateByReviewer.set(revKey, {
+          revKey,
           loginLower: rev.reviewerLogin.toLowerCase(),
           state: rev.state,
           commitOid: rev.commitOid,
@@ -312,14 +326,27 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
   let hasChangesRequested = false;
   for (const entry of latestStateByReviewer.values()) {
     if (entry.state === 'CHANGES_REQUESTED') hasChangesRequested = true;
-    if (entry.state === 'APPROVED' && entry.commitOid === pr.headRefOid && entry.independent && !entry.revIsBot) {
+    if (entry.state === 'APPROVED' && entry.commitOid === pr.headRefOid && entry.independent && !entry.revIsBot &&
+        (reviewerAllowlist === null || reviewerAllowlist.has(entry.revKey))) {
       approvedHumanLogins.add(entry.loginLower);
     }
   }
   const humanApprovedExactHead = approvedHumanLogins.size > 0;
 
-  if (touchesProtected && !humanApprovedExactHead) {
-    return {kind: 'SKIP', reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'};
+  if (protectedFiles.length > 0) {
+    const ownersApproved = humanApprovedExactHead && (
+      effectivePolicy.owners === null ||
+      protectedFiles.every(pf =>
+        matchingOwnersForPath(pf, effectivePolicy.owners).some(o => approvedHumanLogins.has(o.owner.toLowerCase()))
+      )
+    );
+    if (!ownersApproved) {
+      return {kind: 'SKIP', reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'};
+    }
+  }
+  if (effectivePolicy.owners !== null &&
+      pr.files.some(f => matchingOwnersForPath(f, effectivePolicy.owners).length === 0)) {
+    return {kind: 'SKIP', reason: 'PATH_OWNERSHIP_UNKNOWN'};
   }
   if (!pr.reviewThreadsComplete) return {kind: 'SKIP', reason: 'REVIEW_THREADS_INCOMPLETE'};
   if (pr.unresolvedThreadCount > 0) return {kind: 'SKIP', reason: 'UNRESOLVED_REVIEW_THREADS'};
@@ -331,6 +358,8 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
   if (latestCopilotExact !== null && !isSummaryClear(latestCopilotExact)) {
     return {kind: 'SKIP', reason: 'COPILOT_SUMMARY_NOT_CLEAR'};
   }
+  const exactHeadCopilotAllowed = latestCopilotExact !== null &&
+    (reviewerAllowlist === null || reviewerAllowlist.has(normalizeActorLogin(latestCopilotExact.reviewerLogin, true)));
   if (effectivePolicy.requireFormalApproval) {
     if (!humanApprovedExactHead) {
       return {
@@ -340,7 +369,7 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
           : 'FORMAL_HUMAN_APPROVAL_REQUIRED'
       };
     }
-  } else if (!humanApprovedExactHead && latestCopilotExact === null) {
+  } else if (!humanApprovedExactHead && !exactHeadCopilotAllowed) {
     return {
       kind: 'SKIP',
       reason: latestCopilotReview !== null && !isSummaryClear(latestCopilotReview)
@@ -412,8 +441,9 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
       };
     }
     if (covEntry.branchless !== undefined && covEntry.branchless.length > 0 &&
-        covEntry.branchless.some(entry =>
-          BOT_LOGIN_RE.test(entry.reviewedBy) || !approvedHumanLogins.has(entry.reviewedBy.toLowerCase()))) {
+        (reviewerAllowlist === null ||
+          covEntry.branchless.some(entry =>
+            BOT_LOGIN_RE.test(entry.reviewedBy) || !approvedHumanLogins.has(entry.reviewedBy.toLowerCase())))) {
       return {kind: 'SKIP', reason: 'BRANCHLESS_REVIEWER_UNAUTHORIZED'};
     }
   }
