@@ -720,6 +720,93 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
   'MISSING_SUCCESS_METRICS'
  ]);
 
+ // HTML comment spanning multiple headings (even containing a code fence) fails closed
+ const spanningCommentRes = evaluateIssueReadiness({
+  ...validIssue,
+  body: [
+   '<!--',
+   '```markdown',
+   '## Entry Criteria',
+   'Hidden entry',
+   '## Exit Criteria',
+   'Hidden exit',
+   '## Success Metrics',
+   'Hidden metric',
+   '-->'
+  ].join('\n')
+ });
+ assert.equal(spanningCommentRes.ready, false);
+ assert.deepEqual(spanningCommentRes.reasons, [
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ // Unclosed HTML comment before headings hides subsequent sections until EOF
+ const unclosedBeforeHeadingsRes = evaluateIssueReadiness({
+  ...validIssue,
+  body: [
+   '## Entry Criteria',
+   '- Visible entry',
+   '<!-- unclosed comment before remaining headings',
+   '## Exit Criteria',
+   '- Hidden exit',
+   '## Success Metrics',
+   '- Hidden metric'
+  ].join('\n')
+ });
+ assert.equal(unclosedBeforeHeadingsRes.ready, false);
+ assert.deepEqual(unclosedBeforeHeadingsRes.reasons, [
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ // Inline HTML comments on headings/content, code fence inside comment, fence right after comment close, and literal <!-- inside fenced code block
+ const fenceAfterCommentRes = evaluateIssueReadiness({
+  ...validIssue,
+  body: [
+   '<!--',
+   '-->```markdown',
+   '## Entry Criteria',
+   '- Fake entry inside fence opened immediately after comment close',
+   '```'
+  ].join('\n')
+ });
+ assert.equal(fenceAfterCommentRes.ready, false);
+ assert.deepEqual(fenceAfterCommentRes.reasons, [
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ const inlineAndFencedCommentRes = evaluateIssueReadiness({
+  ...validIssue,
+  body: [
+   '<!--',
+   '```markdown',
+   '-->',
+   '<!-- note -->## Entry Criteria',
+   '<!-- hidden -->',
+   '<!-- prefix -->- Visible entry item',
+   '## Exit Criteria <!-- trailing note -->',
+   '```html',
+   '<!-- literal html comment opener inside code fence',
+   '## Fake Heading Inside Fence',
+   '<div>ok</div>',
+   '```',
+   '## Success Metrics',
+   '- Verified after fenced html snippet'
+  ].join('\n')
+ });
+ assert.equal(inlineAndFencedCommentRes.ready, true);
+ assert.equal(inlineAndFencedCommentRes.reason, 'ISSUE_READY');
+ assert.deepEqual(inlineAndFencedCommentRes.checks, {
+  milestone: true,
+  entryCriteria: true,
+  exitCriteria: true,
+  successMetrics: true
+ });
+
  // Missing single sections individually
  const missingEntry = evaluateIssueReadiness({
   ...validIssue,

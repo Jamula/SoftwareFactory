@@ -394,26 +394,32 @@ function parseReadinessOptions(options, allowedKeys) {
   return {ok: true, maxBodyBytes, maxIssues};
 }
 
-function stripHtmlComments(text) {
+function stripHtmlCommentsFromLine(rawLine, inComment) {
   let out = '';
   let pos = 0;
-  while (pos < text.length) {
-    const start = text.indexOf('<!--', pos);
-    if (start === -1) {
-      out += text.slice(pos);
-      break;
+  let inside = inComment;
+  while (pos < rawLine.length) {
+    if (inside) {
+      const end = rawLine.indexOf('-->', pos);
+      if (end === -1) return {line: out, inComment: true};
+      pos = end + 3;
+      inside = false;
+    } else {
+      const start = rawLine.indexOf('<!--', pos);
+      if (start === -1) {
+        out += rawLine.slice(pos);
+        break;
+      }
+      out += rawLine.slice(pos, start);
+      pos = start + 4;
+      inside = true;
     }
-    out += text.slice(pos, start);
-    const end = text.indexOf('-->', start + 4);
-    if (end === -1) break;
-    pos = end + 3;
   }
-  return out;
+  return {line: out, inComment: inside};
 }
 
 function hasSubstantiveContent(lines) {
-  const cleaned = stripHtmlComments(lines.join('\n'));
-  for (const rawLine of cleaned.split('\n')) {
+  for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line || /^#{1,6}\s/.test(line) || /^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) continue;
     const stripped = line
@@ -435,25 +441,39 @@ function parseIssueReadinessSections(body) {
   let activeLevel = 0;
   let fenceChar = null;
   let fenceLen = 0;
+  let inComment = false;
   for (const rawLine of body.split(/\r?\n/)) {
-    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(rawLine);
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (fenceChar === null) {
-        fenceChar = marker[0];
-        fenceLen = marker.length;
-      } else if (marker[0] === fenceChar && marker.length >= fenceLen &&
-                 rawLine.trim().slice(marker.length).trim() === '') {
+    if (fenceChar !== null) {
+      const closeMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(rawLine);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen &&
+          rawLine.trim().slice(closeMatch[1].length).trim() === '') {
         fenceChar = null;
         fenceLen = 0;
+      } else if (activeSection !== null) {
+        collected[activeSection].push(rawLine);
       }
       continue;
     }
-    if (fenceChar !== null) {
-      if (activeSection !== null) collected[activeSection].push(rawLine);
-      continue;
+    if (!inComment) {
+      const openMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(rawLine);
+      if (openMatch) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        continue;
+      }
     }
-    const headingMatch = /^\s{0,3}(#{1,4})\s+(.+?)\s*$/.exec(rawLine);
+    const stripped = stripHtmlCommentsFromLine(rawLine, inComment);
+    inComment = stripped.inComment;
+    const line = stripped.line;
+    if (!inComment) {
+      const openAfterComment = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      if (openAfterComment) {
+        fenceChar = openAfterComment[1][0];
+        fenceLen = openAfterComment[1].length;
+        continue;
+      }
+    }
+    const headingMatch = /^\s{0,3}(#{1,4})\s+(.+?)\s*$/.exec(line);
     if (headingMatch) {
       const level = headingMatch[1].length;
       const normalizedHeading = headingMatch[2]
@@ -473,7 +493,7 @@ function parseIssueReadinessSections(body) {
       continue;
     }
     if (activeSection !== null) {
-      collected[activeSection].push(rawLine);
+      collected[activeSection].push(line);
     }
   }
   return {
