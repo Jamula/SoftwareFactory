@@ -1,38 +1,138 @@
-# Chief-of-staff synthetic reconstruction
+# Chief-of-staff coordinator contract
 
-`reconstructChiefOfStaff` is an offline, deterministic, read-only reference
-reconciliation experiment. It does not read GitHub, persist state, schedule work,
-verify a writer or generate approvals. Its inputs are supplied by the caller;
-matching digests do not prove source identity, authorization or truth. A successful
-result validates only the supplied references, not their completeness or the
-existence, substance, approval or acceptance of any work.
+The named `chief-of-staff` role (`agents/chief-of-staff.md`) and pure evaluator
+module (`tools/engineering-coordinator/chief-of-staff.mjs`) define an offline,
+deterministic, metadata-only, read-only, fail-closed reconstruction and
+advisory coordination contract for `#214`.
 
-A version 1 handoff has a numeric repository ID, exact default-branch head,
-creation time and a non-empty bounded array of references. Each reference has
-a kind (`priority`, `milestone`, `ownership`, `dependency`, `blocker`, `decision`,
-`evidence` or `approval`), numeric ID, source type, numeric source ID and SHA-256
-metadata digest. A caller supplies one fresh observation per reference with the
-same identity and digest, matching repository ID and a `current` or `revoked`
-state. Each observation must be no older than the handoff. The caller also
-supplies the trusted context and clock; the function
-does not independently verify them. It returns frozen copies of references
-only, with `shadow: true`, `liveDispatch: false` and `liveMerge: false`.
+No function in `tools/engineering-coordinator/chief-of-staff.mjs` reads GitHub,
+writes refs, persists files, dispatches agents, merges pull requests, exports
+telemetry, provisions credentials, or spends funds. All outputs are frozen
+shadow structures with `shadow: true`, `liveDispatch: false`, and
+`liveMerge: false`.
 
-Missing, duplicated, stale, future, malformed, conflicting, revoked or
-cross-repository inputs fail closed. Empty input does not establish an empty
-backlog. Numeric references and digests avoid storing source text, but are
-still repository-scoped metadata, not permission to share across repositories.
-No reference is an approval, claim, forecast, verified outcome, dispatch
-authority or durable receipt. This does not implement duplicate-event or lease
-recovery; those remain separate queue responsibilities.
+## Named role and fresh-execution reconstruction
 
-Live operation remains blocked pending independently verified supported
-GitHub-hosted execution, trusted fresh metadata and writer provenance, a
-repository-controlled durable store and fencing, permissions, repository owner
-approval and all existing security, budget, review and release gates. #211
-owns forecast history; #194 owns universal claims; #205 owns consented
-cross-repository learning. This synthetic function does not implement those
-contracts or complete #214.
+`agents/chief-of-staff.md` defines how a fresh GitHub-hosted execution resumes
+without a personal laptop, open interactive chat, or always-on local daemon:
+
+- **Authoritative sources only:** GitHub issues, pull requests, milestones,
+  branch rulesets, and reviewed trusted repository records remain the source of
+  truth. Session summaries and optional Copilot Memory are non-authoritative
+  hints (`authoritative: false`) that can never substitute for missing
+  observations or claim approvals/completions
+  (`UNTRUSTED_HINT_AUTHORITY_FORBIDDEN`).
+- **Eight reconstructed reference kinds:** `priority`, `milestone`, `ownership`,
+  `dependency`, `blocker`, `decision`, `evidence`, and `approval`, represented
+  strictly as numeric IDs, source kinds, and SHA-256 metadata digests without
+  raw issue/PR prose, prompts, secrets, or private consumer data.
+- **No repository-name authorization:** Every resume, coordination, and
+  milestone check requires the numeric `repositoryId` to appear in the caller's
+  explicit `authorizedRepositoryIds` scope (`UNAUTHORIZED_REPOSITORY`), never
+  trusting a repository name string.
+
+## Offline contract evaluators
+
+### 1. Reference reconciliation (`reconstructChiefOfStaff`)
+
+Reconciles a version-1 handoff (`schemaVersion: 1`, numeric `repositoryId`,
+40-hex `headSha`, `createdAtMs`, and bounded unique `references`) against
+caller-supplied fresh observations (`current` or `revoked`, same repository ID,
+no older than the handoff, within `maxAgeMs`). Missing, duplicated, stale,
+future, malformed, proxy/getter, conflicting, revoked, or cross-repository
+inputs fail closed.
+
+### 2. Provenance-bound handoff and cold restart/resume (`createChiefOfStaffHandoff`, `resumeChiefOfStaffSession`)
+
+- `createChiefOfStaffHandoff` builds a JSON-serializable, versioned handoff
+  bound to `repositoryId`, `repository`, `headSha`, monotonic `sequence` and
+  `generation`, `createdAtMs`, `maxAgeMs`, trusted workflow writer metadata
+  (`source: "trusted-default-branch-workflow"`, `workflowRunId`, `runAttempt`,
+  `actorType` in `["github-actions", "owner-approved-bot"]`), unique bounded
+  `references`, and a canonical SHA-256 `handoffDigest`.
+- `digestAuthenticatesWriter` is explicitly `false`: a digest checks payload
+  integrity only and never proves writer identity, authorization, or truth.
+- `resumeChiefOfStaffSession` reconstructs state after cold restart from a
+  serialized handoff and fresh authoritative observations, enforcing numeric
+  repository authorization, trusted writer provenance, monotonic `minSequence`
+  and `minGeneration` fences (`STALE_HANDOFF_GENERATION`), digest verification
+  (`HANDOFF_INTEGRITY_MISMATCH`), freshness (`Math.min(maxAgeMs, handoff.maxAgeMs)`),
+  non-authoritative hint isolation, and structured `ownerDecisionRequests` on
+  failure.
+
+### 3. Bounded multi-item coordination (`coordinateChiefOfStaff`)
+
+Evaluates bounded shadow work selection for one authorized repository while
+enforcing:
+
+- **Policy and `$0` overage hard-stops:** Respects `policy.enabled`/`policy.stop`
+  and requires fresh, verified included-only `$0` hard-stop budget evidence
+  (`includedOnly: true`, `overageDisabled: true`, `authorityVerified: true`,
+  `hardStopEnforced: true`, `paidUsageMicros: 0`). Unknown, stale, or nonzero
+  paid budget fails closed with an owner decision request.
+- **Duplicate and conflicting deliveries:** Deduplicates identical
+  `(repositoryId, deliveryId)` deliveries in `deduplicatedDeliveryIds` and
+  fails closed (`DELIVERY_CONFLICT`) when a duplicate ID has a conflicting
+  kind, subject, or head.
+- **Non-overlapping ownership and durable claim fencing:** Tracks unexpired
+  durable leases, GitHub-native universal claim signals (`githubAssigned`,
+  `hasClaimLabel`, `activeLinkedPr` per `#194`), terminal claim receipts
+  (`WORK_TERMINAL`), expired lease generation advancement (`expiredClaims` with
+  `nextGeneration = expiredGeneration + 1`), stale worker fencing
+  (`STALE_GENERATION_FENCE`), and disjoint lanes and normalized path prefixes
+  (`LANE_OCCUPIED`, `OWNERSHIP_OVERLAP`, `ACTIVE_OWNERSHIP_OVERLAP`).
+- **Approval and independent review boundaries:** Rejects non-human approvals
+  (`NON_HUMAN_APPROVAL_FORBIDDEN`), unauthorized approvers
+  (`UNAUTHORIZED_APPROVER`), self-approvals (`SELF_APPROVAL_FORBIDDEN`),
+  conflicting approval records (`CONFLICTING_APPROVAL`, order-independent),
+  stale-head approvals (`STALE_APPROVAL_HEAD`), missing exact-head evidence on
+  accepted items (`MISSING_ACCEPTED_HEAD`), and self-reviewed or bypassed
+  reviews (`REVIEW_BYPASS_FORBIDDEN`). Protected control-plane paths (including
+  `.github/workflows`, `.github/softwarefactory-policy.json`, owned directories
+  containing protected files, and optional repository-specific
+  `policy.protectedPaths`) and items with `requiresOwnerApproval: true` require
+  an unrevoked exact-head human approval (`APPROVAL_REQUIRED` /
+  `APPROVAL_REVOKED`). Closed issues without verified acceptance
+  (`closed-unverified`) never satisfy dependencies and emit
+  `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests.
+
+### 4. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
+
+- Validates acyclic, cohesive value milestones without mutating repository
+  milestones (`mutatesMilestones: false`).
+- Separates `ownerTargetMs`, immutable `originalForecastMs`,
+  `revisedForecastMs` (rejected without `originalForecastMs`), and
+  `verifiedAcceptedMs` (rejected unless every milestone issue is verified
+  accepted). Enforces the `EXPLORATORY_FORECAST_MIN_SAMPLES = 5` floor
+  (`UNGROUNDED_FORECAST`), distinguishes `closed-pending-verification` from
+  `verified-accepted`, computes signed forecast drift separately from target
+  variance, and reports `forecastLedgerAuthority: "issue-211-open"` and
+  `calibrationStatus: "uncalibrated-pending-211"`.
+- Enforces the `#205` default-off, revocable, separate-from-delivery-go,
+  sanitized metadata-only cross-repository learning boundary
+  (`PRIVATE_DATA_EXPORT_FORBIDDEN`, `LEARNING_CONSENT_REQUIRED`,
+  `CROSS_REPO_LEARNING_PENDING_205`, `crossRepoExportEnabled: false`).
+
+## Remaining blockers awaiting supported hosting and owner approval
+
+The offline contract and synthetic verification tests do **not** establish live
+hosted persistence or complete `#214` end-to-end. Every runtime output lists
+`CHIEF_OF_STAFF_HOSTED_BLOCKERS`:
+
+1. `SUPPORTED_HOSTED_EXECUTION_UNVERIFIED`: No live fresh GitHub-hosted
+   execution has yet been verified end-to-end without personal infrastructure.
+2. `DURABLE_CAS_WRITER_UNVERIFIED`: No repository-scoped protected ref writer
+   (such as non-force CAS on `refs/heads/work-queue`), ruleset, retention
+   policy, and least-privilege workflow token have been independently verified
+   and authorized.
+3. `OWNER_LIVE_ACTIVATION_REQUIRED`: Separate explicit owner approval is
+   required before enabling live workflows, credentials, permissions, dispatch,
+   or merge operations.
+4. `FORECAST_HISTORY_PENDING_211`: Durable cross-run milestone forecast history
+   and calibrated forward estimation remain owned by open `#211`.
+5. `CROSS_REPO_LEARNING_PENDING_205`: Consented, sanitized cross-repository
+   telemetry transport and aggregation remain owned by open `#205` (local
+   telemetry remains loopback-only).
 
 ## Historical readiness inventory
 
