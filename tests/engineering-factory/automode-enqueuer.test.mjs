@@ -1697,6 +1697,48 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     );
     assert.equal(approvedProtectedReplay.enqueueCalls.length, 1);
 
+    // 4b. Write job fails closed on missing/malformed isDraft or omitted mergeQueueEntry (never normalizes to eligible)
+    const missingDraftPr = buildPrNode();
+    delete missingDraftPr.isDraft;
+    for (const badCandidate of [
+      missingDraftPr,
+      buildPrNode({isDraft: null}),
+      buildPrNode({isDraft: 0}),
+      (() => {
+        const p = buildPrNode();
+        delete p.mergeQueueEntry;
+        return p;
+      })()
+    ]) {
+      writeFileSync(logFile, '', 'utf8');
+      writeFileSync(
+        stateFile,
+        JSON.stringify({
+          mainOid,
+          mainChecks: buildChecks(mainCheckNames, mainOid),
+          prChecks: buildChecks(prCheckNames, HEAD_A),
+          candidatePr: badCandidate,
+          files: ['tools/engineering-factory/curated-lessons.mjs']
+        }),
+        'utf8'
+      );
+      const out = execFileSync(process.execPath, ['--import', preloadHref, '--input-type=module', '-e', applyScript], {
+        cwd: join(here, '..', '..'),
+        encoding: 'utf8',
+        env: {
+          ...baseEnv,
+          POLICY_PATH: '.github/softwarefactory-policy.json',
+          ACTIONS_JSON: JSON.stringify({
+            enqueue: [{number: 180, pullRequestId: 'PR_kwDOV7Loe88AAAA000180', expectedHeadOid: HEAD_A}],
+            updateBranch: []
+          })
+        }
+      }).trim();
+      const calls = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+      assert.equal(calls.filter(args => args.join(' ').includes('enqueuePullRequest')).length, 0);
+      assert.deepEqual(JSON.parse(out), {action: 'SKIP', number: 180, reason: 'INVALID_INPUT'});
+    }
+
     // 5. Evaluate job fails closed per-PR on stale review, human-authored protected path, and unverifiable review metadata
     writeFileSync(logFile, '', 'utf8');
     writeFileSync(ghOutputFile, '', 'utf8');
@@ -1743,7 +1785,17 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
             number: 183,
             id: 'PR_kwDOV7Loe88AAAA000183',
             author: null
-          })
+          }),
+          (() => {
+            const p = buildPrNode({number: 184, id: 'PR_kwDOV7Loe88AAAA000184'});
+            delete p.isDraft;
+            return p;
+          })(),
+          (() => {
+            const p = buildPrNode({number: 185, id: 'PR_kwDOV7Loe88AAAA000185'});
+            delete p.mergeQueueEntry;
+            return p;
+          })()
         ],
         files: ['tools/engineering-factory/curated-lessons.mjs']
       }),
@@ -1766,7 +1818,9 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     assert.deepEqual(evalSummary.decisions, [
       {number: 181, action: 'SKIP', reason: 'INDEPENDENT_REVIEW_REQUIRED'},
       {number: 182, action: 'SKIP', reason: 'REVIEWS_INCOMPLETE'},
-      {number: 183, action: 'SKIP', reason: 'INVALID_PR_IDENTITY'}
+      {number: 183, action: 'SKIP', reason: 'INVALID_PR_IDENTITY'},
+      {number: 184, action: 'SKIP', reason: 'DRAFT_PR'},
+      {number: 185, action: 'SKIP', reason: 'ALREADY_IN_MERGE_QUEUE'}
     ]);
     assert.match(readFileSync(ghOutputFile, 'utf8'), /^has_actions=false\n/);
 

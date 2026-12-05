@@ -490,19 +490,23 @@ jobs:
             const rawAuthorLogin = typeof pr?.author?.login === 'string' ? pr.author.login : '';
             const hasValidAuthor = VALID_LOGIN_RE.test(rawAuthorLogin);
 
+            const hasValidDraft = typeof pr.isDraft === 'boolean';
+            const hasExplicitNullQueue = Object.hasOwn(pr, 'mergeQueueEntry') && pr.mergeQueueEntry === null;
+            const normalizedMergeQueueEntry = hasExplicitNullQueue
+              ? null
+              : {id: typeof pr.mergeQueueEntry?.id === 'string' && pr.mergeQueueEntry.id.length > 0 ? pr.mergeQueueEntry.id : 'UNVERIFIED_MERGE_QUEUE_ENTRY'};
+
             pullRequests.push({
               id: hasValidAuthor ? String(pr.id ?? '') : 'INVALID_AUTHOR_IDENTITY',
               number: prNum,
               state: String(pr.state ?? ''),
-              isDraft: Boolean(pr.isDraft),
+              isDraft: hasValidDraft ? pr.isDraft : true,
               baseRefName: String(pr.baseRefName ?? ''),
               headRepositoryId: Number.isSafeInteger(pr?.headRepository?.databaseId)
                 ? pr.headRepository.databaseId
                 : null,
               headRefOid: headOid,
-              mergeQueueEntry: pr.mergeQueueEntry === null || pr.mergeQueueEntry === undefined
-                ? null
-                : {id: String(pr.mergeQueueEntry.id ?? '')},
+              mergeQueueEntry: normalizedMergeQueueEntry,
               mergeable: String(pr.mergeable ?? 'UNKNOWN'),
               mergeStateStatus: String(pr.mergeStateStatus ?? 'UNKNOWN'),
               authorLogin: hasValidAuthor ? rawAuthorLogin : 'invalid-author',
@@ -1017,6 +1021,14 @@ jobs:
                   ? lastCommit.statusCheckRollup.state
                   : null;
 
+              const mergeQueueEntry = !Object.hasOwn(pr, 'mergeQueueEntry')
+                ? undefined
+                : pr.mergeQueueEntry === null
+                  ? null
+                  : (typeof pr.mergeQueueEntry === 'object' && typeof pr.mergeQueueEntry.id === 'string'
+                    ? {id: pr.mergeQueueEntry.id}
+                    : pr.mergeQueueEntry);
+
               const verdict = evaluateAutomodePullRequests({
                 repository: policy.repository,
                 repositoryId: policy.repositoryId,
@@ -1029,15 +1041,13 @@ jobs:
                   id: String(pr.id),
                   number: Number(pr.number),
                   state: String(pr.state ?? ''),
-                  isDraft: Boolean(pr.isDraft),
+                  isDraft: pr.isDraft,
                   baseRefName: String(pr.baseRefName ?? ''),
                   headRepositoryId: Number.isSafeInteger(pr?.headRepository?.databaseId)
                     ? pr.headRepository.databaseId
                     : null,
                   headRefOid: String(pr.headRefOid),
-                  mergeQueueEntry: pr.mergeQueueEntry === null || pr.mergeQueueEntry === undefined
-                    ? null
-                    : {id: String(pr.mergeQueueEntry.id ?? '')},
+                  mergeQueueEntry,
                   mergeable: String(pr.mergeable ?? 'UNKNOWN'),
                   mergeStateStatus: String(pr.mergeStateStatus ?? 'UNKNOWN'),
                   authorLogin,
