@@ -1,5 +1,6 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
+import { parseRepositoryGatePolicyJson } from './anti-rogue-audit.mjs';
 import { evaluate, validPolicy } from './core.mjs';
 
 export const CONSUMER_CONTRACT_VERSION = 1;
@@ -255,6 +256,8 @@ const unavailableReusableAtPin = (selectedComponents, pinnedSha) => {
     .map(id => OPT_IN_BY_ID.get(id))
     .filter(comp => comp.kind === 'reusable-workflow-caller' && !verifiedForPin.includes(comp.id));
 };
+const hasReusableWorkflowCaller = selectedComponents =>
+  selectedComponents.some(id => OPT_IN_BY_ID.get(id).kind === 'reusable-workflow-caller');
 
 const ownData = (obj, key) => {
   const desc = Object.getOwnPropertyDescriptor(obj, key);
@@ -1413,6 +1416,18 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     riskClasses: Object.freeze(['low', 'high'])
   });
 
+  const renderedPolicyJson = renderPolicyJson(frozenPolicy);
+  if (hasReusableWorkflowCaller(optIn.selectedComponents)) {
+    const reusablePolicyCheck = parseRepositoryGatePolicyJson(renderedPolicyJson, {
+      expectedRepositoryId: discoveryInput.repositoryId
+    });
+    if (!reusablePolicyCheck.valid) {
+      return denyDiscovery('REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE', {
+        blockers: Object.freeze([`reusable-workflow-policy-incompatible:${reusablePolicyCheck.reason}`])
+      });
+    }
+  }
+
   const plannedEntries = [
     Object.freeze({
       path: WORKFLOW_FILE_PATH,
@@ -1420,7 +1435,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     }),
     Object.freeze({
       path: POLICY_FILE_PATH,
-      content: renderPolicyJson(frozenPolicy)
+      content: renderedPolicyJson
     })
   ];
   for (const comp of ONBOARDING_OPT_IN_COMPONENTS) {
@@ -1885,6 +1900,13 @@ export function evaluateConsumerOnboardingSuccess(input) {
   if (unavailableReusableAtPin(optIn.selectedComponents, pkgCheck.pinnedWorkflowSha).length > 0) {
     return denyBeforeStage1('COMPONENT_CONTRACT_UNAVAILABLE');
   }
+  const pkg = input.onboardingPackage;
+  if (hasReusableWorkflowCaller(optIn.selectedComponents) &&
+      !parseRepositoryGatePolicyJson(renderPolicyJson(pkg.policy), {
+        expectedRepositoryId: pkg.repositoryId
+      }).valid) {
+    return denyBeforeStage1('REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE');
+  }
   const expectedPlannedPaths = [
     WORKFLOW_FILE_PATH,
     POLICY_FILE_PATH,
@@ -1893,7 +1915,6 @@ export function evaluateConsumerOnboardingSuccess(input) {
       .map(comp => comp.targetPath),
     ...(optIn.includeDependabot ? [DEPENDABOT_FILE_PATH] : [])
   ];
-  const pkg = input.onboardingPackage;
   if (parsedPlan !== null &&
       (!sameData(parsedPlan.plannedPaths, expectedPlannedPaths) ||
         parsedPlan.includeDependabot !== optIn.includeDependabot ||

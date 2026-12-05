@@ -2909,6 +2909,58 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
     'COMPONENT_CONTRACT_UNAVAILABLE'
   );
 
+  // Consumers whose local policy exceeds #195 reusable-workflow parser limits (e.g., 33 required checks > 32 max)
+  // fail closed with REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE without dropping required checks
+  const thirtyThreeChecks = Array.from({ length: 33 }, (_, i) => ({
+    name: `required-check-${i + 1}`,
+    appId: 12345 + i
+  }));
+  const tooManyChecksDiscovery = {
+    ...publishedDiscovery,
+    mode: 'existing-repository',
+    discoveredRepository: {
+      defaultBranch: 'main',
+      mergeMethod: 'squash',
+      checks: thirtyThreeChecks,
+      reviewers: ['synthetic-reviewer'],
+      owners: [{ prefix: 'src/', owner: 'synthetic-owner' }],
+      coverage: { line: 95, branch: 90 },
+      maxConcurrency: 1,
+      existingFiles: []
+    }
+  };
+  const baseline33ChecksPlan = buildReadOnlyOnboardingPlan(tooManyChecksDiscovery);
+  assert.equal(baseline33ChecksPlan.valid, true);
+  assert.equal(baseline33ChecksPlan.policy.checks.length, 33);
+  const reusable33ChecksPlan = buildReadOnlyOnboardingPlan({
+    ...tooManyChecksDiscovery,
+    optInComponents: ['reusable-automode-enqueue']
+  });
+  assert.equal(reusable33ChecksPlan.valid, false);
+  assert.equal(reusable33ChecksPlan.reason, 'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE');
+  assert.deepEqual(reusable33ChecksPlan.blockers, [
+    'reusable-workflow-policy-incompatible:INVALID_GATE_POLICY_SCHEMA'
+  ]);
+  const thirtyThreeChecksPkg = planToOnboardingPackage(baseline33ChecksPlan);
+  const thirtyThreeChecksSuccess = makeSuccessScorecardInput({
+    pkg: thirtyThreeChecksPkg,
+    peerPkg: familyTreePkg,
+    existingGates: {
+      lineCoverage: 95,
+      branchCoverage: 90,
+      requiredChecks: thirtyThreeChecks,
+      maxConcurrency: 1
+    }
+  });
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...thirtyThreeChecksSuccess,
+      optInComponents: ['reusable-automode-enqueue'],
+      usability: { ...thirtyThreeChecksSuccess.usability, generatedFileCount: 3 }
+    }).reason,
+    'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE'
+  );
+
   // Local .vscode/mcp.json (remote-mcp) also works with legacy shadow-tests SHA without enabling external remote hosting
   const legacyMcpPlan = buildReadOnlyOnboardingPlan({
     ...baseDiscovery,
