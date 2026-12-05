@@ -426,7 +426,9 @@ function hasSubstantiveContent(lines) {
       .replace(/^(?:>\s*)+/, '')
       .replace(/^(?:[-*+]|\d+[.)])\s*/, '')
       .replace(/^\[[ xX]\]\s*/, '')
-      .replace(/<[^<>]*>/g, '')
+      .replace(/<[^<>]*>/g, tag =>
+        /^<[a-z][a-z0-9+.-]{1,31}:[^<>\s]*>$/i.test(tag) ||
+        /^<[^<>\s@]+@[^<>\s@]+>$/.test(tag) ? tag : '')
       .replace(/&(?:[a-z][a-z0-9]*|#x?[\da-f]+);?/gi, '')
       .replace(/[\p{Cf}\uFE00-\uFE0F]/gu, '')
       .trim();
@@ -480,10 +482,10 @@ function parseIssueReadinessSections(body) {
         continue;
       }
     }
-    const headingMatch = /^ {0,3}(#{1,4})[ \t]+(.*)$/.exec(line);
-    if (headingMatch) {
+    const headingMatch = /^ {0,3}(#{1,4})[ \t]+/.exec(line);
+    if (headingMatch && !/[\r\u2028\u2029]/.test(line)) {
       const level = headingMatch[1].length;
-      let heading = headingMatch[2].trimEnd();
+      let heading = line.slice(headingMatch[0].length).trimEnd();
       let end = heading.length;
       while (end > 0 && heading[end - 1] === '#') end--;
       if (end < heading.length && end > 0 && /[ \t]/.test(heading[end - 1])) {

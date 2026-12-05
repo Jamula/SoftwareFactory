@@ -821,6 +821,10 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
   ...validIssue,
   body: '## Entry Criteria\n準備\n## Exit Criteria\n١\n## Success Metrics\n成功'
  }).ready, true);
+ assert.equal(evaluateIssueReadiness({
+  ...validIssue,
+  body: '## Entry Criteria\n<https://example.invalid/entry>\n## Exit Criteria\n<mailto:example@example.invalid>\n## Success Metrics\n<example@example.invalid>'
+ }).ready, true);
  assert.deepEqual(evaluateIssueReadiness({
   ...validIssue,
   body: '\t## Entry Criteria\nready\n\t## Exit Criteria\nready\n\t## Success Metrics\nready'
@@ -831,6 +835,13 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
   ...validIssue,
   body: `## Entry Criteria\n${longMarkers}\n${longHeading}\n## Exit Criteria\nok\n## Success Metrics\nok`
  }).ready, true);
+ for (const separator of ['\r', '\u2028', '\u2029']) {
+  const res = evaluateIssueReadiness({
+   ...validIssue,
+   body: `# a${' '.repeat(100_000)}${separator}b\n${validBody}`
+  });
+  assert.equal(res.ready, true);
+ }
 
  // Missing single sections individually
  const missingEntry = evaluateIssueReadiness({
