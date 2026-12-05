@@ -575,11 +575,19 @@ export function coordinateChiefOfStaff(input) {
       return fail('INVALID_WORK_ITEM');
     if (workItemsByIssue.has(item.issueNumber)) return fail('DUPLICATE_WORK_ITEM');
     workItemsByIssue.set(item.issueNumber, item);
-    if (item.state === 'accepted' && item.expectedPrHeadSha !== item.prHeadSha) {
-      return fail('STALE_ACCEPTED_HEAD', [
-        decisionRequest('STALE_ACCEPTED_HEAD', repositoryId, item.issueNumber,
-          item.prHeadSha ?? headSha, 'Re-verify accepted work item on its current exact PR head')
-      ]);
+    if (item.state === 'accepted') {
+      if (item.expectedPrHeadSha !== item.prHeadSha) {
+        return fail('STALE_ACCEPTED_HEAD', [
+          decisionRequest('STALE_ACCEPTED_HEAD', repositoryId, item.issueNumber,
+            item.prHeadSha ?? headSha, 'Re-verify accepted work item on its current exact PR head')
+        ]);
+      }
+      if (item.prHeadSha === null) {
+        return fail('MISSING_ACCEPTED_HEAD', [
+          decisionRequest('MISSING_ACCEPTED_HEAD', repositoryId, item.issueNumber,
+            headSha, 'Provide verified exact PR head SHA for accepted work item')
+        ]);
+      }
     }
     if (policy.requireIndependentReview) {
       if (item.reviewState === 'self-reviewed' || item.reviewState === 'bypassed')

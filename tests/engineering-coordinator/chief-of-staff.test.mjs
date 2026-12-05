@@ -749,6 +749,15 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
   });
   assert.equal(missingAcceptedPr.reason, 'STALE_ACCEPTED_HEAD');
   assert.equal(missingAcceptedPr.ownerDecisionRequests[0].headSha, head);
+  // Accepted dependency with both expectedPrHeadSha and prHeadSha null fails closed without unblocking downstream work.
+  const nullAcceptedHead = coordinateChiefOfStaff({
+    ...base,
+    workItems: [{...base.workItems[0], expectedPrHeadSha: null, prHeadSha: null}, ...base.workItems.slice(1)]
+  });
+  assert.equal(nullAcceptedHead.accepted, false);
+  assert.equal(nullAcceptedHead.reason, 'MISSING_ACCEPTED_HEAD');
+  assert.equal(nullAcceptedHead.ownerDecisionRequests[0].code, 'MISSING_ACCEPTED_HEAD');
+  assert.equal(nullAcceptedHead.ownerDecisionRequests[0].headSha, head);
   assert.equal(coordinateChiefOfStaff({
     ...base, workItems: [{...base.workItems[1], reviewState: 'self-reviewed'}]
   }).reason, 'REVIEW_BYPASS_FORBIDDEN');
