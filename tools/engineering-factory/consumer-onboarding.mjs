@@ -2211,37 +2211,30 @@ const READINESS_HEADING_MAP = Object.freeze(
     'success criteria': 'success'
   })
 );
-const PLACEHOLDER_CRITERIA = /^(?:tbd|todo|n\/a|none|pending|\.{2,}|-+)$/i;
+const PLACEHOLDER_CRITERIA = /^(?:tbd|todo|n\/a|none|pending|no response|\.{2,}|-+)$/i;
 
-const stripHtmlComments = source => {
-  let out = '';
-  let pos = 0;
-  while (pos < source.length) {
-    const start = source.indexOf('<!--', pos);
-    if (start === -1) {
-      out += source.slice(pos);
-      break;
-    }
-    out += source.slice(pos, start);
-    const end = source.indexOf('-->', start + 4);
-    if (end === -1) break;
-    pos = end + 3;
-  }
-  return out;
-};
-
-const parseReadinessSections = markdown => {
+const parseReadinessSections = (markdown, allowAcceptance = true) => {
   const found = { entry: false, exit: false, success: false };
   if (typeof markdown !== 'string' || markdown.length === 0) return found;
-  const cleaned = stripHtmlComments(markdown);
   let inFence = false;
+  let inComment = false;
   let fenceChar = '';
   let fenceLength = 0;
   let activeSection = null;
   let activeLevel = 0;
-  for (const rawLine of cleaned.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    let indent = 0;
+    for (const char of rawLine) {
+      if (char === ' ') indent += 1;
+      else if (char === '\t') indent += 4 - indent % 4;
+      else break;
+      if (indent >= 4) break;
+    }
+    if (indent >= 4 && !inComment) continue;
+
+    const fenceMatch = (!inComment || inFence)
+      ? /^(`{3,}|~{3,})(.*)$/.exec(rawLine.trim())
+      : null;
     if (fenceMatch !== null) {
       const [, marker, rest] = fenceMatch;
       if (!inFence) {
@@ -2252,7 +2245,7 @@ const parseReadinessSections = markdown => {
           continue;
         }
       } else {
-        if (marker[0] === fenceChar && marker.length >= fenceLength && rest.length === 0) {
+        if (marker[0] === fenceChar && marker.length >= fenceLength && rest.trim().length === 0) {
           inFence = false;
           fenceChar = '';
           fenceLength = 0;
@@ -2261,11 +2254,39 @@ const parseReadinessSections = markdown => {
       }
     }
     if (inFence) continue;
-    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trimmed);
-    if (headingMatch !== null) {
-      const level = headingMatch[1].length;
-      const key = headingMatch[2].trim().replace(/:+$/, '').replace(/\s+/g, ' ').toLowerCase();
-      const matched = READINESS_HEADING_MAP[key];
+
+    let line = '';
+    let pos = 0;
+    while (pos < rawLine.length) {
+      if (inComment) {
+        const end = rawLine.indexOf('-->', pos);
+        if (end === -1) break;
+        inComment = false;
+        pos = end + 3;
+      } else {
+        const start = rawLine.indexOf('<!--', pos);
+        if (start === -1) {
+          line += rawLine.slice(pos);
+          break;
+        }
+        line += rawLine.slice(pos, start);
+        inComment = true;
+        pos = start + 4;
+      }
+    }
+    if (indent >= 4) continue;
+    const trimmed = line.trim();
+    let level = 0;
+    while (level < trimmed.length && trimmed[level] === '#') level += 1;
+    if (level > 0 && level <= 6 && /\s/.test(trimmed[level] ?? '')) {
+      let end = trimmed.length;
+      while (end > level && trimmed[end - 1] === '#') end -= 1;
+      while (end > level && /\s/.test(trimmed[end - 1])) end -= 1;
+      while (end > level && trimmed[end - 1] === ':') end -= 1;
+      const key = trimmed.slice(level, end).trim().replace(/\s+/g, ' ').toLowerCase();
+      const matched = !allowAcceptance && key.includes('acceptance')
+        ? undefined
+        : READINESS_HEADING_MAP[key];
       if (matched !== undefined) {
         activeSection = matched;
         activeLevel = level;
@@ -2283,7 +2304,12 @@ const parseReadinessSections = markdown => {
       .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
       .replace(/^\[[ xX]\]\s*/, '')
       .trim();
-    if (content.length > 0 && !PLACEHOLDER_CRITERIA.test(content)) {
+    let start = 0;
+    let end = content.length;
+    while (start < end && '*_~` '.includes(content[start])) start += 1;
+    while (end > start && '*_~` '.includes(content[end - 1])) end -= 1;
+    const normalized = content.slice(start, end).trim();
+    if (normalized.length > 0 && !PLACEHOLDER_CRITERIA.test(normalized)) {
       found[activeSection] = true;
     }
   }
@@ -2379,7 +2405,7 @@ export function auditOnboardingIssuesAndMilestones(auditInput) {
       closedMilestonesSkipped += 1;
       continue;
     }
-    const sections = parseReadinessSections(Object.hasOwn(m, 'description') ? m.description : null);
+    const sections = parseReadinessSections(Object.hasOwn(m, 'description') ? m.description : null, false);
     const reasons = [];
     if (!sections.entry) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_ENTRY_CRITERIA);
     if (!sections.exit) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_EXIT_CRITERIA);

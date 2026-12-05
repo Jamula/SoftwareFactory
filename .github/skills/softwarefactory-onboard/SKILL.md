@@ -14,6 +14,7 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
 
 1. **Path A — Verified `Jamula/SoftwareFactory` evaluator checkout via `execute` (full evaluator suite):**
    Run from a `Jamula/SoftwareFactory` checkout (inspecting target `{owner}/{repo}` remotely via read-only `gh api`), or from a target-repo session on a host with a clean read-only `Jamula/SoftwareFactory` checkout `$SF_ROOT` verified at a **separately reviewed 40-lowercase-hex `<verifiedEvaluatorSha>`** (requiring a configured 40-hex `SF_VERIFIED_EVALUATOR_SHA`, non-empty `$SF_ROOT/.git`, a resolved `sf_head="$(git -C "$SF_ROOT" rev-parse --verify 'HEAD^{commit}')"` matching `$SF_VERIFIED_EVALUATOR_SHA`, and a clean `sf_status="$(git -C "$SF_ROOT" status --porcelain)"` before importing `$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs`), keeping `pinnedFactorySha` strictly for the generated `shadow-tests.yml@<pinnedFactorySha>` workflow caller (for example, cataloged workflow pin `afc3d223f287b029db32672908097efc67a259c9` predates `consumer-onboarding.mjs` and must not be used as `$SF_ROOT`):
+   The snapshot must contain a complete top-level `issueMilestoneAudit` and must not also supply `discovery.issueMilestoneAudit`; the example inserts that same evidence into the plan, so audit gaps or invalid/incomplete evidence block both plan and success.
    ```bash
    [[ -n "$SF_ROOT" && -e "$SF_ROOT/.git" && ${#SF_VERIFIED_EVALUATOR_SHA} -eq 40 && "$SF_VERIFIED_EVALUATOR_SHA" =~ ^[0123456789abcdef]{40}$ ]] && \
      sf_head="$(git -C "$SF_ROOT" rev-parse --verify 'HEAD^{commit}')" && \
@@ -39,20 +40,27 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
          throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
        }
        const snap = JSON.parse(readFileSync(process.env.STAGE0_SNAPSHOT_PATH, "utf8"));
-       if (snap === null || typeof snap !== "object" || Array.isArray(snap)) {
+       if (snap === null || typeof snap !== "object" || Array.isArray(snap) ||
+           snap.discovery === null || typeof snap.discovery !== "object" ||
+           Array.isArray(snap.discovery) || !Object.hasOwn(snap, "issueMilestoneAudit") ||
+           Object.hasOwn(snap.discovery, "issueMilestoneAudit")) {
          throw new Error("DISCOVERY_INPUT_INVALID");
        }
-       const plan = mod.buildReadOnlyOnboardingPlan(snap.discovery);
+       const plan = mod.buildReadOnlyOnboardingPlan({
+         ...snap.discovery, issueMilestoneAudit: snap.issueMilestoneAudit
+       });
+       const auditReady = plan.issueMilestoneAudit?.valid === true &&
+         plan.issueMilestoneAudit.ready === true;
        const success = !Object.hasOwn(snap, "success")
          ? null
-         : (!plan.valid || snap.success === null || typeof snap.success !== "object" ||
+         : (!plan.valid || !auditReady || snap.success === null || typeof snap.success !== "object" ||
              Array.isArray(snap.success) || Object.hasOwn(snap.success, "discoveryPlan"))
-           ? { valid: false, accepted: false, shadowOnboarded: false, reason: plan.valid ? "INVALID_ONBOARDING_ARGUMENTS" : plan.reason }
+           ? { valid: false, accepted: false, shadowOnboarded: false, reason: !plan.valid ? plan.reason : !auditReady ? "ISSUE_MILESTONE_AUDIT_INVALID" : "INVALID_ONBOARDING_ARGUMENTS" }
            : mod.evaluateConsumerOnboardingSuccess({ ...snap.success, discoveryPlan: plan });
        console.log(JSON.stringify({
          plan,
          success,
-         issueMilestoneAudit: snap.issueMilestoneAudit ? mod.auditOnboardingIssuesAndMilestones(snap.issueMilestoneAudit) : null,
+         issueMilestoneAudit: plan.issueMilestoneAudit ?? null,
          milestones: snap.valueMilestonePlan ? mod.evaluateValueMilestonePlan(snap.valueMilestonePlan) : null,
          goBoundary: snap.goApproval ? mod.evaluateConsumerGoApproval(snap.goApproval) : null
        }, null, 2));
@@ -60,6 +68,9 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
    ```
 2. **Path B — Operator-enrolled local MCP `build_consumer_onboarding_plan` (`softwarefactory/*` or `softwarefactory-http/*`):**
    Available when a trusted local operator starts `bin/softwarefactory-mcp.mjs` (`--transport stdio` or loopback `127.0.0.1:3847/mcp`) with `SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` explicitly enrolling the target consumer `{ "repositoryId": <id>, "repository": "<owner>/<repo>", "defaultBranch": "<branch>" }` (plus `{ "repositoryId": 1471342715, "repository": "Jamula/SoftwareFactory" }` if factory tools are also needed). `build_consumer_onboarding_plan` runs `buildReadOnlyOnboardingPlan` (including embedded `backlogDiscovery` via `prioritizeConsumerOnboardingBacklog`, `issueMilestoneAudit` via `auditOnboardingIssuesAndMilestones`, and `telemetryOptIn` via `evaluateCrossRepoLearningConsent`) plus optional `evaluateConsumerOnboardingSuccess`; standalone `auditOnboardingIssuesAndMilestones`, `evaluateValueMilestonePlan`, and `evaluateConsumerGoApproval` require Path A because they are not exposed as separate MCP tools today.
+   Pass tool arguments `{ repositoryId, discovery, success? }` with the complete audit in `discovery.issueMilestoneAudit` (not a top-level tool argument): `{ inventoryComplete: true, milestones: [{ number, title, state, description }], issues: [{ number, title, state, milestoneNumber, body }] }`. Include every open issue and open milestone, plus any referenced closed milestones needed to establish state; use `milestoneNumber: null` for an unmilestoned issue. The audit allows at most 64 milestones and 256 issues; if a complete inventory exceeds evaluator limits or cannot be obtained, stop rather than claim readiness. Require `plan.valid === true` and `plan.issueMilestoneAudit.valid === true` and `.ready === true` before reporting a ready plan or success; do not rely on the evaluator's optional audit default.
+
+   MCP requests have a 65,536-byte envelope limit (`PAYLOAD_TOO_LARGE`) and additional bounded-tree/secret checks (`INVALID_OR_SECRET_ARGUMENTS` can mean malformed, oversized tree, or secret-like content). Do not truncate, omit prose, split the audit into independent batches, or mark incomplete inventory complete to fit. For a payload or tree-size limitation, use verified Path A with the same complete evidence; if unavailable, stop fail-closed. A secret-scan rejection is not permission to bypass the scan: stop, do not echo suspected secret material, and have the owner investigate and remediate it securely. Only after trusted review establishes that the rejection is not actual sensitive material may verified Path A be used with the unchanged complete evidence; otherwise re-fetch after remediation. If neither safe path is available, report the blocker without a ready plan or success.
 3. **Fail-closed stop when neither Path A nor Path B is available:**
    If running inside a consumer checkout or cloud sandbox that lacks both a `<verifiedEvaluatorSha>`-verified `consumer-onboarding.mjs` runtime exporting all seven evaluators (`buildReadOnlyOnboardingPlan`, `evaluateConsumerOnboardingSuccess`, `prioritizeConsumerOnboardingBacklog`, `auditOnboardingIssuesAndMilestones`, `evaluateValueMilestonePlan`, `evaluateConsumerGoApproval`, `evaluateCrossRepoLearningConsent`, separate from workflow-caller `pinnedFactorySha`) and an operator-enrolled `SOFTWAREFACTORY_MCP_AUTHORIZED_REPOSITORIES` MCP connection (`UNAUTHORIZED_REPOSITORY` / `COMPONENT_CONTRACT_UNAVAILABLE`), **never prose-simulate, approximate, or waive evaluator checks**—report the read-only GitHub discovery snapshot and stop fail-closed (`EVALUATOR_RUNTIME_UNAVAILABLE` or `UNAUTHORIZED_REPOSITORY`) before proposing Stage 1 PR writes.
 

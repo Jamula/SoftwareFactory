@@ -3726,6 +3726,26 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.equal(parsed.issueMilestoneAudit.valid, true);
     assert.equal(parsed.issueMilestoneAudit.ready, true);
     assert.equal(parsed.issueMilestoneAudit.reason, 'ISSUE_MILESTONE_AUDIT_READY');
+
+    const snapshot = JSON.parse(await readFile(snapFile, 'utf8'));
+    snapshot.issueMilestoneAudit.issues[0].milestoneNumber = null;
+    snapshot.success = {};
+    await writeFile(snapFile, JSON.stringify(snapshot), 'utf8');
+    const denied = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', pathAMatch[1]], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        SF_ONBOARDING_MOD: fileURLToPath(
+          new URL('../../tools/engineering-factory/consumer-onboarding.mjs', import.meta.url)
+        ),
+        STAGE0_SNAPSHOT_PATH: snapFile
+      }
+    }));
+    assert.equal(denied.plan.valid, false);
+    assert.equal(denied.plan.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+    assert.equal(denied.issueMilestoneAudit.ready, false);
+    assert.equal(denied.success.accepted, false);
+    assert.equal(denied.success.reason, denied.plan.reason);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
@@ -5164,6 +5184,40 @@ test('evaluateValueMilestonePlan enforces cohesive value milestones, acyclic dep
   );
 });
 
+test('readiness prose ignores code and formatted placeholders without hiding real sections', () => {
+  const sections = (entry, exit, success, exitHeading = 'Exit Criteria') =>
+    `## Entry Criteria\n${entry}\n## ${exitHeading}\n${exit}\n## Success Metrics\n${success}`;
+  const audit = (description, body = description) => auditOnboardingIssuesAndMilestones({
+    inventoryComplete: true,
+    milestones: [{ number: 1, title: 'Phase', state: 'open', description }],
+    issues: [{ number: 1, title: 'Work', state: 'open', milestoneNumber: 1, body }]
+  });
+  const allMissing = [
+    'MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'
+  ];
+  for (const body of [
+    sections('Ready', 'Done', 'Success').split('\n').map(line => `    ${line}`).join('\n'),
+    sections('Ready', 'Done', 'Success').split('\n').map(line => `\t${line}`).join('\n'),
+    sections('**TBD**', '`N/A`', '_No response_'),
+    sections('~~TODO~~', '** **', '- [ ] _pending_'),
+    `~~~~html <!--\n<!--\n${sections('Fake', 'Fake', 'Fake')}\n~~~~text\n${sections('Fake', 'Fake', 'Fake')}\n~~~~`
+  ]) {
+    const result = audit(body);
+    assert.deepEqual(result.issueFindings[0].reasons, allMissing);
+    assert.equal(result.milestoneFindings[0].reasons.length, 3);
+  }
+  const realAfterFence = `~~~html <!--\n<!--\n~~~\n${sections('Ready', 'Done', 'Success')}`;
+  assert.equal(audit(realAfterFence).ready, true);
+  assert.equal(audit(`<!--\n~~~\n-->\n${sections('Ready', 'Done', 'Success')}`).ready, true);
+  assert.equal(audit(`<!-- hidden\n--> ${sections('Ready', 'Done', 'Success')}`).ready, true);
+  const acceptance = sections('Ready', 'Done', 'Success', 'Acceptance Criteria');
+  const aliasAudit = audit(acceptance);
+  assert.deepEqual(aliasAudit.milestoneFindings[0].reasons, ['MILESTONE_MISSING_EXIT_CRITERIA']);
+  assert.equal(aliasAudit.issueFindings[0].ready, true);
+  const longHeading = `## Entry Criteria${':'.repeat(16_000)}\nReady\n## ${' '.repeat(16_000)}\n`;
+  assert.equal(audit(longHeading).issueFindings[0].ready, false);
+});
+
 test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and entry/exit/success criteria fail-closed without mutating GitHub state', () => {
   assert.equal(Object.isFrozen(ISSUE_MILESTONE_READINESS_REASONS), true);
 
@@ -5756,6 +5810,23 @@ test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and 
   assert.deepEqual(planWithBacklogAuditGaps.blockers, [
     'milestone:2:MILESTONE_MISSING_ENTRY_CRITERIA,MILESTONE_MISSING_EXIT_CRITERIA,MILESTONE_MISSING_SUCCESS_METRICS'
   ]);
+  const emptyReadyAudit = { inventoryComplete: true, milestones: [], issues: [] };
+  const combinedBacklogGaps = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    backlogDiscovery: baseBacklog,
+    issueMilestoneAudit: emptyReadyAudit
+  });
+  assert.equal(combinedBacklogGaps.valid, false);
+  assert.equal(combinedBacklogGaps.issueMilestoneAudit.ready, false);
+  assert.ok(combinedBacklogGaps.blockers.length > 0);
+  const combinedTopLevelGaps = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    backlogDiscovery: { ...baseBacklog, milestones: [baseBacklog.milestones[0]], issues: [baseBacklog.issues[0]] },
+    issueMilestoneAudit: { inventoryComplete: true, milestones: [], issues: [{ number: 1, title: 'Gap', state: 'open' }] }
+  });
+  assert.equal(combinedTopLevelGaps.valid, false);
+  assert.equal(combinedTopLevelGaps.issueMilestoneAudit.ready, false);
+  assert.ok(combinedTopLevelGaps.blockers.length > 0);
 
   // Passing embedded backlogDiscovery readiness audit preserves READ_ONLY_ONBOARDING_PLAN_READY
   const planWithBacklogAuditReady = buildReadOnlyOnboardingPlan({
@@ -5881,6 +5952,4 @@ test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and 
     );
   }
 });
-
-
 
