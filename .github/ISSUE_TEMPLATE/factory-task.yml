@@ -1,0 +1,77 @@
+name: SoftwareFactory Task
+description: Create a milestone-tracked SoftwareFactory issue with Entry Criteria, Exit Criteria, and What Success Looks Like.
+title: "[M0X.YY P1] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Deterministic Issue Readiness Gate (`#227`)
+        - Assign this issue to an **open GitHub Milestone** in the right-hand sidebar before autonomous pickup (`MISSING_MILESTONE` / `MILESTONE_NOT_OPEN` fails closed).
+        - Populate **Entry Criteria**, **Exit Criteria**, and **What Success Looks Like** with concrete, verifiable items (placeholders such as `TBD`, `N/A`, or empty checkboxes fail closed).
+        - Preserve `$0` incremental spend, strict non-overlapping file lanes, and fail-closed verification standards.
+
+  - type: textarea
+    id: problem-statement
+    attributes:
+      label: Problem Statement
+      description: Concise summary of the gap, defect, or capability being delivered.
+      placeholder: Describe the concrete problem and why it matters for the milestone.
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Explicit in-scope deliverables, exclusive file lane, and out-of-scope boundaries.
+      placeholder: |
+        1. In-scope modules and tests
+        2. Out-of-scope boundaries (do not edit outside the assigned lane)
+    validations:
+      required: true
+
+  - type: textarea
+    id: entry-criteria
+    attributes:
+      label: Entry Criteria
+      description: Prerequisites and dependencies that must be satisfied before work starts.
+      placeholder: |
+        - [ ] Prerequisite issue or PR merged on `main`
+        - [ ] Exclusive file lane confirmed with zero overlap against open PRs
+    validations:
+      required: true
+
+  - type: textarea
+    id: exit-criteria
+    attributes:
+      label: Exit Criteria
+      description: Concrete deliverables, tests, coverage thresholds, and review gates required to close this issue.
+      placeholder: |
+        - [ ] Deterministic, fail-closed implementation and focused regression tests added
+        - [ ] Exact-head validation passes (`npm run test:coverage` >=98% lines / >=95% branches)
+        - [ ] Independent exact-head review and green Squash Merge Queue merge onto `main`
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-success-looks-like
+    attributes:
+      label: What Success Looks Like
+      description: Measurable, verifiable success metrics and invariants.
+      placeholder: |
+        - 100% of targeted checks pass with 0 regressions
+        - $0 incremental billed spend maintained
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: milestone-and-governance
+    attributes:
+      label: Milestone & Governance Checklist
+      description: Confirm milestone assignment and fail-closed guardrails before submitting.
+      options:
+        - label: An **open GitHub Milestone** is assigned (or will be assigned immediately in the sidebar) for this issue.
+          required: true
+        - label: This issue respects `$0` incremental spend, metadata-only untrusted input handling, and strict file-lane isolation.
+          required: true

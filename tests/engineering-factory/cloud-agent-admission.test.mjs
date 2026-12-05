@@ -8,6 +8,7 @@ import {
   AUTOMATION_ALLOWED_VISIBILITIES,
   BILLING_METERS,
   DEFAULT_MAX_QUOTA_AGE_MS,
+  ISSUE_READINESS_REASON_CODES,
   MAX_ALLOWED_QUOTA_AGE_MS,
   MAX_LEASE_TTL_MS,
   PINNED_COPILOT_SDK_VERSION,
@@ -18,9 +19,11 @@ import {
   WORKER_GOAL_MAX,
   WORKER_LADDER,
   aiCreditsToUsdCents,
+  auditRepositoryIssueReadiness,
   buildIssueClaimStampPayload,
   evaluateAutonomousCloudAgentAdmission,
   evaluateCloudAgentAdmission,
+  evaluateIssueReadiness,
   evaluateUniversalIssueClaim
 } from '../../tools/engineering-factory/cloud-agent-admission.mjs';
 import {
@@ -1369,6 +1372,20 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
     sharedWorkflowAvailable: true,
     approvedIssues: [7, 11]
   };
+  const validIssueReadiness7 = {
+    number: 7,
+    state: 'open',
+    title: '[M03.02 P0] Onboard Spellbook',
+    milestone: {number: 3, title: 'M03 - Consumer 1 Spellbook', state: 'open'},
+    body: [
+      '## Entry Criteria',
+      '- [x] Stage 0 discovery completed.',
+      '## Exit Criteria',
+      '- [ ] Admission & coverage tests green.',
+      '## What Success Looks Like',
+      '- 100% of Spellbook autonomous runs enforce $0 spend.'
+    ].join('\n')
+  };
   const makeSpellbookFixture = (overrides = {}) => {
     const defaultPool = makeFixture().workerPool;
     const scopedPool = {
@@ -1395,7 +1412,8 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
           assignees: [],
           labels: ['P0'],
           openLinkedPullRequests: []
-        }
+        },
+        issueReadiness: validIssueReadiness7
       },
       ...overrides
     });
@@ -1863,7 +1881,8 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
         assignees: ['copilot-swe-agent[bot]'],
         labels: ['in-progress'],
         openLinkedPullRequests: []
-      }
+      },
+      issueReadiness: validIssueReadiness7
     }
   }));
   assert.equal(reclaimedPool.admitted, true);
@@ -2181,7 +2200,8 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
         assignees: ['copilot-swe-agent[bot]'],
         labels: ['in-progress'],
         openLinkedPullRequests: []
-      }
+      },
+      issueReadiness: validIssueReadiness7
     }
   }));
   assert.equal(reclaimedViaWorkQueue.admitted, true);
@@ -2305,6 +2325,12 @@ test('accepts canonical work-queue-cas.mjs refStore.readRef().state.entries dire
           assignees: [],
           labels: ['P0'],
           openLinkedPullRequests: []
+        },
+        issueReadiness: {
+          number: 7,
+          state: 'open',
+          milestone: {number: 3, title: 'M03', state: 'open'},
+          body: '## Entry Criteria\n- Ready\n## Exit Criteria\n- Verified\n## What Success Looks Like\n- 100% green'
         }
       }
     }),
@@ -2317,5 +2343,176 @@ test('accepts canonical work-queue-cas.mjs refStore.readRef().state.entries dire
   });
   assert.equal(admitted.admitted, true);
   assert.equal(admitted.repositoryId, spellbookRepoId);
+  assert.deepEqual(admitted.issueReadiness, {
+    ready: true,
+    reason: 'ISSUE_READY',
+    milestoneNumber: 3
+  });
+});
+
+test('enforces deterministic issue readiness gate in autonomous and opt-in cloud agent admission (#227)', () => {
+  assert.equal(typeof evaluateIssueReadiness, 'function');
+  assert.equal(typeof auditRepositoryIssueReadiness, 'function');
+  assert.equal(Array.isArray(ISSUE_READINESS_REASON_CODES), true);
+
+  const nowMs = 1_764_200_000_000;
+  const repoId = 1471342715;
+  const validReadiness = {
+    number: 7,
+    state: 'open',
+    title: '[M01.14 P0] Enforce readiness gate',
+    milestone: {number: 1, title: 'M01 - Autonomous SoftwareFactory', state: 'open'},
+    body: [
+      '## Entry Criteria',
+      '- [x] Claim lock merged.',
+      '## Exit Criteria',
+      '- [ ] Readiness verified in admission.',
+      '## What Success Looks Like',
+      '- 100% of admitted issues have milestone and criteria.'
+    ].join('\n')
+  };
+
+  const makeAutonomousInput = (overrides = {}) => {
+    const base = makeFixture();
+    const scopedPool = {
+      ...base.workerPool,
+      reservations: base.workerPool.reservations.map(r => ({...r, repositoryId: repoId}))
+    };
+    return {
+      ...base,
+      billingEntitlement: {...base.billingEntitlement, attributedRepositoryId: repoId},
+      onboardingConsent: {
+        repository: 'Jamula/SoftwareFactory',
+        repositoryId: repoId,
+        stage: 'STAGE_2_AUTONOMOUS_ACCEPTED',
+        userGoApproved: true,
+        approvedBy: 'cyrusjamula',
+        approvedAtMs: nowMs - 10_000,
+        approvedIssues: [7]
+      },
+      workerPool: scopedPool,
+      workQueueLeases: [],
+      candidate: {
+        issue: 7,
+        pr: null,
+        lane: 'admission',
+        paths: ['tools/engineering-factory/cloud-agent-admission.mjs'],
+        leaseGeneration: 3,
+        leaseExpiresAtMs: nowMs + 300_000,
+        githubIssue: {
+          number: 7,
+          state: 'open',
+          assignees: [],
+          labels: ['P0'],
+          openLinkedPullRequests: []
+        },
+        issueReadiness: validReadiness
+      },
+      ...overrides
+    };
+  };
+
+  // Strict autonomous admission succeeds when issueReadiness is valid and exposes frozen metadata only
+  const autoOk = evaluateAutonomousCloudAgentAdmission(makeAutonomousInput());
+  assert.equal(autoOk.admitted, true);
+  assert.deepEqual(autoOk.issueReadiness, {
+    ready: true,
+    reason: 'ISSUE_READY',
+    milestoneNumber: 1
+  });
+  assert.equal(Object.isFrozen(autoOk.issueReadiness), true);
+  assert.equal(JSON.stringify(autoOk).includes('Autonomous SoftwareFactory'), false);
+  assertCleanTelemetry(autoOk, 'eligible', 'NONE');
+
+  // Strict autonomous admission rejects omitted issueReadiness and rejects enforceIssueReadiness: false
+  const missingSnap = makeAutonomousInput();
+  delete missingSnap.candidate.issueReadiness;
+  const missingSnapRes = evaluateAutonomousCloudAgentAdmission(missingSnap);
+  assert.equal(missingSnapRes.admitted, false);
+  assert.equal(missingSnapRes.reason, 'INVALID_CANDIDATE');
+  assert.equal(missingSnapRes.admissionCode, 'ISSUE_READINESS_SNAPSHOT_REQUIRED');
+  assertCleanTelemetry(missingSnapRes, 'blocked', 'INVALID_EVIDENCE');
+
+  const disabledReadinessRes = evaluateAutonomousCloudAgentAdmission(
+    makeAutonomousInput({enforceIssueReadiness: false})
+  );
+  assert.equal(disabledReadinessRes.reason, 'EVIDENCE_UNKNOWN');
+  assert.equal(disabledReadinessRes.admissionCode, 'ADMISSION_INPUT_INVALID');
+  assertCleanTelemetry(disabledReadinessRes, 'blocked', 'INVALID_EVIDENCE');
+
+  const nonBooleanFlag = evaluateCloudAgentAdmission(makeFixture({enforceIssueReadiness: 'yes'}));
+  assert.equal(nonBooleanFlag.reason, 'EVIDENCE_UNKNOWN');
+  assert.equal(nonBooleanFlag.admissionCode, 'ADMISSION_INPUT_INVALID');
+
+  // Opt-in enforceIssueReadiness: true on evaluateCloudAgentAdmission requires candidate.issueReadiness
+  const optInMissing = evaluateCloudAgentAdmission(makeFixture({enforceIssueReadiness: true}));
+  assert.equal(optInMissing.admitted, false);
+  assert.equal(optInMissing.reason, 'INVALID_CANDIDATE');
+  assert.equal(optInMissing.admissionCode, 'ISSUE_READINESS_SNAPSHOT_REQUIRED');
+  assertCleanTelemetry(optInMissing, 'blocked', 'INVALID_EVIDENCE');
+
+  // Supplying candidate.issueReadiness on evaluateCloudAgentAdmission enforces readiness even without enforceIssueReadiness flag
+  const optInOk = evaluateCloudAgentAdmission(makeFixture({
+    candidate: {...makeFixture().candidate, issueReadiness: validReadiness}
+  }));
+  assert.equal(optInOk.admitted, true);
+  assert.deepEqual(optInOk.issueReadiness, {
+    ready: true,
+    reason: 'ISSUE_READY',
+    milestoneNumber: 1
+  });
+
+  // Policy readiness gaps fail closed with POLICY_UNKNOWN + fine-grained admissionCode and comma-separated detail
+  for (const [badReadiness, expectedCode, expectedDetail] of [
+    [{...validReadiness, milestone: null}, 'MISSING_MILESTONE', 'MISSING_MILESTONE'],
+    [{...validReadiness, milestone: {number: 1, title: 'M00', state: 'closed'}}, 'MILESTONE_NOT_OPEN', 'MILESTONE_NOT_OPEN'],
+    [{...validReadiness, body: '## Exit Criteria\n- Ok\n## What Success Looks Like\n- Ok'}, 'MISSING_ENTRY_CRITERIA', 'MISSING_ENTRY_CRITERIA'],
+    [{...validReadiness, body: '## Entry Criteria\n- Ok\n## What Success Looks Like\n- Ok'}, 'MISSING_EXIT_CRITERIA', 'MISSING_EXIT_CRITERIA'],
+    [{...validReadiness, body: '## Entry Criteria\n- Ok\n## Exit Criteria\n- Ok'}, 'MISSING_SUCCESS_METRICS', 'MISSING_SUCCESS_METRICS'],
+    [{...validReadiness, milestone: null, body: ''}, 'MISSING_MILESTONE', 'MISSING_MILESTONE,MISSING_ENTRY_CRITERIA,MISSING_EXIT_CRITERIA,MISSING_SUCCESS_METRICS']
+  ]) {
+    const res = evaluateAutonomousCloudAgentAdmission(makeAutonomousInput({
+      candidate: {...makeAutonomousInput().candidate, issueReadiness: badReadiness}
+    }));
+    assert.equal(res.admitted, false);
+    assert.equal(res.reason, 'POLICY_UNKNOWN');
+    assert.equal(res.admissionCode, expectedCode);
+    assert.equal(res.detail, expectedDetail);
+    assertCleanTelemetry(res, 'blocked', 'POLICY');
+  }
+
+  // Closed issue, mismatched number, proxy, getter, and control char fail closed with INVALID_CANDIDATE
+  let trapCalls = 0;
+  const trap = () => {
+    trapCalls++;
+    throw new Error('trap must not run');
+  };
+  const getterReadiness = {...validReadiness};
+  Object.defineProperty(getterReadiness, 'body', {enumerable: true, get: trap});
+
+  const closedRes = evaluateAutonomousCloudAgentAdmission(makeAutonomousInput({
+    candidate: {...makeAutonomousInput().candidate, issueReadiness: {...validReadiness, state: 'closed'}}
+  }));
+  assert.equal(closedRes.admitted, false);
+  assert.equal(closedRes.reason, 'INVALID_CANDIDATE');
+  assert.equal(closedRes.admissionCode, 'ISSUE_NOT_OPEN');
+  assertCleanTelemetry(closedRes, 'blocked', 'INVALID_EVIDENCE');
+
+  for (const invalidReadiness of [
+    null,
+    {...validReadiness, number: 999},
+    new Proxy(validReadiness, {get: trap, ownKeys: trap}),
+    getterReadiness,
+    {...validReadiness, body: `${validReadiness.body}\u001b[31m`}
+  ]) {
+    const res = evaluateAutonomousCloudAgentAdmission(makeAutonomousInput({
+      candidate: {...makeAutonomousInput().candidate, issueReadiness: invalidReadiness}
+    }));
+    assert.equal(res.admitted, false);
+    assert.equal(res.reason, 'INVALID_CANDIDATE');
+    assert.equal(res.admissionCode, 'INVALID_ISSUE_READINESS_INPUT');
+    assertCleanTelemetry(res, 'blocked', 'INVALID_EVIDENCE');
+  }
+  assert.equal(trapCalls, 0);
 });
 
