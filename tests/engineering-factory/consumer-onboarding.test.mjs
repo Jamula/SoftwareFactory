@@ -23,8 +23,10 @@ import {
   ONBOARDING_SUCCESS_STAGES,
   ONBOARDING_SUCCESS_THRESHOLDS,
   OPTIONAL_ONBOARDING_SETTINGS,
+  PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
   REUSABLE_WORKFLOW_PREFIX,
   TRUSTED_WORKFLOW_CHECKOUT_PINS,
+  VERIFIED_REUSABLE_WORKFLOW_PINS,
   buildReadOnlyOnboardingPlan,
   evaluateConsumerGoApproval,
   evaluateConsumerOnboardingSuccess,
@@ -2654,7 +2656,7 @@ test('evaluateConsumerOnboardingSuccess fails closed across all usability, gover
   }
 });
 
-test('supports zero-copy opt-in components and Dependabot updates while failing closed on unavailable #195/#197 contracts', () => {
+test('supports zero-copy opt-in components and Dependabot updates while wiring published #195/#197 contracts fail-closed', () => {
   assert.equal(Object.isFrozen(ONBOARDING_OPT_IN_COMPONENTS), true);
   assert.deepEqual(
     ONBOARDING_OPT_IN_COMPONENTS.map(item => item.id),
@@ -2670,25 +2672,29 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     assert.equal(Object.isFrozen(item), true);
     assert.equal(item.callerOwnedByConsumer, true);
     assert.equal(item.upstreamAvailabilityDependency, item.upstreamWorkflow !== null);
+    assert.equal(item.contractReady, true);
     assert.equal(item.zeroCopy, true);
     assert.equal(item.mutatesGitHub, false);
     assert.equal(item.requiresConsumerSecrets, false);
   }
-  assert.deepEqual(
-    ONBOARDING_OPT_IN_COMPONENTS.filter(item => item.contractReady).map(item => item.id),
-    ['copilot-setup-steps']
-  );
-  assert.deepEqual(
-    ONBOARDING_OPT_IN_COMPONENTS.filter(item => !item.contractReady).map(item => [item.id, item.upstreamIssue]),
-    [
-      ['reusable-automode-enqueue', 195],
-      ['reusable-kpi-telemetry', 195],
-      ['reusable-board-pages', 195],
-      ['remote-mcp', 197]
-    ]
-  );
-  // Never mark synthetic, placeholder, or unpublished pins trusted
-  assert.deepEqual(Object.keys(TRUSTED_WORKFLOW_CHECKOUT_PINS), [reviewedWorkflowSha]);
+  const remoteMcpItem = ONBOARDING_OPT_IN_COMPONENTS.find(item => item.id === 'remote-mcp');
+  assert.equal(remoteMcpItem.loopbackOnly, true);
+  assert.equal(remoteMcpItem.remoteHostingAccepted, false);
+  // Only verified published workflow pins are cataloged (and positive allowlist gates #195 callers)
+  assert.equal(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA, 'e4f970140a047d2231da93d0417f4841b87ea589');
+  assert.deepEqual(Object.keys(TRUSTED_WORKFLOW_CHECKOUT_PINS), [
+    reviewedWorkflowSha,
+    PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  ]);
+  assert.equal(TRUSTED_WORKFLOW_CHECKOUT_PINS[PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA], reviewedCheckoutSha);
+  assert.equal(Object.isFrozen(VERIFIED_REUSABLE_WORKFLOW_PINS), true);
+  assert.equal(Object.getPrototypeOf(VERIFIED_REUSABLE_WORKFLOW_PINS), null);
+  assert.deepEqual(Object.keys(VERIFIED_REUSABLE_WORKFLOW_PINS), [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]);
+  assert.deepEqual(VERIFIED_REUSABLE_WORKFLOW_PINS[PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA], [
+    'reusable-automode-enqueue',
+    'reusable-kpi-telemetry',
+    'reusable-board-pages'
+  ]);
 
   const baseDiscovery = {
     repository: 'example/opt-in-consumer',
@@ -2696,18 +2702,26 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     pinnedFactorySha: reviewedWorkflowSha,
     stackProfile: 'baseline-95-90'
   };
+  const publishedDiscovery = {
+    ...baseDiscovery,
+    pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  };
 
   // Default plan omits optInSelection to preserve exact backward-compatible output
   const defaultPlan = buildReadOnlyOnboardingPlan(baseDiscovery);
   assert.equal(defaultPlan.valid, true);
+  assert.equal(defaultPlan.remoteHostingAccepted, false);
+  assert.equal(defaultPlan.executionOptions.mcpLoopbackOnly, true);
+  assert.equal(defaultPlan.executionOptions.remoteHostingAccepted, false);
   assert.equal(Object.hasOwn(defaultPlan, 'optInSelection'), false);
   assert.equal(defaultPlan.plannedFiles.length, 2);
 
   // Explicit empty optInComponents / false includeDependabot keeps 2 files while reporting selection state
   const explicitBaseline = buildReadOnlyOnboardingPlan({
-    ...baseDiscovery,
+    ...publishedDiscovery,
     optInComponents: [],
-    includeDependabot: false
+    includeDependabot: false,
+    remoteHostingAccepted: false
   });
   assert.equal(explicitBaseline.valid, true);
   assert.equal(explicitBaseline.plannedFiles.length, 2);
@@ -2715,9 +2729,18 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
   assert.equal(explicitBaseline.optInSelection.includeDependabot, false);
   assert.equal(explicitBaseline.optInSelection.copiedMjsFiles, 0);
   assert.equal(explicitBaseline.optInSelection.universalIssueClaimLockPreserved, true);
-  assert.deepEqual(explicitBaseline.optInSelection.availableComponents, ['copilot-setup-steps']);
+  assert.equal(explicitBaseline.optInSelection.loopbackOnlyMcp, true);
+  assert.equal(explicitBaseline.optInSelection.remoteHostingAccepted, false);
+  assert.deepEqual(explicitBaseline.optInSelection.availableComponents, [
+    'copilot-setup-steps',
+    'reusable-automode-enqueue',
+    'reusable-kpi-telemetry',
+    'reusable-board-pages',
+    'remote-mcp'
+  ]);
+  assert.deepEqual(explicitBaseline.optInSelection.blockedComponents, []);
 
-  // Dependency-independent copilot-setup-steps + Dependabot github-actions updates generate 4 zero-copy files
+  // copilot-setup-steps + Dependabot github-actions updates generate 4 zero-copy files
   const fullReadyOptIn = buildReadOnlyOnboardingPlan({
     ...baseDiscovery,
     optInComponents: ['copilot-setup-steps'],
@@ -2750,16 +2773,371 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     /version: 2[\s\S]*package-ecosystem: "github-actions"[\s\S]*interval: "weekly"/
   );
 
-  // Existing-file collision checks protect copilot-setup-steps.yml and dependabot.yml/.yaml without overwriting
+  // Full #195 + #197 à-la-carte selection at published main SHA emits 8 zero-copy disabled-by-default files
+  const allComponentsPlan = buildReadOnlyOnboardingPlan({
+    ...publishedDiscovery,
+    optInComponents: [
+      'copilot-setup-steps',
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages',
+      'remote-mcp'
+    ],
+    includeDependabot: true
+  });
+  assert.equal(allComponentsPlan.valid, true);
+  assert.equal(allComponentsPlan.reason, 'READ_ONLY_ONBOARDING_PLAN_READY');
+  assert.equal(allComponentsPlan.remoteHostingAccepted, false);
+  assert.equal(allComponentsPlan.plannedFiles.length, 8);
+  assert.equal(allComponentsPlan.plannedFiles.every(file => !file.path.endsWith('.mjs')), true);
+  assert.deepEqual(
+    allComponentsPlan.plannedFiles.map(file => file.path),
+    [
+      '.github/workflows/softwarefactory-shadow-replay.yml',
+      '.github/softwarefactory-policy.json',
+      '.github/workflows/copilot-setup-steps.yml',
+      '.github/workflows/softwarefactory-automode-enqueue.yml',
+      '.github/workflows/softwarefactory-kpi-telemetry.yml',
+      '.github/workflows/softwarefactory-board-pages.yml',
+      '.vscode/mcp.json',
+      '.github/dependabot.yml'
+    ]
+  );
+  assert.deepEqual(
+    allComponentsPlan.rollbackPlan.revertPaths,
+    allComponentsPlan.plannedFiles.map(file => file.path)
+  );
+
+  const byPath = new Map(allComponentsPlan.plannedFiles.map(file => [file.path, file.content]));
+  const automodeCaller = byPath.get('.github/workflows/softwarefactory-automode-enqueue.yml');
+  assert.match(
+    automodeCaller,
+    new RegExp(
+      `uses: Jamula/SoftwareFactory/\\.github/workflows/reusable-automode-enqueue\\.yml@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*policy_path: \\.github/softwarefactory-policy\\.json[\\s\\S]*enabled: false`
+    )
+  );
+  assert.doesNotMatch(automodeCaller, /:\s*write\b/);
+
+  const kpiCaller = byPath.get('.github/workflows/softwarefactory-kpi-telemetry.yml');
+  assert.match(
+    kpiCaller,
+    new RegExp(
+      `uses: Jamula/SoftwareFactory/\\.github/workflows/reusable-kpi-telemetry\\.yml@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*enabled: false[\\s\\S]*share_with_software_factory: false`
+    )
+  );
+  assert.doesNotMatch(kpiCaller, /:\s*write\b/);
+
+  const boardCaller = byPath.get('.github/workflows/softwarefactory-board-pages.yml');
+  assert.match(
+    boardCaller,
+    new RegExp(
+      `uses: Jamula/SoftwareFactory/\\.github/workflows/reusable-board-pages\\.yml@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*enabled: false`
+    )
+  );
+  assert.doesNotMatch(boardCaller, /pages:\s*write|:\s*write\b/);
+
+  const mcpClientConfig = JSON.parse(byPath.get('.vscode/mcp.json'));
+  assert.deepEqual(mcpClientConfig, {
+    servers: {
+      softwarefactory: {
+        type: 'stdio',
+        command: 'node',
+        args: ['${env:SOFTWAREFACTORY_ROOT}/bin/softwarefactory-mcp.mjs', '--transport', 'stdio']
+      },
+      'softwarefactory-http': {
+        type: 'http',
+        url: 'http://127.0.0.1:3847/mcp'
+      }
+    }
+  });
+
+  // Uncataloged 40-hex SHAs with matching checkout evidence permit repo-local opt-ins (remote-mcp / copilot-setup-steps)
+  // but fail closed with COMPONENT_CONTRACT_UNAVAILABLE for #195 reusable workflow callers lacking positive pin catalog verification
+  const customWorkflowSha = '5'.repeat(40);
+  const customCheckoutSha = '6'.repeat(40);
+  const customLocalOnlyPlan = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    pinnedFactorySha: customWorkflowSha,
+    observedCheckoutRef: customCheckoutSha,
+    pinnedCheckoutSha: customCheckoutSha,
+    optInComponents: ['copilot-setup-steps', 'remote-mcp']
+  });
+  assert.equal(customLocalOnlyPlan.valid, true);
+  assert.equal(customLocalOnlyPlan.plannedFiles.length, 4);
+  const customBlockedReusable = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    pinnedFactorySha: customWorkflowSha,
+    observedCheckoutRef: customCheckoutSha,
+    pinnedCheckoutSha: customCheckoutSha,
+    optInComponents: ['reusable-automode-enqueue', 'remote-mcp']
+  });
+  assert.equal(customBlockedReusable.valid, false);
+  assert.equal(customBlockedReusable.reason, 'COMPONENT_CONTRACT_UNAVAILABLE');
+  assert.deepEqual(customBlockedReusable.blockers, [
+    `component-unavailable-at-pin:reusable-automode-enqueue:${customWorkflowSha}`
+  ]);
+  const uncatalogedPre195Sha = '0d0c20f5b1f923618ef557e4243c7fd339febb05';
+  const blockedPre195Plan = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    pinnedFactorySha: uncatalogedPre195Sha,
+    observedCheckoutRef: reviewedCheckoutSha,
+    pinnedCheckoutSha: reviewedCheckoutSha,
+    optInComponents: ['reusable-automode-enqueue']
+  });
+  assert.equal(blockedPre195Plan.valid, false);
+  assert.equal(blockedPre195Plan.reason, 'COMPONENT_CONTRACT_UNAVAILABLE');
+  assert.deepEqual(blockedPre195Plan.blockers, [
+    `component-unavailable-at-pin:reusable-automode-enqueue:${uncatalogedPre195Sha}`
+  ]);
+  const customPkg = planToOnboardingPackage(customLocalOnlyPlan);
+  const customSuccess = makeSuccessScorecardInput({
+    pkg: customPkg,
+    peerPkg: familyTreePkg,
+    existingGates: {
+      lineCoverage: 95,
+      branchCoverage: 90,
+      requiredChecks: [],
+      maxConcurrency: 1
+    }
+  });
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...customSuccess,
+      optInComponents: ['reusable-automode-enqueue'],
+      usability: { ...customSuccess.usability, generatedFileCount: 3 }
+    }).reason,
+    'COMPONENT_CONTRACT_UNAVAILABLE'
+  );
+
+  // Consumers whose local policy exceeds #195 reusable-workflow parser limits (e.g., 33 required checks > 32 max)
+  // fail closed with REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE without dropping required checks
+  const thirtyThreeChecks = Array.from({ length: 33 }, (_, i) => ({
+    name: `required-check-${i + 1}`,
+    appId: 12345 + i
+  }));
+  const tooManyChecksDiscovery = {
+    ...publishedDiscovery,
+    mode: 'existing-repository',
+    discoveredRepository: {
+      defaultBranch: 'main',
+      mergeMethod: 'squash',
+      checks: thirtyThreeChecks,
+      reviewers: ['synthetic-reviewer'],
+      owners: [{ prefix: 'src/', owner: 'synthetic-owner' }],
+      coverage: { line: 95, branch: 90 },
+      maxConcurrency: 1,
+      existingFiles: []
+    }
+  };
+  const baseline33ChecksPlan = buildReadOnlyOnboardingPlan(tooManyChecksDiscovery);
+  assert.equal(baseline33ChecksPlan.valid, true);
+  assert.equal(baseline33ChecksPlan.policy.checks.length, 33);
+  const reusable33ChecksPlan = buildReadOnlyOnboardingPlan({
+    ...tooManyChecksDiscovery,
+    optInComponents: ['reusable-automode-enqueue']
+  });
+  assert.equal(reusable33ChecksPlan.valid, false);
+  assert.equal(reusable33ChecksPlan.reason, 'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE');
+  assert.deepEqual(reusable33ChecksPlan.blockers, [
+    'reusable-workflow-policy-incompatible:INVALID_GATE_POLICY_SCHEMA'
+  ]);
+  const thirtyThreeChecksPkg = planToOnboardingPackage(baseline33ChecksPlan);
+  const thirtyThreeChecksSuccess = makeSuccessScorecardInput({
+    pkg: thirtyThreeChecksPkg,
+    peerPkg: familyTreePkg,
+    existingGates: {
+      lineCoverage: 95,
+      branchCoverage: 90,
+      requiredChecks: thirtyThreeChecks,
+      maxConcurrency: 1
+    }
+  });
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...thirtyThreeChecksSuccess,
+      optInComponents: ['reusable-automode-enqueue'],
+      usability: { ...thirtyThreeChecksSuccess.usability, generatedFileCount: 3 }
+    }).reason,
+    'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE'
+  );
+
+  // Additional reusable-workflow policy compatibility limits (check name bounds/whitespace, reviewer canonical uniqueness, owner path/token limits)
+  for (const [override, expectedIssue] of [
+    [{ checks: [{ name: 'a'.repeat(161), appId: 12345 }] }, 'INVALID_REQUIRED_CHECKS'],
+    [{ checks: [{ name: 'build-test ', appId: 12345 }] }, 'INVALID_REQUIRED_CHECKS'],
+    [{ checks: [{ name: 'bad\u0007check', appId: 12345 }] }, 'INVALID_REQUIRED_CHECKS'],
+    [{ reviewers: ['bad reviewer!'] }, 'INVALID_REVIEWERS'],
+    [
+      { reviewers: ['copilot-pull-request-reviewer', 'copilot-pull-request-reviewer[bot]'] },
+      'INVALID_REVIEWERS'
+    ],
+    [
+      { reviewers: ['anthropic-code-agent', 'anthropic-code-agent[bot]'] },
+      'INVALID_REVIEWERS'
+    ],
+    [
+      { reviewers: ['openai-code-agent', 'openai-code-agent[bot]'] },
+      'INVALID_REVIEWERS'
+    ],
+    [{ owners: [{ prefix: 'src/', owner: 'bad owner!' }] }, 'INVALID_OWNERS'],
+    [{ owners: [{ prefix: 'src/\u0007bad', owner: 'synthetic-owner' }] }, 'INVALID_OWNERS'],
+    [
+      { owners: [{ prefix: 'src/', owner: 'synthetic-owner' }, { prefix: 'SRC', owner: 'synthetic-owner' }] },
+      'INVALID_OWNERS'
+    ]
+  ]) {
+    const incompatible = buildReadOnlyOnboardingPlan({
+      ...tooManyChecksDiscovery,
+      discoveredRepository: {
+        ...tooManyChecksDiscovery.discoveredRepository,
+        checks: [{ name: 'build-test', appId: 12345 }],
+        ...override
+      },
+      optInComponents: ['reusable-automode-enqueue']
+    });
+    assert.equal(incompatible.valid, false);
+    assert.equal(incompatible.reason, 'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE');
+    assert.deepEqual(incompatible.blockers, [`reusable-workflow-policy-incompatible:${expectedIssue}`]);
+  }
+  const dependabotAliasPlan = buildReadOnlyOnboardingPlan({
+    ...tooManyChecksDiscovery,
+    discoveredRepository: {
+      ...tooManyChecksDiscovery.discoveredRepository,
+      checks: [{ name: 'build-test', appId: 12345 }],
+      reviewers: ['dependabot', 'dependabot[bot]']
+    },
+    optInComponents: ['reusable-automode-enqueue']
+  });
+  assert.equal(dependabotAliasPlan.valid, true);
+  for (const badPkgPolicy of [
+    { ...allComponentsPlan.policy, repository: 'example/bad repo' },
+    { ...allComponentsPlan.policy, defaultBranch: 'bad..branch' }
+  ]) {
+    const badReusablePkg = {
+      ...makeOnboardingPackage(badPkgPolicy, {
+        repositoryId: allComponentsPlan.repositoryId,
+        stackProfile: 'baseline-95-90',
+        credentialId: allComponentsPlan.rollbackPlan.revokeCredentialId
+      }),
+      workflowPin: structuredClone(allComponentsPlan.workflowPin)
+    };
+    const badReusableSuccess = makeSuccessScorecardInput({
+      pkg: badReusablePkg,
+      peerPkg: familyTreePkg,
+      existingGates: {
+        lineCoverage: 95,
+        branchCoverage: 90,
+        requiredChecks: [],
+        maxConcurrency: 1
+      }
+    });
+    assert.equal(
+      evaluateConsumerOnboardingSuccess({
+        ...badReusableSuccess,
+        optInComponents: ['reusable-automode-enqueue'],
+        usability: { ...badReusableSuccess.usability, generatedFileCount: 3 }
+      }).reason,
+      'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE'
+    );
+  }
+
+  // Inherited Object.prototype getters for optional gate-policy keys (e.g. repositoryId) never execute on either path
+  let protoPolicyTraps = 0;
+  const throwProtoPolicyTrap = () => {
+    protoPolicyTraps += 1;
+    throw new Error('inherited optional gate-policy getter must not execute');
+  };
+  const optionalPolicyProtoKeys = [
+    'repositoryId',
+    'protectedPaths',
+    'mainRequiredChecks',
+    'requireFormalApproval',
+    'telemetry',
+    'telemetryLearning',
+    'billingAttribution'
+  ];
+  try {
+    for (const key of optionalPolicyProtoKeys) {
+      Object.defineProperty(Object.prototype, key, { get: throwProtoPolicyTrap, configurable: true });
+    }
+    const cleanReusablePlan = buildReadOnlyOnboardingPlan({
+      ...publishedDiscovery,
+      optInComponents: ['reusable-automode-enqueue']
+    });
+    assert.equal(cleanReusablePlan.valid, true);
+    const cleanReusablePkg = planToOnboardingPackage(cleanReusablePlan);
+    const cleanReusableSuccess = makeSuccessScorecardInput({
+      pkg: cleanReusablePkg,
+      peerPkg: familyTreePkg,
+      existingGates: {
+        lineCoverage: 95,
+        branchCoverage: 90,
+        requiredChecks: [],
+        maxConcurrency: 1
+      }
+    });
+    const cleanReusableStage1 = evaluateConsumerOnboardingSuccess({
+      ...cleanReusableSuccess,
+      discoveryPlan: cleanReusablePlan,
+      optInComponents: ['reusable-automode-enqueue'],
+      usability: { ...cleanReusableSuccess.usability, generatedFileCount: 3 }
+    });
+    assert.equal(cleanReusableStage1.valid, true);
+    assert.equal(cleanReusableStage1.stage, 'STAGE_1_SHADOW_ONBOARDED');
+  } finally {
+    for (const key of optionalPolicyProtoKeys) {
+      delete Object.prototype[key];
+    }
+  }
+  assert.equal(protoPolicyTraps, 0);
+
+  // Local .vscode/mcp.json (remote-mcp) also works with legacy shadow-tests SHA without enabling external remote hosting
+  const legacyMcpPlan = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    optInComponents: ['remote-mcp']
+  });
+  assert.equal(legacyMcpPlan.valid, true);
+  assert.equal(legacyMcpPlan.remoteHostingAccepted, false);
+  assert.deepEqual(
+    legacyMcpPlan.plannedFiles.map(file => file.path),
+    [
+      '.github/workflows/softwarefactory-shadow-replay.yml',
+      '.github/softwarefactory-policy.json',
+      '.vscode/mcp.json'
+    ]
+  );
+
+  // Unapproved external remote MCP hosting fails closed deterministically
+  const unapprovedRemote = buildReadOnlyOnboardingPlan({
+    ...publishedDiscovery,
+    optInComponents: ['remote-mcp'],
+    remoteHostingAccepted: true
+  });
+  assert.equal(unapprovedRemote.valid, false);
+  assert.equal(unapprovedRemote.remoteHostingAccepted, false);
+  assert.equal(unapprovedRemote.reason, 'REMOTE_MCP_HOSTING_UNAPPROVED');
+  assert.deepEqual(unapprovedRemote.blockers, ['external-remote-mcp-hosting-unapproved:#197']);
+
+  // Existing-file collision checks protect all generated workflows, .vscode/mcp.json, and dependabot.yml/.yaml without overwriting
   for (const [existingPath, expectedConflict] of [
     ['.github/workflows/copilot-setup-steps.yml', '.github/workflows/copilot-setup-steps.yml'],
+    ['.github/workflows/softwarefactory-automode-enqueue.yml', '.github/workflows/softwarefactory-automode-enqueue.yml'],
+    ['.github/workflows/softwarefactory-kpi-telemetry.yml', '.github/workflows/softwarefactory-kpi-telemetry.yml'],
+    ['.github/workflows/softwarefactory-board-pages.yml', '.github/workflows/softwarefactory-board-pages.yml'],
+    ['.VSCODE/MCP.JSON', '.vscode/mcp.json'],
     ['.GITHUB/dependabot.yml', '.github/dependabot.yml'],
     ['.github/dependabot.yaml', '.github/dependabot.yml'],
     ['.GITHUB/DEPENDABOT.YAML', '.github/dependabot.yml']
   ]) {
     const collision = buildReadOnlyOnboardingPlan({
-      ...baseDiscovery,
-      optInComponents: ['copilot-setup-steps'],
+      ...publishedDiscovery,
+      optInComponents: [
+        'copilot-setup-steps',
+        'reusable-automode-enqueue',
+        'reusable-kpi-telemetry',
+        'reusable-board-pages',
+        'remote-mcp'
+      ],
       includeDependabot: true,
       existingFiles: [existingPath]
     });
@@ -2794,17 +3172,16 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     true
   );
 
-  // Unavailable #195 workflow callers and #197 remote-mcp fail closed with exact upstream blockers
+  // Legacy pre-#195 pin (afc3d223...) fails closed with COMPONENT_CONTRACT_UNAVAILABLE when #195 reusable callers are requested
   for (const [requested, expectedBlockers] of [
-    [['reusable-automode-enqueue'], ['component-contract-unavailable:reusable-automode-enqueue:#195']],
-    [['reusable-kpi-telemetry'], ['component-contract-unavailable:reusable-kpi-telemetry:#195']],
-    [['reusable-board-pages'], ['component-contract-unavailable:reusable-board-pages:#195']],
-    [['remote-mcp'], ['component-contract-unavailable:remote-mcp:#197']],
+    [['reusable-automode-enqueue'], [`component-unavailable-at-pin:reusable-automode-enqueue:${reviewedWorkflowSha}`]],
+    [['reusable-kpi-telemetry'], [`component-unavailable-at-pin:reusable-kpi-telemetry:${reviewedWorkflowSha}`]],
+    [['reusable-board-pages'], [`component-unavailable-at-pin:reusable-board-pages:${reviewedWorkflowSha}`]],
     [
-      ['copilot-setup-steps', 'reusable-automode-enqueue', 'remote-mcp'],
+      ['copilot-setup-steps', 'reusable-automode-enqueue', 'reusable-board-pages', 'remote-mcp'],
       [
-        'component-contract-unavailable:reusable-automode-enqueue:#195',
-        'component-contract-unavailable:remote-mcp:#197'
+        `component-unavailable-at-pin:reusable-automode-enqueue:${reviewedWorkflowSha}`,
+        `component-unavailable-at-pin:reusable-board-pages:${reviewedWorkflowSha}`
       ]
     ]
   ]) {
@@ -2842,7 +3219,9 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
     { optInComponents: [''] },
     { optInComponents: ['copilot-setup-steps', 'COPILOT-SETUP-STEPS'] },
     { includeDependabot: 'true' },
-    { includeDependabot: 1 }
+    { includeDependabot: 1 },
+    { remoteHostingAccepted: 'false' },
+    { remoteHostingAccepted: 0 }
   ]) {
     assert.equal(
       buildReadOnlyOnboardingPlan({ ...baseDiscovery, ...invalidOptIn }).reason,
@@ -2852,10 +3231,12 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
   try {
     Object.defineProperty(Object.prototype, 'optInComponents', { get: failTrap, configurable: true });
     Object.defineProperty(Object.prototype, 'includeDependabot', { get: failTrap, configurable: true });
+    Object.defineProperty(Object.prototype, 'remoteHostingAccepted', { get: failTrap, configurable: true });
     assert.equal(buildReadOnlyOnboardingPlan(baseDiscovery).valid, true);
   } finally {
     delete Object.prototype.optInComponents;
     delete Object.prototype.includeDependabot;
+    delete Object.prototype.remoteHostingAccepted;
   }
   assert.equal(traps, 0);
 
@@ -2881,6 +3262,34 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
   assert.equal(stage1WithOptIn.valid, true);
   assert.equal(stage1WithOptIn.stage, 'STAGE_1_SHADOW_ONBOARDED');
   assert.equal(stage1WithOptIn.metrics.generatedFileCount, 4);
+
+  const publishedPkg = planToOnboardingPackage(allComponentsPlan);
+  const publishedBaseSuccess = makeSuccessScorecardInput({
+    pkg: publishedPkg,
+    peerPkg: familyTreePkg,
+    existingGates: {
+      lineCoverage: 95,
+      branchCoverage: 90,
+      requiredChecks: [],
+      maxConcurrency: 1
+    }
+  });
+  const stage1AllOptIn = evaluateConsumerOnboardingSuccess({
+    ...publishedBaseSuccess,
+    discoveryPlan: allComponentsPlan,
+    optInComponents: [
+      'copilot-setup-steps',
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages',
+      'remote-mcp'
+    ],
+    includeDependabot: true,
+    usability: { ...publishedBaseSuccess.usability, generatedFileCount: 8 }
+  });
+  assert.equal(stage1AllOptIn.valid, true);
+  assert.equal(stage1AllOptIn.stage, 'STAGE_1_SHADOW_ONBOARDED');
+  assert.equal(stage1AllOptIn.metrics.generatedFileCount, 8);
 
   assert.equal(
     evaluateConsumerOnboardingSuccess({
@@ -3167,16 +3576,19 @@ test('supports zero-copy opt-in components and Dependabot updates while failing 
   assert.equal(
     evaluateConsumerOnboardingSuccess({
       ...baseSuccess,
-      optInComponents: ['reusable-automode-enqueue']
+      optInComponents: ['reusable-automode-enqueue'],
+      usability: { ...baseSuccess.usability, generatedFileCount: 3 }
     }).reason,
     'COMPONENT_CONTRACT_UNAVAILABLE'
   );
   assert.equal(
     evaluateConsumerOnboardingSuccess({
       ...baseSuccess,
-      optInComponents: ['remote-mcp']
-    }).reason,
-    'COMPONENT_CONTRACT_UNAVAILABLE'
+      discoveryPlan: legacyMcpPlan,
+      optInComponents: ['remote-mcp'],
+      usability: { ...baseSuccess.usability, generatedFileCount: 3 }
+    }).stage,
+    'STAGE_1_SHADOW_ONBOARDED'
   );
 });
 
@@ -3233,6 +3645,11 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
       assert.ok(doc.includes(comp.id), `Portable onboarding package must list ${comp.id}`);
     }
     assert.ok(doc.includes('COMPONENT_CONTRACT_UNAVAILABLE'));
+    assert.ok(doc.includes('REMOTE_MCP_HOSTING_UNAPPROVED'));
+    assert.ok(doc.includes('remoteHostingAccepted: false'));
+    assert.ok(doc.includes('WORK_QUEUE_LEASE_RECOVERY_REQUIRED'));
+    assert.ok(doc.includes(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA));
+    assert.ok(doc.includes('VERIFIED_REUSABLE_WORKFLOW_PINS'));
     assert.ok(doc.includes('LIVE_GO_TRANSITION_UNIMPLEMENTED'));
     assert.ok(doc.includes('CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE'));
     assert.ok(doc.includes('prioritizeConsumerOnboardingBacklog'));
@@ -3364,7 +3781,13 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
             traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
             lockSha256: 'e'.repeat(64)
           },
-          makeIssueQueueEntry(18, { generation: 2, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
+          makeIssueQueueEntry(18, { status: 'requeued', generation: 2, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
+          makeIssueQueueEntry(28, { status: 'leased', generation: 3, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
+          {
+            ...makeIssueQueueEntry(29, { status: 'leased', generation: 4, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
+            attempts: 3,
+            maxAttempts: 3
+          },
           makeIssueQueueEntry(26, { status: 'completed', generation: 4, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
           {
             ...makeIssueQueueEntry(27, { status: 'requeued', generation: 5, claimedAtMs: 1_000, leaseExpiresAtMs: 5_000 }),
@@ -3424,6 +3847,8 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       { number: 12, title: 'Claimed issue', state: 'open', assignees: [], labels: ['Claimed'], hasOpenLinkedPr: false, boundedScope: true },
       { number: 13, title: 'Linked PR issue', state: 'open', assignees: [], labels: ['priority:P1'], hasOpenLinkedPr: true, boundedScope: true },
       { number: 23, title: 'Active work-queue CAS lease issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 28, title: 'Expired still-leased queue issue awaiting recovery', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
+      { number: 29, title: 'Expired still-leased exhausted queue issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
       { number: 26, title: 'Terminal completed queue issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
       { number: 27, title: 'Retry-exhausted requeued issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
       { number: 5, title: 'Archived terminal queue issue', state: 'open', assignees: [], labels: ['priority:P0'], hasOpenLinkedPr: false, boundedScope: true, touchesProtectedControlPlane: false, unacceptedDependencyIssues: [] },
@@ -3468,6 +3893,8 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
       [12, 'ISSUE_CLAIM_LABEL_ACTIVE'],
       [13, 'ACTIVE_LINKED_PR_EXISTS'],
       [23, 'ACTIVE_WORK_QUEUE_LEASE'],
+      [28, 'WORK_QUEUE_LEASE_RECOVERY_REQUIRED'],
+      [29, 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED'],
       [26, 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED'],
       [27, 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED'],
       [5, 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED'],
@@ -3898,6 +4325,13 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     }).reason,
     'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
   );
+  assert.equal(
+    prioritizeConsumerOnboardingBacklog({
+      ...spellbookBacklog,
+      userAgreedPriorityIssueNumbers: [28]
+    }).reason,
+    'PRIORITIZED_ISSUE_NOT_ELIGIBLE'
+  );
   for (const incompleteIssue of [19, 21, 22]) {
     assert.equal(
       prioritizeConsumerOnboardingBacklog({
@@ -4228,7 +4662,7 @@ test('enforces separate default-off cross-repo learning consent and honest fail-
   assert.equal(blockedTelemetryPlan.valid, false);
   assert.equal(blockedTelemetryPlan.reason, 'CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE');
   assert.deepEqual(blockedTelemetryPlan.blockers, [
-    'telemetry-contract-unavailable:reusable-kpi-telemetry:#195'
+    'cross-repo-learning-transport-unavailable:#205'
   ]);
   assert.equal(
     buildReadOnlyOnboardingPlan({

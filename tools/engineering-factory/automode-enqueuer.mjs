@@ -1,12 +1,24 @@
 // Deterministic, metadata-only, fail-closed Automode Merge Queue gatekeeper evaluator.
 import {types} from 'node:util';
-import {EXACT_PROTECTED_CONTROL_PLANE_PATHS, isProtectedControlPlanePath} from './anti-rogue-audit.mjs';
+import {
+  DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS,
+  DEFAULT_FACTORY_REQUIRED_CHECKS,
+  EXACT_PROTECTED_CONTROL_PLANE_PATHS,
+  GITHUB_ACTIONS_APP_ID,
+  GITHUB_CODE_SCANNING_APP_ID,
+  SOFTWARE_FACTORY_REPOSITORY,
+  SOFTWARE_FACTORY_REPOSITORY_ID,
+  isProtectedControlPlanePath,
+  isProtectedPathForPolicy,
+  parseRepositoryGatePolicyJson,
+  validateRepositoryGatePolicy
+} from './anti-rogue-audit.mjs';
+import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
 
-export const SOFTWARE_FACTORY_REPO = 'Jamula/SoftwareFactory';
-export const SOFTWARE_FACTORY_REPO_ID = 1471342715;
-export const GITHUB_ACTIONS_APP_ID = 15368;
-export const GITHUB_CODE_SCANNING_APP_ID = 57789;
+export const SOFTWARE_FACTORY_REPO = SOFTWARE_FACTORY_REPOSITORY;
+export const SOFTWARE_FACTORY_REPO_ID = SOFTWARE_FACTORY_REPOSITORY_ID;
+export {GITHUB_ACTIONS_APP_ID, GITHUB_CODE_SCANNING_APP_ID};
 export const MAX_ENQUEUE_PER_TICK = 5;
 
 export const PROTECTED_CONTROL_PLANE_PREFIXES = Object.freeze([
@@ -39,7 +51,40 @@ const PROTECTED_ENTRIES = PROTECTED_CONTROL_PLANE_PREFIXES.map(p => ({
   isPrefix: p.endsWith('/')
 }));
 
-const REQUIRED_ACTIONS_CHECKS = Object.freeze(['build-test', 'upload-coverage-javascript', 'windows-aspire-runtime']);
+const DEFAULT_SOFTWARE_FACTORY_POLICY = Object.freeze({
+  version: 1,
+  isFactory: true,
+  repository: SOFTWARE_FACTORY_REPO,
+  repositoryId: SOFTWARE_FACTORY_REPO_ID,
+  baseBranch: 'main',
+  mode: 'shadow',
+  killSwitch: false,
+  effectivelyDisabled: false,
+  requireFormalApproval: false,
+  coveragePolicy: Object.freeze({
+    profile: 'software-factory',
+    minLinePercent: 98,
+    minBranchPercent: 95
+  }),
+  requiredChecks: DEFAULT_FACTORY_REQUIRED_CHECKS,
+  mainRequiredChecks: DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS,
+  reviewers: null,
+  owners: null,
+  protectedPaths: Object.freeze([])
+});
+
+const NORMALIZED_POLICY_KEYS = [
+  'version', 'isFactory', 'repository', 'repositoryId', 'baseBranch', 'mode', 'killSwitch',
+  'effectivelyDisabled', 'requireFormalApproval', 'requireExactHeadReview',
+  'protectedPathsRequireHumanApprovalForAllAuthors', 'telemetry', 'telemetryLearning',
+  'telemetryLearningConsentStatus', 'billingAttribution', 'coveragePolicy',
+  'requiredChecks', 'mainRequiredChecks', 'reviewers', 'owners', 'protectedPaths'
+];
+const NORMALIZED_DERIVED_KEYS = [
+  'isFactory', 'effectivelyDisabled', 'requireExactHeadReview',
+  'protectedPathsRequireHumanApprovalForAllAuthors', 'telemetryLearningConsentStatus'
+];
+
 const CODEQL_ANALYZE_CHECKS = new Set(['Analyze (javascript-typescript)', 'Analyze (actions)', 'Analyze (csharp)']);
 const CHECK_STATUSES = new Set(['queued', 'in_progress', 'completed', 'waiting', 'requested', 'pending']);
 const CHECK_CONCLUSIONS = new Set([
@@ -54,6 +99,13 @@ const SHA40_RE = /^[0-9a-f]{40}$/;
 const LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,79}$/;
 const BOT_LOGIN_RE =
   /\[bot\]$|^(?:copilot-swe-agent|copilot-pull-request-reviewer|anthropic-code-agent|openai-code-agent|github-actions)$/i;
+const KNOWN_BOT_BASE_LOGINS = new Set([
+  'copilot-swe-agent',
+  'copilot-pull-request-reviewer',
+  'anthropic-code-agent',
+  'openai-code-agent',
+  'github-actions'
+]);
 const PR_KEYS = [
   'id', 'number', 'state', 'isDraft', 'baseRefName', 'headRepositoryId', 'headRefOid', 'mergeQueueEntry',
   'mergeable', 'mergeStateStatus', 'authorLogin', 'authorIsBot', 'changedFilesComplete', 'files',
@@ -74,16 +126,12 @@ const isCopilotReviewer = (login, isBot) =>
   isBot === true && /^copilot-pull-request-reviewer(?:\[bot\])?$/i.test(login);
 const normalizeActorLogin = (login, isBot) => {
   const lower = login.toLowerCase();
-  return isBot && lower.endsWith('[bot]') ? lower.slice(0, -5) : lower;
+  if (lower.endsWith('[bot]')) return `bot:${lower.slice(0, -5)}`;
+  if (isBot === true || KNOWN_BOT_BASE_LOGINS.has(lower)) return `bot:${lower}`;
+  return `user:${lower}`;
 };
 const isSummaryClear = rev => classifyReviewSummary(rev.id, rev.body).summaryDisposition === 'clear';
 const DOTNET_PROTECTED_RE = /(?:^|\/)(?:packages\.lock\.json|nuget\.config)$|\.(?:csproj|props|targets)$/;
-const isProtectedPath = f => {
-  const lower = f.toLowerCase();
-  return isProtectedControlPlanePath(f) || isProtectedControlPlanePath(lower) ||
-    DOTNET_PROTECTED_RE.test(lower) ||
-    PROTECTED_ENTRIES.some(e => (e.isPrefix ? lower.startsWith(e.lower) : lower === e.lower));
-};
 const isPlainObject = v =>
   v !== null && typeof v === 'object' && !types.isProxy(v) && Object.getPrototypeOf(v) === Object.prototype;
 
@@ -110,6 +158,74 @@ function isDenseArray(v, maxLen) {
   if (v.length > maxLen || Reflect.ownKeys(v).length !== v.length + 1) return false;
   for (let i = 0; i < v.length; i++) if (!hasOwnData(v, i)) return false;
   return true;
+}
+
+export function isProtectedAutomodePath(filePath, policy = null) {
+  if (!isSafePath(filePath)) return false;
+  const lower = filePath.toLowerCase();
+  return isProtectedControlPlanePath(filePath) || isProtectedControlPlanePath(lower) ||
+    DOTNET_PROTECTED_RE.test(lower) ||
+    PROTECTED_ENTRIES.some(e => (e.isPrefix ? lower.startsWith(e.lower) : lower === e.lower)) ||
+    (policy !== null && isProtectedPathForPolicy(filePath, policy));
+}
+
+function matchingOwnersForPath(filePath, owners) {
+  const lower = filePath.toLowerCase();
+  return owners.filter(entry => {
+    const p = entry.prefix.toLowerCase();
+    return lower === p || lower.startsWith(`${p}/`);
+  });
+}
+
+export function resolveAutomodePolicy(rawPolicy, expectedRepositoryId) {
+  if (!isPositiveInt(expectedRepositoryId)) {
+    return Object.freeze({valid: false, reason: 'REPOSITORY_IDENTITY_MISMATCH', policy: null});
+  }
+  if (typeof rawPolicy === 'string') {
+    const parsed = parseRepositoryGatePolicyJson(rawPolicy, {expectedRepositoryId});
+    return parsed.valid
+      ? Object.freeze({valid: true, reason: parsed.reason, policy: parsed.policy})
+      : Object.freeze({valid: false, reason: parsed.reason, policy: null});
+  }
+  let candidate = rawPolicy;
+  if (isPlainObject(rawPolicy) && NORMALIZED_DERIVED_KEYS.some(k => hasOwnData(rawPolicy, k))) {
+    if (!exactPlainObject(rawPolicy, NORMALIZED_POLICY_KEYS, []) ||
+        rawPolicy.requireExactHeadReview !== true ||
+        rawPolicy.protectedPathsRequireHumanApprovalForAllAuthors !== true ||
+        rawPolicy.isFactory !== (rawPolicy.repositoryId === SOFTWARE_FACTORY_REPO_ID) ||
+        rawPolicy.effectivelyDisabled !== (rawPolicy.mode === 'disabled' || rawPolicy.killSwitch === true)) {
+      return Object.freeze({valid: false, reason: 'INVALID_GATE_POLICY_SCHEMA', policy: null});
+    }
+    const expectedConsent = isPlainObject(rawPolicy.telemetryLearning) &&
+      hasOwnData(rawPolicy.telemetryLearning, 'enabled') && rawPolicy.telemetryLearning.enabled === true
+      ? 'CONSENT_EXPLICIT_OPT_IN'
+      : 'CONSENT_DEFAULT_OFF';
+    if (rawPolicy.telemetryLearningConsentStatus !== expectedConsent) {
+      return Object.freeze({valid: false, reason: 'INVALID_GATE_POLICY_SCHEMA', policy: null});
+    }
+    candidate = {
+      version: rawPolicy.version,
+      repository: rawPolicy.repository,
+      repositoryId: rawPolicy.repositoryId,
+      baseBranch: rawPolicy.baseBranch,
+      mode: rawPolicy.mode,
+      killSwitch: rawPolicy.killSwitch,
+      requireFormalApproval: rawPolicy.requireFormalApproval,
+      telemetry: rawPolicy.telemetry,
+      telemetryLearning: rawPolicy.telemetryLearning,
+      billingAttribution: rawPolicy.billingAttribution,
+      coveragePolicy: rawPolicy.coveragePolicy,
+      requiredChecks: rawPolicy.requiredChecks,
+      mainRequiredChecks: rawPolicy.mainRequiredChecks,
+      protectedPaths: rawPolicy.protectedPaths,
+      ...(rawPolicy.reviewers !== null ? {reviewers: rawPolicy.reviewers} : {}),
+      ...(rawPolicy.owners !== null ? {owners: rawPolicy.owners} : {})
+    };
+  }
+  const validated = validateRepositoryGatePolicy(candidate, {expectedRepositoryId});
+  return validated.valid
+    ? Object.freeze({valid: true, reason: validated.reason, policy: validated.policy})
+    : Object.freeze({valid: false, reason: validated.reason, policy: null});
 }
 
 function isValidCheckStatus(status, conclusion) {
@@ -153,12 +269,14 @@ function validatePrStructure(pr) {
   return true;
 }
 
-function evaluateSinglePr(pr, branchUpdateSupported) {
+function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredChecksByName, coverageMap) {
   if (!PR_ID_RE.test(pr.id) || !isSha40(pr.headRefOid)) return {kind: 'SKIP', reason: 'INVALID_PR_IDENTITY'};
   if (pr.state !== 'OPEN') return {kind: 'SKIP', reason: 'NOT_OPEN'};
   if (pr.isDraft || pr.mergeStateStatus === 'DRAFT') return {kind: 'SKIP', reason: 'DRAFT_PR'};
-  if (pr.baseRefName !== 'main') return {kind: 'SKIP', reason: 'NON_MAIN_BASE'};
-  if (pr.headRepositoryId !== SOFTWARE_FACTORY_REPO_ID) return {kind: 'SKIP', reason: 'UNTRUSTED_HEAD_REPOSITORY'};
+  if (pr.baseRefName !== effectivePolicy.baseBranch) {
+    return {kind: 'SKIP', reason: effectivePolicy.baseBranch === 'main' ? 'NON_MAIN_BASE' : 'NON_TARGET_BASE'};
+  }
+  if (pr.headRepositoryId !== effectivePolicy.repositoryId) return {kind: 'SKIP', reason: 'UNTRUSTED_HEAD_REPOSITORY'};
   if (pr.mergeQueueEntry !== null) return {kind: 'SKIP', reason: 'ALREADY_IN_MERGE_QUEUE'};
   if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY') return {kind: 'SKIP', reason: 'CONFLICTING'};
   if (pr.mergeable !== 'MERGEABLE' || pr.mergeStateStatus === 'UNKNOWN') return {kind: 'SKIP', reason: 'MERGE_STATE_UNKNOWN'};
@@ -168,7 +286,10 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
 
   const authorIsBot = pr.authorIsBot || BOT_LOGIN_RE.test(pr.authorLogin);
   const authorKey = normalizeActorLogin(pr.authorLogin, authorIsBot);
-  const touchesProtected = pr.files.some(isProtectedPath);
+  const reviewerAllowlist = effectivePolicy.reviewers !== null
+    ? new Set(effectivePolicy.reviewers.map(r => normalizeActorLogin(r, false)))
+    : null;
+  const protectedFiles = pr.files.filter(f => isProtectedAutomodePath(f, effectivePolicy));
   const latestStateByReviewer = new Map();
   let hasPendingReview = false;
   let latestCopilotReview = null;
@@ -181,7 +302,14 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
       const revKey = normalizeActorLogin(rev.reviewerLogin, revIsBot);
       const independent = revKey !== authorKey;
       if (DECISION_REVIEW_STATES.has(rev.state)) {
-        latestStateByReviewer.set(revKey, {state: rev.state, commitOid: rev.commitOid, independent, revIsBot});
+        latestStateByReviewer.set(revKey, {
+          revKey,
+          loginLower: rev.reviewerLogin.toLowerCase(),
+          state: rev.state,
+          commitOid: rev.commitOid,
+          independent,
+          revIsBot
+        });
       }
       if (independent && isCopilotReviewer(rev.reviewerLogin, rev.reviewerIsBot)) {
         if (rev.state === 'APPROVED' || rev.state === 'COMMENTED') {
@@ -194,17 +322,31 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
     }
   }
 
-  let humanApprovedExactHead = false;
+  const approvedHumanLogins = new Set();
   let hasChangesRequested = false;
   for (const entry of latestStateByReviewer.values()) {
     if (entry.state === 'CHANGES_REQUESTED') hasChangesRequested = true;
-    if (entry.state === 'APPROVED' && entry.commitOid === pr.headRefOid && entry.independent && !entry.revIsBot) {
-      humanApprovedExactHead = true;
+    if (entry.state === 'APPROVED' && entry.commitOid === pr.headRefOid && entry.independent && !entry.revIsBot &&
+        (reviewerAllowlist === null || reviewerAllowlist.has(entry.revKey))) {
+      approvedHumanLogins.add(entry.loginLower);
     }
   }
+  const humanApprovedExactHead = approvedHumanLogins.size > 0;
 
-  if (touchesProtected && !humanApprovedExactHead) {
-    return {kind: 'SKIP', reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'};
+  if (protectedFiles.length > 0) {
+    const ownersApproved = humanApprovedExactHead && (
+      effectivePolicy.owners === null ||
+      protectedFiles.every(pf =>
+        matchingOwnersForPath(pf, effectivePolicy.owners).some(o => approvedHumanLogins.has(o.owner.toLowerCase()))
+      )
+    );
+    if (!ownersApproved) {
+      return {kind: 'SKIP', reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'};
+    }
+  }
+  if (effectivePolicy.owners !== null &&
+      pr.files.some(f => matchingOwnersForPath(f, effectivePolicy.owners).length === 0)) {
+    return {kind: 'SKIP', reason: 'PATH_OWNERSHIP_UNKNOWN'};
   }
   if (!pr.reviewThreadsComplete) return {kind: 'SKIP', reason: 'REVIEW_THREADS_INCOMPLETE'};
   if (pr.unresolvedThreadCount > 0) return {kind: 'SKIP', reason: 'UNRESOLVED_REVIEW_THREADS'};
@@ -216,7 +358,18 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
   if (latestCopilotExact !== null && !isSummaryClear(latestCopilotExact)) {
     return {kind: 'SKIP', reason: 'COPILOT_SUMMARY_NOT_CLEAR'};
   }
-  if (!humanApprovedExactHead && latestCopilotExact === null) {
+  const exactHeadCopilotAllowed = latestCopilotExact !== null &&
+    (reviewerAllowlist === null || reviewerAllowlist.has(normalizeActorLogin(latestCopilotExact.reviewerLogin, true)));
+  if (effectivePolicy.requireFormalApproval) {
+    if (!humanApprovedExactHead) {
+      return {
+        kind: 'SKIP',
+        reason: latestCopilotReview !== null && !isSummaryClear(latestCopilotReview)
+          ? 'COPILOT_SUMMARY_NOT_CLEAR'
+          : 'FORMAL_HUMAN_APPROVAL_REQUIRED'
+      };
+    }
+  } else if (!humanApprovedExactHead && !exactHeadCopilotAllowed) {
     return {
       kind: 'SKIP',
       reason: latestCopilotReview !== null && !isSummaryClear(latestCopilotReview)
@@ -235,22 +388,66 @@ function evaluateSinglePr(pr, branchUpdateSupported) {
   const passedChecks = new Set();
   for (const cr of pr.checkRuns) {
     if (cr.headSha !== pr.headRefOid) continue;
-    const isReqActions = REQUIRED_ACTIONS_CHECKS.includes(cr.name);
+    const reqSpec = requiredChecksByName.get(cr.name);
     const isCodeql = cr.name === 'CodeQL' || CODEQL_ANALYZE_CHECKS.has(cr.name);
-    if (!isReqActions && !isCodeql) continue;
-    const trusted = isReqActions
-      ? cr.appId === GITHUB_ACTIONS_APP_ID
-      : (cr.appId === GITHUB_ACTIONS_APP_ID || cr.appId === GITHUB_CODE_SCANNING_APP_ID);
-    if (!trusted) return {kind: 'SKIP', reason: 'UNTRUSTED_CHECK_APP'};
-    if (cr.status.toLowerCase() !== 'completed' || cr.conclusion.toLowerCase() !== 'success') {
-      return {kind: 'SKIP', reason: isReqActions ? 'REQUIRED_CHECKS_INCOMPLETE' : 'CODEQL_CHECKS_INCOMPLETE'};
+    if (reqSpec === undefined && !isCodeql) continue;
+    const status = cr.status.toLowerCase();
+    const conclusion = cr.conclusion === null ? '' : cr.conclusion.toLowerCase();
+    if (reqSpec !== undefined) {
+      if (cr.appId !== reqSpec.appId) return {kind: 'SKIP', reason: 'UNTRUSTED_CHECK_APP'};
+      if (status !== 'completed' || conclusion !== 'success') {
+        return {kind: 'SKIP', reason: 'REQUIRED_CHECKS_INCOMPLETE'};
+      }
+      passedChecks.add(cr.name);
     }
-    passedChecks.add(cr.name);
+    if (isCodeql) {
+      if (cr.appId !== GITHUB_ACTIONS_APP_ID && cr.appId !== GITHUB_CODE_SCANNING_APP_ID) {
+        return {kind: 'SKIP', reason: 'UNTRUSTED_CHECK_APP'};
+      }
+      if (status !== 'completed' || conclusion !== 'success') {
+        return {kind: 'SKIP', reason: 'CODEQL_CHECKS_INCOMPLETE'};
+      }
+      passedChecks.add(cr.name);
+    }
   }
-  if (REQUIRED_ACTIONS_CHECKS.some(req => !passedChecks.has(req))) return {kind: 'SKIP', reason: 'REQUIRED_CHECKS_INCOMPLETE'};
-  const codeqlOk = passedChecks.has('CodeQL') ||
-    (passedChecks.has('Analyze (javascript-typescript)') && passedChecks.has('Analyze (actions)'));
+  if (effectivePolicy.requiredChecks.some(req => !passedChecks.has(req.name))) {
+    return {kind: 'SKIP', reason: 'REQUIRED_CHECKS_INCOMPLETE'};
+  }
+  const codeqlOk = passedChecks.has('CodeQL') || (
+    effectivePolicy.isFactory
+      ? (passedChecks.has('Analyze (javascript-typescript)') && passedChecks.has('Analyze (actions)'))
+      : (passedChecks.has('Analyze (actions)') &&
+          (passedChecks.has('Analyze (javascript-typescript)') || passedChecks.has('Analyze (csharp)')))
+  );
   if (!codeqlOk) return {kind: 'SKIP', reason: 'CODEQL_CHECKS_INCOMPLETE'};
+
+  if (coverageMap !== null) {
+    const covEntry = coverageMap.get(pr.number);
+    if (covEntry === undefined || covEntry.headSha !== pr.headRefOid) {
+      return {kind: 'SKIP', reason: 'COVERAGE_EVIDENCE_UNVERIFIED'};
+    }
+    const covVerdict = coverageEvidence(pr.headRefOid, covEntry.expectedComponents, covEntry.coverageReports, {
+      repository: effectivePolicy.repository,
+      lineMin: effectivePolicy.coveragePolicy.minLinePercent,
+      branchMin: effectivePolicy.coveragePolicy.minBranchPercent,
+      ...(covEntry.branchless !== undefined ? {branchless: covEntry.branchless} : {})
+    });
+    if (!covVerdict.valid) {
+      return {
+        kind: 'SKIP',
+        reason: covVerdict.reason === 'COMPONENT_BELOW_TARGET'
+          ? 'COVERAGE_BELOW_THRESHOLD'
+          : 'COVERAGE_EVIDENCE_UNVERIFIED'
+      };
+    }
+    if (covEntry.branchless !== undefined && covEntry.branchless.length > 0 &&
+        (reviewerAllowlist === null ||
+          covEntry.branchless.some(entry =>
+            BOT_LOGIN_RE.test(entry.reviewedBy) || !approvedHumanLogins.has(entry.reviewedBy.toLowerCase())))) {
+      return {kind: 'SKIP', reason: 'BRANCHLESS_REVIEWER_UNAUTHORIZED'};
+    }
+  }
+
   return {kind: 'ENQUEUE', number: pr.number, pullRequestId: pr.id, expectedHeadOid: pr.headRefOid};
 }
 
@@ -258,7 +455,8 @@ const closedResult = reason =>
   Object.freeze({active: false, reason, enqueue: Object.freeze([]), updateBranch: Object.freeze([]), decisions: Object.freeze([])});
 
 const INPUT_OPT_KEYS = [
-  'killSwitchActive', 'automodeEnabled', 'maxEnqueuePerTick', 'mainHealthy', 'branchUpdateSupported'
+  'killSwitchActive', 'automodeEnabled', 'maxEnqueuePerTick', 'mainHealthy', 'branchUpdateSupported',
+  'policy', 'coverageByPr'
 ];
 
 export function evaluateAutomodePullRequests(input) {
@@ -270,6 +468,8 @@ export function evaluateAutomodePullRequests(input) {
   const hasMax = Object.hasOwn(input, 'maxEnqueuePerTick');
   const hasMainHealthy = Object.hasOwn(input, 'mainHealthy');
   const hasBranchUpdate = Object.hasOwn(input, 'branchUpdateSupported');
+  const hasPolicy = Object.hasOwn(input, 'policy');
+  const hasCoverageByPr = Object.hasOwn(input, 'coverageByPr');
   if (typeof input.repository !== 'string' || !Number.isSafeInteger(input.repositoryId) || !isDenseArray(input.pullRequests, 100) ||
       (hasKill && typeof input.killSwitchActive !== 'boolean') || (hasEnabled && typeof input.automodeEnabled !== 'boolean') ||
       (hasMax && (!isPositiveInt(input.maxEnqueuePerTick) || input.maxEnqueuePerTick > MAX_ENQUEUE_PER_TICK)) ||
@@ -277,9 +477,43 @@ export function evaluateAutomodePullRequests(input) {
       (hasBranchUpdate && typeof input.branchUpdateSupported !== 'boolean')) {
     return closedResult('INVALID_INPUT');
   }
-  if ((hasKill && input.killSwitchActive === true) || (hasEnabled && input.automodeEnabled === false)) return closedResult('AUTOMODE_DISABLED');
-  if (input.repository !== SOFTWARE_FACTORY_REPO || input.repositoryId !== SOFTWARE_FACTORY_REPO_ID) return closedResult('UNTRUSTED_REPOSITORY');
+
+  let effectivePolicy = DEFAULT_SOFTWARE_FACTORY_POLICY;
+  if (hasPolicy) {
+    const resolved = resolveAutomodePolicy(input.policy, input.repositoryId);
+    if (!resolved.valid) return closedResult(resolved.reason);
+    if (resolved.policy.repository !== input.repository || resolved.policy.repositoryId !== input.repositoryId) {
+      return closedResult('REPOSITORY_IDENTITY_MISMATCH');
+    }
+    if ((hasKill && input.killSwitchActive === true) ||
+        (hasEnabled && input.automodeEnabled === false) ||
+        resolved.policy.effectivelyDisabled) {
+      return closedResult('AUTOMODE_DISABLED');
+    }
+    effectivePolicy = resolved.policy;
+  } else {
+    if ((hasKill && input.killSwitchActive === true) || (hasEnabled && input.automodeEnabled === false)) {
+      return closedResult('AUTOMODE_DISABLED');
+    }
+    if (input.repository !== SOFTWARE_FACTORY_REPO || input.repositoryId !== SOFTWARE_FACTORY_REPO_ID) {
+      return closedResult('UNTRUSTED_REPOSITORY');
+    }
+  }
   if (hasMainHealthy && input.mainHealthy === false) return closedResult('MAIN_UNHEALTHY');
+
+  let coverageMap = null;
+  if (hasCoverageByPr) {
+    if (!isDenseArray(input.coverageByPr, 100)) return closedResult('INVALID_INPUT');
+    coverageMap = new Map();
+    for (const item of input.coverageByPr) {
+      if (!exactPlainObject(item, ['prNumber', 'headSha', 'expectedComponents', 'coverageReports'], ['branchless']) ||
+          !isPositiveInt(item.prNumber) || !isSha40(item.headSha) || coverageMap.has(item.prNumber) ||
+          !isDenseArray(item.expectedComponents, 250) || !isDenseArray(item.coverageReports, 250)) {
+        return closedResult('INVALID_INPUT');
+      }
+      coverageMap.set(item.prNumber, item);
+    }
+  }
 
   const seenNumbers = new Set();
   for (const pr of input.pullRequests) {
@@ -289,9 +523,13 @@ export function evaluateAutomodePullRequests(input) {
 
   const maxEnqueue = hasMax ? input.maxEnqueuePerTick : MAX_ENQUEUE_PER_TICK;
   const branchUpdateSupported = hasBranchUpdate ? input.branchUpdateSupported : true;
+  const requiredChecksByName = new Map(effectivePolicy.requiredChecks.map(spec => [spec.name, spec]));
   const outcomes = [...input.pullRequests]
     .sort((a, b) => a.number - b.number)
-    .map(pr => ({number: pr.number, res: evaluateSinglePr(pr, branchUpdateSupported)}));
+    .map(pr => ({
+      number: pr.number,
+      res: evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredChecksByName, coverageMap)
+    }));
   const enqueue = [];
   let behindCandidate = null;
   for (const {res} of outcomes) {

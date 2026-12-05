@@ -65,9 +65,20 @@ export const CONSUMER_ROLLOUT_ORDER = Object.freeze([
     stackProfile: 'strict-up-to-date-migration-gated'
   })
 ]);
+export const PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA = 'e4f970140a047d2231da93d0417f4841b87ea589';
 export const TRUSTED_WORKFLOW_CHECKOUT_PINS = Object.freeze(
   Object.assign(Object.create(null), {
-    afc3d223f287b029db32672908097efc67a259c9: '1208481843e73d1d2506085c654e84255303541d'
+    afc3d223f287b029db32672908097efc67a259c9: '1208481843e73d1d2506085c654e84255303541d',
+    e4f970140a047d2231da93d0417f4841b87ea589: '1208481843e73d1d2506085c654e84255303541d'
+  })
+);
+export const VERIFIED_REUSABLE_WORKFLOW_PINS = Object.freeze(
+  Object.assign(Object.create(null), {
+    [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]: Object.freeze([
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages'
+    ])
   })
 );
 
@@ -152,9 +163,16 @@ export const CONSUMER_COMPONENT_CATALOG = Object.freeze([
 ]);
 
 const COPILOT_SETUP_STEPS_PATH = '.github/workflows/copilot-setup-steps.yml';
+const AUTOMODE_ENQUEUE_CALLER_PATH = '.github/workflows/softwarefactory-automode-enqueue.yml';
+const KPI_TELEMETRY_CALLER_PATH = '.github/workflows/softwarefactory-kpi-telemetry.yml';
+const BOARD_PAGES_CALLER_PATH = '.github/workflows/softwarefactory-board-pages.yml';
+const REMOTE_MCP_CONFIG_PATH = '.vscode/mcp.json';
 const DEPENDABOT_FILE_PATH = '.github/dependabot.yml';
 const DEPENDABOT_ALIAS_PATH = '.github/dependabot.yaml';
 const PINNED_ACTIONS_CHECKOUT_STEP = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
+const REUSABLE_AUTOMODE_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml';
+const REUSABLE_KPI_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml';
+const REUSABLE_BOARD_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-board-pages.yml';
 
 export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
   Object.freeze({
@@ -173,12 +191,12 @@ export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
   Object.freeze({
     id: 'reusable-automode-enqueue',
     kind: 'reusable-workflow-caller',
-    targetPath: '.github/workflows/softwarefactory-automode-enqueue.yml',
-    upstreamWorkflow: 'Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml',
+    targetPath: AUTOMODE_ENQUEUE_CALLER_PATH,
+    upstreamWorkflow: REUSABLE_AUTOMODE_WORKFLOW,
     upstreamIssue: 195,
     callerOwnedByConsumer: true,
     upstreamAvailabilityDependency: true,
-    contractReady: false,
+    contractReady: true,
     zeroCopy: true,
     mutatesGitHub: false,
     requiresConsumerSecrets: false
@@ -186,12 +204,12 @@ export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
   Object.freeze({
     id: 'reusable-kpi-telemetry',
     kind: 'reusable-workflow-caller',
-    targetPath: '.github/workflows/softwarefactory-kpi-telemetry.yml',
-    upstreamWorkflow: 'Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml',
+    targetPath: KPI_TELEMETRY_CALLER_PATH,
+    upstreamWorkflow: REUSABLE_KPI_WORKFLOW,
     upstreamIssue: 195,
     callerOwnedByConsumer: true,
     upstreamAvailabilityDependency: true,
-    contractReady: false,
+    contractReady: true,
     zeroCopy: true,
     mutatesGitHub: false,
     requiresConsumerSecrets: false
@@ -199,12 +217,12 @@ export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
   Object.freeze({
     id: 'reusable-board-pages',
     kind: 'reusable-workflow-caller',
-    targetPath: '.github/workflows/softwarefactory-board-pages.yml',
-    upstreamWorkflow: 'Jamula/SoftwareFactory/.github/workflows/reusable-board-pages.yml',
+    targetPath: BOARD_PAGES_CALLER_PATH,
+    upstreamWorkflow: REUSABLE_BOARD_WORKFLOW,
     upstreamIssue: 195,
     callerOwnedByConsumer: true,
     upstreamAvailabilityDependency: true,
-    contractReady: false,
+    contractReady: true,
     zeroCopy: true,
     mutatesGitHub: false,
     requiresConsumerSecrets: false
@@ -212,12 +230,14 @@ export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
   Object.freeze({
     id: 'remote-mcp',
     kind: 'mcp-client-config',
-    targetPath: '.vscode/mcp.json',
+    targetPath: REMOTE_MCP_CONFIG_PATH,
     upstreamWorkflow: null,
     upstreamIssue: 197,
     callerOwnedByConsumer: true,
     upstreamAvailabilityDependency: false,
-    contractReady: false,
+    contractReady: true,
+    loopbackOnly: true,
+    remoteHostingAccepted: false,
     zeroCopy: true,
     mutatesGitHub: false,
     requiresConsumerSecrets: false
@@ -226,13 +246,59 @@ export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
 
 const OPT_IN_BY_ID = new Map(ONBOARDING_OPT_IN_COMPONENTS.map(item => [item.id, item]));
 const AVAILABLE_OPT_IN_COMPONENT_IDS = Object.freeze(
-  ONBOARDING_OPT_IN_COMPONENTS.filter(item => item.contractReady).map(item => item.id)
+  ONBOARDING_OPT_IN_COMPONENTS.map(item => item.id)
 );
-const BLOCKED_OPT_IN_COMPONENTS = Object.freeze(
-  ONBOARDING_OPT_IN_COMPONENTS.filter(item => !item.contractReady).map(item =>
-    Object.freeze({ id: item.id, upstreamIssue: item.upstreamIssue })
-  )
-);
+const BLOCKED_OPT_IN_COMPONENTS = Object.freeze([]);
+const unavailableReusableAtPin = (selectedComponents, pinnedSha) => {
+  const verifiedForPin = VERIFIED_REUSABLE_WORKFLOW_PINS[pinnedSha] ?? [];
+  return selectedComponents
+    .map(id => OPT_IN_BY_ID.get(id))
+    .filter(comp => comp.kind === 'reusable-workflow-caller' && !verifiedForPin.includes(comp.id));
+};
+const hasReusableWorkflowCaller = selectedComponents =>
+  selectedComponents.some(id => OPT_IN_BY_ID.get(id).kind === 'reusable-workflow-caller');
+const MAX_REUSABLE_WORKFLOW_CHECKS = 32;
+const REUSABLE_IDENTITY_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,79}$/;
+const ASCII_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const KNOWN_BOT_BASE_LOGINS = new Set([
+  'copilot-swe-agent',
+  'copilot-pull-request-reviewer',
+  'anthropic-code-agent',
+  'openai-code-agent',
+  'github-actions'
+]);
+const canonicalReviewerKey = login => {
+  const lower = identity(login);
+  const base = lower.endsWith('[bot]') ? lower.slice(0, -5) : lower;
+  return lower.endsWith('[bot]') || KNOWN_BOT_BASE_LOGINS.has(lower) ? `bot:${base}` : `user:${lower}`;
+};
+// Own-data-only check matching anti-rogue-audit.mjs parseRepositoryGatePolicyJson limits
+// beyond strictPolicyShape, without reading optional inherited properties from Object.prototype.
+const reusableWorkflowPolicyIssue = policy => {
+  if (!repoSlug(policy.repository) || !branchName(policy.defaultBranch) ||
+      policy.checks.length > MAX_REUSABLE_WORKFLOW_CHECKS) {
+    return 'INVALID_GATE_POLICY_SCHEMA';
+  }
+  if (policy.checks.some(c =>
+    c.name.length > 160 || c.name.trim() !== c.name || ASCII_CONTROL_CHARS.test(c.name)
+  )) {
+    return 'INVALID_REQUIRED_CHECKS';
+  }
+  if (!policy.reviewers.every(r => REUSABLE_IDENTITY_TOKEN.test(r)) ||
+      !unique(policy.reviewers.map(canonicalReviewerKey))) {
+    return 'INVALID_REVIEWERS';
+  }
+  const ownerPrefixes = [];
+  for (const entry of policy.owners) {
+    const trimmed = entry.prefix.endsWith('/') ? entry.prefix.slice(0, -1) : entry.prefix;
+    if (!REUSABLE_IDENTITY_TOKEN.test(entry.owner) || ASCII_CONTROL_CHARS.test(trimmed)) {
+      return 'INVALID_OWNERS';
+    }
+    ownerPrefixes.push(identity(trimmed));
+  }
+  if (!unique(ownerPrefixes)) return 'INVALID_OWNERS';
+  return null;
+};
 
 const ownData = (obj, key) => {
   const desc = Object.getOwnPropertyDescriptor(obj, key);
@@ -661,6 +727,7 @@ const DISCOVERY_INPUT_KEYS = new Set([
   'defaultEnabled',
   'implicitActivation',
   'overwriteExistingFiles',
+  'remoteHostingAccepted',
   'visibility',
   'unsupportedResources',
   'existingFiles',
@@ -795,6 +862,92 @@ const renderCopilotSetupStepsWorkflow = () => [
   ''
 ].join('\n');
 
+const renderAutomodeEnqueueCallerWorkflow = pinnedWorkflowSha => [
+  'name: SoftwareFactory automode shadow gatekeeper',
+  'on:',
+  '  workflow_dispatch:',
+  'permissions:',
+  '  contents: read',
+  '  pull-requests: read',
+  '  checks: read',
+  'jobs:',
+  '  automode-shadow:',
+  `    uses: ${REUSABLE_AUTOMODE_WORKFLOW}@${pinnedWorkflowSha}`,
+  '    with:',
+  `      factory_ref: ${pinnedWorkflowSha}`,
+  `      policy_path: ${POLICY_FILE_PATH}`,
+  '      enabled: false',
+  ''
+].join('\n');
+
+const renderKpiTelemetryCallerWorkflow = pinnedWorkflowSha => [
+  'name: SoftwareFactory KPI telemetry shadow',
+  'on:',
+  '  workflow_dispatch:',
+  'permissions:',
+  '  contents: read',
+  '  issues: read',
+  '  pull-requests: read',
+  '  checks: read',
+  'jobs:',
+  '  kpi-telemetry:',
+  `    uses: ${REUSABLE_KPI_WORKFLOW}@${pinnedWorkflowSha}`,
+  '    with:',
+  `      factory_ref: ${pinnedWorkflowSha}`,
+  `      policy_path: ${POLICY_FILE_PATH}`,
+  '      enabled: false',
+  '      share_with_software_factory: false',
+  ''
+].join('\n');
+
+const renderBoardPagesCallerWorkflow = pinnedWorkflowSha => [
+  'name: SoftwareFactory Live Board static bundle',
+  'on:',
+  '  workflow_dispatch:',
+  'permissions:',
+  '  contents: read',
+  '  issues: read',
+  '  pull-requests: read',
+  '  checks: read',
+  '  statuses: read',
+  'jobs:',
+  '  board-pages:',
+  `    uses: ${REUSABLE_BOARD_WORKFLOW}@${pinnedWorkflowSha}`,
+  '    with:',
+  `      factory_ref: ${pinnedWorkflowSha}`,
+  `      policy_path: ${POLICY_FILE_PATH}`,
+  '      enabled: false',
+  ''
+].join('\n');
+
+const renderLocalMcpClientConfig = () => `${serializeHookFreeJson({
+  servers: {
+    softwarefactory: {
+      type: 'stdio',
+      command: 'node',
+      args: [
+        '${env:SOFTWAREFACTORY_ROOT}/bin/softwarefactory-mcp.mjs',
+        '--transport',
+        'stdio'
+      ]
+    },
+    'softwarefactory-http': {
+      type: 'http',
+      url: 'http://127.0.0.1:3847/mcp'
+    }
+  }
+})}\n`;
+
+const OPT_IN_CONTENT_RENDERERS = Object.freeze(
+  Object.assign(Object.create(null), {
+    'copilot-setup-steps': () => renderCopilotSetupStepsWorkflow(),
+    'reusable-automode-enqueue': sha => renderAutomodeEnqueueCallerWorkflow(sha),
+    'reusable-kpi-telemetry': sha => renderKpiTelemetryCallerWorkflow(sha),
+    'reusable-board-pages': sha => renderBoardPagesCallerWorkflow(sha),
+    'remote-mcp': () => renderLocalMcpClientConfig()
+  })
+);
+
 const renderDependabotActionsConfig = () => [
   'version: 2',
   'updates:',
@@ -823,16 +976,6 @@ const parseOptInSelection = source => {
         ok: false,
         kind: 'unsupported',
         blockers: Object.freeze(unsupported.map(id => `unsupported-opt-in-component:${id}`))
-      };
-    }
-    const unavailable = raw.map(id => OPT_IN_BY_ID.get(id)).filter(comp => !comp.contractReady);
-    if (unavailable.length > 0) {
-      return {
-        ok: false,
-        kind: 'unavailable',
-        blockers: Object.freeze(
-          unavailable.map(comp => `component-contract-unavailable:${comp.id}:#${comp.upstreamIssue}`)
-        )
       };
     }
     selectedComponents = [...raw];
@@ -964,6 +1107,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       defaultEnabled: false,
       implicitActivation: false,
       overwriteExistingFiles: false,
+      remoteHostingAccepted: false,
       liveActivation: false,
       mutatesGitHub: false,
       liveMutations: 0,
@@ -982,6 +1126,17 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     }
     if (discoveryInput[flag] !== false) {
       return denyDiscovery('UNSAFE_DISCOVERY_DEFAULTS');
+    }
+  }
+
+  if (Object.hasOwn(discoveryInput, 'remoteHostingAccepted')) {
+    if (typeof discoveryInput.remoteHostingAccepted !== 'boolean') {
+      return denyDiscovery('DISCOVERY_INPUT_INVALID');
+    }
+    if (discoveryInput.remoteHostingAccepted !== false) {
+      return denyDiscovery('REMOTE_MCP_HOSTING_UNAPPROVED', {
+        blockers: Object.freeze(['external-remote-mcp-hosting-unapproved:#197'])
+      });
     }
   }
 
@@ -1091,10 +1246,17 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
   const optIn = parseOptInSelection(discoveryInput);
   if (!optIn.ok) {
     if (optIn.kind === 'invalid') return denyDiscovery('DISCOVERY_INPUT_INVALID');
-    if (optIn.kind === 'unsupported') {
-      return denyDiscovery('UNSUPPORTED_OPT_IN_COMPONENT', { blockers: optIn.blockers });
-    }
-    return denyDiscovery('COMPONENT_CONTRACT_UNAVAILABLE', { blockers: optIn.blockers });
+    return denyDiscovery('UNSUPPORTED_OPT_IN_COMPONENT', { blockers: optIn.blockers });
+  }
+  const unavailableAtPin = unavailableReusableAtPin(optIn.selectedComponents, pinnedFactorySha);
+  if (unavailableAtPin.length > 0) {
+    return denyDiscovery('COMPONENT_CONTRACT_UNAVAILABLE', {
+      blockers: Object.freeze(
+        unavailableAtPin.map(
+          comp => `component-unavailable-at-pin:${comp.id}:${pinnedFactorySha}`
+        )
+      )
+    });
   }
 
   let telemetryConsent = null;
@@ -1104,7 +1266,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       return denyDiscovery(
         consentCheck.reason,
         consentCheck.reason === 'CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE'
-          ? { blockers: Object.freeze(['telemetry-contract-unavailable:reusable-kpi-telemetry:#195']) }
+          ? { blockers: Object.freeze(['cross-repo-learning-transport-unavailable:#205']) }
           : {}
       );
     }
@@ -1295,6 +1457,16 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     riskClasses: Object.freeze(['low', 'high'])
   });
 
+  const renderedPolicyJson = renderPolicyJson(frozenPolicy);
+  if (hasReusableWorkflowCaller(optIn.selectedComponents)) {
+    const policyIssue = reusableWorkflowPolicyIssue(frozenPolicy);
+    if (policyIssue !== null) {
+      return denyDiscovery('REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE', {
+        blockers: Object.freeze([`reusable-workflow-policy-incompatible:${policyIssue}`])
+      });
+    }
+  }
+
   const plannedEntries = [
     Object.freeze({
       path: WORKFLOW_FILE_PATH,
@@ -1302,14 +1474,15 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     }),
     Object.freeze({
       path: POLICY_FILE_PATH,
-      content: renderPolicyJson(frozenPolicy)
+      content: renderedPolicyJson
     })
   ];
-  if (optIn.selectedComponents.includes('copilot-setup-steps')) {
+  for (const comp of ONBOARDING_OPT_IN_COMPONENTS) {
+    if (!optIn.selectedComponents.includes(comp.id)) continue;
     plannedEntries.push(
       Object.freeze({
-        path: COPILOT_SETUP_STEPS_PATH,
-        content: renderCopilotSetupStepsWorkflow()
+        path: comp.targetPath,
+        content: OPT_IN_CONTENT_RENDERERS[comp.id](pinnedFactorySha)
       })
     );
   }
@@ -1362,6 +1535,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     defaultEnabled: false,
     implicitActivation: false,
     overwriteExistingFiles: false,
+    remoteHostingAccepted: false,
     liveActivation: false,
     productionDeployEnabled: false,
     mutatesGitHub: false,
@@ -1416,6 +1590,8 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       copilotCloudAgentSupported: true,
       copilotSdkPinnedVersion: '2.0.3',
       copilotCloudAutomationsSupported: visibility === 'private' || visibility === 'internal',
+      mcpLoopbackOnly: true,
+      remoteHostingAccepted: false,
       perRepoAiCreditHardStopRequired: true,
       paidOverageAllowed: false
     }),
@@ -1449,6 +1625,8 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
             includeDependabot: optIn.includeDependabot,
             copiedMjsFiles: 0,
             universalIssueClaimLockPreserved: true,
+            loopbackOnlyMcp: true,
+            remoteHostingAccepted: false,
             availableComponents: AVAILABLE_OPT_IN_COMPONENT_IDS,
             blockedComponents: BLOCKED_OPT_IN_COMPONENTS
           })
@@ -1709,8 +1887,7 @@ export function evaluateConsumerOnboardingSuccess(input) {
   const optIn = parseOptInSelection(input);
   if (!optIn.ok) {
     if (optIn.kind === 'invalid') return denyBeforeStage1('SUCCESS_INPUT_INVALID');
-    if (optIn.kind === 'unsupported') return denyBeforeStage1('UNSUPPORTED_OPT_IN_COMPONENT');
-    return denyBeforeStage1('COMPONENT_CONTRACT_UNAVAILABLE');
+    return denyBeforeStage1('UNSUPPORTED_OPT_IN_COMPONENT');
   }
 
   const u = input.usability;
@@ -1759,13 +1936,22 @@ export function evaluateConsumerOnboardingSuccess(input) {
   if (!pkgCheck.valid) {
     return denyBeforeStage1(pkgCheck.reason);
   }
+  if (unavailableReusableAtPin(optIn.selectedComponents, pkgCheck.pinnedWorkflowSha).length > 0) {
+    return denyBeforeStage1('COMPONENT_CONTRACT_UNAVAILABLE');
+  }
+  const pkg = input.onboardingPackage;
+  if (hasReusableWorkflowCaller(optIn.selectedComponents) &&
+      reusableWorkflowPolicyIssue(pkg.policy) !== null) {
+    return denyBeforeStage1('REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE');
+  }
   const expectedPlannedPaths = [
     WORKFLOW_FILE_PATH,
     POLICY_FILE_PATH,
-    ...(optIn.selectedComponents.includes('copilot-setup-steps') ? [COPILOT_SETUP_STEPS_PATH] : []),
+    ...ONBOARDING_OPT_IN_COMPONENTS
+      .filter(comp => optIn.selectedComponents.includes(comp.id))
+      .map(comp => comp.targetPath),
     ...(optIn.includeDependabot ? [DEPENDABOT_FILE_PATH] : [])
   ];
-  const pkg = input.onboardingPackage;
   if (parsedPlan !== null &&
       (!sameData(parsedPlan.plannedPaths, expectedPlannedPaths) ||
         parsedPlan.includeDependabot !== optIn.includeDependabot ||
@@ -2204,6 +2390,7 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
 
   let queueLeaseState = 'unknown';
   const activeQueueLeaseIssues = new Set();
+  const expiredLeaseQueueIssues = new Set();
   const terminalQueueIssues = new Set();
   if (Object.hasOwn(backlogInput, 'workQueueLeases')) {
     const wq = backlogInput.workQueueLeases;
@@ -2260,6 +2447,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
           } else if (WORK_QUEUE_TERMINAL_STATUSES.has(entry.status) ||
                      entry.attempts >= entry.maxAttempts) {
             terminalQueueIssues.add(entry.issueNumber);
+          } else if (entry.status === 'leased') {
+            expiredLeaseQueueIssues.add(entry.issueNumber);
           }
         }
         if (Object.hasOwn(wq.ledger, 'archivedTerminal')) {
@@ -2323,6 +2512,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
       skipReason = 'ACTIVE_LINKED_PR_EXISTS';
     } else if (activeQueueLeaseIssues.has(issue.number)) {
       skipReason = 'ACTIVE_WORK_QUEUE_LEASE';
+    } else if (expiredLeaseQueueIssues.has(issue.number)) {
+      skipReason = 'WORK_QUEUE_LEASE_RECOVERY_REQUIRED';
     } else if (terminalQueueIssues.has(issue.number)) {
       skipReason = 'WORK_QUEUE_TERMINAL_OR_EXHAUSTED';
     } else if (Object.hasOwn(issue, 'touchesProtectedControlPlane') && issue.touchesProtectedControlPlane) {
