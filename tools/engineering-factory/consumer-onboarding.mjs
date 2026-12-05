@@ -261,10 +261,11 @@ const MAX_REUSABLE_WORKFLOW_CHECKS = 32;
 const REUSABLE_IDENTITY_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,79}$/;
 const ASCII_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const KNOWN_BOT_BASE_LOGINS = new Set([
-  'copilot-pull-request-reviewer',
   'copilot-swe-agent',
-  'github-actions',
-  'dependabot'
+  'copilot-pull-request-reviewer',
+  'anthropic-code-agent',
+  'openai-code-agent',
+  'github-actions'
 ]);
 const canonicalReviewerKey = login => {
   const lower = identity(login);
@@ -278,7 +279,9 @@ const reusableWorkflowPolicyIssue = policy => {
       policy.checks.length > MAX_REUSABLE_WORKFLOW_CHECKS) {
     return 'INVALID_GATE_POLICY_SCHEMA';
   }
-  if (policy.checks.some(c => c.name.length > 160 || ASCII_CONTROL_CHARS.test(c.name))) {
+  if (policy.checks.some(c =>
+    c.name.length > 160 || c.name.trim() !== c.name || ASCII_CONTROL_CHARS.test(c.name)
+  )) {
     return 'INVALID_REQUIRED_CHECKS';
   }
   if (!policy.reviewers.every(r => REUSABLE_IDENTITY_TOKEN.test(r)) ||

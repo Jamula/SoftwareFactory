@@ -2961,13 +2961,22 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
     'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE'
   );
 
-  // Additional reusable-workflow policy compatibility limits (check name bounds, reviewer canonical uniqueness, owner path/token limits)
+  // Additional reusable-workflow policy compatibility limits (check name bounds/whitespace, reviewer canonical uniqueness, owner path/token limits)
   for (const [override, expectedIssue] of [
     [{ checks: [{ name: 'a'.repeat(161), appId: 12345 }] }, 'INVALID_REQUIRED_CHECKS'],
+    [{ checks: [{ name: 'build-test ', appId: 12345 }] }, 'INVALID_REQUIRED_CHECKS'],
     [{ checks: [{ name: 'bad\u0007check', appId: 12345 }] }, 'INVALID_REQUIRED_CHECKS'],
     [{ reviewers: ['bad reviewer!'] }, 'INVALID_REVIEWERS'],
     [
       { reviewers: ['copilot-pull-request-reviewer', 'copilot-pull-request-reviewer[bot]'] },
+      'INVALID_REVIEWERS'
+    ],
+    [
+      { reviewers: ['anthropic-code-agent', 'anthropic-code-agent[bot]'] },
+      'INVALID_REVIEWERS'
+    ],
+    [
+      { reviewers: ['openai-code-agent', 'openai-code-agent[bot]'] },
       'INVALID_REVIEWERS'
     ],
     [{ owners: [{ prefix: 'src/', owner: 'bad owner!' }] }, 'INVALID_OWNERS'],
@@ -2990,6 +2999,16 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
     assert.equal(incompatible.reason, 'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE');
     assert.deepEqual(incompatible.blockers, [`reusable-workflow-policy-incompatible:${expectedIssue}`]);
   }
+  const dependabotAliasPlan = buildReadOnlyOnboardingPlan({
+    ...tooManyChecksDiscovery,
+    discoveredRepository: {
+      ...tooManyChecksDiscovery.discoveredRepository,
+      checks: [{ name: 'build-test', appId: 12345 }],
+      reviewers: ['dependabot', 'dependabot[bot]']
+    },
+    optInComponents: ['reusable-automode-enqueue']
+  });
+  assert.equal(dependabotAliasPlan.valid, true);
   for (const badPkgPolicy of [
     { ...allComponentsPlan.policy, repository: 'example/bad repo' },
     { ...allComponentsPlan.policy, defaultBranch: 'bad..branch' }
