@@ -5386,6 +5386,105 @@ test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and 
     closedIssuesSkipped: 0
   });
 
+  // Match closing fences against opening fence length and reject non-whitespace suffixes or inline spans
+  const nestedFenceExampleBody = [
+    '````markdown',
+    '```markdown',
+    '## Entry Criteria',
+    '- Fake entry inside nested 3-backtick example',
+    '```',
+    '## Entry Criteria',
+    '- Fake entry after inner 3-backtick fence that must not close 4-backtick outer fence',
+    '````text',
+    '## Exit Criteria',
+    '- Fake exit after 4-backtick line with non-whitespace suffix',
+    '## What Success Looks Like',
+    '- Fake success still inside 4-backtick outer fence',
+    '````'
+  ].join('\n');
+
+  const longerClosingAndInlineSpanBody = [
+    '````markdown',
+    '## Entry Criteria',
+    '- Fake entry inside 4-backtick fence',
+    '`````',
+    '```inline code span```',
+    '## Entry Criteria',
+    '- Real entry after 5-backtick closing fence and inline triple-backtick span',
+    '## Exit Criteria',
+    '- Real exit criteria',
+    '## What Success Looks Like',
+    '- Real success criteria'
+  ].join('\n');
+
+  const fenceLengthAudit = auditOnboardingIssuesAndMilestones({
+    inventoryComplete: true,
+    milestones: [
+      {
+        number: 1,
+        title: 'Nested example milestone',
+        state: 'open',
+        description: nestedFenceExampleBody
+      },
+      {
+        number: 2,
+        title: 'Longer closing fence milestone',
+        state: 'open',
+        description: longerClosingAndInlineSpanBody
+      }
+    ],
+    issues: [
+      {
+        number: 41,
+        title: 'Only quoted template inside 4-backtick fence',
+        state: 'open',
+        milestoneNumber: 2,
+        body: nestedFenceExampleBody
+      },
+      {
+        number: 42,
+        title: 'Closed by 5-backtick fence with inline triple-backtick span',
+        state: 'open',
+        milestoneNumber: 2,
+        body: longerClosingAndInlineSpanBody
+      }
+    ]
+  });
+
+  assert.equal(fenceLengthAudit.valid, true);
+  assert.equal(fenceLengthAudit.ready, false);
+  assert.equal(fenceLengthAudit.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+  assert.deepEqual(
+    fenceLengthAudit.milestoneFindings.map(m => [m.number, m.ready, m.reasons]),
+    [
+      [
+        1,
+        false,
+        [
+          'MILESTONE_MISSING_ENTRY_CRITERIA',
+          'MILESTONE_MISSING_EXIT_CRITERIA',
+          'MILESTONE_MISSING_SUCCESS_METRICS'
+        ]
+      ],
+      [2, true, []]
+    ]
+  );
+  assert.deepEqual(
+    fenceLengthAudit.issueFindings.map(i => [i.number, i.ready, i.reasons]),
+    [
+      [
+        41,
+        false,
+        [
+          'MISSING_ENTRY_CRITERIA',
+          'MISSING_EXIT_CRITERIA',
+          'MISSING_SUCCESS_METRICS'
+        ]
+      ],
+      [42, true, []]
+    ]
+  );
+
   // Fail closed on unapproved mutation request and incomplete inventory
   assert.equal(
     auditOnboardingIssuesAndMilestones({
@@ -5604,6 +5703,100 @@ test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and 
   assert.equal(planWithGappedAudit.mutatesGitHub, false);
   assert.equal(planWithGappedAudit.issueMilestoneAudit.remediationItems.length, 2);
   assert.ok(planWithGappedAudit.blockers.length === 2);
+
+  // Propagate embedded backlogDiscovery readiness gaps fail-closed into buildReadOnlyOnboardingPlan
+  const planWithBacklogAuditGaps = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    backlogDiscovery: {
+      inventoryComplete: true,
+      workQueueLeases: { repository: 'example/spellbook', repositoryId: 900202, state: 'absent' },
+      enforceIssueMilestoneReadiness: true,
+      milestones: [
+        {
+          number: 1,
+          title: 'Phase1 0.1.x',
+          state: 'open',
+          description: compliantMilestoneBody,
+          openIssues: 1,
+          closedIssues: 0
+        },
+        {
+          number: 2,
+          title: 'Phase2 0.2.x',
+          state: 'open',
+          description: '',
+          openIssues: 0,
+          closedIssues: 0
+        }
+      ],
+      issues: [
+        {
+          number: 10,
+          title: 'Eligible prioritized issue',
+          state: 'open',
+          milestoneNumber: 1,
+          body: compliantIssueBody,
+          assignees: [],
+          labels: ['priority:P1'],
+          hasOpenLinkedPr: false,
+          boundedScope: true,
+          touchesProtectedControlPlane: false,
+          unacceptedDependencyIssues: []
+        }
+      ],
+      userAgreedPriorityIssueNumbers: [10]
+    }
+  });
+  assert.equal(planWithBacklogAuditGaps.valid, false);
+  assert.equal(planWithBacklogAuditGaps.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+  assert.equal(planWithBacklogAuditGaps.mutatesGitHub, false);
+  assert.equal(planWithBacklogAuditGaps.backlogPlan.valid, true);
+  assert.equal(planWithBacklogAuditGaps.backlogPlan.planApprovalReady, false);
+  assert.equal(planWithBacklogAuditGaps.issueMilestoneAudit.ready, false);
+  assert.deepEqual(planWithBacklogAuditGaps.blockers, [
+    'milestone:2:MILESTONE_MISSING_ENTRY_CRITERIA,MILESTONE_MISSING_EXIT_CRITERIA,MILESTONE_MISSING_SUCCESS_METRICS'
+  ]);
+
+  // Passing embedded backlogDiscovery readiness audit preserves READ_ONLY_ONBOARDING_PLAN_READY
+  const planWithBacklogAuditReady = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    backlogDiscovery: {
+      inventoryComplete: true,
+      workQueueLeases: { repository: 'example/spellbook', repositoryId: 900202, state: 'absent' },
+      enforceIssueMilestoneReadiness: true,
+      milestones: [
+        {
+          number: 1,
+          title: 'Phase1 0.1.x',
+          state: 'open',
+          description: compliantMilestoneBody,
+          openIssues: 1,
+          closedIssues: 0
+        }
+      ],
+      issues: [
+        {
+          number: 10,
+          title: 'Eligible prioritized issue',
+          state: 'open',
+          milestoneNumber: 1,
+          body: compliantIssueBody,
+          assignees: [],
+          labels: ['priority:P1'],
+          hasOpenLinkedPr: false,
+          boundedScope: true,
+          touchesProtectedControlPlane: false,
+          unacceptedDependencyIssues: []
+        }
+      ],
+      userAgreedPriorityIssueNumbers: [10]
+    }
+  });
+  assert.equal(planWithBacklogAuditReady.valid, true);
+  assert.equal(planWithBacklogAuditReady.reason, 'READ_ONLY_ONBOARDING_PLAN_READY');
+  assert.equal(planWithBacklogAuditReady.backlogPlan.issueMilestoneAudit.ready, true);
+  assert.equal(planWithBacklogAuditReady.backlogPlan.planApprovalReady, true);
+  assert.equal(Object.hasOwn(planWithBacklogAuditReady, 'issueMilestoneAudit'), false);
 
   assert.equal(
     buildReadOnlyOnboardingPlan({

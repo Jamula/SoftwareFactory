@@ -1274,6 +1274,13 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     telemetryConsent = consentCheck;
   }
 
+  const formatAuditBlockers = audit =>
+    Object.freeze(
+      audit.remediationItems.map(
+        item => `${item.targetType}:${item.number}:${item.reasons.join(',')}`
+      )
+    );
+
   let backlogPlan = null;
   if (Object.hasOwn(discoveryInput, 'backlogDiscovery')) {
     const prioritized = prioritizeConsumerOnboardingBacklog(discoveryInput.backlogDiscovery, {
@@ -1282,6 +1289,13 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     });
     if (!prioritized.valid) {
       return denyDiscovery(prioritized.reason);
+    }
+    if (Object.hasOwn(prioritized, 'issueMilestoneAudit') && !prioritized.issueMilestoneAudit.ready) {
+      return denyDiscovery(prioritized.issueMilestoneAudit.reason, {
+        backlogPlan: prioritized,
+        issueMilestoneAudit: prioritized.issueMilestoneAudit,
+        blockers: formatAuditBlockers(prioritized.issueMilestoneAudit)
+      });
     }
     backlogPlan = prioritized;
   }
@@ -1295,11 +1309,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     if (!audited.ready) {
       return denyDiscovery(audited.reason, {
         issueMilestoneAudit: audited,
-        blockers: Object.freeze(
-          audited.remediationItems.map(
-            item => `${item.targetType}:${item.number}:${item.reasons.join(',')}`
-          )
-        )
+        blockers: formatAuditBlockers(audited)
       });
     }
     issueMilestoneAuditReport = audited;
@@ -2226,20 +2236,29 @@ const parseReadinessSections = markdown => {
   const cleaned = stripHtmlComments(markdown);
   let inFence = false;
   let fenceChar = '';
+  let fenceLength = 0;
   let activeSection = null;
   let activeLevel = 0;
   for (const rawLine of cleaned.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
-    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
     if (fenceMatch !== null) {
+      const [, marker, rest] = fenceMatch;
       if (!inFence) {
-        inFence = true;
-        fenceChar = fenceMatch[1][0];
-      } else if (fenceMatch[1][0] === fenceChar) {
-        inFence = false;
-        fenceChar = '';
+        if (marker[0] !== '`' || !rest.includes('`')) {
+          inFence = true;
+          fenceChar = marker[0];
+          fenceLength = marker.length;
+          continue;
+        }
+      } else {
+        if (marker[0] === fenceChar && marker.length >= fenceLength && rest.length === 0) {
+          inFence = false;
+          fenceChar = '';
+          fenceLength = 0;
+        }
+        continue;
       }
-      continue;
     }
     if (inFence) continue;
     const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trimmed);
