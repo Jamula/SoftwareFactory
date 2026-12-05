@@ -9,12 +9,20 @@ import {
   isValidWorkQueueLeaseEntry,
   validateOnboardingConsent
 } from '../engineering-coordinator/work-queue-cas.mjs';
+import {
+  ISSUE_READINESS_REASON_CODES,
+  auditRepositoryIssueReadiness,
+  evaluateIssueReadiness
+} from './issue-event.mjs';
 
 export {
   ACTIVE_ISSUE_CLAIM_LABELS,
   AUTHORIZED_CLAIM_BOT_LOGIN,
+  ISSUE_READINESS_REASON_CODES,
   PRIMARY_ISSUE_CLAIM_LABEL,
+  auditRepositoryIssueReadiness,
   buildIssueClaimStampPayload,
+  evaluateIssueReadiness,
   evaluateUniversalIssueClaim
 };
 
@@ -43,6 +51,7 @@ export const BILLING_METERS = Object.freeze([
 
 const TOP_LEVEL_KEYS = new Set([
   'stop',
+  'repository',
   'repositoryId',
   'approvedRepositoryId',
   'repositoryVisibility',
@@ -57,7 +66,8 @@ const TOP_LEVEL_KEYS = new Set([
   'candidate',
   'onboardingConsent',
   'workQueueLeases',
-  'enforceUniversalClaim'
+  'enforceUniversalClaim',
+  'enforceIssueReadiness'
 ]);
 const MODEL_KEYS = new Set(['id', 'allowlist', 'verifiedAvailable', 'provider']);
 const HARNESS_KEYS = new Set(['kind', 'verified', 'sdkVersion', 'agentLogin']);
@@ -121,7 +131,8 @@ const CANDIDATE_KEYS = new Set([
   'leaseGeneration',
   'leaseExpiresAtMs',
   'githubIssue',
-  'expiredBotLease'
+  'expiredBotLease',
+  'issueReadiness'
 ]);
 const WORK_QUEUE_LEASE_KEYS = new Set([
   'workId',
@@ -558,9 +569,12 @@ function evaluateCandidateAndPool(
   accounting,
   ghAwCaps,
   expectedRepositoryId,
+  expectedRepository,
+  consentRepository,
   harnessKind,
   workQueueLeases,
-  requireUniversalBundle
+  requireUniversalBundle,
+  requireIssueReadiness
 ) {
   if (!plainObject(candidate, CANDIDATE_KEYS) || !positive(candidate.issue) ||
       !validOptionalPr(candidate) || !validLane(candidate.lane) ||
@@ -761,6 +775,38 @@ function evaluateCandidateAndPool(
     return {error: deny('INVALID_CANDIDATE', 'ISSUE_CLAIM_SNAPSHOT_REQUIRED', actualWorkerMax)};
   }
 
+  let verifiedIssueReadiness = null;
+  if (Object.hasOwn(candidate, 'issueReadiness')) {
+    const readinessRes = evaluateIssueReadiness(candidate.issueReadiness);
+    if (readinessRes.reason === 'INVALID_ISSUE_READINESS_INPUT' || readinessRes.number !== candidate.issue) {
+      return {error: deny('INVALID_CANDIDATE', 'INVALID_ISSUE_READINESS_INPUT', actualWorkerMax)};
+    }
+    const repoParts = typeof expectedRepository === 'string' ? expectedRepository.split('/') : [];
+    if (repoParts.length !== 2 || !repoParts.every(validSlug) ||
+        (consentRepository !== null && consentRepository.toLowerCase() !== expectedRepository.toLowerCase()) ||
+        candidate.issueReadiness.repositoryId !== expectedRepositoryId ||
+        typeof candidate.issueReadiness.repository_url !== 'string' ||
+        candidate.issueReadiness.repository_url.toLowerCase() !==
+          `https://api.github.com/repos/${expectedRepository}`.toLowerCase()) {
+      return {error: deny('INVALID_CANDIDATE', 'INVALID_ISSUE_READINESS_INPUT', actualWorkerMax)};
+    }
+    if (readinessRes.reason === 'ISSUE_NOT_OPEN') {
+      return {error: deny('INVALID_CANDIDATE', 'ISSUE_NOT_OPEN', actualWorkerMax)};
+    }
+    if (!readinessRes.ready) {
+      return {
+        error: deny('POLICY_UNKNOWN', readinessRes.reason, actualWorkerMax, readinessRes.reasons.join(','))
+      };
+    }
+    verifiedIssueReadiness = Object.freeze({
+      ready: true,
+      reason: 'ISSUE_READY',
+      milestoneNumber: readinessRes.milestoneNumber
+    });
+  } else if (requireIssueReadiness) {
+    return {error: deny('INVALID_CANDIDATE', 'ISSUE_READINESS_SNAPSHOT_REQUIRED', actualWorkerMax)};
+  }
+
   if (invalidActiveCommitments) {
     return {error: deny('BUDGET_UNKNOWN', 'RESERVATION_COMMITMENTS_UNKNOWN', actualWorkerMax)};
   }
@@ -812,7 +858,8 @@ function evaluateCandidateAndPool(
     netRemainingAiCredits: accounting.remainingIncludedAiCredits - committedAiCredits,
     netRemainingPremiumRequests: accounting.remainingIncludedPremiumRequests - committedPremiumRequests,
     totalBatchAiCredits,
-    totalBatchPremiumRequests
+    totalBatchPremiumRequests,
+    issueReadiness: verifiedIssueReadiness
   };
 }
 
@@ -832,7 +879,9 @@ function evaluateCloudAgentAdmissionCore(input, forceAutonomous) {
   if (!plainObject(input, TOP_LEVEL_KEYS) || !Object.hasOwn(input, 'stop') ||
       typeof input.stop !== 'boolean' ||
       (Object.hasOwn(input, 'enforceUniversalClaim') && typeof input.enforceUniversalClaim !== 'boolean') ||
-      (forceAutonomous && input.enforceUniversalClaim === false)) {
+      (forceAutonomous && input.enforceUniversalClaim === false) ||
+      (Object.hasOwn(input, 'enforceIssueReadiness') && typeof input.enforceIssueReadiness !== 'boolean') ||
+      (forceAutonomous && input.enforceIssueReadiness === false)) {
     return deny('EVIDENCE_UNKNOWN', 'ADMISSION_INPUT_INVALID');
   }
   if (input.stop) {
@@ -893,6 +942,7 @@ function evaluateCloudAgentAdmissionCore(input, forceAutonomous) {
     if (consentDenial) return consentDenial;
   }
 
+  const requireIssueReadiness = forceAutonomous || input.enforceIssueReadiness === true;
   const workQueueLeases = Object.hasOwn(input, 'workQueueLeases') ? input.workQueueLeases : undefined;
   const poolCheck = evaluateCandidateAndPool(
     input.candidate,
@@ -901,9 +951,12 @@ function evaluateCloudAgentAdmissionCore(input, forceAutonomous) {
     billingCheck.accounting,
     billingCheck.ghAwCaps,
     input.repositoryId,
+    input.repository,
+    requireUniversalBundle ? input.onboardingConsent.repository : null,
     input.harness.kind,
     workQueueLeases,
-    requireUniversalBundle
+    requireUniversalBundle,
+    requireIssueReadiness
   );
   if (poolCheck.error) return poolCheck.error;
 
@@ -921,6 +974,7 @@ function evaluateCloudAgentAdmissionCore(input, forceAutonomous) {
     admissionCode: 'CLOUD_AGENT_SHADOW_ADMITTED',
     repositoryId: input.repositoryId,
     repositoryVisibility: input.repositoryVisibility,
+    ...(poolCheck.issueReadiness !== null ? {issueReadiness: poolCheck.issueReadiness} : {}),
     capabilities: Object.freeze({
       model: input.model.id,
       harness: input.harness.kind,

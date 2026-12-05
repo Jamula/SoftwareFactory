@@ -25,6 +25,19 @@ export {
   evaluateUniversalIssueClaim
 };
 
+export const ISSUE_READINESS_MAX_BODY_BYTES = 262_144;
+export const ISSUE_READINESS_MAX_BATCH_SIZE = 1000;
+export const ISSUE_READINESS_REASON_CODES = Object.freeze([
+  'ISSUE_READY',
+  'INVALID_ISSUE_READINESS_INPUT',
+  'ISSUE_NOT_OPEN',
+  'MISSING_MILESTONE',
+  'MILESTONE_NOT_OPEN',
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+]);
+
 const blocked = reason => ({shadow: true, evidenceComplete: false, reason});
 const blockedTrigger = reason => ({shadow: true, evidenceComplete: false, reconciled: false, reason});
 const issueOptionKeys = [
@@ -323,4 +336,352 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
     repositoryId, number, state: current.state, workflowSha, runId: observed.deliveryId,
     observedMs: finishedAt - startedAt
   };
+}
+
+const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const BODY_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const EMPTY_PLACEHOLDER_RE = /^(?:no response|n\/a|na|none|tbd|todo|pending|placeholder|\.+|-+)$/i;
+const READINESS_HEADING_MAP = new Map([
+  ['entry criteria', 'entryCriteria'],
+  ['exit criteria', 'exitCriteria'],
+  ['acceptance criteria', 'exitCriteria'],
+  ['what success looks like', 'successMetrics'],
+  ['success metrics', 'successMetrics']
+]);
+const READINESS_OPTION_KEYS = new Set(['maxBodyBytes']);
+const AUDIT_OPTION_KEYS = new Set(['maxBodyBytes', 'maxIssues']);
+
+function isStrictPlainObject(value, maxKeys = 64) {
+  if (value === null || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const keys = Reflect.ownKeys(value);
+  if (keys.length > maxKeys) return false;
+  for (const key of keys) {
+    if (typeof key !== 'string') return false;
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (desc === undefined || desc.enumerable !== true || !Object.hasOwn(desc, 'value')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseReadinessOptions(options, allowedKeys) {
+  if (options === undefined) {
+    return {ok: true, maxBodyBytes: ISSUE_READINESS_MAX_BODY_BYTES, maxIssues: ISSUE_READINESS_MAX_BATCH_SIZE};
+  }
+  if (!isStrictPlainObject(options, 8)) return {ok: false};
+  for (const key of Reflect.ownKeys(options)) {
+    if (!allowedKeys.has(key)) return {ok: false};
+  }
+  let maxBodyBytes = ISSUE_READINESS_MAX_BODY_BYTES;
+  if (Object.hasOwn(options, 'maxBodyBytes')) {
+    if (!positive(options.maxBodyBytes) || options.maxBodyBytes > ISSUE_READINESS_MAX_BODY_BYTES) {
+      return {ok: false};
+    }
+    maxBodyBytes = options.maxBodyBytes;
+  }
+  let maxIssues = ISSUE_READINESS_MAX_BATCH_SIZE;
+  if (Object.hasOwn(options, 'maxIssues')) {
+    if (!positive(options.maxIssues) || options.maxIssues > ISSUE_READINESS_MAX_BATCH_SIZE) {
+      return {ok: false};
+    }
+    maxIssues = options.maxIssues;
+  }
+  return {ok: true, maxBodyBytes, maxIssues};
+}
+
+function stripHtmlCommentsFromLine(rawLine, inComment) {
+  let out = '';
+  let pos = 0;
+  let inside = inComment;
+  while (pos < rawLine.length) {
+    if (inside) {
+      const end = rawLine.indexOf('-->', pos);
+      if (end === -1) return {line: out, inComment: true};
+      pos = end + 3;
+      inside = false;
+    } else {
+      const start = rawLine.indexOf('<!--', pos);
+      if (start === -1) {
+        out += rawLine.slice(pos);
+        break;
+      }
+      out += rawLine.slice(pos, start);
+      pos = start + 4;
+      inside = true;
+    }
+  }
+  return {line: out, inComment: inside};
+}
+
+function hasSubstantiveContent(lines) {
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || /^#{1,6}\s/.test(line) || /^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) continue;
+    let stripped = line
+      .replace(/^(?:>\s*)+/, '')
+      .replace(/^(?:[-*+]|\d+[.)])\s*/, '')
+      .replace(/^\[[ xX]\]\s*/, '')
+      .replace(/<[^<>]*>/g, tag =>
+        /^<[a-z][a-z0-9+.-]{1,31}:[^<>\s]*>$/i.test(tag) ||
+        /^<[^<>\s@]+@[^<>\s@]+>$/.test(tag) ? tag : '')
+      .replace(/&(?:[a-z][a-z0-9]*|#x?[\da-f]+);?/gi, '')
+      .replace(/[\p{Cf}\uFE00-\uFE0F]/gu, '')
+      .trim();
+    let start = 0;
+    let end = stripped.length;
+    while (start < end && '*_`~'.includes(stripped[start])) start++;
+    while (end > start && '*_`~'.includes(stripped[end - 1])) end--;
+    stripped = stripped.slice(start, end).trim();
+    if (/[\p{L}\p{N}]/u.test(stripped) && !EMPTY_PLACEHOLDER_RE.test(stripped)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseIssueReadinessSections(body) {
+  const collected = {entryCriteria: [], exitCriteria: [], successMetrics: []};
+  let activeSection = null;
+  let activeLevel = 0;
+  let fenceChar = null;
+  let fenceLen = 0;
+  let inComment = false;
+  for (const rawLine of body.split(/\r?\n/)) {
+    if (fenceChar !== null) {
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen &&
+          rawLine.trim().slice(closeMatch[1].length).trim() === '') {
+        fenceChar = null;
+        fenceLen = 0;
+      } else if (activeSection !== null) {
+        collected[activeSection].push(rawLine);
+      }
+      continue;
+    }
+    if (!inComment) {
+      const openMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
+      if (openMatch) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        continue;
+      }
+    }
+    const stripped = stripHtmlCommentsFromLine(rawLine, inComment);
+    inComment = stripped.inComment;
+    const line = stripped.line;
+    if (!inComment) {
+      const openAfterComment = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (openAfterComment) {
+        fenceChar = openAfterComment[1][0];
+        fenceLen = openAfterComment[1].length;
+        continue;
+      }
+    }
+    const headingMatch = /^ {0,3}(#{1,4})[ \t]+/.exec(line);
+    if (headingMatch && !/[\r\u2028\u2029]/.test(line)) {
+      const level = headingMatch[1].length;
+      let heading = line.slice(headingMatch[0].length).trimEnd();
+      let end = heading.length;
+      while (end > 0 && heading[end - 1] === '#') end--;
+      if (end < heading.length && end > 0 && /[ \t]/.test(heading[end - 1])) {
+        heading = heading.slice(0, end).trimEnd();
+      }
+      end = heading.length;
+      while (end > 0 && heading[end - 1] === ':') end--;
+      heading = heading.slice(0, end);
+      const normalizedHeading = heading
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+      const matchedSection = READINESS_HEADING_MAP.get(normalizedHeading) ?? null;
+      if (matchedSection !== null) {
+        activeSection = matchedSection;
+        activeLevel = level;
+      } else if (activeSection !== null && level <= activeLevel) {
+        activeSection = null;
+        activeLevel = 0;
+      }
+      continue;
+    }
+    if (activeSection !== null) {
+      collected[activeSection].push(line);
+    }
+  }
+  return {
+    entryCriteria: hasSubstantiveContent(collected.entryCriteria),
+    exitCriteria: hasSubstantiveContent(collected.exitCriteria),
+    successMetrics: hasSubstantiveContent(collected.successMetrics)
+  };
+}
+
+function invalidReadinessResult() {
+  return Object.freeze({
+    shadow: true,
+    mutatesGitHub: false,
+    ready: false,
+    reason: 'INVALID_ISSUE_READINESS_INPUT',
+    reasons: Object.freeze(['INVALID_ISSUE_READINESS_INPUT']),
+    number: null,
+    milestoneNumber: null,
+    checks: Object.freeze({
+      milestone: false,
+      entryCriteria: false,
+      exitCriteria: false,
+      successMetrics: false
+    })
+  });
+}
+
+export function evaluateIssueReadiness(issue, options = undefined) {
+  const parsedOpts = parseReadinessOptions(options, READINESS_OPTION_KEYS);
+  if (!parsedOpts.ok || !isStrictPlainObject(issue, 64)) return invalidReadinessResult();
+  if (Object.hasOwn(issue, 'pull_request') || Object.hasOwn(issue, 'milestones')) {
+    return invalidReadinessResult();
+  }
+  if (!positive(issue.number)) return invalidReadinessResult();
+
+  if (!Object.hasOwn(issue, 'state') || typeof issue.state !== 'string') return invalidReadinessResult();
+  const issueState = issue.state.toLowerCase();
+  if (issueState !== 'open' && issueState !== 'closed') return invalidReadinessResult();
+  if (Object.hasOwn(issue, 'title')) {
+    if (typeof issue.title !== 'string' || issue.title.trim().length === 0 ||
+        issue.title.length > 512 || SINGLE_LINE_CONTROL_RE.test(issue.title)) {
+      return invalidReadinessResult();
+    }
+  }
+  if (!Object.hasOwn(issue, 'body') || (issue.body !== null && typeof issue.body !== 'string')) {
+    return invalidReadinessResult();
+  }
+  const bodyText = issue.body ?? '';
+  if (Buffer.byteLength(bodyText, 'utf8') > parsedOpts.maxBodyBytes || BODY_CONTROL_RE.test(bodyText)) {
+    return invalidReadinessResult();
+  }
+
+  let milestoneStatus = 'missing';
+  let milestoneNumber = null;
+  if (Object.hasOwn(issue, 'milestone') && issue.milestone !== null && issue.milestone !== undefined) {
+    if (!isStrictPlainObject(issue.milestone, 64)) return invalidReadinessResult();
+    const mTitle = issue.milestone.title;
+    const mState = issue.milestone.state;
+    if (typeof mTitle !== 'string' || mTitle.trim().length === 0 || mTitle.length > 256 ||
+        SINGLE_LINE_CONTROL_RE.test(mTitle) || typeof mState !== 'string') {
+      return invalidReadinessResult();
+    }
+    const loweredMState = mState.toLowerCase();
+    if (loweredMState !== 'open' && loweredMState !== 'closed') return invalidReadinessResult();
+    if (Object.hasOwn(issue.milestone, 'number')) {
+      if (!positive(issue.milestone.number)) return invalidReadinessResult();
+      milestoneNumber = issue.milestone.number;
+    }
+    milestoneStatus = loweredMState;
+  }
+
+  if (issueState !== 'open') {
+    return Object.freeze({
+      shadow: true,
+      mutatesGitHub: false,
+      ready: false,
+      reason: 'ISSUE_NOT_OPEN',
+      reasons: Object.freeze(['ISSUE_NOT_OPEN']),
+      number: issue.number,
+      milestoneNumber,
+      checks: Object.freeze({
+        milestone: false,
+        entryCriteria: false,
+        exitCriteria: false,
+        successMetrics: false
+      })
+    });
+  }
+
+  const sections = parseIssueReadinessSections(bodyText);
+  const reasons = [];
+  if (milestoneStatus === 'missing') reasons.push('MISSING_MILESTONE');
+  else if (milestoneStatus === 'closed') reasons.push('MILESTONE_NOT_OPEN');
+  if (!sections.entryCriteria) reasons.push('MISSING_ENTRY_CRITERIA');
+  if (!sections.exitCriteria) reasons.push('MISSING_EXIT_CRITERIA');
+  if (!sections.successMetrics) reasons.push('MISSING_SUCCESS_METRICS');
+
+  const ready = reasons.length === 0;
+  return Object.freeze({
+    shadow: true,
+    mutatesGitHub: false,
+    ready,
+    reason: ready ? 'ISSUE_READY' : reasons[0],
+    reasons: Object.freeze(reasons),
+    number: issue.number,
+    milestoneNumber,
+    checks: Object.freeze({
+      milestone: milestoneStatus === 'open',
+      entryCriteria: sections.entryCriteria,
+      exitCriteria: sections.exitCriteria,
+      successMetrics: sections.successMetrics
+    })
+  });
+}
+
+function invalidAuditResult() {
+  return Object.freeze({
+    shadow: true,
+    mutatesGitHub: false,
+    valid: false,
+    ready: false,
+    reason: 'INVALID_ISSUE_READINESS_INPUT',
+    totalCount: 0,
+    readyCount: 0,
+    blockedCount: 0,
+    results: Object.freeze([]),
+    reasonCounts: Object.freeze({})
+  });
+}
+
+export function auditRepositoryIssueReadiness(issues, options = undefined) {
+  const parsedOpts = parseReadinessOptions(options, AUDIT_OPTION_KEYS);
+  if (!parsedOpts.ok || !isDenseDataArray(issues, parsedOpts.maxIssues)) {
+    return invalidAuditResult();
+  }
+  const evalOpts = {maxBodyBytes: parsedOpts.maxBodyBytes};
+  const results = [];
+  const seenNumbers = new Set();
+  const counts = new Map();
+  let readyCount = 0;
+
+  for (let i = 0; i < issues.length; i++) {
+    const res = evaluateIssueReadiness(issues[i], evalOpts);
+    if (res.reason === 'INVALID_ISSUE_READINESS_INPUT' || seenNumbers.has(res.number)) {
+      return invalidAuditResult();
+    }
+    seenNumbers.add(res.number);
+    results.push(res);
+    if (res.ready) {
+      readyCount++;
+    } else {
+      for (const code of res.reasons) {
+        counts.set(code, (counts.get(code) ?? 0) + 1);
+      }
+    }
+  }
+
+  const sortedCounts = {};
+  for (const key of [...counts.keys()].sort()) {
+    sortedCounts[key] = counts.get(key);
+  }
+  const blockedCount = results.length - readyCount;
+  return Object.freeze({
+    shadow: true,
+    mutatesGitHub: false,
+    valid: true,
+    ready: blockedCount === 0,
+    reason: blockedCount === 0 ? 'ALL_ISSUES_READY' : 'ISSUE_READINESS_GAPS_FOUND',
+    totalCount: results.length,
+    readyCount,
+    blockedCount,
+    results: Object.freeze(results),
+    reasonCounts: Object.freeze(sortedCounts)
+  });
 }
