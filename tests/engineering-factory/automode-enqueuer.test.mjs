@@ -1322,6 +1322,10 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
         '  return origReadFileSync.call(this, filePath, ...rest);',
         '};',
         'childProcess.execFileSync = function mockedExecFileSync(file, args = [], options) {',
+        '  if (file === "git" && args[0] === "rev-parse" && args.includes("HEAD")) {',
+        '    const state = JSON.parse(origReadFileSync(process.env.MOCK_GH_STATE_FILE, "utf8"));',
+        '    return `${state.checkoutSha ?? state.mainOid}\\n`;',
+        '  }',
         '  if (file !== "gh") return origExecFileSync.call(this, file, args, options);',
         '  const state = JSON.parse(origReadFileSync(process.env.MOCK_GH_STATE_FILE, "utf8"));',
         '  const repoId = state.repoId ?? 1471342715;',
@@ -1958,6 +1962,57 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       csharpApplyCalls.filter(args => args.join(' ').includes('enqueuePullRequest')).length,
       1
     );
+
+    // 8. Policy checkout drift (live main advanced past checkout SHA) fails closed in both evaluate and apply-queue-actions
+    const driftedMainOid = 'e'.repeat(40);
+    writeFileSync(logFile, '', 'utf8');
+    writeFileSync(ghOutputFile, '', 'utf8');
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        checkoutSha: mainOid,
+        mainOid: driftedMainOid,
+        mainChecks: buildChecks(mainCheckNames, driftedMainOid),
+        prChecks: buildChecks(prCheckNames, HEAD_A),
+        openPrNodes: [buildPrNode()],
+        candidatePr: buildPrNode(),
+        files: ['tools/engineering-factory/curated-lessons.mjs']
+      }),
+      'utf8'
+    );
+    const driftEvalOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', preloadHref, '--input-type=module', '-e', evaluateScript],
+        {cwd: join(here, '..', '..'), encoding: 'utf8', env: {...baseEnv, GITHUB_OUTPUT: ghOutputFile}}
+      ).trim()
+    );
+    assert.equal(driftEvalOut.mainHealthy, false);
+    assert.equal(driftEvalOut.enqueueCount, 0);
+    assert.match(readFileSync(ghOutputFile, 'utf8'), /^has_actions=false\n/);
+
+    writeFileSync(logFile, '', 'utf8');
+    assert.throws(
+      () => execFileSync(
+        process.execPath,
+        ['--import', preloadHref, '--input-type=module', '-e', applyScript],
+        {
+          cwd: join(here, '..', '..'),
+          encoding: 'utf8',
+          stdio: 'pipe',
+          env: {
+            ...baseEnv,
+            ACTIONS_JSON: JSON.stringify({
+              enqueue: [{number: 180, pullRequestId: 'PR_kwDOV7Loe88AAAA000180', expectedHeadOid: HEAD_A}],
+              updateBranch: []
+            })
+          }
+        }
+      ),
+      /Main health failed: POLICY_CHECKOUT_DRIFT/
+    );
+    const driftCalls = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    assert.equal(driftCalls.filter(args => args.join(' ').includes('enqueuePullRequest')).length, 0);
   } finally {
     rmSync(tempDir, {recursive: true, force: true});
   }

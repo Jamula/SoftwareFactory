@@ -238,7 +238,15 @@ jobs:
             return policy;
           }
 
-          function inspectProtectedMainHealth(policy, currentRunId) {
+          function readTrustedCheckoutSha() {
+            const sha = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {encoding: 'utf8'}).trim();
+            if (!VALID_SHA_RE.test(sha)) {
+              throw new Error('INVALID_POLICY_CHECKOUT_SHA');
+            }
+            return sha;
+          }
+
+          function inspectProtectedMainHealth(policy, currentRunId, policyCheckoutSha) {
             try {
               const [owner, name] = policy.repository.split('/');
               const mRes = ghJson([
@@ -263,7 +271,7 @@ jobs:
               if (!hasRefRule && !hasRuleset) return false;
               const mainOid = String(defBranch?.target?.oid ?? '');
               const refOid = String(repoNode?.mainRef?.target?.oid ?? '');
-              if (!VALID_SHA_RE.test(mainOid) || refOid !== mainOid) return false;
+              if (!VALID_SHA_RE.test(mainOid) || refOid !== mainOid || mainOid !== policyCheckoutSha) return false;
               if (defBranch?.target?.statusCheckRollup?.state !== 'SUCCESS') return false;
 
               const mainReqMap = new Map(policy.mainRequiredChecks.map(spec => [spec.name, spec.appId]));
@@ -334,9 +342,10 @@ jobs:
           const killSwitchActive = String(process.env.KILL_SWITCH ?? '').toLowerCase() === 'true';
           const automodeEnabled = String(process.env.AUTOMODE_ENABLED ?? 'true').toLowerCase() !== 'false';
           const branchUpdateSupported = String(process.env.BRANCH_UPDATE_SUPPORTED ?? '').toLowerCase() === 'true';
+          const policyCheckoutSha = readTrustedCheckoutSha();
           const policy = loadValidatedPolicy(repoSlug, repoId, policyPath);
           const [owner, name] = policy.repository.split('/');
-          const mainHealthy = inspectProtectedMainHealth(policy, currentRunId);
+          const mainHealthy = inspectProtectedMainHealth(policy, currentRunId, policyCheckoutSha);
 
           const rawPrs = [];
           let prCursor = null;
@@ -631,6 +640,10 @@ jobs:
               !isSafeRepoRelativePath(policyPath)) {
             throw new Error('Automode apply-queue-actions blocked by invalid workflow policy context');
           }
+          const policyCheckoutSha = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {encoding: 'utf8'}).trim();
+          if (!/^[0-9a-f]{40}$/.test(policyCheckoutSha)) {
+            throw new Error('Automode apply-queue-actions blocked by invalid policy checkout SHA');
+          }
           const parsedPolicy = parseRepositoryGatePolicyJson(readFileSync(policyPath, 'utf8'), {
             expectedRepositoryId: repoId
           });
@@ -800,6 +813,9 @@ jobs:
             const refOid = String(repoNode?.mainRef?.target?.oid ?? '');
             if (!SHA_RE.test(mainOid) || refOid !== mainOid) {
               throw new Error('Main health failed: MAIN_OID_INVALID');
+            }
+            if (mainOid !== policyCheckoutSha) {
+              throw new Error('Main health failed: POLICY_CHECKOUT_DRIFT');
             }
             if (defBranch?.target?.statusCheckRollup?.state !== 'SUCCESS') {
               throw new Error('Main health failed: MAIN_ROLLUP_NOT_SUCCESS');
