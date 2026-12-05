@@ -22,7 +22,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Workflow guide](workflows.md) | CI maintainers | Inventory of all 10 GitHub Actions / `gh-aw` workflows, `Default-Branch-Ruleset` `28054442`, and poison-safe CI caching |
 | [GitHub Agentic Workflows (`gh-aw`) orchestration](gh-aw-orchestration.md) | Orchestration engineers | `github/gh-aw` (`v1.2.2+`) `.md` → `.lock.yml` SHA-256 verification, `safe-outputs`, and `refs/heads/work-queue` non-force git-ref CAS |
 | [GitHub-hosted Copilot pilot](github-hosted-copilot-pilot.md) | Operators / billing owners | `#105` provider-level `$0` overage hard-stops (`1 AI credit = $0.01`), native `copilot-swe-agent[bot]` / Cloud Automations smoke receipts |
-| [Cloud Agent admission gate and unified CLI](cloud-agent-admission.md) | Orchestration engineers | `#7` fail-closed non-estimated AI-credit admission gate, worker ladder (`1→12`), and unified `run.mjs` CLI |
+| [Cloud Agent admission gate and unified CLI](cloud-agent-admission.md) | Orchestration engineers | `#7` fail-closed non-estimated AI-credit admission gate, `#194` universal GitHub-native issue claim lock (`#209` `337d25c`), worker ladder (`1→12`), and unified `run.mjs` CLI |
 | [Native merge queue readiness and PR merge latency SLO](merge-queue-readiness.md) | Maintainers | `ALLGREEN` Squash Merge Queue readiness, `merge_group` check parity, and eligible-to-merge latency evaluation |
 | [Protected squash simulation](shadow-protected-squash.md) | Engineers | Serialized expected-head squash state machine, GraphQL `enqueuePullRequest` builder, and post-merge `main` health gate |
 | [Queue inspection](queue-inspection.md) | Operators | Read-only protected Merge Queue diagnostics and candidate ordering |
@@ -41,23 +41,23 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Portable Engineering Coordinator](engineering-coordinator.md) | Engineers | Provider-neutral lane planner (`planner.mjs`), bounded TTL runner (`coordinator.mjs`), and closed project schema |
 | [Coordinator event journal](coordinator-event-journal.md) | Engineers | Bounded 10,000-entry deduplicated local SQLite reconciliation journal (`event-journal.mjs`) |
 | [Coordinator review provider](coordinator-review-provider.md) | Engineers | Atomic `repo:pr:head` Copilot review-request intent store and capacity-gated shadow review provider |
-| [Chief-of-staff handoff validation](chief-of-staff.md) | Orchestration engineers | `#214` bounded offline handoff-reference evaluator verifying identity, freshness, and observations without treating session summaries as authority |
+| [Chief-of-staff handoff validation](chief-of-staff.md) | Orchestration engineers | `#214` bounded offline handoff-reference evaluator (`#216`) verifying identity, freshness, and observations without treating session summaries as authority (durable hosted chief-of-staff execution planned/owner-gated in `#214`) |
 | [Durable local shadow host](local-shadow-host.md) | Developers | Local SQLite-fenced shadow tick harness (`local-shadow-host.mjs`) for offline testing |
-| [SoftwareFactory live board Canvas](factory-board-canvas.md) | Developers / operators | `#135` read-only `.github/extensions/factory-board` live milestones, issue activity, PR checks/reviews, and merge-queue status board |
-| [Hosted Live Board dashboard](hosted-dashboard.md) | Operators / stakeholders | `#180` zero-spend CSP-hardened static GitHub Pages bundle for the SoftwareFactory Live Board |
-| [MCP server and multi-agent isolation connector](mcp-multi-agent-connector.md) | Engineers | `#136` (`M02.06 P2` deferred) read-only MCP tool boundary and external-gate isolation for Codex/Claude connectors |
+| [SoftwareFactory live board Canvas](factory-board-canvas.md) | Developers / operators | `#135` / `#203` (`#222` `b44def3`) read-only `.github/extensions/factory-board` live milestones, 6 contract-derived `#kpi-grid` KPI/SLO cards, issue activity, PR checks/reviews, and merge-queue status board |
+| [Hosted Live Board dashboard](hosted-dashboard.md) | Operators / stakeholders | `#180` / `#203` (`#222` `b44def3`) zero-spend CSP-hardened static GitHub Pages bundle with `#kpi-grid` KPI/SLO cards for the SoftwareFactory Live Board |
+| [MCP server and multi-agent isolation connector](mcp-multi-agent-connector.md) | Engineers | `#197` (`#215` `2ecfe18` / `#221` `3c193af`) read-only `stdio` + loopback Streamable HTTP MCP server & `.vscode/mcp.json` (external remote hosting planned/owner-gated) and `#136` (`M02.06 P2` deferred) external-gate isolation for Codex/Claude connectors |
 
 ## 4. KPIs, observability, Aspire `17.0.0`, CI acceleration, and Kaizen (`M01.02` / `M02`)
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, repo-context usage attribution vs. account-level `$0` billing boundary, per-repo Live Board & `stdio` / loopback HTTP MCP surfaces, and centralized cumulative Kaizen learning (implemented vs. planned) |
+| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, repo-context usage attribution vs. account-level `$0` billing boundary, Live Board `#kpi-grid` cards (`#222`) & `stdio` / loopback HTTP MCP (`.vscode/mcp.json`, `#215`/`#221`), and offline vs. planned centralized Kaizen learning (`#213`/`#219`; `#205` live transport planned) |
 | [Local development and observability](local-development.md) | Developers / operators | Aspire `17.0.0` AppHost (`apphost.cs`), loopback OTLP traces/metrics/logs, and zero-Python verification |
 | [Local Aspire synthetic smoke](aspire-synthetic-smoke.md) | Developers | Step-by-step local Aspire AppHost launch, `STOPPED` + `LOCAL_SDK_SHUTDOWN_COMPLETE` markers, and clean stop |
 | [Local telemetry acceptance](aspire-telemetry-acceptance.md) | Platform engineers | `#17` / `#118` Linux ZIP export, Windows HTTPS API readback, and `Run`-mode SQLite metric persistence verification |
 | [Aspire consumer reference](aspire-consumer-reference.md) | Consumer owners | Reference pattern for isolated consumer AppHost/OTLP adoption without cross-repo secrets or remote collectors |
 | [Optional workstation compatibility](workstation-compatibility.md) | Developers | `#66` (`M02.05 P2` non-blocking) offline workstation preflight and OS-neutral verification |
-| [Anti-rogue causal audit, AI-credit scorecard, and Kaizen loop](anti-rogue-and-optimistic-improvement.md) | Owners / security / operators | `#9` 9-link W3C `traceparent` audit, `#18` AI-credit scorecard, and `#137` bounded `>=5`-outcome Kaizen improvement/rollback loop |
+| [Anti-rogue causal audit, AI-credit scorecard, and Kaizen loop](anti-rogue-and-optimistic-improvement.md) | Owners / security / operators | `#9` 9-link W3C `traceparent` audit, `#195` policy reviewer allowlists (`#220` `e4f9701`), `#18` AI-credit scorecard, `#205` offline cross-consumer quarantine (`#213`/`#219`; live transport planned), and `#137` bounded `>=5`-outcome Kaizen improvement/rollback loop |
 | [Consolidated CI migration](ci-consolidation.md) | CI maintainers | `#15` poison-safe exact-lockfile `~/.npm` + `NuGet` + `Aspire.Cli 17.0.0` caching and deduplicated check topology |
 | [Change-aware validation](change-aware-validation.md) | Engineers | `#15` subsystem contract-graph fast-feedback planning without weakening full required merge gates |
 | [Engineering velocity program](engineering-velocity.md) | All contributors | Measured bottleneck register, review-batching protocol, and prioritized speed experiments |
@@ -71,7 +71,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (implemented vs. planned): independent repo-owned workflows/policies/pins/approvals/budgets, shared-workflow availability dependency, durable `"go"` gate, per-repo Live Board, and `1`-commit rollback |
+| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (shipped vs. planned): portable `softwarefactory-onboard` package (`#212`), universal claim lock (`#209`), reusable workflows & reviewer allowlists (`#208`/`#220`), durable `"go"` gate, Live Board `#kpi-grid` (`#222`), and `1`-commit rollback |
 | [Consumer onboarding reference](consumer-onboarding.md) | Repository owners / maintainers | `#13` 3-stage onboarding rubric (`Discovery <=5 min` → `Stage 1 Shadow PR <=15 min` → `Stage 2 @copilot Merge`), public/private matrix, and `M03` Spellbook / `M04` FamilyTree / `M05` FamilyHub pilot gates |
 | [Consumer adoption contract](consumer-adoption-contract.md) | Security / consumer leads | Version-1 onboarding package verification, dual 40-hex SHA pins (`consumer-shadow-tests.yml`), 6 shadow denials, and `1`-commit independent rollback |
 
