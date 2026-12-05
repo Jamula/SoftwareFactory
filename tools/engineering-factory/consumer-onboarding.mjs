@@ -721,6 +721,7 @@ const DISCOVERY_INPUT_KEYS = new Set([
   'optInComponents',
   'includeDependabot',
   'backlogDiscovery',
+  'issueMilestoneAudit',
   'valueMilestonePlan',
   'telemetryOptIn',
   'mandatorySettings',
@@ -1273,6 +1274,13 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     telemetryConsent = consentCheck;
   }
 
+  const formatAuditBlockers = audit =>
+    Object.freeze(
+      audit.remediationItems.map(
+        item => `${item.targetType}:${item.number}:${item.reasons.join(',')}`
+      )
+    );
+
   let backlogPlan = null;
   if (Object.hasOwn(discoveryInput, 'backlogDiscovery')) {
     const prioritized = prioritizeConsumerOnboardingBacklog(discoveryInput.backlogDiscovery, {
@@ -1282,7 +1290,29 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     if (!prioritized.valid) {
       return denyDiscovery(prioritized.reason);
     }
+    if (Object.hasOwn(prioritized, 'issueMilestoneAudit') && !prioritized.issueMilestoneAudit.ready) {
+      return denyDiscovery(prioritized.issueMilestoneAudit.reason, {
+        backlogPlan: prioritized,
+        issueMilestoneAudit: prioritized.issueMilestoneAudit,
+        blockers: formatAuditBlockers(prioritized.issueMilestoneAudit)
+      });
+    }
     backlogPlan = prioritized;
+  }
+
+  let issueMilestoneAuditReport = null;
+  if (Object.hasOwn(discoveryInput, 'issueMilestoneAudit')) {
+    const audited = auditOnboardingIssuesAndMilestones(discoveryInput.issueMilestoneAudit);
+    if (!audited.valid) {
+      return denyDiscovery(audited.reason);
+    }
+    if (!audited.ready) {
+      return denyDiscovery(audited.reason, {
+        issueMilestoneAudit: audited,
+        blockers: formatAuditBlockers(audited)
+      });
+    }
+    issueMilestoneAuditReport = audited;
   }
 
   let milestoneExpectationPlan = null;
@@ -1634,6 +1664,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       : {}),
     ...(telemetryConsent !== null ? { telemetryConsent } : {}),
     ...(backlogPlan !== null ? { backlogPlan } : {}),
+    ...(issueMilestoneAuditReport !== null ? { issueMilestoneAudit: issueMilestoneAuditReport } : {}),
     ...(milestoneExpectationPlan !== null ? { milestoneExpectationPlan } : {}),
     plannedFiles,
     prerequisites: Object.freeze([
@@ -2149,8 +2180,338 @@ export const ONBOARDING_LIFECYCLE_PHASES = Object.freeze([
   'stage-3-durable-go-and-autonomous-delivery'
 ]);
 
+const PROSE_CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+const MAX_PROSE_LENGTH = 65_536;
+const cleanText = (value, max = 200) => text(value, max) && !ASCII_CONTROL_CHARS.test(value);
+const optionalProse = value =>
+  value === null ||
+  (typeof value === 'string' && value.length <= MAX_PROSE_LENGTH && !PROSE_CONTROL_CHARS.test(value));
+
+export const ISSUE_MILESTONE_READINESS_REASONS = Object.freeze({
+  MISSING_MILESTONE: 'MISSING_MILESTONE',
+  MILESTONE_NOT_OPEN: 'MILESTONE_NOT_OPEN',
+  MISSING_ENTRY_CRITERIA: 'MISSING_ENTRY_CRITERIA',
+  MISSING_EXIT_CRITERIA: 'MISSING_EXIT_CRITERIA',
+  MISSING_SUCCESS_METRICS: 'MISSING_SUCCESS_METRICS',
+  MILESTONE_MISSING_ENTRY_CRITERIA: 'MILESTONE_MISSING_ENTRY_CRITERIA',
+  MILESTONE_MISSING_EXIT_CRITERIA: 'MILESTONE_MISSING_EXIT_CRITERIA',
+  MILESTONE_MISSING_SUCCESS_METRICS: 'MILESTONE_MISSING_SUCCESS_METRICS'
+});
+
+const READINESS_HEADING_MAP = Object.freeze(
+  Object.assign(Object.create(null), {
+    'entry criteria': 'entry',
+    'exit criteria': 'exit',
+    'acceptance criteria': 'exit',
+    'exit / acceptance criteria': 'exit',
+    'exit & acceptance criteria': 'exit',
+    'what success looks like': 'success',
+    'success metrics': 'success',
+    'what success looks like / success metrics': 'success',
+    'success criteria': 'success'
+  })
+);
+const PLACEHOLDER_CRITERIA = /^(?:tbd|todo|n\/a|none|pending|no response|\.{2,}|-+)$/i;
+
+const parseReadinessSections = (markdown, allowAcceptance = true) => {
+  const found = { entry: false, exit: false, success: false };
+  if (typeof markdown !== 'string' || markdown.length === 0) return found;
+  let inFence = false;
+  let inComment = false;
+  let fenceChar = '';
+  let fenceLength = 0;
+  let activeSection = null;
+  let activeLevel = 0;
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    let indent = 0;
+    for (const char of rawLine) {
+      if (char === ' ') indent += 1;
+      else if (char === '\t') indent += 4 - indent % 4;
+      else break;
+      if (indent >= 4) break;
+    }
+    if (indent >= 4 && !inComment) continue;
+
+    const fenceLine = rawLine.trim();
+    const markerChar = fenceLine[0];
+    let markerLength = 0;
+    if ((!inComment || inFence) && (markerChar === '`' || markerChar === '~')) {
+      while (fenceLine[markerLength] === markerChar) markerLength += 1;
+    }
+    if (markerLength >= 3) {
+      const rest = fenceLine.slice(markerLength);
+      if (!inFence) {
+        if (markerChar !== '`' || !rest.includes('`')) {
+          inFence = true;
+          fenceChar = markerChar;
+          fenceLength = markerLength;
+          continue;
+        }
+      } else {
+        if (markerChar === fenceChar && markerLength >= fenceLength && rest.trim().length === 0) {
+          inFence = false;
+          fenceChar = '';
+          fenceLength = 0;
+        }
+        continue;
+      }
+    }
+    if (inFence) continue;
+
+    let line = '';
+    let pos = 0;
+    while (pos < rawLine.length) {
+      if (inComment) {
+        const end = rawLine.indexOf('-->', pos);
+        if (end === -1) break;
+        inComment = false;
+        pos = end + 3;
+      } else {
+        const start = rawLine.indexOf('<!--', pos);
+        if (start === -1) {
+          line += rawLine.slice(pos);
+          break;
+        }
+        line += rawLine.slice(pos, start);
+        inComment = true;
+        pos = start + 4;
+      }
+    }
+    if (indent >= 4) continue;
+    const trimmed = line.trim();
+    if (/^<(?:[a-zA-Z/?!])/.test(trimmed)) {
+      return { entry: false, exit: false, success: false };
+    }
+    let level = 0;
+    while (level < trimmed.length && trimmed[level] === '#') level += 1;
+    if (level > 0 && level <= 6 && /\s/.test(trimmed[level] ?? '')) {
+      let end = trimmed.length;
+      while (end > level && trimmed[end - 1] === '#') end -= 1;
+      while (end > level && /\s/.test(trimmed[end - 1])) end -= 1;
+      while (end > level && trimmed[end - 1] === ':') end -= 1;
+      const key = trimmed.slice(level, end).trim().replace(/\s+/g, ' ').toLowerCase();
+      const matched = !allowAcceptance && key.includes('acceptance')
+        ? undefined
+        : READINESS_HEADING_MAP[key];
+      if (matched !== undefined) {
+        activeSection = matched;
+        activeLevel = level;
+      } else if (activeSection !== null && level <= activeLevel) {
+        activeSection = null;
+        activeLevel = 0;
+      }
+      continue;
+    }
+    if (activeSection === null || trimmed.length === 0 || /^[-*_]{3,}$/.test(trimmed)) {
+      continue;
+    }
+    const content = trimmed
+      .replace(/^(?:>\s*)+/, '')
+      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+      .replace(/^\[[ xX]\]\s*/, '')
+      .trim();
+    let start = 0;
+    let end = content.length;
+    while (start < end && '*_~` '.includes(content[start])) start += 1;
+    while (end > start && '*_~` '.includes(content[end - 1])) end -= 1;
+    const normalized = content.slice(start, end).trim();
+    if (normalized.length > 0 && !PLACEHOLDER_CRITERIA.test(normalized)) {
+      found[activeSection] = true;
+    }
+  }
+  return found;
+};
+
+const AUDIT_INPUT_KEYS = new Set([
+  'inventoryComplete',
+  'milestones',
+  'issues',
+  'mutateConsumerMilestones'
+]);
+const AUDIT_MILESTONE_KEYS = new Set([
+  'number', 'title', 'state', 'description', 'openIssues', 'closedIssues', 'dueOn'
+]);
+const AUDIT_ISSUE_KEYS = new Set([
+  'number', 'title', 'state', 'milestoneNumber', 'body'
+]);
+
+const validAuditMilestone = item =>
+  plainAllowed(item, AUDIT_MILESTONE_KEYS) &&
+  Object.hasOwn(item, 'number') &&
+  posInt(item.number) &&
+  Object.hasOwn(item, 'title') &&
+  cleanText(item.title, 200) &&
+  Object.hasOwn(item, 'state') &&
+  (item.state === 'open' || item.state === 'closed') &&
+  (!Object.hasOwn(item, 'description') || optionalProse(item.description)) &&
+  (!Object.hasOwn(item, 'openIssues') || nonNegInt(item.openIssues)) &&
+  (!Object.hasOwn(item, 'closedIssues') || nonNegInt(item.closedIssues)) &&
+  (!Object.hasOwn(item, 'dueOn') || item.dueOn === null || cleanText(item.dueOn, 40));
+
+const validAuditIssue = item =>
+  plainAllowed(item, AUDIT_ISSUE_KEYS) &&
+  Object.hasOwn(item, 'number') &&
+  posInt(item.number) &&
+  Object.hasOwn(item, 'title') &&
+  cleanText(item.title, 200) &&
+  Object.hasOwn(item, 'state') &&
+  (item.state === 'open' || item.state === 'closed') &&
+  (!Object.hasOwn(item, 'milestoneNumber') ||
+    item.milestoneNumber === null ||
+    posInt(item.milestoneNumber)) &&
+  (!Object.hasOwn(item, 'body') || optionalProse(item.body));
+
+export function auditOnboardingIssuesAndMilestones(auditInput) {
+  const denyAudit = reason =>
+    Object.freeze({
+      valid: false,
+      ready: false,
+      reason,
+      readOnly: true,
+      mutatesGitHub: false,
+      ownerConfirmationRequired: true
+    });
+
+  if (!plainAllowed(auditInput, AUDIT_INPUT_KEYS) ||
+      !Object.hasOwn(auditInput, 'inventoryComplete') ||
+      typeof auditInput.inventoryComplete !== 'boolean' ||
+      (Object.hasOwn(auditInput, 'mutateConsumerMilestones') &&
+        typeof auditInput.mutateConsumerMilestones !== 'boolean') ||
+      !Object.hasOwn(auditInput, 'milestones') ||
+      !Object.hasOwn(auditInput, 'issues') ||
+      !dense(auditInput.milestones, 64) ||
+      !auditInput.milestones.every(validAuditMilestone) ||
+      !unique(auditInput.milestones.map(m => m.number)) ||
+      !dense(auditInput.issues, 256) ||
+      !auditInput.issues.every(validAuditIssue) ||
+      !unique(auditInput.issues.map(i => i.number))) {
+    return denyAudit('ISSUE_MILESTONE_AUDIT_INVALID');
+  }
+
+  if (auditInput.mutateConsumerMilestones === true) {
+    return denyAudit('UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN');
+  }
+
+  if (!auditInput.inventoryComplete) {
+    return denyAudit('BACKLOG_INVENTORY_INCOMPLETE');
+  }
+
+  const milestoneByNumber = new Map(auditInput.milestones.map(m => [m.number, m]));
+  const sortedMilestones = [...auditInput.milestones].sort((a, b) => a.number - b.number);
+  const sortedIssues = [...auditInput.issues].sort((a, b) => a.number - b.number);
+
+  const milestoneFindings = [];
+  const issueFindings = [];
+  const remediationItems = [];
+  let closedMilestonesSkipped = 0;
+  let closedIssuesSkipped = 0;
+
+  for (const m of sortedMilestones) {
+    if (m.state === 'closed') {
+      closedMilestonesSkipped += 1;
+      continue;
+    }
+    const sections = parseReadinessSections(Object.hasOwn(m, 'description') ? m.description : null, false);
+    const reasons = [];
+    if (!sections.entry) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_ENTRY_CRITERIA);
+    if (!sections.exit) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_EXIT_CRITERIA);
+    if (!sections.success) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_SUCCESS_METRICS);
+    const frozenReasons = Object.freeze(reasons);
+    milestoneFindings.push(
+      Object.freeze({
+        number: m.number,
+        title: m.title,
+        state: 'open',
+        ready: reasons.length === 0,
+        reasons: frozenReasons
+      })
+    );
+    if (reasons.length > 0) {
+      remediationItems.push(
+        Object.freeze({
+          targetType: 'milestone',
+          number: m.number,
+          title: m.title,
+          reasons: frozenReasons,
+          ownerApprovalRequired: true
+        })
+      );
+    }
+  }
+
+  for (const issue of sortedIssues) {
+    if (issue.state === 'closed') {
+      closedIssuesSkipped += 1;
+      continue;
+    }
+    const milestoneNumber = Object.hasOwn(issue, 'milestoneNumber') ? issue.milestoneNumber : null;
+    const reasons = [];
+    if (milestoneNumber === null) {
+      reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MISSING_MILESTONE);
+    } else {
+      const milestone = milestoneByNumber.get(milestoneNumber);
+      if (!milestone || milestone.state !== 'open') {
+        reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_NOT_OPEN);
+      }
+    }
+    const sections = parseReadinessSections(Object.hasOwn(issue, 'body') ? issue.body : null);
+    if (!sections.entry) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MISSING_ENTRY_CRITERIA);
+    if (!sections.exit) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MISSING_EXIT_CRITERIA);
+    if (!sections.success) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MISSING_SUCCESS_METRICS);
+    const frozenReasons = Object.freeze(reasons);
+    issueFindings.push(
+      Object.freeze({
+        number: issue.number,
+        title: issue.title,
+        state: 'open',
+        milestoneNumber,
+        ready: reasons.length === 0,
+        reasons: frozenReasons
+      })
+    );
+    if (reasons.length > 0) {
+      remediationItems.push(
+        Object.freeze({
+          targetType: 'issue',
+          number: issue.number,
+          title: issue.title,
+          reasons: frozenReasons,
+          ownerApprovalRequired: true
+        })
+      );
+    }
+  }
+
+  const readyOpenMilestones = milestoneFindings.filter(m => m.ready).length;
+  const readyOpenIssues = issueFindings.filter(i => i.ready).length;
+  const ready = remediationItems.length === 0;
+
+  return Object.freeze({
+    valid: true,
+    ready,
+    reason: ready ? 'ISSUE_MILESTONE_AUDIT_READY' : 'ISSUE_MILESTONE_READINESS_GAPS_FOUND',
+    readOnly: true,
+    mutatesGitHub: false,
+    ownerConfirmationRequired: !ready,
+    milestoneFindings: Object.freeze(milestoneFindings),
+    issueFindings: Object.freeze(issueFindings),
+    remediationItems: Object.freeze(remediationItems),
+    summary: Object.freeze({
+      totalOpenMilestones: milestoneFindings.length,
+      readyOpenMilestones,
+      nonCompliantOpenMilestones: milestoneFindings.length - readyOpenMilestones,
+      closedMilestonesSkipped,
+      totalOpenIssues: issueFindings.length,
+      readyOpenIssues,
+      nonCompliantOpenIssues: issueFindings.length - readyOpenIssues,
+      closedIssuesSkipped
+    })
+  });
+}
+
 const BACKLOG_INPUT_KEYS = new Set([
   'inventoryComplete',
+  'enforceIssueMilestoneReadiness',
   'workQueueLeases',
   'milestones',
   'issues',
@@ -2158,12 +2519,15 @@ const BACKLOG_INPUT_KEYS = new Set([
   'userAgreedPriorityIssueNumbers'
 ]);
 const WORK_QUEUE_LEASE_STATES = new Set(['absent', 'verified', 'unknown']);
-const MILESTONE_KEYS = new Set(['number', 'title', 'state', 'openIssues', 'closedIssues', 'dueOn']);
+const MILESTONE_KEYS = new Set([
+  'number', 'title', 'state', 'description', 'openIssues', 'closedIssues', 'dueOn'
+]);
 const ISSUE_KEYS = new Set([
   'number',
   'title',
   'state',
   'milestoneNumber',
+  'body',
   'priorityRank',
   'assignees',
   'labels',
@@ -2197,24 +2561,28 @@ const validMilestoneEntry = item =>
   Object.hasOwn(item, 'number') &&
   posInt(item.number) &&
   Object.hasOwn(item, 'title') &&
-  text(item.title, 200) &&
+  cleanText(item.title, 200) &&
   Object.hasOwn(item, 'state') &&
   (item.state === 'open' || item.state === 'closed') &&
+  (!Object.hasOwn(item, 'description') || optionalProse(item.description)) &&
   Object.hasOwn(item, 'openIssues') &&
   nonNegInt(item.openIssues) &&
   Object.hasOwn(item, 'closedIssues') &&
   nonNegInt(item.closedIssues) &&
-  (!Object.hasOwn(item, 'dueOn') || item.dueOn === null || text(item.dueOn, 40));
+  (!Object.hasOwn(item, 'dueOn') || item.dueOn === null || cleanText(item.dueOn, 40));
 
 const validIssueEntry = item =>
   plainAllowed(item, ISSUE_KEYS) &&
   Object.hasOwn(item, 'number') &&
   posInt(item.number) &&
   Object.hasOwn(item, 'title') &&
-  text(item.title, 200) &&
+  cleanText(item.title, 200) &&
   Object.hasOwn(item, 'state') &&
   (item.state === 'open' || item.state === 'closed') &&
-  (!Object.hasOwn(item, 'milestoneNumber') || posInt(item.milestoneNumber)) &&
+  (!Object.hasOwn(item, 'milestoneNumber') ||
+    item.milestoneNumber === null ||
+    posInt(item.milestoneNumber)) &&
+  (!Object.hasOwn(item, 'body') || optionalProse(item.body)) &&
   (!Object.hasOwn(item, 'priorityRank') || nonNegInt(item.priorityRank)) &&
   Object.hasOwn(item, 'assignees') &&
   dense(item.assignees, 32) &&
@@ -2377,6 +2745,8 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
   if (!plainAllowed(backlogInput, BACKLOG_INPUT_KEYS) ||
       (Object.hasOwn(backlogInput, 'inventoryComplete') &&
         typeof backlogInput.inventoryComplete !== 'boolean') ||
+      (Object.hasOwn(backlogInput, 'enforceIssueMilestoneReadiness') &&
+        typeof backlogInput.enforceIssueMilestoneReadiness !== 'boolean') ||
       !Object.hasOwn(backlogInput, 'milestones') ||
       !Object.hasOwn(backlogInput, 'issues') ||
       !dense(backlogInput.milestones, 64) ||
@@ -2497,6 +2867,32 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
     return denyBacklog('UNKNOWN_PRIORITIZED_ISSUE');
   }
 
+  const shouldAuditReadiness =
+    backlogInput.enforceIssueMilestoneReadiness === true ||
+    backlogInput.milestones.some(m => Object.hasOwn(m, 'description')) ||
+    backlogInput.issues.some(i => Object.hasOwn(i, 'body'));
+  const issueMilestoneAudit = shouldAuditReadiness
+    ? auditOnboardingIssuesAndMilestones({
+        inventoryComplete: true,
+        milestones: backlogInput.milestones.map(m => ({
+          number: m.number,
+          title: m.title,
+          state: m.state,
+          ...(Object.hasOwn(m, 'description') ? { description: m.description } : {})
+        })),
+        issues: backlogInput.issues.map(i => ({
+          number: i.number,
+          title: i.title,
+          state: i.state,
+          ...(Object.hasOwn(i, 'milestoneNumber') ? { milestoneNumber: i.milestoneNumber } : {}),
+          ...(Object.hasOwn(i, 'body') ? { body: i.body } : {})
+        }))
+      })
+    : null;
+  const issueAuditByNumber = issueMilestoneAudit !== null
+    ? new Map(issueMilestoneAudit.issueFindings.map(item => [item.number, item]))
+    : null;
+
   const queueLeasesVerified = queueLeaseState === 'absent' || queueLeaseState === 'verified';
   const eligibleRaw = [];
   const deferred = [];
@@ -2528,6 +2924,11 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
       skipReason = 'ISSUE_EVIDENCE_INCOMPLETE';
     } else if (!queueLeasesVerified) {
       skipReason = 'WORK_QUEUE_LEASE_UNKNOWN';
+    } else if (issueAuditByNumber !== null) {
+      const finding = issueAuditByNumber.get(issue.number);
+      if (finding.reasons.length > 0) {
+        skipReason = finding.reasons[0];
+      }
     }
 
     if (skipReason !== null) {
@@ -2572,8 +2973,13 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
     liveDispatch: false,
     telemetryPermissionInferred: false,
     userPriorityConfirmed: hasUserAgreed,
-    planApprovalReady: hasUserAgreed && unmetReadiness.length === 0 && queueLeasesVerified,
+    planApprovalReady:
+      hasUserAgreed &&
+      unmetReadiness.length === 0 &&
+      queueLeasesVerified &&
+      (issueMilestoneAudit === null || issueMilestoneAudit.ready),
     unmetReadinessIssues: Object.freeze(unmetReadiness),
+    ...(issueMilestoneAudit !== null ? { issueMilestoneAudit } : {}),
     prioritizedMilestones: Object.freeze(
       sortedMilestones.map(m =>
         Object.freeze({
@@ -2592,7 +2998,9 @@ export function prioritizeConsumerOnboardingBacklog(backlogInput, expectedScope 
           order: idx + 1,
           number: issue.number,
           title: issue.title,
-          ...(Object.hasOwn(issue, 'milestoneNumber') ? { milestoneNumber: issue.milestoneNumber } : {})
+          ...(Object.hasOwn(issue, 'milestoneNumber') && issue.milestoneNumber !== null
+            ? { milestoneNumber: issue.milestoneNumber }
+            : {})
         })
       )
     ),
@@ -2821,6 +3229,12 @@ const VALUE_MILESTONE_KEYS = [
   'priorityOrder',
   'expectations'
 ];
+const VALUE_MILESTONE_ALLOWED_KEYS = new Set([
+  ...VALUE_MILESTONE_KEYS,
+  'entryCriteria',
+  'exitCriteria',
+  'successMetrics'
+]);
 const EXPECTATION_KEYS = [
   'ownerTargetMs',
   'baselineForecastMs',
@@ -2856,13 +3270,20 @@ export function evaluateValueMilestonePlan(planInput) {
   const seenMilestones = new Set();
   const seenIssues = new Set();
   for (const m of planInput.milestones) {
-    if (!exact(m, VALUE_MILESTONE_KEYS) ||
+    if (!plainAllowed(m, VALUE_MILESTONE_ALLOWED_KEYS) ||
+        !VALUE_MILESTONE_KEYS.every(k => Object.hasOwn(m, k)) ||
         !posInt(m.number) ||
-        !text(m.title, 200) ||
+        !cleanText(m.title, 200) ||
         typeof m.valueOutcome !== 'string' ||
         typeof m.cohesiveValueVerified !== 'boolean' ||
         !dense(m.acceptanceCriteria, 32) ||
-        !m.acceptanceCriteria.every(c => text(c, 300)) ||
+        !m.acceptanceCriteria.every(c => cleanText(c, 300)) ||
+        (Object.hasOwn(m, 'entryCriteria') &&
+          (!dense(m.entryCriteria, 32) || !m.entryCriteria.every(c => cleanText(c, 300)))) ||
+        (Object.hasOwn(m, 'exitCriteria') &&
+          (!dense(m.exitCriteria, 32) || !m.exitCriteria.every(c => cleanText(c, 300)))) ||
+        (Object.hasOwn(m, 'successMetrics') &&
+          (!dense(m.successMetrics, 32) || !m.successMetrics.every(c => cleanText(c, 300)))) ||
         !dense(m.issueNumbers, 256) ||
         !m.issueNumbers.every(posInt) ||
         !unique(m.issueNumbers) ||
@@ -2887,6 +3308,15 @@ export function evaluateValueMilestonePlan(planInput) {
     }
     if (m.acceptanceCriteria.length === 0) {
       return denyPlan('ACCEPTANCE_CRITERIA_REQUIRED');
+    }
+    if (Object.hasOwn(m, 'entryCriteria') && m.entryCriteria.length === 0) {
+      return denyPlan(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_ENTRY_CRITERIA);
+    }
+    if (Object.hasOwn(m, 'exitCriteria') && m.exitCriteria.length === 0) {
+      return denyPlan(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_EXIT_CRITERIA);
+    }
+    if (Object.hasOwn(m, 'successMetrics') && m.successMetrics.length === 0) {
+      return denyPlan(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_SUCCESS_METRICS);
     }
     if (m.issueNumbers.length === 0) {
       return denyPlan('EMPTY_VALUE_MILESTONE_FORBIDDEN');
@@ -2956,6 +3386,9 @@ export function evaluateValueMilestonePlan(planInput) {
           title: m.title,
           valueOutcome: m.valueOutcome,
           acceptanceCriteria: Object.freeze([...m.acceptanceCriteria]),
+          ...(Object.hasOwn(m, 'entryCriteria') ? { entryCriteria: Object.freeze([...m.entryCriteria]) } : {}),
+          ...(Object.hasOwn(m, 'exitCriteria') ? { exitCriteria: Object.freeze([...m.exitCriteria]) } : {}),
+          ...(Object.hasOwn(m, 'successMetrics') ? { successMetrics: Object.freeze([...m.successMetrics]) } : {}),
           issueNumbers: Object.freeze([...m.issueNumbers]),
           dependsOnMilestones: Object.freeze([...m.dependsOnMilestones]),
           priorityOrder: m.priorityOrder,
