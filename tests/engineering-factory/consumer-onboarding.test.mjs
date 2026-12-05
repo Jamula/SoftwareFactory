@@ -26,6 +26,7 @@ import {
   PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
   REUSABLE_WORKFLOW_PREFIX,
   TRUSTED_WORKFLOW_CHECKOUT_PINS,
+  VERIFIED_REUSABLE_WORKFLOW_PINS,
   buildReadOnlyOnboardingPlan,
   evaluateConsumerGoApproval,
   evaluateConsumerOnboardingSuccess,
@@ -2679,13 +2680,21 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
   const remoteMcpItem = ONBOARDING_OPT_IN_COMPONENTS.find(item => item.id === 'remote-mcp');
   assert.equal(remoteMcpItem.loopbackOnly, true);
   assert.equal(remoteMcpItem.remoteHostingAccepted, false);
-  // Only verified published workflow pins are cataloged
+  // Only verified published workflow pins are cataloged (and positive allowlist gates #195 callers)
   assert.equal(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA, 'e4f970140a047d2231da93d0417f4841b87ea589');
   assert.deepEqual(Object.keys(TRUSTED_WORKFLOW_CHECKOUT_PINS), [
     reviewedWorkflowSha,
     PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
   ]);
   assert.equal(TRUSTED_WORKFLOW_CHECKOUT_PINS[PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA], reviewedCheckoutSha);
+  assert.equal(Object.isFrozen(VERIFIED_REUSABLE_WORKFLOW_PINS), true);
+  assert.equal(Object.getPrototypeOf(VERIFIED_REUSABLE_WORKFLOW_PINS), null);
+  assert.deepEqual(Object.keys(VERIFIED_REUSABLE_WORKFLOW_PINS), [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]);
+  assert.deepEqual(VERIFIED_REUSABLE_WORKFLOW_PINS[PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA], [
+    'reusable-automode-enqueue',
+    'reusable-kpi-telemetry',
+    'reusable-board-pages'
+  ]);
 
   const baseDiscovery = {
     repository: 'example/opt-in-consumer',
@@ -2842,21 +2851,62 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
     }
   });
 
-  // Uncataloged reviewed 40-hex SHA with matching checkout evidence also wires #195 callers cleanly
+  // Uncataloged 40-hex SHAs with matching checkout evidence permit repo-local opt-ins (remote-mcp / copilot-setup-steps)
+  // but fail closed with COMPONENT_CONTRACT_UNAVAILABLE for #195 reusable workflow callers lacking positive pin catalog verification
   const customWorkflowSha = '5'.repeat(40);
   const customCheckoutSha = '6'.repeat(40);
-  const customPinPlan = buildReadOnlyOnboardingPlan({
+  const customLocalOnlyPlan = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    pinnedFactorySha: customWorkflowSha,
+    observedCheckoutRef: customCheckoutSha,
+    pinnedCheckoutSha: customCheckoutSha,
+    optInComponents: ['copilot-setup-steps', 'remote-mcp']
+  });
+  assert.equal(customLocalOnlyPlan.valid, true);
+  assert.equal(customLocalOnlyPlan.plannedFiles.length, 4);
+  const customBlockedReusable = buildReadOnlyOnboardingPlan({
     ...baseDiscovery,
     pinnedFactorySha: customWorkflowSha,
     observedCheckoutRef: customCheckoutSha,
     pinnedCheckoutSha: customCheckoutSha,
     optInComponents: ['reusable-automode-enqueue', 'remote-mcp']
   });
-  assert.equal(customPinPlan.valid, true);
-  assert.equal(customPinPlan.plannedFiles.length, 4);
-  assert.match(
-    customPinPlan.plannedFiles[2].content,
-    new RegExp(`reusable-automode-enqueue\\.yml@${customWorkflowSha}[\\s\\S]*factory_ref: ${customWorkflowSha}`)
+  assert.equal(customBlockedReusable.valid, false);
+  assert.equal(customBlockedReusable.reason, 'COMPONENT_CONTRACT_UNAVAILABLE');
+  assert.deepEqual(customBlockedReusable.blockers, [
+    `component-unavailable-at-pin:reusable-automode-enqueue:${customWorkflowSha}`
+  ]);
+  const uncatalogedPre195Sha = '0d0c20f5b1f923618ef557e4243c7fd339febb05';
+  const blockedPre195Plan = buildReadOnlyOnboardingPlan({
+    ...baseDiscovery,
+    pinnedFactorySha: uncatalogedPre195Sha,
+    observedCheckoutRef: reviewedCheckoutSha,
+    pinnedCheckoutSha: reviewedCheckoutSha,
+    optInComponents: ['reusable-automode-enqueue']
+  });
+  assert.equal(blockedPre195Plan.valid, false);
+  assert.equal(blockedPre195Plan.reason, 'COMPONENT_CONTRACT_UNAVAILABLE');
+  assert.deepEqual(blockedPre195Plan.blockers, [
+    `component-unavailable-at-pin:reusable-automode-enqueue:${uncatalogedPre195Sha}`
+  ]);
+  const customPkg = planToOnboardingPackage(customLocalOnlyPlan);
+  const customSuccess = makeSuccessScorecardInput({
+    pkg: customPkg,
+    peerPkg: familyTreePkg,
+    existingGates: {
+      lineCoverage: 95,
+      branchCoverage: 90,
+      requiredChecks: [],
+      maxConcurrency: 1
+    }
+  });
+  assert.equal(
+    evaluateConsumerOnboardingSuccess({
+      ...customSuccess,
+      optInComponents: ['reusable-automode-enqueue'],
+      usability: { ...customSuccess.usability, generatedFileCount: 3 }
+    }).reason,
+    'COMPONENT_CONTRACT_UNAVAILABLE'
   );
 
   // Local .vscode/mcp.json (remote-mcp) also works with legacy shadow-tests SHA without enabling external remote hosting
@@ -3417,6 +3467,7 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.ok(doc.includes('remoteHostingAccepted: false'));
     assert.ok(doc.includes('WORK_QUEUE_LEASE_RECOVERY_REQUIRED'));
     assert.ok(doc.includes(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA));
+    assert.ok(doc.includes('VERIFIED_REUSABLE_WORKFLOW_PINS'));
     assert.ok(doc.includes('LIVE_GO_TRANSITION_UNIMPLEMENTED'));
     assert.ok(doc.includes('CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE'));
     assert.ok(doc.includes('prioritizeConsumerOnboardingBacklog'));

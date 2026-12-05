@@ -72,9 +72,15 @@ export const TRUSTED_WORKFLOW_CHECKOUT_PINS = Object.freeze(
     e4f970140a047d2231da93d0417f4841b87ea589: '1208481843e73d1d2506085c654e84255303541d'
   })
 );
-const LEGACY_PRE_REUSABLE_WORKFLOW_PINS = new Set([
-  'afc3d223f287b029db32672908097efc67a259c9'
-]);
+export const VERIFIED_REUSABLE_WORKFLOW_PINS = Object.freeze(
+  Object.assign(Object.create(null), {
+    [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]: Object.freeze([
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages'
+    ])
+  })
+);
 
 export const ONBOARDING_STACK_PROFILES = Object.freeze({
   'baseline-95-90': Object.freeze({
@@ -243,12 +249,12 @@ const AVAILABLE_OPT_IN_COMPONENT_IDS = Object.freeze(
   ONBOARDING_OPT_IN_COMPONENTS.map(item => item.id)
 );
 const BLOCKED_OPT_IN_COMPONENTS = Object.freeze([]);
-const unavailableReusableAtPin = (selectedComponents, pinnedSha) =>
-  LEGACY_PRE_REUSABLE_WORKFLOW_PINS.has(pinnedSha)
-    ? selectedComponents
-        .map(id => OPT_IN_BY_ID.get(id))
-        .filter(comp => comp.kind === 'reusable-workflow-caller')
-    : [];
+const unavailableReusableAtPin = (selectedComponents, pinnedSha) => {
+  const verifiedForPin = VERIFIED_REUSABLE_WORKFLOW_PINS[pinnedSha] ?? [];
+  return selectedComponents
+    .map(id => OPT_IN_BY_ID.get(id))
+    .filter(comp => comp.kind === 'reusable-workflow-caller' && !verifiedForPin.includes(comp.id));
+};
 
 const ownData = (obj, key) => {
   const desc = Object.getOwnPropertyDescriptor(obj, key);
