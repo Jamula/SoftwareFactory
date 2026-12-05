@@ -1374,6 +1374,8 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
   };
   const validIssueReadiness7 = {
     number: 7,
+    repositoryId: spellbookRepoId,
+    repository_url: 'https://api.github.com/repos/Jamula/Spellbook',
     state: 'open',
     title: '[M03.02 P0] Onboard Spellbook',
     milestone: {number: 3, title: 'M03 - Consumer 1 Spellbook', state: 'open'},
@@ -1393,6 +1395,7 @@ test('enforces universal GitHub-native claim lock, repo-scoped billing/worker ow
       reservations: defaultPool.reservations.map(r => ({...r, repositoryId: spellbookRepoId}))
     };
     const base = makeFixture({
+      repository: 'Jamula/Spellbook',
       repositoryId: spellbookRepoId,
       approvedRepositoryId: spellbookRepoId,
       repositoryVisibility: 'private',
@@ -2291,6 +2294,7 @@ test('accepts canonical work-queue-cas.mjs refStore.readRef().state.entries dire
   const defaultPool = makeFixture().workerPool;
   const admitted = evaluateAutonomousCloudAgentAdmission({
     ...makeFixture({
+      repository: 'Jamula/Spellbook',
       repositoryId: spellbookRepoId,
       approvedRepositoryId: spellbookRepoId,
       repositoryVisibility: 'private',
@@ -2328,6 +2332,8 @@ test('accepts canonical work-queue-cas.mjs refStore.readRef().state.entries dire
         },
         issueReadiness: {
           number: 7,
+          repositoryId: spellbookRepoId,
+          repository_url: 'https://api.github.com/repos/Jamula/Spellbook',
           state: 'open',
           milestone: {number: 3, title: 'M03', state: 'open'},
           body: '## Entry Criteria\n- Ready\n## Exit Criteria\n- Verified\n## What Success Looks Like\n- 100% green'
@@ -2359,6 +2365,8 @@ test('enforces deterministic issue readiness gate in autonomous and opt-in cloud
   const repoId = 1471342715;
   const validReadiness = {
     number: 7,
+    repositoryId: repoId,
+    repository_url: 'https://api.github.com/repos/Jamula/SoftwareFactory',
     state: 'open',
     title: '[M01.14 P0] Enforce readiness gate',
     milestone: {number: 1, title: 'M01 - Autonomous SoftwareFactory', state: 'open'},
@@ -2380,6 +2388,7 @@ test('enforces deterministic issue readiness gate in autonomous and opt-in cloud
     };
     return {
       ...base,
+      repository: 'Jamula/SoftwareFactory',
       billingEntitlement: {...base.billingEntitlement, attributedRepositoryId: repoId},
       onboardingConsent: {
         repository: 'Jamula/SoftwareFactory',
@@ -2453,6 +2462,7 @@ test('enforces deterministic issue readiness gate in autonomous and opt-in cloud
 
   // Supplying candidate.issueReadiness on evaluateCloudAgentAdmission enforces readiness even without enforceIssueReadiness flag
   const optInOk = evaluateCloudAgentAdmission(makeFixture({
+    repository: 'Jamula/SoftwareFactory',
     candidate: {...makeFixture().candidate, issueReadiness: validReadiness}
   }));
   assert.equal(optInOk.admitted, true);
@@ -2501,6 +2511,10 @@ test('enforces deterministic issue readiness gate in autonomous and opt-in cloud
   for (const invalidReadiness of [
     null,
     {...validReadiness, number: 999},
+    {...validReadiness, repositoryId: 3030},
+    {...validReadiness, repositoryId: undefined},
+    {...validReadiness, repository_url: undefined},
+    {...validReadiness, repository_url: 'https://api.github.com/repos/Other/Repository'},
     new Proxy(validReadiness, {get: trap, ownKeys: trap}),
     getterReadiness,
     {...validReadiness, body: `${validReadiness.body}\u001b[31m`}
@@ -2513,6 +2527,9 @@ test('enforces deterministic issue readiness gate in autonomous and opt-in cloud
     assert.equal(res.admissionCode, 'INVALID_ISSUE_READINESS_INPUT');
     assertCleanTelemetry(res, 'blocked', 'INVALID_EVIDENCE');
   }
+  for (const repository of [undefined, 'Other/Repository', 'invalid', 'Jamula/SoftwareFactory/extra']) {
+    const res = evaluateAutonomousCloudAgentAdmission(makeAutonomousInput({repository}));
+    assert.equal(res.admissionCode, 'INVALID_ISSUE_READINESS_INPUT');
+  }
   assert.equal(trapCalls, 0);
 });
-

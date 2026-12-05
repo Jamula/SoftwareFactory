@@ -627,13 +627,16 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
   successMetrics: true
  });
 
- // Omitted state defaults to open; closed issue fails with ISSUE_NOT_OPEN
+ // Omitted state fails closed; closed issue fails with ISSUE_NOT_OPEN
  const noStateReady = evaluateIssueReadiness({
   number: 229,
   milestone: {number: 2, title: 'M02', state: 'open'},
   body: validBody
  });
- assert.equal(noStateReady.ready, true);
+ assert.equal(noStateReady.reason, 'INVALID_ISSUE_READINESS_INPUT');
+ assert.equal(auditRepositoryIssueReadiness([{
+  number: 229, milestone: {title: 'M02', state: 'open'}, body: validBody
+ }]).valid, false);
 
  for (const closedState of ['closed', 'CLOSED']) {
   const closedRes = evaluateIssueReadiness({...validIssue, state: closedState});
@@ -806,6 +809,28 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
   exitCriteria: true,
   successMetrics: true
  });
+
+ for (const empty of ['\u200b\u200d', '...', '<br>', '&nbsp;', '&#160;', '&#x200b;', '- [ ] **', 'T\u200bBD']) {
+  const res = evaluateIssueReadiness({
+   ...validIssue,
+   body: `## Entry Criteria\n${empty}\n## Exit Criteria\n${empty}\n## Success Metrics\n${empty}`
+  });
+  assert.deepEqual(res.reasons, ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']);
+ }
+ assert.equal(evaluateIssueReadiness({
+  ...validIssue,
+  body: '## Entry Criteria\n準備\n## Exit Criteria\n١\n## Success Metrics\n成功'
+ }).ready, true);
+ assert.deepEqual(evaluateIssueReadiness({
+  ...validIssue,
+  body: '\t## Entry Criteria\nready\n\t## Exit Criteria\nready\n\t## Success Metrics\nready'
+ }).reasons, ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']);
+ const longMarkers = `a${'*'.repeat(100_000)}b`;
+ const longHeading = `# a${' '.repeat(100_000)}b`;
+ assert.equal(evaluateIssueReadiness({
+  ...validIssue,
+  body: `## Entry Criteria\n${longMarkers}\n${longHeading}\n## Exit Criteria\nok\n## Success Metrics\nok`
+ }).ready, true);
 
  // Missing single sections individually
  const missingEntry = evaluateIssueReadiness({

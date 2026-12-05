@@ -422,13 +422,20 @@ function hasSubstantiveContent(lines) {
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line || /^#{1,6}\s/.test(line) || /^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) continue;
-    const stripped = line
+    let stripped = line
       .replace(/^(?:>\s*)+/, '')
       .replace(/^(?:[-*+]|\d+[.)])\s*/, '')
       .replace(/^\[[ xX]\]\s*/, '')
-      .replace(/^[*_`~]+|[*_`~]+$/g, '')
+      .replace(/<[^<>]*>/g, '')
+      .replace(/&(?:[a-z][a-z0-9]{0,31}|#\d{1,8}|#x[\da-f]{1,6});/gi, '')
+      .replace(/[\p{Cf}\uFE00-\uFE0F]/gu, '')
       .trim();
-    if (stripped.length > 0 && !EMPTY_PLACEHOLDER_RE.test(stripped)) {
+    let start = 0;
+    let end = stripped.length;
+    while (start < end && '*_`~'.includes(stripped[start])) start++;
+    while (end > start && '*_`~'.includes(stripped[end - 1])) end--;
+    stripped = stripped.slice(start, end).trim();
+    if (/[\p{L}\p{N}]/u.test(stripped) && !EMPTY_PLACEHOLDER_RE.test(stripped)) {
       return true;
     }
   }
@@ -444,7 +451,7 @@ function parseIssueReadinessSections(body) {
   let inComment = false;
   for (const rawLine of body.split(/\r?\n/)) {
     if (fenceChar !== null) {
-      const closeMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(rawLine);
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
       if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen &&
           rawLine.trim().slice(closeMatch[1].length).trim() === '') {
         fenceChar = null;
@@ -455,7 +462,7 @@ function parseIssueReadinessSections(body) {
       continue;
     }
     if (!inComment) {
-      const openMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(rawLine);
+      const openMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
       if (openMatch) {
         fenceChar = openMatch[1][0];
         fenceLen = openMatch[1].length;
@@ -466,19 +473,26 @@ function parseIssueReadinessSections(body) {
     inComment = stripped.inComment;
     const line = stripped.line;
     if (!inComment) {
-      const openAfterComment = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      const openAfterComment = /^ {0,3}(`{3,}|~{3,})/.exec(line);
       if (openAfterComment) {
         fenceChar = openAfterComment[1][0];
         fenceLen = openAfterComment[1].length;
         continue;
       }
     }
-    const headingMatch = /^\s{0,3}(#{1,4})\s+(.+?)\s*$/.exec(line);
+    const headingMatch = /^ {0,3}(#{1,4})[ \t]+(.*)$/.exec(line);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const normalizedHeading = headingMatch[2]
-        .replace(/\s+#+\s*$/, '')
-        .replace(/:+\s*$/, '')
+      let heading = headingMatch[2].trimEnd();
+      let end = heading.length;
+      while (end > 0 && heading[end - 1] === '#') end--;
+      if (end < heading.length && end > 0 && /[ \t]/.test(heading[end - 1])) {
+        heading = heading.slice(0, end).trimEnd();
+      }
+      end = heading.length;
+      while (end > 0 && heading[end - 1] === ':') end--;
+      heading = heading.slice(0, end);
+      const normalizedHeading = heading
         .replace(/\s+/g, ' ')
         .trim()
         .toLowerCase();
@@ -529,13 +543,9 @@ export function evaluateIssueReadiness(issue, options = undefined) {
   }
   if (!positive(issue.number)) return invalidReadinessResult();
 
-  let issueState = 'open';
-  if (Object.hasOwn(issue, 'state')) {
-    if (typeof issue.state !== 'string') return invalidReadinessResult();
-    const lowered = issue.state.toLowerCase();
-    if (lowered !== 'open' && lowered !== 'closed') return invalidReadinessResult();
-    issueState = lowered;
-  }
+  if (!Object.hasOwn(issue, 'state') || typeof issue.state !== 'string') return invalidReadinessResult();
+  const issueState = issue.state.toLowerCase();
+  if (issueState !== 'open' && issueState !== 'closed') return invalidReadinessResult();
   if (Object.hasOwn(issue, 'title')) {
     if (typeof issue.title !== 'string' || issue.title.trim().length === 0 ||
         issue.title.length > 512 || SINGLE_LINE_CONTROL_RE.test(issue.title)) {

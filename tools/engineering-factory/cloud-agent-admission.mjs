@@ -51,6 +51,7 @@ export const BILLING_METERS = Object.freeze([
 
 const TOP_LEVEL_KEYS = new Set([
   'stop',
+  'repository',
   'repositoryId',
   'approvedRepositoryId',
   'repositoryVisibility',
@@ -568,6 +569,8 @@ function evaluateCandidateAndPool(
   accounting,
   ghAwCaps,
   expectedRepositoryId,
+  expectedRepository,
+  consentRepository,
   harnessKind,
   workQueueLeases,
   requireUniversalBundle,
@@ -778,6 +781,15 @@ function evaluateCandidateAndPool(
     if (readinessRes.reason === 'INVALID_ISSUE_READINESS_INPUT' || readinessRes.number !== candidate.issue) {
       return {error: deny('INVALID_CANDIDATE', 'INVALID_ISSUE_READINESS_INPUT', actualWorkerMax)};
     }
+    const repoParts = typeof expectedRepository === 'string' ? expectedRepository.split('/') : [];
+    if (repoParts.length !== 2 || !repoParts.every(validSlug) ||
+        (consentRepository !== null && consentRepository.toLowerCase() !== expectedRepository.toLowerCase()) ||
+        candidate.issueReadiness.repositoryId !== expectedRepositoryId ||
+        typeof candidate.issueReadiness.repository_url !== 'string' ||
+        candidate.issueReadiness.repository_url.toLowerCase() !==
+          `https://api.github.com/repos/${expectedRepository}`.toLowerCase()) {
+      return {error: deny('INVALID_CANDIDATE', 'INVALID_ISSUE_READINESS_INPUT', actualWorkerMax)};
+    }
     if (readinessRes.reason === 'ISSUE_NOT_OPEN') {
       return {error: deny('INVALID_CANDIDATE', 'ISSUE_NOT_OPEN', actualWorkerMax)};
     }
@@ -939,6 +951,8 @@ function evaluateCloudAgentAdmissionCore(input, forceAutonomous) {
     billingCheck.accounting,
     billingCheck.ghAwCaps,
     input.repositoryId,
+    input.repository,
+    requireUniversalBundle ? input.onboardingConsent.repository : null,
     input.harness.kind,
     workQueueLeases,
     requireUniversalBundle,
