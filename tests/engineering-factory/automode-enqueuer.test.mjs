@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {
-  EXACT_PROTECTED_CONTROL_PLANE_PATHS
+  EXACT_PROTECTED_CONTROL_PLANE_PATHS,
+  parseRepositoryGatePolicyJson
 } from '../../tools/engineering-factory/anti-rogue-audit.mjs';
 import {
   GITHUB_ACTIONS_APP_ID,
@@ -15,11 +16,14 @@ import {
   PROTECTED_CONTROL_PLANE_PREFIXES,
   SOFTWARE_FACTORY_REPO,
   SOFTWARE_FACTORY_REPO_ID,
-  evaluateAutomodePullRequests
+  evaluateAutomodePullRequests,
+  isProtectedAutomodePath,
+  resolveAutomodePolicy
 } from '../../tools/engineering-factory/automode-enqueuer.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workflowPath = join(here, '..', '..', '.github', 'workflows', 'factory-automode-enqueue.yml');
+const checkedInPolicyPath = join(here, '..', '..', '.github', 'softwarefactory-policy.json');
 
 const HEAD_A = 'a'.repeat(40);
 const HEAD_B = 'b'.repeat(40);
@@ -1260,16 +1264,24 @@ test('verifies factory-automode-enqueue.yml privilege separation, SHA pinning, a
   for (const [, scriptBody] of runMatches) {
     assert.doesNotMatch(scriptBody, /\$\{\{/);
   }
+
+  // Ensure factory-automode-enqueue.yml dogfoods .github/softwarefactory-policy.json instead of hardcoding repo/check constants
+  assert.match(yaml, /POLICY_PATH:\s*\.github\/softwarefactory-policy\.json/);
+  assert.match(yaml, /parseRepositoryGatePolicyJson/);
+  assert.doesNotMatch(yaml, /Jamula\/SoftwareFactory/);
+  assert.doesNotMatch(yaml, /1471342715/);
+  assert.doesNotMatch(yaml, /REQUIRED_MAIN_ACTIONS_CHECKS/);
+  assert.doesNotMatch(yaml, /REQUIRED_PR_ACTIONS_CHECKS/);
+  assert.doesNotMatch(yaml, /upload-coverage-javascript/);
+  assert.doesNotMatch(yaml, /windows-aspire-runtime/);
 });
 
 test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scripts fail-closed with mocked gh', () => {
   const yaml = readFileSync(workflowPath, 'utf8');
-  const evalMatch = /node --input-type=module <<'EOF'\n([\s\S]*?)\n {10}EOF/.exec(yaml);
-  const applyMatch = /node -e '\n([\s\S]*?)\n {10}'/.exec(yaml);
-  assert.ok(evalMatch, 'evaluate script block present');
-  assert.ok(applyMatch, 'apply-queue-actions script block present');
-  const evaluateScript = evalMatch[1];
-  const applyScript = applyMatch[1];
+  const moduleMatches = [...yaml.matchAll(/node --input-type=module <<'EOF'\n([\s\S]*?)\n {10}EOF/g)];
+  assert.equal(moduleMatches.length, 2, 'evaluate and apply-queue-actions ESM script blocks present');
+  const evaluateScript = moduleMatches[0][1];
+  const applyScript = moduleMatches[1][1];
 
   const mainOid = 'd'.repeat(40);
   const mainCheckNames = [
@@ -1302,9 +1314,22 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
         'import fs from "node:fs";',
         'import {syncBuiltinESMExports} from "node:module";',
         'const origExecFileSync = childProcess.execFileSync;',
+        'const origReadFileSync = fs.readFileSync;',
+        'fs.readFileSync = function mockedReadFileSync(filePath, ...rest) {',
+        '  if (filePath === ".github/consumer-policy.json" && process.env.MOCK_CONSUMER_POLICY_JSON) {',
+        '    return process.env.MOCK_CONSUMER_POLICY_JSON;',
+        '  }',
+        '  return origReadFileSync.call(this, filePath, ...rest);',
+        '};',
         'childProcess.execFileSync = function mockedExecFileSync(file, args = [], options) {',
+        '  if (file === "git" && args[0] === "rev-parse" && args.includes("HEAD")) {',
+        '    const state = JSON.parse(origReadFileSync(process.env.MOCK_GH_STATE_FILE, "utf8"));',
+        '    return `${state.checkoutSha ?? state.mainOid}\\n`;',
+        '  }',
         '  if (file !== "gh") return origExecFileSync.call(this, file, args, options);',
-        '  const state = JSON.parse(fs.readFileSync(process.env.MOCK_GH_STATE_FILE, "utf8"));',
+        '  const state = JSON.parse(origReadFileSync(process.env.MOCK_GH_STATE_FILE, "utf8"));',
+        '  const repoId = state.repoId ?? 1471342715;',
+        '  const baseBranch = state.baseBranch ?? "main";',
         '  fs.appendFileSync(process.env.MOCK_GH_LOG_FILE, JSON.stringify(args) + "\\n");',
         '  const joined = args.join(" ");',
         '  if (joined.includes("enqueuePullRequest")) {',
@@ -1312,10 +1337,10 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
         '  }',
         '  if (joined.includes("mainRef") && joined.includes("defaultBranchRef")) {',
         '    return JSON.stringify({data: {repository: {',
-        '      databaseId: 1471342715,',
+        '      databaseId: repoId,',
         '      mainRef: {target: {oid: state.mainOid}},',
         '      defaultBranchRef: {',
-        '        name: "main",',
+        '        name: baseBranch,',
         '        refUpdateRule: {allowsDeletions: false, allowsForcePushes: false},',
         '        target: {oid: state.mainOid, statusCheckRollup: {state: "SUCCESS"}}',
         '      },',
@@ -1324,13 +1349,13 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
         '  }',
         '  if (joined.includes("pullRequests(")) {',
         '    return JSON.stringify({data: {repository: {',
-        '      databaseId: 1471342715,',
+        '      databaseId: repoId,',
         '      pullRequests: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: state.openPrNodes}',
         '    }}});',
         '  }',
         '  if (joined.includes("pullRequest(number:")) {',
         '    return JSON.stringify({data: {repository: {',
-        '      databaseId: 1471342715,',
+        '      databaseId: repoId,',
         '      pullRequest: state.candidatePr',
         '    }}});',
         '  }',
@@ -1419,11 +1444,12 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
         }),
         'utf8'
       );
-      const stdout = execFileSync(process.execPath, ['--import', preloadHref, '-e', applyScript], {
+      const stdout = execFileSync(process.execPath, ['--import', preloadHref, '--input-type=module', '-e', applyScript], {
         cwd: join(here, '..', '..'),
         encoding: 'utf8',
         env: {
           ...baseEnv,
+          POLICY_PATH: '.github/softwarefactory-policy.json',
           ACTIONS_JSON: JSON.stringify({
             enqueue: [
               {
@@ -1615,8 +1641,8 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     );
     assert.equal(ordinaryCsReplay.enqueueCalls.length, 1);
 
-    // 4. Write job admits protected-path PR when an independent non-bot human APPROVED exact headRefOid
-    const approvedProtectedReplay = runApplyReplay(
+    // 4. Write job rejects unauthorized reviewer on protected path and admits only allowlisted owner exact-head APPROVED
+    const unauthorizedProtectedReplay = runApplyReplay(
       {
         author: {__typename: 'User', login: 'cyrusjamula'},
         reviews: {
@@ -1632,7 +1658,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
             {
               databaseId: 8006,
               state: 'APPROVED',
-              body: 'Independent owner review on exact head',
+              body: 'Unlisted reviewer approval',
               commit: {oid: HEAD_A},
               author: {__typename: 'User', login: 'independent-maintainer'}
             }
@@ -1641,7 +1667,81 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       },
       ['.github/workflows/factory-automode-enqueue.yml']
     );
+    assert.equal(unauthorizedProtectedReplay.enqueueCalls.length, 0);
+    assert.deepEqual(JSON.parse(unauthorizedProtectedReplay.stdout), {
+      action: 'SKIP',
+      number: 180,
+      reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+    });
+
+    const approvedProtectedReplay = runApplyReplay(
+      {
+        author: {__typename: 'Bot', login: 'copilot-swe-agent'},
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8005,
+              state: 'COMMENTED',
+              body: CLEAR_COPILOT_BODY,
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8006,
+              state: 'APPROVED',
+              body: 'Independent owner review on exact head',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'User', login: 'cyrusjamula'}
+            }
+          ]
+        }
+      },
+      ['.github/workflows/factory-automode-enqueue.yml']
+    );
     assert.equal(approvedProtectedReplay.enqueueCalls.length, 1);
+
+    // 4b. Write job fails closed on missing/malformed isDraft or omitted mergeQueueEntry (never normalizes to eligible)
+    const missingDraftPr = buildPrNode();
+    delete missingDraftPr.isDraft;
+    for (const badCandidate of [
+      missingDraftPr,
+      buildPrNode({isDraft: null}),
+      buildPrNode({isDraft: 0}),
+      (() => {
+        const p = buildPrNode();
+        delete p.mergeQueueEntry;
+        return p;
+      })()
+    ]) {
+      writeFileSync(logFile, '', 'utf8');
+      writeFileSync(
+        stateFile,
+        JSON.stringify({
+          mainOid,
+          mainChecks: buildChecks(mainCheckNames, mainOid),
+          prChecks: buildChecks(prCheckNames, HEAD_A),
+          candidatePr: badCandidate,
+          files: ['tools/engineering-factory/curated-lessons.mjs']
+        }),
+        'utf8'
+      );
+      const out = execFileSync(process.execPath, ['--import', preloadHref, '--input-type=module', '-e', applyScript], {
+        cwd: join(here, '..', '..'),
+        encoding: 'utf8',
+        env: {
+          ...baseEnv,
+          POLICY_PATH: '.github/softwarefactory-policy.json',
+          ACTIONS_JSON: JSON.stringify({
+            enqueue: [{number: 180, pullRequestId: 'PR_kwDOV7Loe88AAAA000180', expectedHeadOid: HEAD_A}],
+            updateBranch: []
+          })
+        }
+      }).trim();
+      const calls = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+      assert.equal(calls.filter(args => args.join(' ').includes('enqueuePullRequest')).length, 0);
+      assert.deepEqual(JSON.parse(out), {action: 'SKIP', number: 180, reason: 'INVALID_INPUT'});
+    }
 
     // 5. Evaluate job fails closed per-PR on stale review, human-authored protected path, and unverifiable review metadata
     writeFileSync(logFile, '', 'utf8');
@@ -1689,7 +1789,17 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
             number: 183,
             id: 'PR_kwDOV7Loe88AAAA000183',
             author: null
-          })
+          }),
+          (() => {
+            const p = buildPrNode({number: 184, id: 'PR_kwDOV7Loe88AAAA000184'});
+            delete p.isDraft;
+            return p;
+          })(),
+          (() => {
+            const p = buildPrNode({number: 185, id: 'PR_kwDOV7Loe88AAAA000185'});
+            delete p.mergeQueueEntry;
+            return p;
+          })()
         ],
         files: ['tools/engineering-factory/curated-lessons.mjs']
       }),
@@ -1706,14 +1816,823 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     );
     const evalSummary = JSON.parse(evalStdout.trim());
     assert.equal(evalSummary.active, true);
+    assert.equal(evalSummary.repository, SOFTWARE_FACTORY_REPO);
+    assert.equal(evalSummary.baseBranch, 'main');
     assert.equal(evalSummary.enqueueCount, 0);
     assert.deepEqual(evalSummary.decisions, [
       {number: 181, action: 'SKIP', reason: 'INDEPENDENT_REVIEW_REQUIRED'},
       {number: 182, action: 'SKIP', reason: 'REVIEWS_INCOMPLETE'},
-      {number: 183, action: 'SKIP', reason: 'INVALID_PR_IDENTITY'}
+      {number: 183, action: 'SKIP', reason: 'INVALID_PR_IDENTITY'},
+      {number: 184, action: 'SKIP', reason: 'DRAFT_PR'},
+      {number: 185, action: 'SKIP', reason: 'ALREADY_IN_MERGE_QUEUE'}
     ]);
     assert.match(readFileSync(ghOutputFile, 'utf8'), /^has_actions=false\n/);
+
+    // 6. Both evaluate and apply-queue-actions fail closed when runtime repo scope does not match .github/softwarefactory-policy.json
+    assert.throws(
+      () => execFileSync(
+        process.execPath,
+        ['--import', preloadHref, '--input-type=module', '-e', evaluateScript],
+        {
+          cwd: join(here, '..', '..'),
+          encoding: 'utf8',
+          stdio: 'pipe',
+          env: {...baseEnv, REPO_SLUG: 'EvilFork/SoftwareFactory', REPO_ID: '999999', GITHUB_OUTPUT: ghOutputFile}
+        }
+      ),
+      /INVALID_GATE_POLICY:REPOSITORY_IDENTITY_MISMATCH/
+    );
+    assert.throws(
+      () => execFileSync(
+        process.execPath,
+        ['--import', preloadHref, '--input-type=module', '-e', applyScript],
+        {
+          cwd: join(here, '..', '..'),
+          encoding: 'utf8',
+          stdio: 'pipe',
+          env: {
+            ...baseEnv,
+            REPO_SLUG: 'EvilFork/SoftwareFactory',
+            REPO_ID: '999999',
+            ACTIONS_JSON: JSON.stringify({
+              enqueue: [{number: 180, pullRequestId: 'PR_kwDOV7Loe88AAAA000180', expectedHeadOid: HEAD_A}],
+              updateBranch: []
+            })
+          }
+        }
+      ),
+      /Automode apply-queue-actions blocked by invalid policy: REPOSITORY_IDENTITY_MISMATCH/
+    );
+
+    // 7. Consumer C# repository with Analyze (csharp) + Analyze (actions) passes base-health in both evaluate and apply-queue-actions
+    const csharpConsumerPolicy = JSON.stringify({
+      version: 1,
+      repository: 'Jamula/CSharpConsumer',
+      repositoryId: 246813579,
+      defaultBranch: 'main',
+      mergeMethod: 'squash',
+      mode: 'shadow',
+      killSwitch: false,
+      requireFormalApproval: true,
+      coverage: {line: 96, branch: 90},
+      checks: [{name: 'dotnet-build', appId: GITHUB_ACTIONS_APP_ID}],
+      mainRequiredChecks: [{name: 'dotnet-build', appId: GITHUB_ACTIONS_APP_ID}],
+      reviewers: ['csharp-owner'],
+      owners: [{prefix: 'src/', owner: 'csharp-owner'}],
+      protectedPaths: ['.github/workflows'],
+      maxActive: 2,
+      creditLimit: 100,
+      riskClasses: ['low', 'high']
+    });
+    const csharpChecks = sha => buildChecks(['dotnet-build', 'Analyze (csharp)', 'Analyze (actions)'], sha);
+    const csharpPr = buildPrNode({
+      number: 205,
+      id: 'PR_kwDOV7Loe88AAAA000205',
+      headRepository: {databaseId: 246813579},
+      author: {__typename: 'Bot', login: 'copilot-swe-agent'},
+      reviews: {
+        pageInfo: {hasNextPage: false, endCursor: null},
+        nodes: [
+          {
+            databaseId: 8050,
+            state: 'APPROVED',
+            body: 'Owner approved exact head',
+            commit: {oid: HEAD_A},
+            author: {__typename: 'User', login: 'csharp-owner'}
+          }
+        ]
+      }
+    });
+    writeFileSync(logFile, '', 'utf8');
+    writeFileSync(ghOutputFile, '', 'utf8');
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        repoId: 246813579,
+        baseBranch: 'main',
+        mainOid,
+        mainChecks: csharpChecks(mainOid),
+        prChecks: csharpChecks(HEAD_A),
+        openPrNodes: [csharpPr],
+        candidatePr: csharpPr,
+        files: ['src/Service.cs']
+      }),
+      'utf8'
+    );
+    const csharpEnv = {
+      ...baseEnv,
+      REPO_SLUG: 'Jamula/CSharpConsumer',
+      REPO_ID: '246813579',
+      POLICY_PATH: '.github/consumer-policy.json',
+      MOCK_CONSUMER_POLICY_JSON: csharpConsumerPolicy,
+      GITHUB_OUTPUT: ghOutputFile
+    };
+    const csharpEvalOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', preloadHref, '--input-type=module', '-e', evaluateScript],
+        {cwd: join(here, '..', '..'), encoding: 'utf8', env: csharpEnv}
+      ).trim()
+    );
+    assert.equal(csharpEvalOut.mainHealthy, true);
+    assert.equal(csharpEvalOut.enqueueCount, 1);
+
+    writeFileSync(logFile, '', 'utf8');
+    execFileSync(
+      process.execPath,
+      ['--import', preloadHref, '--input-type=module', '-e', applyScript],
+      {
+        cwd: join(here, '..', '..'),
+        encoding: 'utf8',
+        env: {
+          ...csharpEnv,
+          ACTIONS_JSON: JSON.stringify({
+            enqueue: [{number: 205, pullRequestId: 'PR_kwDOV7Loe88AAAA000205', expectedHeadOid: HEAD_A}],
+            updateBranch: []
+          })
+        }
+      }
+    );
+    const csharpApplyCalls = readFileSync(logFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line));
+    assert.equal(
+      csharpApplyCalls.filter(args => args.join(' ').includes('enqueuePullRequest')).length,
+      1
+    );
+
+    // 8. Policy checkout drift (live main advanced past checkout SHA) fails closed in both evaluate and apply-queue-actions
+    const driftedMainOid = 'e'.repeat(40);
+    writeFileSync(logFile, '', 'utf8');
+    writeFileSync(ghOutputFile, '', 'utf8');
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        checkoutSha: mainOid,
+        mainOid: driftedMainOid,
+        mainChecks: buildChecks(mainCheckNames, driftedMainOid),
+        prChecks: buildChecks(prCheckNames, HEAD_A),
+        openPrNodes: [buildPrNode()],
+        candidatePr: buildPrNode(),
+        files: ['tools/engineering-factory/curated-lessons.mjs']
+      }),
+      'utf8'
+    );
+    const driftEvalOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', preloadHref, '--input-type=module', '-e', evaluateScript],
+        {cwd: join(here, '..', '..'), encoding: 'utf8', env: {...baseEnv, GITHUB_OUTPUT: ghOutputFile}}
+      ).trim()
+    );
+    assert.equal(driftEvalOut.mainHealthy, false);
+    assert.equal(driftEvalOut.enqueueCount, 0);
+    assert.match(readFileSync(ghOutputFile, 'utf8'), /^has_actions=false\n/);
+
+    writeFileSync(logFile, '', 'utf8');
+    assert.throws(
+      () => execFileSync(
+        process.execPath,
+        ['--import', preloadHref, '--input-type=module', '-e', applyScript],
+        {
+          cwd: join(here, '..', '..'),
+          encoding: 'utf8',
+          stdio: 'pipe',
+          env: {
+            ...baseEnv,
+            ACTIONS_JSON: JSON.stringify({
+              enqueue: [{number: 180, pullRequestId: 'PR_kwDOV7Loe88AAAA000180', expectedHeadOid: HEAD_A}],
+              updateBranch: []
+            })
+          }
+        }
+      ),
+      /Main health failed: POLICY_CHECKOUT_DRIFT/
+    );
+    const driftCalls = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    assert.equal(driftCalls.filter(args => args.join(' ').includes('enqueuePullRequest')).length, 0);
   } finally {
     rmSync(tempDir, {recursive: true, force: true});
   }
+});
+
+test('supports caller repository policy parameterization from .github/softwarefactory-policy.json and enforces fail-closed defaults', () => {
+  const checkedInRawJson = readFileSync(checkedInPolicyPath, 'utf8');
+  const checkedInRawPolicy = JSON.parse(checkedInRawJson);
+  const parsedCheckedIn = parseRepositoryGatePolicyJson(checkedInRawJson, {
+    expectedRepositoryId: SOFTWARE_FACTORY_REPO_ID
+  });
+  assert.equal(parsedCheckedIn.valid, true);
+
+  // Jamula/SoftwareFactory checked-in policy works in raw object, JSON string, and pre-validated normalized forms
+  for (const policyInput of [checkedInRawPolicy, checkedInRawJson, parsedCheckedIn.policy]) {
+    const sfRes = evaluateAutomodePullRequests(makeInput([makeEligiblePr()], {policy: policyInput}));
+    assert.equal(sfRes.active, true);
+    assert.equal(sfRes.enqueue.length, 1);
+    assert.equal(sfRes.decisions[0].reason, 'ELIGIBLE');
+  }
+
+  // Consumer repository policy (custom repository, repositoryId, baseBranch, requiredChecks, coveragePolicy, protectedPaths)
+  const CONSUMER_REPO = 'Jamula/Spellbook';
+  const CONSUMER_REPO_ID = 987654321;
+  const CUSTOM_CI_APP_ID = 24680;
+  const consumerPolicy = {
+    version: 1,
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    defaultBranch: 'trunk',
+    mergeMethod: 'squash',
+    mode: 'shadow',
+    killSwitch: false,
+    requireFormalApproval: true,
+    coverage: {line: 97, branch: 90},
+    checks: [
+      {name: 'ios-webkit-ci', appId: GITHUB_ACTIONS_APP_ID},
+      {name: 'custom-lint', appId: CUSTOM_CI_APP_ID}
+    ],
+    reviewers: ['spellbook-owner', 'ios-owner'],
+    owners: [
+      {prefix: 'src/', owner: 'spellbook-owner'},
+      {prefix: 'ios/', owner: 'ios-owner'},
+      {prefix: 'db/', owner: 'spellbook-owner'}
+    ],
+    protectedPaths: ['ios', 'db/migrations'],
+    maxActive: 2,
+    creditLimit: 100,
+    riskClasses: ['low', 'high']
+  };
+
+  const makeConsumerChecks = (headSha = HEAD_A) => [
+    {name: 'ios-webkit-ci', status: 'completed', conclusion: 'success', appId: GITHUB_ACTIONS_APP_ID, headSha},
+    {name: 'custom-lint', status: 'completed', conclusion: 'success', appId: CUSTOM_CI_APP_ID, headSha},
+    {name: 'Analyze (csharp)', status: 'completed', conclusion: 'success', appId: GITHUB_ACTIONS_APP_ID, headSha},
+    {name: 'Analyze (actions)', status: 'completed', conclusion: 'success', appId: GITHUB_ACTIONS_APP_ID, headSha}
+  ];
+
+  const makeConsumerPr = (overrides = {}) => makeEligiblePr({
+    baseRefName: 'trunk',
+    headRepositoryId: CONSUMER_REPO_ID,
+    files: ['src/app.ts'],
+    reviews: [
+      {
+        id: 9001,
+        reviewerLogin: 'spellbook-owner',
+        reviewerIsBot: false,
+        state: 'APPROVED',
+        commitOid: HEAD_A,
+        body: 'Exact-head owner approval'
+      }
+    ],
+    checkRuns: makeConsumerChecks(HEAD_A),
+    ...overrides
+  });
+
+  // Eligible consumer PR with exact-head human APPROVED, custom baseBranch, custom checks + appId, and Analyze (csharp) + (actions)
+  const consumerOk = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr()]
+  });
+  assert.equal(consumerOk.active, true);
+  assert.equal(consumerOk.enqueue.length, 1);
+
+  // Consumer PR targeting non-policy base branch fails closed with NON_TARGET_BASE
+  const wrongBase = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({baseRefName: 'main'})]
+  });
+  assert.equal(wrongBase.enqueue.length, 0);
+  assert.equal(wrongBase.decisions[0].reason, 'NON_TARGET_BASE');
+
+  // Consumer PR with wrong headRepositoryId (even SoftwareFactory's ID) fails closed
+  const wrongHeadRepo = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({headRepositoryId: SOFTWARE_FACTORY_REPO_ID})]
+  });
+  assert.equal(wrongHeadRepo.decisions[0].reason, 'UNTRUSTED_HEAD_REPOSITORY');
+
+  // Consumer PR missing custom check or running with wrong appId fails closed
+  const wrongCheckApp = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        checkRuns: makeConsumerChecks(HEAD_A).map(c =>
+          c.name === 'custom-lint' ? {...c, appId: GITHUB_ACTIONS_APP_ID} : c
+        )
+      })
+    ]
+  });
+  assert.equal(wrongCheckApp.decisions[0].reason, 'UNTRUSTED_CHECK_APP');
+
+  const missingCheck = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        checkRuns: makeConsumerChecks(HEAD_A).filter(c => c.name !== 'custom-lint')
+      })
+    ]
+  });
+  assert.equal(missingCheck.decisions[0].reason, 'REQUIRED_CHECKS_INCOMPLETE');
+
+  // Consumer requireFormalApproval rejects Copilot-only clear review and actionable prior Copilot summary
+  const copilotOnlyConsumer = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        reviews: [
+          {
+            id: 9002,
+            reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+            reviewerIsBot: true,
+            state: 'COMMENTED',
+            commitOid: HEAD_A,
+            body: CLEAR_COPILOT_BODY
+          }
+        ]
+      })
+    ]
+  });
+  assert.equal(copilotOnlyConsumer.decisions[0].reason, 'FORMAL_HUMAN_APPROVAL_REQUIRED');
+
+  const actionablePriorCopilotConsumer = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        reviews: [
+          {
+            id: 9003,
+            reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+            reviewerIsBot: true,
+            state: 'COMMENTED',
+            commitOid: OLD_SHA,
+            body: ACTIONABLE_COPILOT_BODY
+          }
+        ]
+      })
+    ]
+  });
+  assert.equal(actionablePriorCopilotConsumer.decisions[0].reason, 'COPILOT_SUMMARY_NOT_CLEAR');
+
+  // Consumer additive protectedPaths trigger PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL without weakening core paths
+  const resolvedConsumer = resolveAutomodePolicy(consumerPolicy, CONSUMER_REPO_ID);
+  assert.equal(resolvedConsumer.valid, true);
+  assert.equal(isProtectedAutomodePath('ios/AppDelegate.swift', resolvedConsumer.policy), true);
+  assert.equal(isProtectedAutomodePath('db/migrations/001.sql', resolvedConsumer.policy), true);
+  assert.equal(isProtectedAutomodePath('.github/workflows/ci.yml', resolvedConsumer.policy), true);
+  assert.equal(isProtectedAutomodePath('src/app.ts', resolvedConsumer.policy), false);
+  assert.equal(isProtectedAutomodePath('../escape.txt', resolvedConsumer.policy), false);
+
+  const protectedAdditiveBlocked = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        files: ['ios/AppDelegate.swift'],
+        reviews: [
+          {
+            id: 9004,
+            reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+            reviewerIsBot: true,
+            state: 'COMMENTED',
+            commitOid: HEAD_A,
+            body: CLEAR_COPILOT_BODY
+          }
+        ]
+      })
+    ]
+  });
+  assert.equal(protectedAdditiveBlocked.decisions[0].reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+
+  // Policy reviewers allowlist and owners mappings are enforced for human, Copilot fallback, and protected paths
+  const unlistedReviewerBlocked = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        reviews: [
+          {
+            id: 9010,
+            reviewerLogin: 'unlisted-user',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Not on policy allowlist'
+          }
+        ]
+      })
+    ]
+  });
+  assert.equal(unlistedReviewerBlocked.decisions[0].reason, 'FORMAL_HUMAN_APPROVAL_REQUIRED');
+
+  const nonOwnerProtectedBlocked = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        files: ['ios/AppDelegate.swift'],
+        reviews: [
+          {
+            id: 9011,
+            reviewerLogin: 'spellbook-owner',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Allowlisted reviewer, but does not own ios/'
+          }
+        ]
+      })
+    ]
+  });
+  assert.equal(nonOwnerProtectedBlocked.decisions[0].reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+
+  const matchingOwnerProtectedAllowed = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        files: ['ios/AppDelegate.swift'],
+        reviews: [
+          {
+            id: 9012,
+            reviewerLogin: 'ios-owner',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Matching ios/ owner approval'
+          }
+        ]
+      })
+    ]
+  });
+  assert.equal(matchingOwnerProtectedAllowed.enqueue.length, 1);
+
+  const unmappedPathBlocked = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({files: ['unowned/notes.md']})]
+  });
+  assert.equal(unmappedPathBlocked.decisions[0].reason, 'PATH_OWNERSHIP_UNKNOWN');
+
+  // SoftwareFactory policy with Copilot excluded from reviewers rejects Copilot-only fallback while still blocking actionable summaries
+  const sfNoCopilotReviewer = {
+    ...checkedInRawPolicy,
+    reviewers: ['cyrusjamula']
+  };
+  const copilotExcludedRes = evaluateAutomodePullRequests(
+    makeInput([makeEligiblePr()], {policy: sfNoCopilotReviewer})
+  );
+  assert.equal(copilotExcludedRes.decisions[0].reason, 'INDEPENDENT_REVIEW_REQUIRED');
+
+  const copilotExcludedActionable = evaluateAutomodePullRequests(
+    makeInput([
+      makeEligiblePr({
+        reviews: [
+          {
+            id: 9013,
+            reviewerLogin: 'copilot-pull-request-reviewer',
+            reviewerIsBot: true,
+            state: 'COMMENTED',
+            commitOid: HEAD_A,
+            body: ACTIONABLE_COPILOT_BODY
+          },
+          {
+            id: 9014,
+            reviewerLogin: 'cyrusjamula',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Approved while actionable Copilot summary open'
+          }
+        ]
+      })
+    ], {policy: sfNoCopilotReviewer})
+  );
+  assert.equal(copilotExcludedActionable.decisions[0].reason, 'COPILOT_SUMMARY_NOT_CLEAR');
+
+  // Checked-in SoftwareFactory policy rejects unlisted-user on protected path
+  const sfUnlistedProtected = evaluateAutomodePullRequests(
+    makeInput([
+      makeEligiblePr({
+        files: ['.github/workflows/ci.yml'],
+        reviews: [
+          {
+            id: 9015,
+            reviewerLogin: 'unlisted-user',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Unauthorized approval'
+          }
+        ]
+      })
+    ], {policy: checkedInRawPolicy})
+  );
+  assert.equal(sfUnlistedProtected.decisions[0].reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+
+  // Namespaced actor keys avoid human/bot collision when sharing a base login name
+  const humanVsBotSameBase = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [
+      makeConsumerPr({
+        authorLogin: 'release-reviewer',
+        authorIsBot: false,
+        reviews: [
+          {
+            id: 9005,
+            reviewerLogin: 'release-reviewer[bot]',
+            reviewerIsBot: true,
+            state: 'CHANGES_REQUESTED',
+            commitOid: HEAD_A,
+            body: 'Bot check requested changes'
+          },
+          {
+            id: 9006,
+            reviewerLogin: 'spellbook-owner',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Approved'
+          }
+        ]
+      })
+    ]
+  });
+  assert.equal(humanVsBotSameBase.decisions[0].reason, 'CHANGES_REQUESTED');
+
+  // coveragePolicy enforcement via coverageByPr (passes at 97/90, fails below threshold, fails stale/missing/bot branchless)
+  const covOk = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({number: 180})],
+    coverageByPr: [
+      {
+        prNumber: 180,
+        headSha: HEAD_A,
+        expectedComponents: ['spellbook.core'],
+        coverageReports: [{component: 'spellbook.core', head: HEAD_A, lines: 97, lineTotal: 100, branches: 90, branchTotal: 100}]
+      }
+    ]
+  });
+  assert.equal(covOk.enqueue.length, 1);
+
+  const covBelow = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({number: 180})],
+    coverageByPr: [
+      {
+        prNumber: 180,
+        headSha: HEAD_A,
+        expectedComponents: ['spellbook.core'],
+        coverageReports: [{component: 'spellbook.core', head: HEAD_A, lines: 96, lineTotal: 100, branches: 95, branchTotal: 100}]
+      }
+    ]
+  });
+  assert.equal(covBelow.decisions[0].reason, 'COVERAGE_BELOW_THRESHOLD');
+
+  const covMissingOrStale = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({number: 180}), makeConsumerPr({number: 181})],
+    coverageByPr: [
+      {
+        prNumber: 180,
+        headSha: OLD_SHA,
+        expectedComponents: ['spellbook.core'],
+        coverageReports: [{component: 'spellbook.core', head: OLD_SHA, lines: 100, lineTotal: 100, branches: 100, branchTotal: 100}]
+      }
+    ]
+  });
+  assert.deepEqual(
+    covMissingOrStale.decisions.map(d => d.reason),
+    ['COVERAGE_EVIDENCE_UNVERIFIED', 'COVERAGE_EVIDENCE_UNVERIFIED']
+  );
+
+  const covInvalidReport = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({number: 180})],
+    coverageByPr: [
+      {
+        prNumber: 180,
+        headSha: HEAD_A,
+        expectedComponents: ['spellbook.core'],
+        coverageReports: []
+      }
+    ]
+  });
+  assert.equal(covInvalidReport.decisions[0].reason, 'COVERAGE_EVIDENCE_UNVERIFIED');
+
+  // Branchless exemption requires exact-head non-bot human approval by reviewedBy
+  const covBranchlessOk = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({number: 180})],
+    coverageByPr: [
+      {
+        prNumber: 180,
+        headSha: HEAD_A,
+        expectedComponents: ['spellbook.types'],
+        coverageReports: [{component: 'spellbook.types', head: HEAD_A, lines: 10, lineTotal: 10, branches: 0, branchTotal: 0}],
+        branchless: [{component: 'spellbook.types', head: HEAD_A, reviewedBy: 'spellbook-owner', reason: 'Pure constant schema exports'}]
+      }
+    ]
+  });
+  assert.equal(covBranchlessOk.enqueue.length, 1);
+
+  const covBranchlessUnapproved = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: consumerPolicy,
+    pullRequests: [makeConsumerPr({number: 180})],
+    coverageByPr: [
+      {
+        prNumber: 180,
+        headSha: HEAD_A,
+        expectedComponents: ['spellbook.types'],
+        coverageReports: [{component: 'spellbook.types', head: HEAD_A, lines: 10, lineTotal: 10, branches: 0, branchTotal: 0}],
+        branchless: [{component: 'spellbook.types', head: HEAD_A, reviewedBy: 'unapproved-human', reason: 'Pure constant schema exports'}]
+      }
+    ]
+  });
+  assert.equal(covBranchlessUnapproved.decisions[0].reason, 'BRANCHLESS_REVIEWER_UNAUTHORIZED');
+
+  // Compact policy without reviewers/owners also round-trips through normalized policy form
+  const compactConsumer = {
+    version: 1,
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    baseBranch: 'main',
+    requiredChecks: [{name: 'ci', appId: GITHUB_ACTIONS_APP_ID}],
+    coveragePolicy: {profile: 'consumer', minLinePercent: 95, minBranchPercent: 90},
+    protectedPaths: ['infra'],
+    telemetryLearning: {
+      schemaVersion: 1,
+      enabled: true,
+      consentVersion: 1,
+      scope: 'sanitized-stage-and-gate-receipts',
+      targetFactoryRepository: SOFTWARE_FACTORY_REPO,
+      targetFactoryRepositoryId: SOFTWARE_FACTORY_REPO_ID,
+      retentionDays: 30,
+      allowedCategories: ['stage-latency']
+    }
+  };
+  const resolvedCompact = resolveAutomodePolicy(compactConsumer, CONSUMER_REPO_ID);
+  assert.equal(resolvedCompact.valid, true);
+  const reResolvedCompact = resolveAutomodePolicy(resolvedCompact.policy, CONSUMER_REPO_ID);
+  assert.equal(reResolvedCompact.valid, true);
+  assert.equal(reResolvedCompact.policy.telemetryLearningConsentStatus, 'CONSENT_EXPLICIT_OPT_IN');
+
+  // Compact policy without reviewers rejects non-empty branchless exemptions
+  const compactBranchlessBlocked = evaluateAutomodePullRequests({
+    repository: CONSUMER_REPO,
+    repositoryId: CONSUMER_REPO_ID,
+    policy: compactConsumer,
+    pullRequests: [
+      makeConsumerPr({
+        number: 180,
+        baseRefName: 'main',
+        checkRuns: [
+          {name: 'ci', status: 'completed', conclusion: 'success', appId: GITHUB_ACTIONS_APP_ID, headSha: HEAD_A},
+          {name: 'CodeQL', status: 'completed', conclusion: 'success', appId: GITHUB_CODE_SCANNING_APP_ID, headSha: HEAD_A}
+        ]
+      })
+    ],
+    coverageByPr: [
+      {
+        prNumber: 180,
+        headSha: HEAD_A,
+        expectedComponents: ['spellbook.types'],
+        coverageReports: [{component: 'spellbook.types', head: HEAD_A, lines: 10, lineTotal: 10, branches: 0, branchTotal: 0}],
+        branchless: [{component: 'spellbook.types', head: HEAD_A, reviewedBy: 'spellbook-owner', reason: 'Pure constant schema exports'}]
+      }
+    ]
+  });
+  assert.equal(compactBranchlessBlocked.decisions[0].reason, 'BRANCHLESS_REVIEWER_UNAUTHORIZED');
+});
+
+test('fails closed on invalid, mismatched, weakened, tampered, or disabled caller policies and malformed coverageByPr', () => {
+  const checkedInRawPolicy = JSON.parse(readFileSync(checkedInPolicyPath, 'utf8'));
+  const parsedCheckedIn = parseRepositoryGatePolicyJson(JSON.stringify(checkedInRawPolicy), {
+    expectedRepositoryId: SOFTWARE_FACTORY_REPO_ID
+  });
+
+  const compactFactoryPolicy = {
+    version: 1,
+    repository: SOFTWARE_FACTORY_REPO,
+    repositoryId: SOFTWARE_FACTORY_REPO_ID,
+    baseBranch: 'main',
+    requiredChecks: checkedInRawPolicy.checks,
+    coveragePolicy: {profile: 'software-factory', minLinePercent: 98, minBranchPercent: 95},
+    protectedPaths: checkedInRawPolicy.protectedPaths
+  };
+  const compactConsumerPolicy = {
+    version: 1,
+    repository: 'Jamula/Spellbook',
+    repositoryId: 987654321,
+    baseBranch: 'main',
+    requiredChecks: [{name: 'ci', appId: GITHUB_ACTIONS_APP_ID}],
+    coveragePolicy: {profile: 'consumer', minLinePercent: 95, minBranchPercent: 90},
+    protectedPaths: ['ios']
+  };
+
+  // Invalid / mismatched / weakened policies fail closed even when killSwitchActive is true
+  const policyFailures = [
+    [makeInput([], {repositoryId: 0, policy: checkedInRawPolicy}), 'REPOSITORY_IDENTITY_MISMATCH'],
+    [makeInput([], {repository: 'Other/Repo', policy: checkedInRawPolicy}), 'REPOSITORY_IDENTITY_MISMATCH'],
+    [makeInput([], {repositoryId: 999999, policy: checkedInRawPolicy}), 'REPOSITORY_IDENTITY_MISMATCH'],
+    [makeInput([], {policy: '{not-json'}), 'INVALID_GATE_POLICY_JSON'],
+    [makeInput([], {policy: null}), 'INVALID_GATE_POLICY_SCHEMA'],
+    [makeInput([], {policy: {...checkedInRawPolicy, defaultBranch: 'develop'}, killSwitchActive: true}), 'WEAKENED_BASE_BRANCH'],
+    [makeInput([], {policy: {...checkedInRawPolicy, coverage: {line: 97, branch: 95}}}), 'INVALID_GATE_POLICY_SCHEMA'],
+    [makeInput([], {policy: {...compactFactoryPolicy, coveragePolicy: {profile: 'software-factory', minLinePercent: 97, minBranchPercent: 95}}}), 'WEAKENED_OR_INVALID_COVERAGE_POLICY'],
+    [makeInput([], {repository: 'Jamula/Spellbook', repositoryId: 987654321, policy: {...compactConsumerPolicy, requireFormalApproval: false}}), 'WEAKENED_REVIEW_POLICY'],
+    [makeInput([], {repository: 'Jamula/Spellbook', repositoryId: 987654321, policy: {...compactConsumerPolicy, coveragePolicy: {profile: 'consumer', minLinePercent: 94, minBranchPercent: 90}}}), 'WEAKENED_OR_INVALID_COVERAGE_POLICY'],
+    [makeInput([], {policy: {...checkedInRawPolicy, checks: [{name: 'build-test', appId: GITHUB_ACTIONS_APP_ID}]}}), 'WEAKENED_REQUIRED_CHECKS'],
+    [makeInput([], {policy: {...parsedCheckedIn.policy, requireExactHeadReview: false}}), 'INVALID_GATE_POLICY_SCHEMA'],
+    [makeInput([], {policy: {...parsedCheckedIn.policy, telemetryLearningConsentStatus: 'CONSENT_EXPLICIT_OPT_IN'}}), 'INVALID_GATE_POLICY_SCHEMA'],
+    [makeInput([], {policy: {...parsedCheckedIn.policy, extra: true}}), 'INVALID_GATE_POLICY_SCHEMA']
+  ];
+  for (const [input, expectedReason] of policyFailures) {
+    const res = evaluateAutomodePullRequests(input);
+    assert.equal(res.active, false);
+    assert.equal(res.reason, expectedReason);
+  }
+
+  // Disabled policy (mode: disabled or killSwitch: true) or workflow kill switch returns AUTOMODE_DISABLED
+  for (const disabledPolicy of [
+    {...checkedInRawPolicy, mode: 'disabled'},
+    {...checkedInRawPolicy, killSwitch: true}
+  ]) {
+    const res = evaluateAutomodePullRequests(makeInput([makeEligiblePr()], {policy: disabledPolicy}));
+    assert.equal(res.active, false);
+    assert.equal(res.reason, 'AUTOMODE_DISABLED');
+  }
+  const workflowKilledWithPolicy = evaluateAutomodePullRequests(
+    makeInput([makeEligiblePr()], {policy: checkedInRawPolicy, killSwitchActive: true})
+  );
+  assert.equal(workflowKilledWithPolicy.reason, 'AUTOMODE_DISABLED');
+
+  // Malformed coverageByPr inputs fail closed with INVALID_INPUT
+  for (const badCoverage of [
+    'not-array',
+    [null],
+    [{prNumber: 0, headSha: HEAD_A, expectedComponents: [], coverageReports: []}],
+    [{prNumber: 180, headSha: 'bad', expectedComponents: [], coverageReports: []}],
+    [
+      {prNumber: 180, headSha: HEAD_A, expectedComponents: [], coverageReports: []},
+      {prNumber: 180, headSha: HEAD_A, expectedComponents: [], coverageReports: []}
+    ]
+  ]) {
+    assert.equal(
+      evaluateAutomodePullRequests(makeInput([makeEligiblePr()], {coverageByPr: badCoverage})).reason,
+      'INVALID_INPUT'
+    );
+  }
+
+  // Proxy policy never triggers traps
+  let traps = 0;
+  const boom = () => {
+    traps++;
+    throw new Error('trap invoked');
+  };
+  const proxyPolicy = new Proxy(checkedInRawPolicy, {
+    get: boom,
+    has: boom,
+    ownKeys: boom,
+    getOwnPropertyDescriptor: boom,
+    getPrototypeOf: boom
+  });
+  assert.equal(
+    evaluateAutomodePullRequests(makeInput([], {policy: proxyPolicy})).reason,
+    'INVALID_GATE_POLICY_SCHEMA'
+  );
+  assert.equal(traps, 0);
 });
