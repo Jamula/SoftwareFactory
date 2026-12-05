@@ -549,11 +549,19 @@ export function coordinateChiefOfStaff(input) {
     }
     if (approval.state === 'approved') {
       if (approval.headSha !== headSha) return fail('STALE_APPROVAL_HEAD');
-      if (!revokedApprovals.has(aKey)) validApprovals.set(aKey, approval.approvalId);
+      if (!revokedApprovals.has(aKey)) {
+        validApprovals.set(aKey, {
+          approvalId: approval.approvalId,
+          action: approval.action,
+          subjectId: approval.subjectId,
+          approver: approval.approver,
+          authorLogin: approval.authorLogin
+        });
+      }
     }
   }
 
-  const seenIssues = new Set();
+  const workItemsByIssue = new Map();
   for (const item of input.workItems) {
     if (!shape(item, workItemKeys) || !positive(item.id) || !positive(item.issueNumber) ||
         !laneId(item.lane) || !pathSet(item.ownedPaths) ||
@@ -564,22 +572,42 @@ export function coordinateChiefOfStaff(input) {
         (item.prHeadSha !== null && !sha(item.prHeadSha, 40)) || !login(item.authorLogin) ||
         !time(item.expectedGeneration))
       return fail('INVALID_WORK_ITEM');
-    if (seenIssues.has(item.issueNumber)) return fail('DUPLICATE_WORK_ITEM');
-    seenIssues.add(item.issueNumber);
+    if (workItemsByIssue.has(item.issueNumber)) return fail('DUPLICATE_WORK_ITEM');
+    workItemsByIssue.set(item.issueNumber, item);
     if (policy.requireIndependentReview &&
         (item.reviewState === 'self-reviewed' || item.reviewState === 'bypassed'))
       return fail('REVIEW_BYPASS_FORBIDDEN');
   }
 
+  for (const approval of validApprovals.values()) {
+    if (approval.action === 'milestone-plan') continue;
+    const matchedItem = workItemsByIssue.get(approval.subjectId);
+    if (!matchedItem) continue;
+    if (approval.approver === matchedItem.authorLogin) return fail('SELF_APPROVAL_FORBIDDEN');
+    if (approval.authorLogin !== matchedItem.authorLogin) return fail('APPROVAL_AUTHOR_MISMATCH');
+  }
+
   const dagError = checkAcyclic(input.workItems);
   if (dagError) return fail(dagError);
+
+  const activeIssues = new Set(activeIssueClaims.keys());
+  for (const item of input.workItems) {
+    if (item.state !== 'active' || activeIssues.has(item.issueNumber)) continue;
+    if (activeLanes.has(item.lane)) return fail('DUPLICATE_ACTIVE_LANE_CLAIM');
+    if (item.ownedPaths.some(p => activeOwnedPaths.some(existing => overlaps(p, existing))))
+      return fail('ACTIVE_OWNERSHIP_OVERLAP');
+    activeLanes.add(item.lane);
+    activeOwnedPaths.push(...item.ownedPaths);
+    activeIssues.add(item.issueNumber);
+  }
 
   const acceptedIds = new Set(input.workItems.filter(i => i.state === 'accepted').map(i => i.id));
   const candidates = [...input.workItems]
     .filter(item => item.state === 'ready')
     .sort((left, right) => left.priority - right.priority || left.issueNumber - right.issueNumber);
 
-  const capacity = Math.min(policy.maxConcurrentItems, budgetCheck.available);
+  const remainingPolicySlots = Math.max(0, policy.maxConcurrentItems - activeIssues.size);
+  const capacity = Math.min(remainingPolicySlots, budgetCheck.available);
   const scheduled = [];
   const blockedItems = [];
   const decisionRequests = [];

@@ -561,6 +561,41 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   assert.equal(blockedByIssue[106], 'STALE_GENERATION_FENCE');
   assert.equal(blockedByIssue[107], 'OWNERSHIP_OVERLAP');
   assert.equal(blockedByIssue[108], 'DEPENDENCY_NOT_ACCEPTED');
+
+  // Deduct existing active claims and active work items from maxConcurrentItems even when budget allows more.
+  const deducted = coordinateChiefOfStaff({
+    ...base,
+    policy: {...base.policy, maxConcurrentItems: 2},
+    claims: [makeClaim({workId: 'w-disjoint', issueNumber: 200, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})]
+  });
+  assert.equal(deducted.accepted, true);
+  assert.equal(deducted.availableCapacity, 1);
+  assert.deepEqual(deducted.scheduled.map(i => i.issueNumber), [101]);
+  assert.deepEqual(deducted.blockedItems, [{id: 3, issueNumber: 102, reason: 'CAPACITY_BOUNDED'}]);
+
+  const activeWorkItem = {
+    id: 4, issueNumber: 201, lane: 'infra', ownedPaths: ['infra'], priority: 0,
+    state: 'active', dependencies: [], requiresOwnerApproval: false,
+    reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-c', expectedGeneration: 0
+  };
+  const deductedByWorkItem = coordinateChiefOfStaff({
+    ...base,
+    policy: {...base.policy, maxConcurrentItems: 2},
+    workItems: [...base.workItems, activeWorkItem]
+  });
+  assert.equal(deductedByWorkItem.accepted, true);
+  assert.equal(deductedByWorkItem.availableCapacity, 1);
+  assert.deepEqual(deductedByWorkItem.scheduled.map(i => i.issueNumber), [101]);
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    claims: [makeClaim({workId: 'w-dup-lane', issueNumber: 202, lane: 'infra', ownedPaths: ['other'], leaseExpiresAtMs: 1500})],
+    workItems: [...base.workItems, activeWorkItem]
+  }).reason, 'DUPLICATE_ACTIVE_LANE_CLAIM');
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    claims: [makeClaim({workId: 'w-dup-path', issueNumber: 202, lane: 'ops', ownedPaths: ['infra/sub'], leaseExpiresAtMs: 1500})],
+    workItems: [...base.workItems, activeWorkItem]
+  }).reason, 'ACTIVE_OWNERSHIP_OVERLAP');
 });
 
 test('coordinateChiefOfStaff enforces human-only exact-head approvals, review boundaries, and DAG integrity', () => {
@@ -580,6 +615,18 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
     'UNAUTHORIZED_APPROVER');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'repo-owner', authorLogin: 'repo-owner'})]}).reason,
     'SELF_APPROVAL_FORBIDDEN');
+  // Forged approval authorLogin cannot bypass self-approval against the work item's actual authorLogin.
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    approvals: [makeApproval({approver: 'repo-owner', authorLogin: 'dev-a'})],
+    workItems: [{...base.workItems[1], dependencies: [], requiresOwnerApproval: true, authorLogin: 'repo-owner'}]
+  }).reason, 'SELF_APPROVAL_FORBIDDEN');
+  // Inconsistent authorLogin between approval and matched work item fails closed.
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    approvals: [makeApproval({approver: 'lead-reviewer', authorLogin: 'dev-b'})],
+    workItems: [{...base.workItems[1], dependencies: [], requiresOwnerApproval: true, authorLogin: 'dev-a'}]
+  }).reason, 'APPROVAL_AUTHOR_MISMATCH');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({headSha: altHead})]}).reason,
     'STALE_APPROVAL_HEAD');
 
@@ -589,6 +636,7 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
     ...base,
     policy: {...base.policy, maxConcurrentItems: 4},
     approvals: [
+      makeApproval({approvalId: 'apr-ms', action: 'milestone-plan', subjectId: 999}),
       makeApproval({approvalId: 'apr-ok', action: 'protected-path', subjectId: 101}),
       makeApproval({approvalId: 'apr-rev-1', action: 'coordinate-work', subjectId: 102, state: 'approved'}),
       makeApproval({approvalId: 'apr-rev-2', action: 'coordinate-work', subjectId: 102, state: 'revoked'}),
