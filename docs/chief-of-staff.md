@@ -84,12 +84,17 @@ enforcing:
 - **Approval and independent review boundaries:** Rejects non-human approvals
   (`NON_HUMAN_APPROVAL_FORBIDDEN`), unauthorized approvers
   (`UNAUTHORIZED_APPROVER`), self-approvals (`SELF_APPROVAL_FORBIDDEN`),
-  stale-head approvals (`STALE_APPROVAL_HEAD`), and self-reviewed or bypassed
-  reviews (`REVIEW_BYPASS_FORBIDDEN`). Protected paths (including
-  `.github/workflows`) and items with `requiresOwnerApproval: true` require an
-  unrevoked exact-head human approval (`APPROVAL_REQUIRED` / `APPROVAL_REVOKED`).
-  Closed issues without verified acceptance (`closed-unverified`) never satisfy
-  dependencies and emit `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests.
+  conflicting approval records (`CONFLICTING_APPROVAL`, order-independent),
+  stale-head approvals (`STALE_APPROVAL_HEAD`), missing exact-head evidence on
+  accepted items (`MISSING_ACCEPTED_HEAD`), and self-reviewed or bypassed
+  reviews (`REVIEW_BYPASS_FORBIDDEN`). Protected control-plane paths (including
+  `.github/workflows`, `.github/softwarefactory-policy.json`, owned directories
+  containing protected files, and optional repository-specific
+  `policy.protectedPaths`) and items with `requiresOwnerApproval: true` require
+  an unrevoked exact-head human approval (`APPROVAL_REQUIRED` /
+  `APPROVAL_REVOKED`). Closed issues without verified acceptance
+  (`closed-unverified`) never satisfy dependencies and emit
+  `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests.
 
 ### 4. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
 

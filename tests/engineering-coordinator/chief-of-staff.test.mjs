@@ -421,6 +421,24 @@ test('coordinateChiefOfStaff enforces repository isolation, policy kill switch, 
   assert.equal(coordinateChiefOfStaff({
     ...base, policy: {...base.policy, allowedApprovers: ['Owner', 'owner']}
   }).reason, 'INVALID_POLICY');
+  for (const badProtected of [
+    null,
+    'src/secret',
+    ['/abs/path'],
+    ['../escape'],
+    ['src/secret/'],
+    ['src/secret', 'SRC/SECRET'],
+    Array.from({length: 65}, (_, i) => `p/${i}`)
+  ]) {
+    assert.equal(coordinateChiefOfStaff({
+      ...base, policy: {...base.policy, protectedPaths: badProtected}
+    }).reason, 'INVALID_POLICY');
+  }
+  const emptyProtected = coordinateChiefOfStaff({
+    ...base, policy: {...base.policy, protectedPaths: []}
+  });
+  assert.equal(emptyProtected.accepted, true);
+  assert.equal(emptyProtected.reason, 'SHADOW_COORDINATION_PLAN');
   const stopped = coordinateChiefOfStaff({...base, policy: {...base.policy, stop: true}});
   assert.equal(stopped.reason, 'STOPPED');
   assert.equal(stopped.ownerDecisionRequests[0].code, 'STOPPED');
@@ -625,6 +643,21 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   assert.equal(activeMatched.accepted, true);
   assert.equal(activeMatched.availableCapacity, 1);
   assert.deepEqual(activeMatched.scheduled.map(i => i.issueNumber), [101]);
+
+  // Active claim path matching compares set membership regardless of array order, while rejecting size mismatches.
+  const activeReordered = coordinateChiefOfStaff({
+    ...base,
+    policy: {...base.policy, maxConcurrentItems: 2},
+    claims: [makeClaim({workId: 'w-reorder', issueNumber: 201, lane: 'infra', ownedPaths: ['ops', 'infra'], leaseExpiresAtMs: 1500})],
+    workItems: [...base.workItems, {...activeWorkItem, ownedPaths: ['infra', 'ops']}]
+  });
+  assert.equal(activeReordered.accepted, true);
+  assert.equal(activeReordered.availableCapacity, 1);
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    claims: [makeClaim({workId: 'w-size', issueNumber: 201, lane: 'infra', ownedPaths: ['infra', 'ops'], leaseExpiresAtMs: 1500})],
+    workItems: [...base.workItems, activeWorkItem]
+  }).reason, 'ACTIVE_WORK_CLAIM_MISMATCH');
 });
 
 test('coordinateChiefOfStaff enforces human-only exact-head approvals, review boundaries, and DAG integrity', () => {
@@ -660,6 +693,105 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
   }).reason, 'APPROVAL_AUTHOR_MISMATCH');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({headSha: altHead})]}).reason,
     'STALE_APPROVAL_HEAD');
+
+  // Conflicting approved records fail closed regardless of array order (headSha, approver, authorLogin),
+  // while matching duplicates are idempotent and revocation still dominates in either order.
+  const olderStale = makeApproval({approvalId: 'apr-old', headSha: altHead, approvedAtMs: 950});
+  const newerCurrent = makeApproval({approvalId: 'apr-new', headSha: prHeadA, approvedAtMs: 990});
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [olderStale, newerCurrent]}).reason,
+    'CONFLICTING_APPROVAL');
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [newerCurrent, olderStale]}).reason,
+    'CONFLICTING_APPROVAL');
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    approvals: [
+      makeApproval({approvalId: 'apr-a', approver: 'repo-owner'}),
+      makeApproval({approvalId: 'apr-b', approver: 'lead-reviewer'})
+    ]
+  }).reason, 'CONFLICTING_APPROVAL');
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    approvals: [
+      makeApproval({approvalId: 'apr-a', authorLogin: 'dev-a'}),
+      makeApproval({approvalId: 'apr-b', authorLogin: 'dev-b'})
+    ]
+  }).reason, 'CONFLICTING_APPROVAL');
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    approvals: [
+      makeApproval({approvalId: 'apr-rev', state: 'revoked'}),
+      olderStale,
+      newerCurrent
+    ]
+  }).reason, 'CONFLICTING_APPROVAL');
+  const revFirst = coordinateChiefOfStaff({
+    ...base,
+    approvals: [
+      makeApproval({approvalId: 'apr-rev-first', state: 'revoked'}),
+      makeApproval({approvalId: 'apr-after-rev', state: 'approved'})
+    ],
+    workItems: [{...base.workItems[1], dependencies: [], requiresOwnerApproval: true}]
+  });
+  assert.equal(revFirst.accepted, true);
+  assert.deepEqual(revFirst.blockedItems, [{id: 2, issueNumber: 101, reason: 'APPROVAL_REVOKED'}]);
+  const duplicateMatching = coordinateChiefOfStaff({
+    ...base,
+    approvals: [
+      makeApproval({approvalId: 'apr-dup-1', approver: 'Repo-Owner', authorLogin: 'Dev-A'}),
+      makeApproval({approvalId: 'apr-dup-2', approver: 'repo-owner', authorLogin: 'dev-a'})
+    ],
+    workItems: [{...base.workItems[1], dependencies: [], requiresOwnerApproval: true}]
+  });
+  assert.equal(duplicateMatching.accepted, true);
+  assert.deepEqual(duplicateMatching.scheduled.map(i => i.issueNumber), [101]);
+
+  // Protected control-plane files (.github/softwarefactory-policy.json), owned parent directories containing
+  // protected files (.github, docs), and repository-specific policy.protectedPaths require protected-path approval
+  // even when requiresOwnerApproval is false.
+  const protectedPathCheck = coordinateChiefOfStaff({
+    ...base,
+    policy: {
+      ...base.policy,
+      maxConcurrentItems: 6,
+      protectedPaths: ['deploy/prod', 'secrets/keys.json']
+    },
+    approvals: [
+      makeApproval({approvalId: 'apr-pol', action: 'protected-path', subjectId: 304, headSha: head})
+    ],
+    workItems: [
+      {
+        id: 10, issueNumber: 301, lane: 'l1', ownedPaths: ['.github/softwarefactory-policy.json'], priority: 1,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 11, issueNumber: 302, lane: 'l2', ownedPaths: ['.github'], priority: 2,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 12, issueNumber: 303, lane: 'l3', ownedPaths: ['deploy/prod/app.yml'], priority: 3,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 13, issueNumber: 304, lane: 'l4', ownedPaths: ['SECRETS'], priority: 4,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 14, issueNumber: 305, lane: 'l5', ownedPaths: ['docs/chief-of-staff.md'], priority: 5,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+      }
+    ]
+  });
+  assert.equal(protectedPathCheck.accepted, true);
+  assert.deepEqual(protectedPathCheck.scheduled.map(i => i.issueNumber), [304, 305]);
+  assert.deepEqual(
+    Object.fromEntries(protectedPathCheck.blockedItems.map(i => [i.issueNumber, i.reason])),
+    {301: 'APPROVAL_REQUIRED', 302: 'APPROVAL_REQUIRED', 303: 'APPROVAL_REQUIRED'}
+  );
 
   // Two unrelated PRs with distinct unchanged per-PR heads both pass with per-PR-bound approvals;
   // items requiring both coordinate-work and protected-path must satisfy both and honor revocation of either.

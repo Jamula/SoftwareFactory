@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
+import {PROTECTED_CONTROL_PLANE_PREFIXES} from '../engineering-factory/automode-enqueuer.mjs';
 
 export const CHIEF_OF_STAFF_CONTRACT_VERSION = 1;
 export const EXPLORATORY_FORECAST_MIN_SAMPLES = 5;
@@ -44,6 +45,7 @@ const policyKeys = [
   'enabled', 'stop', 'maxConcurrentItems', 'maxExecutionMs',
   'requireIndependentReview', 'allowedApprovers', 'budget'
 ];
+const policyWithProtectedKeys = [...policyKeys, 'protectedPaths'];
 const deliveryKeys = ['deliveryId', 'repositoryId', 'kind', 'subjectId', 'headSha', 'receivedAtMs'];
 const seenDeliveryKeys = ['deliveryId', 'repositoryId', 'kind', 'subjectId', 'headSha'];
 const claimKeys = [
@@ -85,8 +87,16 @@ const validPath = value => typeof value === 'string' && value.length > 0 && valu
   !value.startsWith('/') && !value.includes('\\') && !value.includes(':') &&
   /^[A-Za-z0-9._/-]+$/.test(value) &&
   !value.split('/').some(part => part.length === 0 || part === '.' || part === '..');
+const normalizeProtectedPath = value => value.replace(/\/+$/, '').toLowerCase();
+const PROTECTED_CONTROL_PLANE_ENTRIES = Object.freeze(
+  PROTECTED_CONTROL_PLANE_PREFIXES.map(normalizeProtectedPath)
+);
 const overlaps = (left, right) => left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
-const isProtectedPath = path => overlaps(path, '.github/workflows');
+const isProtectedPath = (path, repoProtectedPaths) => {
+  const lower = normalizeProtectedPath(path);
+  return PROTECTED_CONTROL_PLANE_ENTRIES.some(entry => overlaps(lower, entry)) ||
+    repoProtectedPaths.some(entry => overlaps(lower, entry));
+};
 const shape = (value, keys) => {
   if (value === null || typeof value !== 'object' || types.isProxy(value) ||
       Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
@@ -107,6 +117,8 @@ const dense = (value, max = 128) => {
 };
 const pathSet = value => dense(value, 64) && value.length > 0 &&
   value.every(validPath) && new Set(value).size === value.length;
+const optionalPathSet = value => dense(value, 64) && value.every(validPath) &&
+  new Set(value.map(normalizeProtectedPath)).size === value.length;
 const reference = value => kinds.has(value.kind) && positive(value.id) &&
   sources.has(value.source) && positive(value.sourceId) && sha(value.digest, 64);
 const key = value => `${value.kind}:${value.id}`;
@@ -431,14 +443,19 @@ export function coordinateChiefOfStaff(input) {
   if (authError) return fail(authError);
 
   const {repositoryId, repository, headSha, nowMs, maxAgeMs, policy} = input;
-  if (!shape(policy, policyKeys) || typeof policy.enabled !== 'boolean' ||
+  const hasProtectedPaths = shape(policy, policyWithProtectedKeys);
+  if ((!hasProtectedPaths && !shape(policy, policyKeys)) || typeof policy.enabled !== 'boolean' ||
       typeof policy.stop !== 'boolean' || !positive(policy.maxConcurrentItems) ||
       policy.maxConcurrentItems > 16 || !positive(policy.maxExecutionMs) ||
       policy.maxExecutionMs > MAX_EXECUTION_MS || typeof policy.requireIndependentReview !== 'boolean' ||
       !dense(policy.allowedApprovers, 32) || policy.allowedApprovers.length === 0 ||
       !policy.allowedApprovers.every(login) ||
-      new Set(policy.allowedApprovers.map(user => user.toLowerCase())).size !== policy.allowedApprovers.length)
+      new Set(policy.allowedApprovers.map(user => user.toLowerCase())).size !== policy.allowedApprovers.length ||
+      (hasProtectedPaths && !optionalPathSet(policy.protectedPaths)))
     return fail('INVALID_POLICY');
+  const repoProtectedPaths = hasProtectedPaths
+    ? policy.protectedPaths.map(normalizeProtectedPath)
+    : [];
 
   if (policy.enabled !== true || policy.stop !== false)
     return fail('STOPPED', [
@@ -528,6 +545,7 @@ export function coordinateChiefOfStaff(input) {
   }
 
   const allowedApprovers = new Set(policy.allowedApprovers.map(user => user.toLowerCase()));
+  const seenApproved = new Map();
   const validApprovals = new Map();
   const revokedApprovals = new Set();
   for (const approval of input.approvals) {
@@ -549,15 +567,26 @@ export function coordinateChiefOfStaff(input) {
       validApprovals.delete(aKey);
       continue;
     }
-    if (approval.state === 'approved' && !revokedApprovals.has(aKey)) {
-      validApprovals.set(aKey, {
-        approvalId: approval.approvalId,
-        action: approval.action,
-        subjectId: approval.subjectId,
-        headSha: approval.headSha,
-        approver: approval.approver,
-        authorLogin: approval.authorLogin
-      });
+    if (approval.state === 'approved') {
+      const prior = seenApproved.get(aKey);
+      if (prior) {
+        if (prior.headSha !== approval.headSha ||
+            prior.approver.toLowerCase() !== approval.approver.toLowerCase() ||
+            prior.authorLogin.toLowerCase() !== approval.authorLogin.toLowerCase())
+          return fail('CONFLICTING_APPROVAL');
+      } else {
+        seenApproved.set(aKey, approval);
+        if (!revokedApprovals.has(aKey)) {
+          validApprovals.set(aKey, {
+            approvalId: approval.approvalId,
+            action: approval.action,
+            subjectId: approval.subjectId,
+            headSha: approval.headSha,
+            approver: approval.approver,
+            authorLogin: approval.authorLogin
+          });
+        }
+      }
     }
   }
 
@@ -615,8 +644,9 @@ export function coordinateChiefOfStaff(input) {
     if (item.state !== 'active') continue;
     const claim = activeClaimByIssue.get(item.issueNumber);
     if (!claim) return fail('ACTIVE_WORK_MISSING_CLAIM');
-    if (claim.lane !== item.lane || claim.ownedPaths.length !== item.ownedPaths.length ||
-        !claim.ownedPaths.every((p, index) => p === item.ownedPaths[index]))
+    const claimPaths = new Set(claim.ownedPaths);
+    if (claim.lane !== item.lane || claimPaths.size !== item.ownedPaths.length ||
+        !item.ownedPaths.every(p => claimPaths.has(p)))
       return fail('ACTIVE_WORK_CLAIM_MISMATCH');
   }
 
@@ -672,7 +702,8 @@ export function coordinateChiefOfStaff(input) {
     }
     const requiredActions = [];
     if (item.requiresOwnerApproval) requiredActions.push('coordinate-work');
-    if (item.ownedPaths.some(isProtectedPath)) requiredActions.push('protected-path');
+    if (item.ownedPaths.some(path => isProtectedPath(path, repoProtectedPaths)))
+      requiredActions.push('protected-path');
     const revokedAction = ['coordinate-work', 'protected-path'].find(
       action => revokedApprovals.has(`${action}:${item.issueNumber}`)
     );
