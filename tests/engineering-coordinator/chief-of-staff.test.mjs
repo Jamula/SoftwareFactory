@@ -734,6 +734,21 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
   assert.equal(coordinateChiefOfStaff({
     ...base, workItems: [{...base.workItems[0], reviewState: 'pending-independent-review'}]
   }).reason, 'UNREVIEWED_ACCEPTED_WORK');
+  // Accepted dependency whose PR head moved since verification fails closed instead of unblocking downstream work.
+  const staleAccepted = coordinateChiefOfStaff({
+    ...base,
+    workItems: [{...base.workItems[0], prHeadSha: altHead}, ...base.workItems.slice(1)]
+  });
+  assert.equal(staleAccepted.accepted, false);
+  assert.equal(staleAccepted.reason, 'STALE_ACCEPTED_HEAD');
+  assert.equal(staleAccepted.ownerDecisionRequests[0].code, 'STALE_ACCEPTED_HEAD');
+  assert.equal(staleAccepted.ownerDecisionRequests[0].headSha, altHead);
+  const missingAcceptedPr = coordinateChiefOfStaff({
+    ...base,
+    workItems: [{...base.workItems[0], prHeadSha: null}, ...base.workItems.slice(1)]
+  });
+  assert.equal(missingAcceptedPr.reason, 'STALE_ACCEPTED_HEAD');
+  assert.equal(missingAcceptedPr.ownerDecisionRequests[0].headSha, head);
   assert.equal(coordinateChiefOfStaff({
     ...base, workItems: [{...base.workItems[1], reviewState: 'self-reviewed'}]
   }).reason, 'REVIEW_BYPASS_FORBIDDEN');

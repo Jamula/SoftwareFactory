@@ -575,6 +575,12 @@ export function coordinateChiefOfStaff(input) {
       return fail('INVALID_WORK_ITEM');
     if (workItemsByIssue.has(item.issueNumber)) return fail('DUPLICATE_WORK_ITEM');
     workItemsByIssue.set(item.issueNumber, item);
+    if (item.state === 'accepted' && item.expectedPrHeadSha !== item.prHeadSha) {
+      return fail('STALE_ACCEPTED_HEAD', [
+        decisionRequest('STALE_ACCEPTED_HEAD', repositoryId, item.issueNumber,
+          item.prHeadSha ?? headSha, 'Re-verify accepted work item on its current exact PR head')
+      ]);
+    }
     if (policy.requireIndependentReview) {
       if (item.reviewState === 'self-reviewed' || item.reviewState === 'bypassed')
         return fail('REVIEW_BYPASS_FORBIDDEN');
