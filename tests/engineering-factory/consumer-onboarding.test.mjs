@@ -2961,6 +2961,117 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
     'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE'
   );
 
+  // Additional reusable-workflow policy compatibility limits (check name bounds, reviewer canonical uniqueness, owner path/token limits)
+  for (const [override, expectedIssue] of [
+    [{ checks: [{ name: 'a'.repeat(161), appId: 12345 }] }, 'INVALID_REQUIRED_CHECKS'],
+    [{ checks: [{ name: 'bad\u0007check', appId: 12345 }] }, 'INVALID_REQUIRED_CHECKS'],
+    [{ reviewers: ['bad reviewer!'] }, 'INVALID_REVIEWERS'],
+    [
+      { reviewers: ['copilot-pull-request-reviewer', 'copilot-pull-request-reviewer[bot]'] },
+      'INVALID_REVIEWERS'
+    ],
+    [{ owners: [{ prefix: 'src/', owner: 'bad owner!' }] }, 'INVALID_OWNERS'],
+    [{ owners: [{ prefix: 'src/\u0007bad', owner: 'synthetic-owner' }] }, 'INVALID_OWNERS'],
+    [
+      { owners: [{ prefix: 'src/', owner: 'synthetic-owner' }, { prefix: 'SRC', owner: 'synthetic-owner' }] },
+      'INVALID_OWNERS'
+    ]
+  ]) {
+    const incompatible = buildReadOnlyOnboardingPlan({
+      ...tooManyChecksDiscovery,
+      discoveredRepository: {
+        ...tooManyChecksDiscovery.discoveredRepository,
+        checks: [{ name: 'build-test', appId: 12345 }],
+        ...override
+      },
+      optInComponents: ['reusable-automode-enqueue']
+    });
+    assert.equal(incompatible.valid, false);
+    assert.equal(incompatible.reason, 'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE');
+    assert.deepEqual(incompatible.blockers, [`reusable-workflow-policy-incompatible:${expectedIssue}`]);
+  }
+  for (const badPkgPolicy of [
+    { ...allComponentsPlan.policy, repository: 'example/bad repo' },
+    { ...allComponentsPlan.policy, defaultBranch: 'bad..branch' }
+  ]) {
+    const badReusablePkg = {
+      ...makeOnboardingPackage(badPkgPolicy, {
+        repositoryId: allComponentsPlan.repositoryId,
+        stackProfile: 'baseline-95-90',
+        credentialId: allComponentsPlan.rollbackPlan.revokeCredentialId
+      }),
+      workflowPin: structuredClone(allComponentsPlan.workflowPin)
+    };
+    const badReusableSuccess = makeSuccessScorecardInput({
+      pkg: badReusablePkg,
+      peerPkg: familyTreePkg,
+      existingGates: {
+        lineCoverage: 95,
+        branchCoverage: 90,
+        requiredChecks: [],
+        maxConcurrency: 1
+      }
+    });
+    assert.equal(
+      evaluateConsumerOnboardingSuccess({
+        ...badReusableSuccess,
+        optInComponents: ['reusable-automode-enqueue'],
+        usability: { ...badReusableSuccess.usability, generatedFileCount: 3 }
+      }).reason,
+      'REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE'
+    );
+  }
+
+  // Inherited Object.prototype getters for optional gate-policy keys (e.g. repositoryId) never execute on either path
+  let protoPolicyTraps = 0;
+  const throwProtoPolicyTrap = () => {
+    protoPolicyTraps += 1;
+    throw new Error('inherited optional gate-policy getter must not execute');
+  };
+  const optionalPolicyProtoKeys = [
+    'repositoryId',
+    'protectedPaths',
+    'mainRequiredChecks',
+    'requireFormalApproval',
+    'telemetry',
+    'telemetryLearning',
+    'billingAttribution'
+  ];
+  try {
+    for (const key of optionalPolicyProtoKeys) {
+      Object.defineProperty(Object.prototype, key, { get: throwProtoPolicyTrap, configurable: true });
+    }
+    const cleanReusablePlan = buildReadOnlyOnboardingPlan({
+      ...publishedDiscovery,
+      optInComponents: ['reusable-automode-enqueue']
+    });
+    assert.equal(cleanReusablePlan.valid, true);
+    const cleanReusablePkg = planToOnboardingPackage(cleanReusablePlan);
+    const cleanReusableSuccess = makeSuccessScorecardInput({
+      pkg: cleanReusablePkg,
+      peerPkg: familyTreePkg,
+      existingGates: {
+        lineCoverage: 95,
+        branchCoverage: 90,
+        requiredChecks: [],
+        maxConcurrency: 1
+      }
+    });
+    const cleanReusableStage1 = evaluateConsumerOnboardingSuccess({
+      ...cleanReusableSuccess,
+      discoveryPlan: cleanReusablePlan,
+      optInComponents: ['reusable-automode-enqueue'],
+      usability: { ...cleanReusableSuccess.usability, generatedFileCount: 3 }
+    });
+    assert.equal(cleanReusableStage1.valid, true);
+    assert.equal(cleanReusableStage1.stage, 'STAGE_1_SHADOW_ONBOARDED');
+  } finally {
+    for (const key of optionalPolicyProtoKeys) {
+      delete Object.prototype[key];
+    }
+  }
+  assert.equal(protoPolicyTraps, 0);
+
   // Local .vscode/mcp.json (remote-mcp) also works with legacy shadow-tests SHA without enabling external remote hosting
   const legacyMcpPlan = buildReadOnlyOnboardingPlan({
     ...baseDiscovery,

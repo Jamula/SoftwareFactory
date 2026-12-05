@@ -1,6 +1,5 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
-import { parseRepositoryGatePolicyJson } from './anti-rogue-audit.mjs';
 import { evaluate, validPolicy } from './core.mjs';
 
 export const CONSUMER_CONTRACT_VERSION = 1;
@@ -258,6 +257,45 @@ const unavailableReusableAtPin = (selectedComponents, pinnedSha) => {
 };
 const hasReusableWorkflowCaller = selectedComponents =>
   selectedComponents.some(id => OPT_IN_BY_ID.get(id).kind === 'reusable-workflow-caller');
+const MAX_REUSABLE_WORKFLOW_CHECKS = 32;
+const REUSABLE_IDENTITY_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,79}$/;
+const ASCII_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const KNOWN_BOT_BASE_LOGINS = new Set([
+  'copilot-pull-request-reviewer',
+  'copilot-swe-agent',
+  'github-actions',
+  'dependabot'
+]);
+const canonicalReviewerKey = login => {
+  const lower = identity(login);
+  const base = lower.endsWith('[bot]') ? lower.slice(0, -5) : lower;
+  return lower.endsWith('[bot]') || KNOWN_BOT_BASE_LOGINS.has(lower) ? `bot:${base}` : `user:${lower}`;
+};
+// Own-data-only check matching anti-rogue-audit.mjs parseRepositoryGatePolicyJson limits
+// beyond strictPolicyShape, without reading optional inherited properties from Object.prototype.
+const reusableWorkflowPolicyIssue = policy => {
+  if (!repoSlug(policy.repository) || !branchName(policy.defaultBranch) ||
+      policy.checks.length > MAX_REUSABLE_WORKFLOW_CHECKS) {
+    return 'INVALID_GATE_POLICY_SCHEMA';
+  }
+  if (policy.checks.some(c => c.name.length > 160 || ASCII_CONTROL_CHARS.test(c.name))) {
+    return 'INVALID_REQUIRED_CHECKS';
+  }
+  if (!policy.reviewers.every(r => REUSABLE_IDENTITY_TOKEN.test(r)) ||
+      !unique(policy.reviewers.map(canonicalReviewerKey))) {
+    return 'INVALID_REVIEWERS';
+  }
+  const ownerPrefixes = [];
+  for (const entry of policy.owners) {
+    const trimmed = entry.prefix.endsWith('/') ? entry.prefix.slice(0, -1) : entry.prefix;
+    if (!REUSABLE_IDENTITY_TOKEN.test(entry.owner) || ASCII_CONTROL_CHARS.test(trimmed)) {
+      return 'INVALID_OWNERS';
+    }
+    ownerPrefixes.push(identity(trimmed));
+  }
+  if (!unique(ownerPrefixes)) return 'INVALID_OWNERS';
+  return null;
+};
 
 const ownData = (obj, key) => {
   const desc = Object.getOwnPropertyDescriptor(obj, key);
@@ -1418,12 +1456,10 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
 
   const renderedPolicyJson = renderPolicyJson(frozenPolicy);
   if (hasReusableWorkflowCaller(optIn.selectedComponents)) {
-    const reusablePolicyCheck = parseRepositoryGatePolicyJson(renderedPolicyJson, {
-      expectedRepositoryId: discoveryInput.repositoryId
-    });
-    if (!reusablePolicyCheck.valid) {
+    const policyIssue = reusableWorkflowPolicyIssue(frozenPolicy);
+    if (policyIssue !== null) {
       return denyDiscovery('REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE', {
-        blockers: Object.freeze([`reusable-workflow-policy-incompatible:${reusablePolicyCheck.reason}`])
+        blockers: Object.freeze([`reusable-workflow-policy-incompatible:${policyIssue}`])
       });
     }
   }
@@ -1902,9 +1938,7 @@ export function evaluateConsumerOnboardingSuccess(input) {
   }
   const pkg = input.onboardingPackage;
   if (hasReusableWorkflowCaller(optIn.selectedComponents) &&
-      !parseRepositoryGatePolicyJson(renderPolicyJson(pkg.policy), {
-        expectedRepositoryId: pkg.repositoryId
-      }).valid) {
+      reusableWorkflowPolicyIssue(pkg.policy) !== null) {
     return denyBeforeStage1('REUSABLE_WORKFLOW_POLICY_INCOMPATIBLE');
   }
   const expectedPlannedPaths = [
