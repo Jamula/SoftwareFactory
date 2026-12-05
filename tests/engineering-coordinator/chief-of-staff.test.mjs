@@ -14,6 +14,8 @@ import {
 
 const head = 'a'.repeat(40);
 const altHead = 'c'.repeat(40);
+const prHeadA = 'd'.repeat(40);
+const prHeadB = 'e'.repeat(40);
 const digest = 'b'.repeat(64);
 const kinds = ['priority', 'milestone', 'ownership', 'dependency', 'blocker',
   'decision', 'evidence', 'approval'];
@@ -117,17 +119,17 @@ const coordinateFixture = () => ({
     {
       id: 1, issueNumber: 100, lane: 'core', ownedPaths: ['src/core'], priority: 0,
       state: 'accepted', dependencies: [], requiresOwnerApproval: false,
-      reviewState: 'independent-approved', prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
+      reviewState: 'independent-approved', expectedPrHeadSha: head, prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
     },
     {
       id: 2, issueNumber: 101, lane: 'api', ownedPaths: ['src/api'], priority: 1,
       state: 'ready', dependencies: [1], requiresOwnerApproval: false,
-      reviewState: 'pending-independent-review', prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
+      reviewState: 'pending-independent-review', expectedPrHeadSha: prHeadA, prHeadSha: prHeadA, authorLogin: 'dev-a', expectedGeneration: 0
     },
     {
       id: 3, issueNumber: 102, lane: 'ui', ownedPaths: ['src/ui'], priority: 2,
       state: 'ready', dependencies: [], requiresOwnerApproval: false,
-      reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+      reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
     }
   ]
 });
@@ -417,7 +419,7 @@ test('coordinateChiefOfStaff enforces repository isolation, policy kill switch, 
 
   assert.equal(coordinateChiefOfStaff({...base, policy: null}).reason, 'INVALID_POLICY');
   assert.equal(coordinateChiefOfStaff({
-    ...base, policy: {...base.policy, allowedApprovers: ['owner', 'owner']}
+    ...base, policy: {...base.policy, allowedApprovers: ['Owner', 'owner']}
   }).reason, 'INVALID_POLICY');
   const stopped = coordinateChiefOfStaff({...base, policy: {...base.policy, stop: true}});
   assert.equal(stopped.reason, 'STOPPED');
@@ -479,6 +481,12 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   assert.equal(coordinateChiefOfStaff({...base, claims: [null]}).reason, 'INVALID_CLAIM');
   assert.equal(coordinateChiefOfStaff({...base, claims: [makeClaim({repositoryId: 8})]}).reason, 'REPOSITORY_MISMATCH');
   assert.equal(coordinateChiefOfStaff({
+    ...base, claims: [
+      makeClaim({workId: 'w-1', issueNumber: 101, lane: 'a', ownedPaths: ['src/a']}),
+      makeClaim({workId: 'w-2', issueNumber: 101, lane: 'b', ownedPaths: ['src/b']})
+    ]
+  }).reason, 'DUPLICATE_ACTIVE_ISSUE_CLAIM');
+  assert.equal(coordinateChiefOfStaff({
     ...base, claims: [makeClaim({workId: 'w-1'}), makeClaim({workId: 'w-2', issueNumber: 103, ownedPaths: ['src/other']})]
   }).reason, 'DUPLICATE_ACTIVE_LANE_CLAIM');
   assert.equal(coordinateChiefOfStaff({
@@ -486,63 +494,76 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
       makeClaim({workId: 'w-2', issueNumber: 103, lane: 'b', ownedPaths: ['src/api/sub']})]
   }).reason, 'ACTIVE_OWNERSHIP_OVERLAP');
 
-  // Exercise terminal claim, active lease, native claim, expired lease advancing generation,
-  // stale generation fence, lane collision, and path overlap in one deterministic tick.
+  // Exercise terminal claim (including cancelled claim that still has an active linked PR),
+  // active lease, native claim, expired lease advancing generation, bidirectional generation fence,
+  // lane collision, and path overlap in one deterministic tick.
   const scenario = {
     ...base,
-    policy: {...base.policy, maxConcurrentItems: 5},
+    policy: {...base.policy, maxConcurrentItems: 6},
     claims: [
       makeClaim({workId: 'w-term', issueNumber: 103, lane: 'docs', ownedPaths: ['docs'], status: 'completed'}),
+      makeClaim({workId: 'w-term-pr', issueNumber: 109, lane: 'cancelled-pr', ownedPaths: ['src/cancelled'], status: 'cancelled', activeLinkedPr: true}),
       makeClaim({workId: 'w-active', issueNumber: 104, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500}),
       makeClaim({workId: 'w-native', issueNumber: 105, lane: 'sec', ownedPaths: ['sec'], status: 'requeued', githubAssigned: true}),
       makeClaim({workId: 'w-exp', issueNumber: 101, lane: 'api', ownedPaths: ['src/api'], generation: 3, leaseExpiresAtMs: 900}),
-      makeClaim({workId: 'w-stale', issueNumber: 106, lane: 'data', ownedPaths: ['data'], status: 'requeued', generation: 4})
+      makeClaim({workId: 'w-stale', issueNumber: 106, lane: 'data', ownedPaths: ['data'], status: 'requeued', generation: 4}),
+      makeClaim({workId: 'w-ahead', issueNumber: 110, lane: 'ahead', ownedPaths: ['src/ahead'], status: 'requeued', generation: 3})
     ],
     workItems: [
       {
         id: 1, issueNumber: 100, lane: 'core', ownedPaths: ['src/core'], priority: 0,
         state: 'closed-unverified', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'independent-approved', prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
+        reviewState: 'independent-approved', expectedPrHeadSha: head, prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
       },
       {
         id: 2, issueNumber: 101, lane: 'api', ownedPaths: ['src/api'], priority: 1,
         state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 3
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 3
       },
       {
         id: 3, issueNumber: 102, lane: 'api', ownedPaths: ['src/api-other'], priority: 2,
         state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
       },
       {
         id: 4, issueNumber: 103, lane: 'docs', ownedPaths: ['docs'], priority: 3,
         state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
       },
       {
         id: 5, issueNumber: 104, lane: 'infra', ownedPaths: ['infra'], priority: 4,
         state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
       },
       {
         id: 6, issueNumber: 105, lane: 'sec', ownedPaths: ['sec'], priority: 5,
         state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
       },
       {
         id: 7, issueNumber: 106, lane: 'data', ownedPaths: ['data'], priority: 6,
         state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 2
       },
       {
         id: 8, issueNumber: 107, lane: 'extra', ownedPaths: ['src/api/nested'], priority: 7,
         state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
       },
       {
         id: 9, issueNumber: 108, lane: 'dep-lane', ownedPaths: ['dep'], priority: 8,
         state: 'ready', dependencies: [1], requiresOwnerApproval: false,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+      },
+      {
+        id: 10, issueNumber: 111, lane: 'overlap-cancelled', ownedPaths: ['src/cancelled/file.mjs'], priority: 9,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 0
+      },
+      {
+        id: 11, issueNumber: 110, lane: 'ahead', ownedPaths: ['src/ahead'], priority: 10,
+        state: 'ready', dependencies: [], requiresOwnerApproval: false,
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-b', expectedGeneration: 5
       }
     ]
   };
@@ -561,8 +582,10 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   assert.equal(blockedByIssue[106], 'STALE_GENERATION_FENCE');
   assert.equal(blockedByIssue[107], 'OWNERSHIP_OVERLAP');
   assert.equal(blockedByIssue[108], 'DEPENDENCY_NOT_ACCEPTED');
+  assert.equal(blockedByIssue[111], 'OWNERSHIP_OVERLAP');
+  assert.equal(blockedByIssue[110], 'STALE_GENERATION_FENCE');
 
-  // Deduct existing active claims and active work items from maxConcurrentItems even when budget allows more.
+  // Deduct existing active claims from maxConcurrentItems even when budget allows more.
   const deducted = coordinateChiefOfStaff({
     ...base,
     policy: {...base.policy, maxConcurrentItems: 2},
@@ -573,52 +596,60 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   assert.deepEqual(deducted.scheduled.map(i => i.issueNumber), [101]);
   assert.deepEqual(deducted.blockedItems, [{id: 3, issueNumber: 102, reason: 'CAPACITY_BOUNDED'}]);
 
+  // Active work items must have a matching active claim; missing or mismatched claim fails closed.
   const activeWorkItem = {
     id: 4, issueNumber: 201, lane: 'infra', ownedPaths: ['infra'], priority: 0,
     state: 'active', dependencies: [], requiresOwnerApproval: false,
-    reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-c', expectedGeneration: 0
+    reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-c', expectedGeneration: 0
   };
-  const deductedByWorkItem = coordinateChiefOfStaff({
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    workItems: [...base.workItems, activeWorkItem]
+  }).reason, 'ACTIVE_WORK_MISSING_CLAIM');
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    claims: [makeClaim({workId: 'w-mismatch', issueNumber: 201, lane: 'ops', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})],
+    workItems: [...base.workItems, activeWorkItem]
+  }).reason, 'ACTIVE_WORK_CLAIM_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    claims: [makeClaim({workId: 'w-mismatch-path', issueNumber: 201, lane: 'infra', ownedPaths: ['infra/other'], leaseExpiresAtMs: 1500})],
+    workItems: [...base.workItems, activeWorkItem]
+  }).reason, 'ACTIVE_WORK_CLAIM_MISMATCH');
+  const activeMatched = coordinateChiefOfStaff({
     ...base,
     policy: {...base.policy, maxConcurrentItems: 2},
+    claims: [makeClaim({workId: 'w-match', issueNumber: 201, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})],
     workItems: [...base.workItems, activeWorkItem]
   });
-  assert.equal(deductedByWorkItem.accepted, true);
-  assert.equal(deductedByWorkItem.availableCapacity, 1);
-  assert.deepEqual(deductedByWorkItem.scheduled.map(i => i.issueNumber), [101]);
-  assert.equal(coordinateChiefOfStaff({
-    ...base,
-    claims: [makeClaim({workId: 'w-dup-lane', issueNumber: 202, lane: 'infra', ownedPaths: ['other'], leaseExpiresAtMs: 1500})],
-    workItems: [...base.workItems, activeWorkItem]
-  }).reason, 'DUPLICATE_ACTIVE_LANE_CLAIM');
-  assert.equal(coordinateChiefOfStaff({
-    ...base,
-    claims: [makeClaim({workId: 'w-dup-path', issueNumber: 202, lane: 'ops', ownedPaths: ['infra/sub'], leaseExpiresAtMs: 1500})],
-    workItems: [...base.workItems, activeWorkItem]
-  }).reason, 'ACTIVE_OWNERSHIP_OVERLAP');
+  assert.equal(activeMatched.accepted, true);
+  assert.equal(activeMatched.availableCapacity, 1);
+  assert.deepEqual(activeMatched.scheduled.map(i => i.issueNumber), [101]);
 });
 
 test('coordinateChiefOfStaff enforces human-only exact-head approvals, review boundaries, and DAG integrity', () => {
   const base = coordinateFixture();
   const makeApproval = patch => ({
     approvalId: 'apr-1', repositoryId: 7, action: 'coordinate-work', subjectId: 101,
-    headSha: head, approver: 'repo-owner', actorType: 'human', authorLogin: 'dev-a',
+    headSha: prHeadA, approver: 'repo-owner', actorType: 'human', authorLogin: 'dev-a',
     state: 'approved', approvedAtMs: 990, ...patch
   });
 
   assert.equal(coordinateChiefOfStaff({...base, approvals: [null]}).reason, 'INVALID_APPROVAL');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({repositoryId: 8})]}).reason,
     'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approvedAtMs: 1001})]}).reason,
+    'FUTURE_APPROVAL_TIMESTAMP');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({actorType: 'agent'})]}).reason,
     'NON_HUMAN_APPROVAL_FORBIDDEN');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'stranger'})]}).reason,
     'UNAUTHORIZED_APPROVER');
-  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'repo-owner', authorLogin: 'repo-owner'})]}).reason,
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'Repo-Owner', authorLogin: 'repo-owner'})]}).reason,
     'SELF_APPROVAL_FORBIDDEN');
-  // Forged approval authorLogin cannot bypass self-approval against the work item's actual authorLogin.
+  // Forged approval authorLogin and case-only differences cannot bypass self-approval against the work item's authorLogin.
   assert.equal(coordinateChiefOfStaff({
     ...base,
-    approvals: [makeApproval({approver: 'repo-owner', authorLogin: 'dev-a'})],
+    approvals: [makeApproval({approver: 'Repo-Owner', authorLogin: 'dev-a'})],
     workItems: [{...base.workItems[1], dependencies: [], requiresOwnerApproval: true, authorLogin: 'repo-owner'}]
   }).reason, 'SELF_APPROVAL_FORBIDDEN');
   // Inconsistent authorLogin between approval and matched work item fails closed.
@@ -630,58 +661,79 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({headSha: altHead})]}).reason,
     'STALE_APPROVAL_HEAD');
 
-  // Protected path (.github/workflows) and requiresOwnerApproval require valid unrevoked approvals;
-  // moved PR head blocks cleanly with decision request.
+  // Two unrelated PRs with distinct unchanged per-PR heads both pass with per-PR-bound approvals;
+  // items requiring both coordinate-work and protected-path must satisfy both and honor revocation of either.
   const gated = coordinateChiefOfStaff({
     ...base,
-    policy: {...base.policy, maxConcurrentItems: 4},
+    policy: {...base.policy, maxConcurrentItems: 5},
     approvals: [
-      makeApproval({approvalId: 'apr-ms', action: 'milestone-plan', subjectId: 999}),
-      makeApproval({approvalId: 'apr-ok', action: 'protected-path', subjectId: 101}),
-      makeApproval({approvalId: 'apr-rev-1', action: 'coordinate-work', subjectId: 102, state: 'approved'}),
-      makeApproval({approvalId: 'apr-rev-2', action: 'coordinate-work', subjectId: 102, state: 'revoked'}),
-      makeApproval({approvalId: 'apr-rev-3', action: 'coordinate-work', subjectId: 102, state: 'approved'}),
-      makeApproval({approvalId: 'apr-pend', action: 'coordinate-work', subjectId: 103, state: 'pending'})
+      makeApproval({approvalId: 'apr-ms', action: 'milestone-plan', subjectId: 999, headSha: head}),
+      makeApproval({approvalId: 'apr-pr1-wf', action: 'protected-path', subjectId: 101, headSha: prHeadA, approver: 'Repo-Owner', authorLogin: 'Dev-A'}),
+      makeApproval({approvalId: 'apr-pr1-cw', action: 'coordinate-work', subjectId: 101, headSha: prHeadA, approver: 'lead-reviewer', authorLogin: 'dev-a'}),
+      makeApproval({approvalId: 'apr-pr5-cw', action: 'coordinate-work', subjectId: 105, headSha: prHeadB, approver: 'lead-reviewer', authorLogin: 'dev-b'}),
+      makeApproval({approvalId: 'apr-rev-wf', action: 'protected-path', subjectId: 102, headSha: head}),
+      makeApproval({approvalId: 'apr-rev-1', action: 'coordinate-work', subjectId: 102, headSha: head, state: 'approved'}),
+      makeApproval({approvalId: 'apr-rev-2', action: 'coordinate-work', subjectId: 102, headSha: head, state: 'revoked'}),
+      makeApproval({approvalId: 'apr-rev-3', action: 'coordinate-work', subjectId: 102, headSha: head, state: 'approved'}),
+      makeApproval({approvalId: 'apr-pend', action: 'coordinate-work', subjectId: 103, headSha: head, state: 'pending'}),
+      makeApproval({approvalId: 'apr-partial-wf', action: 'protected-path', subjectId: 106, headSha: head})
     ],
     workItems: [
       {
         id: 1, issueNumber: 101, lane: 'wf', ownedPaths: ['.github/workflows/ci.yml'], priority: 1,
-        state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'independent-approved', prHeadSha: head, authorLogin: 'dev-a', expectedGeneration: 0
+        state: 'ready', dependencies: [], requiresOwnerApproval: true,
+        reviewState: 'independent-approved', expectedPrHeadSha: prHeadA, prHeadSha: prHeadA, authorLogin: 'dev-a', expectedGeneration: 0
       },
       {
-        id: 2, issueNumber: 102, lane: 'api', ownedPaths: ['src/api'], priority: 2,
+        id: 2, issueNumber: 102, lane: 'api', ownedPaths: ['.github/workflows/other.yml'], priority: 2,
         state: 'ready', dependencies: [], requiresOwnerApproval: true,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
       },
       {
         id: 3, issueNumber: 103, lane: 'ui', ownedPaths: ['src/ui'], priority: 3,
         state: 'ready', dependencies: [], requiresOwnerApproval: true,
-        reviewState: 'not-applicable', prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
       },
       {
         id: 4, issueNumber: 104, lane: 'docs', ownedPaths: ['docs'], priority: 4,
         state: 'ready', dependencies: [], requiresOwnerApproval: false,
-        reviewState: 'independent-approved', prHeadSha: altHead, authorLogin: 'dev-a', expectedGeneration: 0
+        reviewState: 'independent-approved', expectedPrHeadSha: prHeadA, prHeadSha: altHead, authorLogin: 'dev-a', expectedGeneration: 0
+      },
+      {
+        id: 5, issueNumber: 105, lane: 'svc', ownedPaths: ['src/svc'], priority: 5,
+        state: 'ready', dependencies: [], requiresOwnerApproval: true,
+        reviewState: 'independent-approved', expectedPrHeadSha: prHeadB, prHeadSha: prHeadB, authorLogin: 'dev-b', expectedGeneration: 0
+      },
+      {
+        id: 6, issueNumber: 106, lane: 'partial-wf', ownedPaths: ['.github/workflows/third.yml'], priority: 6,
+        state: 'ready', dependencies: [], requiresOwnerApproval: true,
+        reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-a', expectedGeneration: 0
       }
     ]
   });
   assert.equal(gated.accepted, true);
-  assert.deepEqual(gated.scheduled.map(i => i.issueNumber), [101]);
+  assert.deepEqual(gated.scheduled.map(i => i.issueNumber), [101, 105]);
   const gatedBlocked = Object.fromEntries(gated.blockedItems.map(i => [i.issueNumber, i.reason]));
   assert.equal(gatedBlocked[102], 'APPROVAL_REVOKED');
   assert.equal(gatedBlocked[103], 'APPROVAL_REQUIRED');
   assert.equal(gatedBlocked[104], 'MOVED_PR_HEAD');
-  assert.equal(gated.ownerDecisionRequests.length, 3);
+  assert.equal(gatedBlocked[106], 'APPROVAL_REQUIRED');
+  assert.equal(gated.ownerDecisionRequests.length, 4);
 
-  // Review bypass and DAG/work-item errors fail closed.
+  // Review bypass, unreviewed accepted work, and DAG/work-item errors fail closed.
   assert.equal(coordinateChiefOfStaff({...base, workItems: [null]}).reason, 'INVALID_WORK_ITEM');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, workItems: [{...base.workItems[1], expectedPrHeadSha: 'bad'}]
+  }).reason, 'INVALID_WORK_ITEM');
   assert.equal(coordinateChiefOfStaff({
     ...base, workItems: [base.workItems[1], {...base.workItems[2], issueNumber: 101}]
   }).reason, 'DUPLICATE_WORK_ITEM');
   assert.equal(coordinateChiefOfStaff({
     ...base, workItems: [base.workItems[1], {...base.workItems[2], id: 2}]
   }).reason, 'DUPLICATE_WORK_ITEM');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, workItems: [{...base.workItems[0], reviewState: 'pending-independent-review'}]
+  }).reason, 'UNREVIEWED_ACCEPTED_WORK');
   assert.equal(coordinateChiefOfStaff({
     ...base, workItems: [{...base.workItems[1], reviewState: 'self-reviewed'}]
   }).reason, 'REVIEW_BYPASS_FORBIDDEN');

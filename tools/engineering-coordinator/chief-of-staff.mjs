@@ -56,7 +56,7 @@ const approvalKeys = [
 ];
 const workItemKeys = [
   'id', 'issueNumber', 'lane', 'ownedPaths', 'priority', 'state', 'dependencies',
-  'requiresOwnerApproval', 'reviewState', 'prHeadSha', 'authorLogin', 'expectedGeneration'
+  'requiresOwnerApproval', 'reviewState', 'expectedPrHeadSha', 'prHeadSha', 'authorLogin', 'expectedGeneration'
 ];
 const milestoneKeys = [
   'milestoneId', 'repositoryId', 'priorityOrder', 'dependsOnMilestones',
@@ -437,7 +437,7 @@ export function coordinateChiefOfStaff(input) {
       policy.maxExecutionMs > MAX_EXECUTION_MS || typeof policy.requireIndependentReview !== 'boolean' ||
       !dense(policy.allowedApprovers, 32) || policy.allowedApprovers.length === 0 ||
       !policy.allowedApprovers.every(login) ||
-      new Set(policy.allowedApprovers).size !== policy.allowedApprovers.length)
+      new Set(policy.allowedApprovers.map(user => user.toLowerCase())).size !== policy.allowedApprovers.length)
     return fail('INVALID_POLICY');
 
   if (policy.enabled !== true || policy.stop !== false)
@@ -489,6 +489,7 @@ export function coordinateChiefOfStaff(input) {
   const activeLanes = new Set();
   const activeOwnedPaths = [];
   const activeIssueClaims = new Map();
+  const activeClaimByIssue = new Map();
   const terminalIssues = new Set();
   const latestGenerationByIssue = new Map();
   const expiredClaims = [];
@@ -502,10 +503,7 @@ export function coordinateChiefOfStaff(input) {
     if (claim.repositoryId !== repositoryId) return fail('REPOSITORY_MISMATCH');
     const prevGen = latestGenerationByIssue.get(claim.issueNumber) ?? 0;
     if (claim.generation > prevGen) latestGenerationByIssue.set(claim.issueNumber, claim.generation);
-    if (terminalClaimStatuses.has(claim.status)) {
-      terminalIssues.add(claim.issueNumber);
-      continue;
-    }
+    if (terminalClaimStatuses.has(claim.status)) terminalIssues.add(claim.issueNumber);
     const nativeClaim = claim.githubAssigned || claim.hasClaimLabel || claim.activeLinkedPr;
     const leaseActive = claim.status === 'leased' && claim.leaseExpiresAtMs > nowMs;
     if (claim.status === 'leased' && claim.leaseExpiresAtMs <= nowMs) {
@@ -518,16 +516,18 @@ export function coordinateChiefOfStaff(input) {
       }));
     }
     if (leaseActive || nativeClaim) {
+      if (activeIssueClaims.has(claim.issueNumber)) return fail('DUPLICATE_ACTIVE_ISSUE_CLAIM');
       if (activeLanes.has(claim.lane)) return fail('DUPLICATE_ACTIVE_LANE_CLAIM');
       if (claim.ownedPaths.some(p => activeOwnedPaths.some(existing => overlaps(p, existing))))
         return fail('ACTIVE_OWNERSHIP_OVERLAP');
       activeLanes.add(claim.lane);
       activeOwnedPaths.push(...claim.ownedPaths);
       activeIssueClaims.set(claim.issueNumber, leaseActive ? 'CLAIM_HELD' : 'NATIVE_CLAIM_ACTIVE');
+      activeClaimByIssue.set(claim.issueNumber, {lane: claim.lane, ownedPaths: claim.ownedPaths});
     }
   }
 
-  const allowedApprovers = new Set(policy.allowedApprovers);
+  const allowedApprovers = new Set(policy.allowedApprovers.map(user => user.toLowerCase()));
   const validApprovals = new Map();
   const revokedApprovals = new Set();
   for (const approval of input.approvals) {
@@ -538,26 +538,26 @@ export function coordinateChiefOfStaff(input) {
         !approvalStates.has(approval.state) || !time(approval.approvedAtMs))
       return fail('INVALID_APPROVAL');
     if (approval.repositoryId !== repositoryId) return fail('REPOSITORY_MISMATCH');
+    if (approval.approvedAtMs > nowMs) return fail('FUTURE_APPROVAL_TIMESTAMP');
     if (approval.actorType !== 'human') return fail('NON_HUMAN_APPROVAL_FORBIDDEN');
-    if (!allowedApprovers.has(approval.approver)) return fail('UNAUTHORIZED_APPROVER');
-    if (approval.approver === approval.authorLogin) return fail('SELF_APPROVAL_FORBIDDEN');
+    if (!allowedApprovers.has(approval.approver.toLowerCase())) return fail('UNAUTHORIZED_APPROVER');
+    if (approval.approver.toLowerCase() === approval.authorLogin.toLowerCase())
+      return fail('SELF_APPROVAL_FORBIDDEN');
     const aKey = `${approval.action}:${approval.subjectId}`;
     if (approval.state === 'revoked') {
       revokedApprovals.add(aKey);
       validApprovals.delete(aKey);
       continue;
     }
-    if (approval.state === 'approved') {
-      if (approval.headSha !== headSha) return fail('STALE_APPROVAL_HEAD');
-      if (!revokedApprovals.has(aKey)) {
-        validApprovals.set(aKey, {
-          approvalId: approval.approvalId,
-          action: approval.action,
-          subjectId: approval.subjectId,
-          approver: approval.approver,
-          authorLogin: approval.authorLogin
-        });
-      }
+    if (approval.state === 'approved' && !revokedApprovals.has(aKey)) {
+      validApprovals.set(aKey, {
+        approvalId: approval.approvalId,
+        action: approval.action,
+        subjectId: approval.subjectId,
+        headSha: approval.headSha,
+        approver: approval.approver,
+        authorLogin: approval.authorLogin
+      });
     }
   }
 
@@ -569,36 +569,41 @@ export function coordinateChiefOfStaff(input) {
         !workStates.has(item.state) || !dense(item.dependencies, 32) ||
         !item.dependencies.every(positive) || new Set(item.dependencies).size !== item.dependencies.length ||
         typeof item.requiresOwnerApproval !== 'boolean' || !reviewStates.has(item.reviewState) ||
+        (item.expectedPrHeadSha !== null && !sha(item.expectedPrHeadSha, 40)) ||
         (item.prHeadSha !== null && !sha(item.prHeadSha, 40)) || !login(item.authorLogin) ||
         !time(item.expectedGeneration))
       return fail('INVALID_WORK_ITEM');
     if (workItemsByIssue.has(item.issueNumber)) return fail('DUPLICATE_WORK_ITEM');
     workItemsByIssue.set(item.issueNumber, item);
-    if (policy.requireIndependentReview &&
-        (item.reviewState === 'self-reviewed' || item.reviewState === 'bypassed'))
-      return fail('REVIEW_BYPASS_FORBIDDEN');
+    if (policy.requireIndependentReview) {
+      if (item.reviewState === 'self-reviewed' || item.reviewState === 'bypassed')
+        return fail('REVIEW_BYPASS_FORBIDDEN');
+      if (item.state === 'accepted' && item.reviewState !== 'independent-approved')
+        return fail('UNREVIEWED_ACCEPTED_WORK');
+    }
   }
 
   for (const approval of validApprovals.values()) {
-    if (approval.action === 'milestone-plan') continue;
-    const matchedItem = workItemsByIssue.get(approval.subjectId);
+    const matchedItem = approval.action === 'milestone-plan' ? null : workItemsByIssue.get(approval.subjectId);
+    const expectedHead = matchedItem ? (matchedItem.prHeadSha ?? headSha) : headSha;
+    if (approval.headSha !== expectedHead) return fail('STALE_APPROVAL_HEAD');
     if (!matchedItem) continue;
-    if (approval.approver === matchedItem.authorLogin) return fail('SELF_APPROVAL_FORBIDDEN');
-    if (approval.authorLogin !== matchedItem.authorLogin) return fail('APPROVAL_AUTHOR_MISMATCH');
+    if (approval.approver.toLowerCase() === matchedItem.authorLogin.toLowerCase())
+      return fail('SELF_APPROVAL_FORBIDDEN');
+    if (approval.authorLogin.toLowerCase() !== matchedItem.authorLogin.toLowerCase())
+      return fail('APPROVAL_AUTHOR_MISMATCH');
   }
 
   const dagError = checkAcyclic(input.workItems);
   if (dagError) return fail(dagError);
 
-  const activeIssues = new Set(activeIssueClaims.keys());
   for (const item of input.workItems) {
-    if (item.state !== 'active' || activeIssues.has(item.issueNumber)) continue;
-    if (activeLanes.has(item.lane)) return fail('DUPLICATE_ACTIVE_LANE_CLAIM');
-    if (item.ownedPaths.some(p => activeOwnedPaths.some(existing => overlaps(p, existing))))
-      return fail('ACTIVE_OWNERSHIP_OVERLAP');
-    activeLanes.add(item.lane);
-    activeOwnedPaths.push(...item.ownedPaths);
-    activeIssues.add(item.issueNumber);
+    if (item.state !== 'active') continue;
+    const claim = activeClaimByIssue.get(item.issueNumber);
+    if (!claim) return fail('ACTIVE_WORK_MISSING_CLAIM');
+    if (claim.lane !== item.lane || claim.ownedPaths.length !== item.ownedPaths.length ||
+        !claim.ownedPaths.every((p, index) => p === item.ownedPaths[index]))
+      return fail('ACTIVE_WORK_CLAIM_MISMATCH');
   }
 
   const acceptedIds = new Set(input.workItems.filter(i => i.state === 'accepted').map(i => i.id));
@@ -606,7 +611,7 @@ export function coordinateChiefOfStaff(input) {
     .filter(item => item.state === 'ready')
     .sort((left, right) => left.priority - right.priority || left.issueNumber - right.issueNumber);
 
-  const remainingPolicySlots = Math.max(0, policy.maxConcurrentItems - activeIssues.size);
+  const remainingPolicySlots = Math.max(0, policy.maxConcurrentItems - activeIssueClaims.size);
   const capacity = Math.min(remainingPolicySlots, budgetCheck.available);
   const scheduled = [];
   const blockedItems = [];
@@ -623,10 +628,10 @@ export function coordinateChiefOfStaff(input) {
   }
 
   for (const item of candidates) {
-    const block = (reason, actionText) => {
+    const block = (reason, actionText, targetHead = headSha) => {
       blockedItems.push(Object.freeze({id: item.id, issueNumber: item.issueNumber, reason}));
       if (actionText) {
-        decisionRequests.push(decisionRequest(reason, repositoryId, item.issueNumber, headSha, actionText));
+        decisionRequests.push(decisionRequest(reason, repositoryId, item.issueNumber, targetHead, actionText));
       }
     };
 
@@ -635,7 +640,7 @@ export function coordinateChiefOfStaff(input) {
       continue;
     }
     const latestGen = latestGenerationByIssue.get(item.issueNumber) ?? 0;
-    if (item.expectedGeneration < latestGen) {
+    if (item.expectedGeneration !== latestGen) {
       block('STALE_GENERATION_FENCE', 'Re-read latest claim generation before scheduling');
       continue;
     }
@@ -647,23 +652,27 @@ export function coordinateChiefOfStaff(input) {
       block('DEPENDENCY_NOT_ACCEPTED');
       continue;
     }
-    if (item.prHeadSha !== null && item.prHeadSha !== headSha) {
-      block('MOVED_PR_HEAD', 'Re-verify PR checks and review on current exact head');
+    if (item.expectedPrHeadSha !== item.prHeadSha) {
+      block('MOVED_PR_HEAD', 'Re-verify PR checks and review on current exact head', item.prHeadSha ?? headSha);
       continue;
     }
-    const touchesProtected = item.ownedPaths.some(isProtectedPath);
-    const requiredAction = touchesProtected ? 'protected-path' :
-      (item.requiresOwnerApproval ? 'coordinate-work' : null);
-    if (requiredAction) {
-      const aKey = `${requiredAction}:${item.issueNumber}`;
-      if (revokedApprovals.has(aKey)) {
-        block('APPROVAL_REVOKED', `Owner approval was revoked for ${requiredAction}`);
-        continue;
-      }
-      if (!validApprovals.has(aKey)) {
-        block('APPROVAL_REQUIRED', `Explicit human owner approval required for ${requiredAction}`);
-        continue;
-      }
+    const requiredActions = [];
+    if (item.requiresOwnerApproval) requiredActions.push('coordinate-work');
+    if (item.ownedPaths.some(isProtectedPath)) requiredActions.push('protected-path');
+    const revokedAction = ['coordinate-work', 'protected-path'].find(
+      action => revokedApprovals.has(`${action}:${item.issueNumber}`)
+    );
+    if (revokedAction) {
+      block('APPROVAL_REVOKED', `Owner approval was revoked for ${revokedAction}`, item.prHeadSha ?? headSha);
+      continue;
+    }
+    const missingAction = requiredActions.find(
+      action => !validApprovals.has(`${action}:${item.issueNumber}`)
+    );
+    if (missingAction) {
+      block('APPROVAL_REQUIRED', `Explicit human owner approval required for ${missingAction}`,
+        item.prHeadSha ?? headSha);
+      continue;
     }
     if (activeLanes.has(item.lane)) {
       block('LANE_OCCUPIED');
