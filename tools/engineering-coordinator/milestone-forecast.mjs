@@ -254,6 +254,7 @@ const TELEMETRY_REQUIRED_KEYS = [
 const TELEMETRY_OPTIONAL_KEYS = [
   'billingAttribution',
   'gateSummary',
+  'requiredCoverage',
   'driftOptions',
   'velocitySampleCount'
 ];
@@ -325,7 +326,8 @@ const hex64 = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s) && !/^0{64}
 const tokenId = s => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(s);
 const auditToken = s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(s);
 const milestoneBucketToken = s =>
-  typeof s === 'string' && /^(?:M0[1-5]|[a-z0-9][a-z0-9._-]{0,31})$/.test(s);
+  typeof s === 'string' && /^(?:M0[1-5]|[a-z0-9][a-z0-9._-]{0,31})$/.test(s) &&
+  !SECRET_PATTERN.test(s);
 const safeAssumption = s =>
   typeof s === 'string' && s.length > 0 && s.length <= 160 &&
   !/[\u0000-\u001f\u007f]/.test(s) && !SECRET_PATTERN.test(s);
@@ -1320,6 +1322,7 @@ export function evaluateForwardMilestoneForecast(input) {
   const seenDepIds = new Set();
   let maxUnblockAtMs = input.asOfMs;
   let hasUnknownDependencyUnblock = false;
+  let hasStaleDependencyUnblock = false;
   for (const dep of input.blockedDependencies) {
     if (!exactRecord(dep, BLOCKED_DEPENDENCY_KEYS) ||
         !tokenId(dep.dependencyId) ||
@@ -1338,6 +1341,8 @@ export function evaluateForwardMilestoneForecast(input) {
     seenDepIds.add(dep.dependencyId);
     if (dep.expectedUnblockAtMs === null) {
       hasUnknownDependencyUnblock = true;
+    } else if (dep.expectedUnblockAtMs < input.asOfMs) {
+      hasStaleDependencyUnblock = true;
     } else if (dep.expectedUnblockAtMs > maxUnblockAtMs) {
       maxUnblockAtMs = dep.expectedUnblockAtMs;
     }
@@ -1414,7 +1419,7 @@ export function evaluateForwardMilestoneForecast(input) {
     remainingIssueCount: input.remainingIssueCount,
     scopeDeltaIssues: input.scopeDeltaIssues,
     blockedDependencies: [...input.blockedDependencies]
-      .sort((a, b) => a.dependencyId.localeCompare(b.dependencyId)),
+      .sort((a, b) => (a.dependencyId > b.dependencyId) - (a.dependencyId < b.dependencyId)),
     capacity: input.capacity,
     usableOutcomes: [...usableOutcomes]
       .sort((a, b) => a.milestoneId - b.milestoneId)
@@ -1468,12 +1473,12 @@ export function evaluateForwardMilestoneForecast(input) {
     });
   }
 
-  if (hasUnknownDependencyUnblock) {
+  if (hasUnknownDependencyUnblock || hasStaleDependencyUnblock) {
     return forwardResult({
       valid: true,
       status: 'unknown',
       calibrationStatus: 'unknown',
-      reason: 'DEPENDENCY_UNBLOCK_UNKNOWN',
+      reason: hasStaleDependencyUnblock ? 'DEPENDENCY_UNBLOCK_STALE' : 'DEPENDENCY_UNBLOCK_UNKNOWN',
       projectedAcceptanceMs: null,
       ...provenanceCounts
     });
@@ -1502,7 +1507,10 @@ export function evaluateForwardMilestoneForecast(input) {
   }
 
   const perIssueDurations = usableOutcomes
-    .map(item => Math.round(item.actualDurationMs / item.issueCount))
+    .map(item => {
+      const count = BigInt(item.issueCount);
+      return Number((BigInt(item.actualDurationMs) + count / 2n) / count);
+    })
     .sort((a, b) => a - b);
 
   const p25Ms = nearestRankPercentile(perIssueDurations, 0.25);
@@ -1510,16 +1518,28 @@ export function evaluateForwardMilestoneForecast(input) {
   const p90Ms = nearestRankPercentile(perIssueDurations, 0.9);
   const effectiveParallelism = Math.min(input.capacity.activeAgents, input.remainingIssueCount);
   const scopeRiskBps = input.scopeDeltaIssues > 0
-    ? Math.min(5000, input.scopeDeltaIssues * 500)
+    ? Math.min(10, input.scopeDeltaIssues) * 500
     : 0;
 
-  const optimisticWorkMs = Math.ceil((input.remainingIssueCount * p25Ms) / effectiveParallelism);
-  const projectedWorkMs = Math.ceil((input.remainingIssueCount * p50Ms) / effectiveParallelism);
-  const rawPessimisticWorkMs = Math.ceil((input.remainingIssueCount * p90Ms) / effectiveParallelism);
-  const pessimisticWorkMs = Math.max(
-    projectedWorkMs,
-    Math.ceil((rawPessimisticWorkMs * (10000 + scopeRiskBps)) / 10000)
-  );
+  const ceilRatio = (numerator, denominator) => (numerator + denominator - 1n) / denominator;
+  const remaining = BigInt(input.remainingIssueCount);
+  const parallelism = BigInt(effectiveParallelism);
+  const optimisticWorkMs = ceilRatio(remaining * BigInt(p25Ms), parallelism);
+  const projectedWorkMs = ceilRatio(remaining * BigInt(p50Ms), parallelism);
+  const rawPessimisticWorkMs = ceilRatio(remaining * BigInt(p90Ms), parallelism);
+  const pessimisticWorkMs = ceilRatio(rawPessimisticWorkMs * BigInt(10000 + scopeRiskBps), 10000n);
+  const scenarioTimestamps = [optimisticWorkMs, projectedWorkMs, pessimisticWorkMs]
+    .map(workMs => BigInt(maxUnblockAtMs) + workMs);
+  if (scenarioTimestamps.some(timestamp => timestamp > BigInt(Number.MAX_SAFE_INTEGER))) {
+    return forwardResult({
+      valid: false,
+      status: 'unknown',
+      calibrationStatus: 'unknown',
+      reason: 'FORECAST_TIMESTAMP_OUT_OF_RANGE',
+      projectedAcceptanceMs: null,
+      ...provenanceCounts
+    });
+  }
 
   return forwardResult({
     valid: true,
@@ -1530,11 +1550,11 @@ export function evaluateForwardMilestoneForecast(input) {
     effectiveParallelism,
     scopeRiskBps,
     perIssueMedianMs: p50Ms,
-    projectedAcceptanceMs: maxUnblockAtMs + projectedWorkMs,
+    projectedAcceptanceMs: Number(scenarioTimestamps[1]),
     confidenceBandMs: null,
     uncalibratedScenarioRangeMs: Object.freeze({
-      optimisticScenarioMs: maxUnblockAtMs + optimisticWorkMs,
-      pessimisticScenarioMs: maxUnblockAtMs + pessimisticWorkMs,
+      optimisticScenarioMs: Number(scenarioTimestamps[0]),
+      pessimisticScenarioMs: Number(scenarioTimestamps[2]),
       statisticalConfidence: false
     }),
     ...provenanceCounts
@@ -1742,11 +1762,73 @@ function validateBillingInput(billing) {
   return {ok: true, billing: deepFreeze(billing)};
 }
 
-function validateOptionalGateSummary(gateSummary, expectedHeadSha) {
-  if (gateSummary === undefined || gateSummary === null) return {ok: true, gateSummary: null};
+function validRequiredCoverage(requiredCoverage, repositoryId) {
+  if (!exactRecord(requiredCoverage, ['minLinePct', 'minBranchPct'])) return false;
+  const lineFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 98 : 95;
+  const branchFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 95 : 90;
+  return Number.isFinite(requiredCoverage.minLinePct) &&
+    requiredCoverage.minLinePct >= lineFloor && requiredCoverage.minLinePct <= 100 &&
+    Number.isFinite(requiredCoverage.minBranchPct) &&
+    requiredCoverage.minBranchPct >= branchFloor && requiredCoverage.minBranchPct <= 100;
+}
+
+function validateOptionalGateSummary(gateSummary, expectedHeadSha, repositoryId, requiredCoverage) {
+  // Mirrors #205's private gate contract; ingestion rechecks the registered policy.
+  if (gateSummary === undefined || gateSummary === null) {
+    if (requiredCoverage !== undefined && !validRequiredCoverage(requiredCoverage, repositoryId)) {
+      return {ok: false, reason: 'INVALID_CONSUMER_COVERAGE_POLICY'};
+    }
+    return {ok: true, gateSummary: null};
+  }
   if (!exactRecord(gateSummary, GATE_SUMMARY_KEYS) ||
       gateSummary.headCommitSha !== expectedHeadSha) {
     return {ok: false, reason: 'INVALID_GATE_SUMMARY'};
+  }
+  if (!validRequiredCoverage(requiredCoverage, repositoryId)) {
+    return {ok: false, reason: 'INVALID_CONSUMER_COVERAGE_POLICY'};
+  }
+  const lineFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 98 : 95;
+  const branchFloor = repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID ? 95 : 90;
+  if (!Number.isFinite(gateSummary.minLinePct) ||
+      gateSummary.minLinePct < lineFloor || gateSummary.minLinePct > 100 ||
+      !Number.isFinite(gateSummary.minBranchPct) ||
+      gateSummary.minBranchPct < branchFloor || gateSummary.minBranchPct > 100) {
+    return {ok: false, reason: 'INVALID_GATE_SUMMARY'};
+  }
+  if (gateSummary.minLinePct < requiredCoverage.minLinePct ||
+      gateSummary.minBranchPct < requiredCoverage.minBranchPct) {
+    return {ok: false, reason: 'CONSUMER_COVERAGE_GATE_WEAKENED'};
+  }
+  const coverageValues = [
+    gateSummary.coveredLines, gateSummary.totalLines,
+    gateSummary.coveredBranches, gateSummary.totalBranches
+  ];
+  const allNullCoverage = coverageValues.every(value => value === null);
+  const allMeasuredCoverage =
+    nonnegInt(gateSummary.coveredLines) &&
+    positiveInt(gateSummary.totalLines) &&
+    gateSummary.coveredLines <= gateSummary.totalLines &&
+    nonnegInt(gateSummary.coveredBranches) &&
+    positiveInt(gateSummary.totalBranches) &&
+    gateSummary.coveredBranches <= gateSummary.totalBranches;
+  if (!allNullCoverage && !allMeasuredCoverage) {
+    return {ok: false, reason: 'INVALID_GATE_SUMMARY'};
+  }
+  for (const field of ['requiredChecksPassed', 'exactHeadApprovedReview', 'securityClear']) {
+    if (gateSummary[field] !== null && typeof gateSummary[field] !== 'boolean') {
+      return {ok: false, reason: 'INVALID_GATE_SUMMARY'};
+    }
+  }
+  if (gateSummary.gateBypasses !== null && !nonnegInt(gateSummary.gateBypasses)) {
+    return {ok: false, reason: 'INVALID_GATE_SUMMARY'};
+  }
+  const reworkNull = gateSummary.candidateRounds === null && gateSummary.reworkRounds === null;
+  const reworkValid = positiveInt(gateSummary.candidateRounds) &&
+    nonnegInt(gateSummary.reworkRounds) &&
+    gateSummary.reworkRounds === gateSummary.candidateRounds - 1;
+  if (!reworkNull && !reworkValid) return {ok: false, reason: 'INVALID_GATE_SUMMARY'};
+  if (gateSummary.gateBypasses !== null && gateSummary.gateBypasses > 0) {
+    return {ok: false, reason: 'GATE_BYPASS_DETECTED'};
   }
   return {ok: true, gateSummary: deepFreeze(gateSummary)};
 }
@@ -1831,6 +1913,10 @@ export function buildConsentedForecastTelemetry(input) {
           input.executionReceipt.source !== 'synthetic'))) {
     return invalidTelemetryResult('SOURCE_PROVENANCE_MISMATCH');
   }
+  if (input.record.outcome.status === 'accepted' &&
+      prov.headCommitSha !== input.record.outcome.actualAcceptance.exactHeadSha) {
+    return invalidTelemetryResult('ACCEPTANCE_HEAD_MISMATCH');
+  }
 
   const billingCheck = validateBillingInput(
     hasOwnData(input, 'billingAttribution') ? input.billingAttribution : undefined
@@ -1839,7 +1925,9 @@ export function buildConsentedForecastTelemetry(input) {
 
   const gateCheck = validateOptionalGateSummary(
     hasOwnData(input, 'gateSummary') ? input.gateSummary : undefined,
-    prov.headCommitSha
+    prov.headCommitSha,
+    input.record.repositoryId,
+    hasOwnData(input, 'requiredCoverage') ? input.requiredCoverage : undefined
   );
   if (!gateCheck.ok) return invalidTelemetryResult(gateCheck.reason);
 
@@ -1859,7 +1947,10 @@ export function buildConsentedForecastTelemetry(input) {
   }
 
   const driftOptions = hasOwnData(input, 'driftOptions') ? input.driftOptions : {};
-  const drift = measureMilestoneDeliveryDrift(input.record, driftOptions);
+  if (!exactRecord(driftOptions, [], DRIFT_OPTIONS_KEYS)) {
+    return invalidTelemetryResult('INVALID_DRIFT_OPTIONS');
+  }
+  const drift = measureMilestoneDeliveryDrift(input.record, {asOfMs: input.observedAtMs, ...driftOptions});
   if (!drift.valid) return invalidTelemetryResult(drift.reason);
 
   const latestForecast = input.record.revisions.length > 0

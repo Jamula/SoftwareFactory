@@ -109,7 +109,8 @@ risk buffers:
   `issueCount`, `actualDurationMs`, and `evidenceDigest` (as well as excluded
   outcome metadata, `scopeDigest`, capacity, blocked dependencies, and
   `scopeDeltaIssues`)—so altering measured durations or issue counts always
-  changes `basisDigest`. The result explicitly sets
+  changes `basisDigest`. Dependency IDs use locale-independent ordinal ordering.
+  The result explicitly sets
   `digestAuthenticatesInputs: false`.
 - **Repository and evidence isolation**: cross-repository comparable outcomes fail
   closed (`CROSS_REPO_EVIDENCE_FORBIDDEN`). Outcomes marked `closedOnly: true`,
@@ -124,6 +125,8 @@ risk buffers:
   - Any blocked dependency with `expectedUnblockAtMs === null` returns
     `status: "unknown"` (`DEPENDENCY_UNBLOCK_UNKNOWN`) with
     `projectedAcceptanceMs: null`.
+  - A blocked dependency whose estimated unblock time is earlier than `asOfMs`
+    returns `status: "unknown"` (`DEPENDENCY_UNBLOCK_STALE`) with no projection.
   - Zero usable comparable verified outcomes returns `status: "unknown"`
     (`INSUFFICIENT_COMPARABLE_OUTCOMES`); `1..4` usable outcomes (`< MIN_CALIBRATED_OUTCOMES = 5`)
     returns `status: "uncalibrated"` (`INSUFFICIENT_SAMPLE_UNCALIBRATED`), both with
@@ -136,7 +139,9 @@ risk buffers:
   and `confidenceBandMs: null`, exposing percentile spreads solely as an
   explicitly named `uncalibratedScenarioRangeMs` (`optimisticScenarioMs`,
   `pessimisticScenarioMs`, `statisticalConfidence: false`). A raw sample count
-  alone never establishes forecast accuracy or statistical confidence.
+  alone never establishes forecast accuracy or statistical confidence. Integer
+  arithmetic is exact; an out-of-range projection or scenario fails closed
+  (`FORECAST_TIMESTAMP_OUT_OF_RANGE`).
 
 ## 4. Signed delivery drift semantics
 
@@ -177,12 +182,20 @@ consumer telemetry receipt (`schemaVersion: 1`, `liveExport: false`,
   execution/gate category (`CATEGORY_NOT_CONSENTED`).
 - **Source provenance**: synthetic fixtures require both the runner and
   execution receipt source to be `synthetic`; verified outcomes require both
-  to be `github-hosted` and exact-head verification.
+  to be `github-hosted` and exact-head verification. Accepted milestone telemetry
+  must use the recorded acceptance SHA (`ACCEPTANCE_HEAD_MISMATCH`).
+- **Complete gate validation**: a populated `gateSummary` requires the caller's
+  `requiredCoverage` policy (`minLinePct`, `minBranchPct`), and its thresholds,
+  coverage counts, nullable boolean gates, bypass count, and paired rework counts
+  must meet the `#205` contract before consent is checked for populated categories.
+  The supplied policy is caller-asserted; `#205` ingestion independently checks
+  the registered consumer policy and may reject a weakened threshold.
 - **Privacy boundary**: rejects forbidden privacy keys (`title`, `paths`, `body`,
   `author`, `prompt`, `secret`, etc.), secret-like patterns, proxies, and getters
   across all non-record telemetry inputs while validating `record` directly via
   `verifyMilestoneForecastRecord` (so valid multi-transition histories up to
-  `MAX_HISTORY_ENTRIES` never hit node-budget false rejections). The emitted
+  `MAX_HISTORY_ENTRIES` never hit node-budget false rejections). Record creation
+  and verification also reject secret-like milestone buckets. The emitted
   `forecastDriftSummary` contains only numeric counts/drifts, enum state, and
   `scopeChanged` boolean—never assumptions text, issue numbers, paths, or private
   repository data.
@@ -194,6 +207,8 @@ consumer telemetry receipt (`schemaVersion: 1`, `liveExport: false`,
 - **Unaccepted drift invariant**: for every non-`accepted-complete` state,
   `baselineForecastDriftMs`, `revisedForecastDriftMs`, and `ownerTargetDriftMs` are
   emitted as `null`, matching `#205`'s `UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN` check.
+  Drift evaluation defaults to the receipt's `observedAtMs`; an explicit
+  `driftOptions.asOfMs` overrides that default.
 
 ## 6. Remaining live-persistence and owner-approval blockers
 

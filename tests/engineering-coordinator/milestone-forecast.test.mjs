@@ -42,6 +42,7 @@ const SPAN_ID = '1122334455667788';
 const TRACEPARENT = `00-${TRACE_ID}-${SPAN_ID}-01`;
 const DAY_MS = 86_400_000;
 const BASE_TIME = 1_760_000_000_000;
+const REQUIRED_COVERAGE = Object.freeze({minLinePct: 95, minBranchPct: 90});
 
 const trustedWriter = (runId = 1001, attempt = 1) => ({
   source: 'trusted-default-branch-workflow',
@@ -75,19 +76,21 @@ const baseForecast = (overrides = {}) => ({
   ...overrides
 });
 
+const makeRecordInput = (overrides = {}) => ({
+  repositoryId: 4201,
+  milestoneId: 211,
+  milestoneBucket: 'M02',
+  headSha: HEAD_A,
+  createdAtMs: BASE_TIME,
+  writer: trustedWriter(),
+  ownerTargetMs: BASE_TIME + 12 * DAY_MS,
+  originalForecast: baseForecast(),
+  scope: baseScope(),
+  ...overrides
+});
+
 const createValidRecord = (overrides = {}) => {
-  const res = createMilestoneForecastRecord({
-    repositoryId: 4201,
-    milestoneId: 211,
-    milestoneBucket: 'M02',
-    headSha: HEAD_A,
-    createdAtMs: BASE_TIME,
-    writer: trustedWriter(),
-    ownerTargetMs: BASE_TIME + 12 * DAY_MS,
-    originalForecast: baseForecast(),
-    scope: baseScope(),
-    ...overrides
-  });
+  const res = createMilestoneForecastRecord(makeRecordInput(overrides));
   assert.equal(res.valid, true, `expected valid record, got ${res.reason}`);
   return res.record;
 };
@@ -160,6 +163,28 @@ const makeGateSummary = (overrides = {}) => ({
   reworkRounds: 0,
   ...overrides
 });
+
+const makeTelemetryInput = (overrides = {}) => {
+  const observedAtMs = BASE_TIME + 15 * DAY_MS;
+  return {
+    record: createValidRecord(),
+    consent: makeConsent(),
+    consentContext: makeConsentContext(),
+    receiptId: 'forecast-regression',
+    evidenceClass: 'verified-autonomous-outcome',
+    observedAtMs,
+    provenance: {
+      runnerEnvironment: 'github-hosted',
+      calledWorkflowId: 'reusable-kpi-telemetry',
+      pinnedWorkflowSha: WORKFLOW_SHA,
+      headCommitSha: HEAD_C,
+      exactHeadVerified: true,
+      traceparent: TRACEPARENT
+    },
+    executionReceipt: makeExecutionReceipt({observedMs: observedAtMs}),
+    ...overrides
+  };
+};
 
 test('computeScopeDigest produces deterministic order-independent digests, binds criterion identity digest, and rejects invalid scopes', () => {
   const first = computeScopeDigest({
@@ -365,6 +390,19 @@ test('createMilestoneForecastRecord creates immutable baseline record and fails 
     originalForecast: baseForecast(),
     scope: {issueNumbers: [], dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1}
   }).reason, 'INVALID_SCOPE');
+});
+
+test('secret-shaped milestone buckets cannot be created, verified, or emitted', () => {
+  const secretBucket = ['s', 'k', '-', 'a'.repeat(24)].join('');
+  assert.equal(
+    createMilestoneForecastRecord(makeRecordInput({milestoneBucket: secretBucket})).reason,
+    'INVALID_FORECAST_RECORD_INPUT'
+  );
+  const forgedRecord = {...createValidRecord(), milestoneBucket: secretBucket};
+  assert.equal(verifyMilestoneForecastRecord(forgedRecord).reason, 'INVALID_RECORD');
+  const result = buildConsentedForecastTelemetry(makeTelemetryInput({record: forgedRecord}));
+  assert.equal(result.reason, 'INVALID_RECORD');
+  assert.equal(result.receipt, null);
 });
 
 test('appendForecastRevision preserves immutable baseline across revisions and scope versions with CAS fencing', () => {
@@ -972,6 +1010,18 @@ test('evaluateForwardMilestoneForecast enforces insufficient-evidence and uncali
     blockedDependencies: [{dependencyId: 'M01', expectedUnblockAtMs: null}]
   }).reason, 'DEPENDENCY_UNBLOCK_UNKNOWN');
 
+  const staleDependency = evaluateForwardMilestoneForecast({
+    ...validBase,
+    blockedDependencies: [{dependencyId: 'M01', expectedUnblockAtMs: BASE_TIME - 1}]
+  });
+  assert.equal(staleDependency.reason, 'DEPENDENCY_UNBLOCK_STALE');
+  assert.equal(staleDependency.status, 'unknown');
+  assert.equal(staleDependency.projectedAcceptanceMs, null);
+  assert.equal(evaluateForwardMilestoneForecast({
+    ...validBase,
+    blockedDependencies: [{dependencyId: 'M01', expectedUnblockAtMs: BASE_TIME}]
+  }).reason, 'EXPLORATORY_FORECAST_UNCALIBRATED');
+
   assert.equal(evaluateForwardMilestoneForecast({
     ...validBase,
     capacity: {verified: true, activeAgents: 2, maxAgents: 2, budgetVerified: false}
@@ -1003,6 +1053,77 @@ test('evaluateForwardMilestoneForecast enforces insufficient-evidence and uncali
     ...validBase,
     comparableOutcomes: [{bad: true}]
   }).reason, 'INVALID_COMPARABLE_OUTCOME');
+});
+
+test('forward forecast hashes use ordinal ordering independent of locale', () => {
+  const input = {
+    repositoryId: 4201,
+    milestoneId: 211,
+    asOfMs: BASE_TIME,
+    scope: baseScope(),
+    remainingIssueCount: 3,
+    scopeDeltaIssues: 0,
+    blockedDependencies: ['a', 'A', 'a-', 'a_'].map(dependencyId => ({
+      dependencyId,
+      expectedUnblockAtMs: BASE_TIME + DAY_MS
+    })),
+    capacity: {verified: true, activeAgents: 2, maxAgents: 2, budgetVerified: true},
+    comparableOutcomes: makeComparableOutcomes(5)
+  };
+  const expected = evaluateForwardMilestoneForecast(input);
+  const originalLocaleCompare = String.prototype.localeCompare;
+  try {
+    String.prototype.localeCompare = function(other) {
+      return originalLocaleCompare.call(other, this);
+    };
+    const reversedLocale = evaluateForwardMilestoneForecast(input);
+    assert.equal(reversedLocale.basisDigest, expected.basisDigest);
+    assert.equal(reversedLocale.projectedAcceptanceMs, expected.projectedAcceptanceMs);
+  } finally {
+    String.prototype.localeCompare = originalLocaleCompare;
+  }
+  assert.equal(
+    evaluateForwardMilestoneForecast({...input, blockedDependencies: [...input.blockedDependencies].reverse()}).basisDigest,
+    expected.basisDigest
+  );
+});
+
+test('forward forecast rejects unsafe timestamps and retains exact integer rounding', () => {
+  const input = {
+    repositoryId: 4201,
+    milestoneId: 211,
+    asOfMs: Number.MAX_SAFE_INTEGER - 1,
+    scope: baseScope(),
+    remainingIssueCount: 1,
+    scopeDeltaIssues: 0,
+    blockedDependencies: [],
+    capacity: {verified: true, activeAgents: 1, maxAgents: 1, budgetVerified: true},
+    comparableOutcomes: makeComparableOutcomes(5, {issueCount: 1, actualDurationMs: 1})
+      .map((outcome, index) => index === 4 ? {...outcome, actualDurationMs: 2} : outcome)
+  };
+  const unsafePessimistic = evaluateForwardMilestoneForecast(input);
+  assert.equal(unsafePessimistic.valid, false);
+  assert.equal(unsafePessimistic.reason, 'FORECAST_TIMESTAMP_OUT_OF_RANGE');
+  assert.equal(unsafePessimistic.projectedAcceptanceMs, null);
+  assert.equal(unsafePessimistic.uncalibratedScenarioRangeMs, null);
+  assert.equal(evaluateForwardMilestoneForecast({...input, asOfMs: Number.MAX_SAFE_INTEGER}).reason,
+    'FORECAST_TIMESTAMP_OUT_OF_RANGE');
+
+  const boundary = evaluateForwardMilestoneForecast({...input, asOfMs: Number.MAX_SAFE_INTEGER - 2});
+  assert.equal(boundary.valid, true);
+  assert.equal(boundary.uncalibratedScenarioRangeMs.pessimisticScenarioMs, Number.MAX_SAFE_INTEGER);
+
+  const exactRounding = evaluateForwardMilestoneForecast({
+    ...input,
+    asOfMs: 0,
+    comparableOutcomes: makeComparableOutcomes(5, {
+      issueCount: 3,
+      actualDurationMs: Number.MAX_SAFE_INTEGER
+    })
+  });
+  assert.equal(exactRounding.valid, true);
+  assert.equal(exactRounding.perIssueMedianMs, 3_002_399_751_580_330);
+  assert.equal(exactRounding.projectedAcceptanceMs, 3_002_399_751_580_330);
 });
 
 test('measureMilestoneDeliveryDrift reports signed drift separately from target variance across all lifecycle states', () => {
@@ -1228,7 +1349,8 @@ test('buildConsentedForecastTelemetry enforces privacy/cost boundaries and integ
       traceparent: TRACEPARENT
     },
     executionReceipt: makeExecutionReceipt({observedMs: observedAtMs}),
-    gateSummary: makeGateSummary()
+    gateSummary: makeGateSummary(),
+    requiredCoverage: REQUIRED_COVERAGE
   });
 
   assert.equal(builtVerified.valid, true);
@@ -1475,24 +1597,28 @@ test('buildConsentedForecastTelemetry rejects privacy violations, unconsented ca
     ...baseInput(),
     consent: makeConsent({allowedCategories: ['milestone-eta-drift']}),
     executionReceipt: unknownExec,
-    gateSummary: makeGateSummary({coveredLines: null, totalLines: null, coveredBranches: null, totalBranches: null, candidateRounds: null, reworkRounds: null})
+    gateSummary: makeGateSummary({coveredLines: null, totalLines: null, coveredBranches: null, totalBranches: null, candidateRounds: null, reworkRounds: null}),
+    requiredCoverage: REQUIRED_COVERAGE
   }).reason, 'CATEGORY_NOT_CONSENTED');
   assert.equal(buildConsentedForecastTelemetry({
     ...baseInput(),
     consent: makeConsent({allowedCategories: ['milestone-eta-drift', 'gate-outcomes']}),
     executionReceipt: unknownExec,
-    gateSummary: makeGateSummary({candidateRounds: null, reworkRounds: null})
+    gateSummary: makeGateSummary({candidateRounds: null, reworkRounds: null}),
+    requiredCoverage: REQUIRED_COVERAGE
   }).reason, 'CATEGORY_NOT_CONSENTED');
   assert.equal(buildConsentedForecastTelemetry({
     ...baseInput(),
     consent: makeConsent({allowedCategories: ['milestone-eta-drift', 'gate-outcomes', 'coverage-counts']}),
     executionReceipt: unknownExec,
-    gateSummary: makeGateSummary()
+    gateSummary: makeGateSummary(),
+    requiredCoverage: REQUIRED_COVERAGE
   }).reason, 'CATEGORY_NOT_CONSENTED');
 
   // Invalid gateSummary, driftOptions, velocitySampleCount
   assert.equal(buildConsentedForecastTelemetry({
-    ...baseInput(), gateSummary: makeGateSummary({headCommitSha: HEAD_A})
+    ...baseInput(), gateSummary: makeGateSummary({headCommitSha: HEAD_A}),
+    requiredCoverage: REQUIRED_COVERAGE
   }).reason, 'INVALID_GATE_SUMMARY');
   assert.equal(buildConsentedForecastTelemetry({
     ...baseInput(), driftOptions: {asOfMs: -5}
@@ -1505,6 +1631,198 @@ test('buildConsentedForecastTelemetry rejects privacy violations, unconsented ca
   const withGetter = baseInput();
   Object.defineProperty(withGetter, 'extra', {enumerable: true, get: () => 'boom'});
   assert.equal(buildConsentedForecastTelemetry(withGetter).reason, 'MALFORMED_INPUT');
+});
+
+test('telemetry validates complete gate summaries and the declared consumer coverage policy', () => {
+  const observedAtMs = BASE_TIME + 15 * DAY_MS;
+  const unknownExec = makeExecutionReceipt({
+    observedMs: observedAtMs, outcome: 'unknown', reason: 'NONE', durationMs: null, stages: null
+  });
+  const emptyGate = makeGateSummary({
+    coveredLines: null, totalLines: null, coveredBranches: null, totalBranches: null,
+    requiredChecksPassed: null, exactHeadApprovedReview: null, securityClear: null,
+    gateBypasses: null, candidateRounds: null, reworkRounds: null
+  });
+  const driftOnly = makeTelemetryInput({
+    consent: makeConsent({allowedCategories: ['milestone-eta-drift']}),
+    executionReceipt: unknownExec,
+    requiredCoverage: REQUIRED_COVERAGE,
+    gateSummary: emptyGate
+  });
+  assert.equal(buildConsentedForecastTelemetry(driftOnly).valid, true);
+
+  for (const gateSummary of [
+    {...emptyGate, coveredBranches: 1, totalBranches: 2},
+    {...emptyGate, reworkRounds: 42}
+  ]) {
+    const result = buildConsentedForecastTelemetry({...driftOnly, gateSummary});
+    assert.equal(result.reason, 'INVALID_GATE_SUMMARY');
+    assert.equal(result.receipt, null);
+  }
+
+  const malformedSummaries = [
+    {coveredLines: null},
+    {totalLines: 0},
+    {coveredLines: 1001},
+    {coveredBranches: -1},
+    {totalBranches: 0},
+    {coveredBranches: 501},
+    {minLinePct: 94},
+    {minLinePct: 101},
+    {minBranchPct: 89},
+    {minBranchPct: 101},
+    {requiredChecksPassed: 'unknown'},
+    {exactHeadApprovedReview: 'yes'},
+    {securityClear: 1},
+    {gateBypasses: -1},
+    {candidateRounds: 0},
+    {candidateRounds: null},
+    {reworkRounds: -1},
+    {candidateRounds: 1, reworkRounds: 1}
+  ];
+  for (const overrides of malformedSummaries) {
+    const result = buildConsentedForecastTelemetry(makeTelemetryInput({
+      requiredCoverage: REQUIRED_COVERAGE,
+      gateSummary: makeGateSummary(overrides)
+    }));
+    assert.equal(result.reason, 'INVALID_GATE_SUMMARY', JSON.stringify(overrides));
+    assert.equal(result.receipt, null);
+  }
+  assert.equal(buildConsentedForecastTelemetry(makeTelemetryInput({
+    requiredCoverage: REQUIRED_COVERAGE,
+    gateSummary: makeGateSummary({gateBypasses: 1})
+  })).reason, 'GATE_BYPASS_DETECTED');
+
+  assert.equal(buildConsentedForecastTelemetry(makeTelemetryInput({
+    gateSummary: makeGateSummary()
+  })).reason, 'INVALID_CONSUMER_COVERAGE_POLICY');
+  for (const requiredCoverage of [
+    null,
+    {},
+    {minLinePct: 94, minBranchPct: 90},
+    {minLinePct: 101, minBranchPct: 90},
+    {minLinePct: 95, minBranchPct: 89},
+    {minLinePct: 95, minBranchPct: 101}
+  ]) {
+    assert.equal(buildConsentedForecastTelemetry(makeTelemetryInput({
+      requiredCoverage, gateSummary: makeGateSummary()
+    })).reason, 'INVALID_CONSUMER_COVERAGE_POLICY');
+  }
+  assert.equal(buildConsentedForecastTelemetry(makeTelemetryInput({
+    requiredCoverage: null
+  })).reason, 'INVALID_CONSUMER_COVERAGE_POLICY');
+  for (const requiredCoverage of [
+    {minLinePct: 97, minBranchPct: 90},
+    {minLinePct: 95, minBranchPct: 92}
+  ]) {
+    assert.equal(buildConsentedForecastTelemetry(makeTelemetryInput({
+      requiredCoverage, gateSummary: makeGateSummary()
+    })).reason, 'CONSUMER_COVERAGE_GATE_WEAKENED');
+  }
+
+  const factoryInput = makeTelemetryInput({
+    record: createValidRecord({repositoryId: SOFTWARE_FACTORY_REPOSITORY_ID}),
+    consentContext: makeConsentContext({
+      repositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
+      repositorySlug: 'Jamula/SoftwareFactory'
+    }),
+    executionReceipt: makeExecutionReceipt({
+      repositoryId: SOFTWARE_FACTORY_REPOSITORY_ID, observedMs: observedAtMs
+    }),
+    requiredCoverage: {minLinePct: 98, minBranchPct: 95},
+    gateSummary: makeGateSummary({minLinePct: 98, minBranchPct: 95})
+  });
+  assert.equal(buildConsentedForecastTelemetry(factoryInput).valid, true);
+  assert.equal(buildConsentedForecastTelemetry({
+    ...factoryInput, requiredCoverage: {minLinePct: 97, minBranchPct: 95}
+  }).reason, 'INVALID_CONSUMER_COVERAGE_POLICY');
+  assert.equal(buildConsentedForecastTelemetry({
+    ...factoryInput, gateSummary: makeGateSummary({minLinePct: 97, minBranchPct: 95})
+  }).reason, 'INVALID_GATE_SUMMARY');
+  assert.equal(buildConsentedForecastTelemetry({
+    ...factoryInput, gateSummary: makeGateSummary({minLinePct: 98, minBranchPct: 94})
+  }).reason, 'INVALID_GATE_SUMMARY');
+
+  const built = buildConsentedForecastTelemetry(makeTelemetryInput({
+    requiredCoverage: REQUIRED_COVERAGE, gateSummary: makeGateSummary()
+  }));
+  assert.equal(built.valid, true);
+  const ingestion = verifyAndQuarantineConsumerReceipts({
+    nowMs: observedAtMs,
+    maxAgeMs: DAY_MS,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [{
+      ...makeConsentContext(),
+      requiredCoverage: {minLinePct: 97, minBranchPct: 90},
+      telemetryLearning: makeConsent()
+    }],
+    receipts: [built.receipt]
+  });
+  assert.equal(ingestion.quarantinedRejected[0].quarantineReason, 'CONSUMER_COVERAGE_GATE_WEAKENED');
+  assert.equal(ingestion.acceptedVerified.length, 0);
+});
+
+test('accepted milestone telemetry is bound to the acceptance head for every evidence class', () => {
+  const accepted = recordMilestoneOutcome(createValidRecord(), {
+    status: 'accepted',
+    recordedAtMs: BASE_TIME + 12 * DAY_MS,
+    writer: trustedWriter(6001),
+    actualAcceptance: {
+      acceptedAtMs: BASE_TIME + 12 * DAY_MS,
+      exactHeadSha: HEAD_C,
+      independentReviewVerified: true,
+      requiredChecksPassed: true,
+      verifiedIssueNumbers: [201, 205, 211]
+    }
+  }, {expectedVersion: 0}).record;
+  const verifiedInput = makeTelemetryInput({
+    record: accepted, requiredCoverage: REQUIRED_COVERAGE, gateSummary: makeGateSummary()
+  });
+  assert.equal(buildConsentedForecastTelemetry(verifiedInput).valid, true);
+  const mismatch = buildConsentedForecastTelemetry({
+    ...verifiedInput,
+    provenance: {...verifiedInput.provenance, headCommitSha: HEAD_B},
+    gateSummary: makeGateSummary({headCommitSha: HEAD_B})
+  });
+  assert.equal(mismatch.reason, 'ACCEPTANCE_HEAD_MISMATCH');
+  assert.equal(mismatch.receipt, null);
+
+  const syntheticInput = {
+    ...verifiedInput,
+    evidenceClass: 'synthetic-fixture',
+    provenance: {
+      ...verifiedInput.provenance, runnerEnvironment: 'synthetic', exactHeadVerified: false
+    },
+    executionReceipt: makeExecutionReceipt({
+      source: 'synthetic', observedMs: verifiedInput.observedAtMs
+    })
+  };
+  assert.equal(buildConsentedForecastTelemetry(syntheticInput).valid, true);
+  assert.equal(buildConsentedForecastTelemetry({
+    ...syntheticInput,
+    provenance: {...syntheticInput.provenance, headCommitSha: HEAD_B},
+    gateSummary: makeGateSummary({headCommitSha: HEAD_B})
+  }).reason, 'ACCEPTANCE_HEAD_MISMATCH');
+});
+
+test('telemetry defaults drift evaluation to observation time while respecting explicit options', () => {
+  const input = makeTelemetryInput();
+  for (const driftOptions of [undefined, {}]) {
+    const result = buildConsentedForecastTelemetry(
+      driftOptions === undefined ? input : {...input, driftOptions}
+    );
+    assert.equal(result.valid, true);
+    assert.equal(result.receipt.forecastDriftSummary.milestoneState, 'overdue');
+  }
+  assert.equal(buildConsentedForecastTelemetry({
+    ...input, driftOptions: {asOfMs: BASE_TIME + DAY_MS}
+  }).receipt.forecastDriftSummary.milestoneState, 'open');
+  assert.equal(buildConsentedForecastTelemetry({
+    ...input, driftOptions: {missingEvidence: true}
+  }).receipt.forecastDriftSummary.milestoneState, 'missing-evidence');
+  assert.equal(buildConsentedForecastTelemetry({
+    ...input, driftOptions: null
+  }).reason, 'INVALID_DRIFT_OPTIONS');
 });
 
 test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 120-outcome telemetry privacy scoping', () => {
@@ -1701,7 +2019,8 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
       traceparent: TRACEPARENT
     },
     executionReceipt: makeExecutionReceipt({receiptId: 'exec-211-120', observedMs: observedAtMs}),
-    gateSummary: makeGateSummary()
+    gateSummary: makeGateSummary(),
+    requiredCoverage: REQUIRED_COVERAGE
   });
   assert.equal(telemetry120.valid, true, `expected valid telemetry, got ${telemetry120.reason}`);
   assert.equal(telemetry120.liveExport, false);
