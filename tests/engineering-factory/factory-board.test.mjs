@@ -7540,14 +7540,71 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.match(unclockedSignals, /Snapshot-derived CI, PR, issue, and receipt items withheld/);
   assert.doesNotMatch(unclockedSignals, /pending CI checks|mergeStateStatus "BLOCKED"|BEHIND/);
 
-  // Stale PR snapshot with PENDING CI and BLOCKED mergeStateStatus explicitly dates those signals as "In stale snapshot:"
+  // Stale PR snapshot with PENDING CI, truncated/unknown CI, and BLOCKED mergeStateStatus explicitly dates ALL signals as "In stale snapshot:"
   const stalePendingBlockedRes = computeBoardAttentionSummary(
     { ...prPendingBlockedSnap, stale: true },
     { evalNowMs: refMs },
   );
   assert.equal(stalePendingBlockedRes.status, "stale");
-  assert.match(stalePendingBlockedRes.missingSignals.join(" | "), /In stale snapshot: 2 open PRs with pending CI checks/);
-  assert.match(stalePendingBlockedRes.missingSignals.join(" | "), /In stale snapshot: 1 open non-draft PR report GitHub mergeStateStatus "BLOCKED"/);
+  const stalePendingBlockedText = stalePendingBlockedRes.missingSignals.join(" | ");
+  assert.match(stalePendingBlockedText, /In stale snapshot: 2 open PRs with pending CI checks/);
+  assert.match(stalePendingBlockedText, /In stale snapshot: 1 open PR with unknown or truncated CI checks/);
+  assert.match(stalePendingBlockedText, /In stale snapshot: 1 open non-draft PR report GitHub mergeStateStatus "BLOCKED"/);
+
+  // Structural missing-evidence diagnostics (missing consumer policy, incomplete issue inventory) remain surfaced even when evaluation clock is omitted
+  const unclockedStructuralSnap = {
+    ...buildFactoryBoardSnapshot(
+      {
+        defaultBranch: null,
+        milestones: [],
+        issues: [],
+        openPulls: [
+          {
+            number: 701,
+            title: "Blocked PR without clock",
+            isDraft: false,
+            headRefName: "feat/701",
+            headSha: "1".repeat(40),
+            reviewDecision: "APPROVED",
+            mergeStateStatus: "BLOCKED",
+            mergeQueueEntry: undefined,
+            checkRollup: pendingRollup,
+          },
+        ],
+        mergedPulls: [],
+      },
+      { repo: "Jamula/Spellbook", source: "github-rest", generatedAt: refIso },
+    ),
+    milestones: null,
+  };
+  const unclockedStructuralRes = computeBoardAttentionSummary(unclockedStructuralSnap);
+  assert.equal(unclockedStructuralRes.status, "partial-evidence");
+  const unclockedStructText = unclockedStructuralRes.missingSignals.join(" | ");
+  assert.match(unclockedStructText, /Authoritative repository policy unavailable/);
+  assert.match(unclockedStructText, /Issue inventory is missing, malformed, or inconsistent/);
+  assert.match(unclockedStructText, /Default-branch CI status unavailable/);
+  assert.match(unclockedStructText, /Merge Queue state unknown/);
+  assert.match(unclockedStructText, /Snapshot-derived CI, PR, issue, and receipt items withheld/);
+  assert.doesNotMatch(unclockedStructText, /pending CI checks|mergeStateStatus "BLOCKED"/);
+
+  // Throughput card with incomplete merge timestamps AND unverified freshness omits live openPart count (both omitted clock and future-dated clock skew)
+  const incompleteMergeUnclockedSnap = {
+    ...failingPrOmittedClockSnap,
+    mergedPulls: [{ number: 702, title: "No mergedAt", createdAt: refIso, mergedAt: null }],
+  };
+  const unclockedIncompleteKpis = computeBoardKpiCards(incompleteMergeUnclockedSnap, "7d");
+  assert.equal(unclockedIncompleteKpis[1].statusLabel, "UNVERIFIED");
+  assert.doesNotMatch(unclockedIncompleteKpis[1].sub, /1 open/);
+  assert.match(unclockedIncompleteKpis[1].sub, /Evaluation clock omitted; merge timestamps incomplete/);
+  const skewedIncompleteKpis = computeBoardKpiCards(
+    incompleteMergeUnclockedSnap,
+    "7d",
+    BOARD_KPI_SLOS,
+    refMs - 5_000,
+  );
+  assert.equal(skewedIncompleteKpis[1].statusLabel, "UNVERIFIED");
+  assert.doesNotMatch(skewedIncompleteKpis[1].sub, /1 open/);
+  assert.match(skewedIncompleteKpis[1].sub, /Evaluation clock unverified; merge timestamps incomplete/);
 
   // (C) Future-dated / clock-skewed snapshot (evalNowMs < generatedAt): ALL 6 KPI cards downgrade to UNVERIFIED (no 0 MERGES / 0.0 PRs/d), header/banner/inventories mark unverified freshness in BOTH Canvas and Pages
   const skewedEvalMs = refMs - 2_000;
