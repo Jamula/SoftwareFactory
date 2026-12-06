@@ -41,9 +41,9 @@ and `milestoneId`, explicitly separating:
   `cancelled`, `overdue`), separating `githubIssuesClosedAtMs` from verified
   `actualAcceptance` (initially `null`), matching the tail of `outcomeHistory`.
 - Integrity digests: `baselineDigest` locks immutable genesis fields (including
-  `originalForecast`, `ownerTargetMs`, `baselineScope`, and `baselineScopeDigest`),
-  `chainHeadDigest` locks the unified revision + outcome hash chain, and
-  `recordDigest` locks the full record state. Every API returns
+  `baselineHeadSha`, `originalForecast`, `ownerTargetMs`, `baselineScope`, and
+  `baselineScopeDigest`), `chainHeadDigest` locks the unified revision + outcome
+  hash chain, and `recordDigest` locks the full record state. Every API returns
   `digestAuthenticatesWriter: false` (or `digestAuthenticatesInputs: false`):
   digests check payload integrity only and never authenticate writer identity,
   authorization, or external evidence truth.
@@ -66,11 +66,13 @@ timestamps, ungrounded calibration claims, and secret-like strings are rejected.
   record, enforces compare-and-swap fencing via `options.expectedVersion`
   (`STALE_WRITE_CONFLICT`) and optional `expectedChainHeadDigest` /
   `expectedRecordDigest` (`REVISION_CONFLICT`), rejects mutations on terminal
-  (`accepted` / `cancelled`) milestones (`MILESTONE_TERMINAL`), and appends a new
-  hash-chained revision while preserving `originalForecast`, prior revisions, and
-  `outcomeHistory` unchanged.
+  (`accepted` / `cancelled`) milestones (`MILESTONE_TERMINAL`), enforces the
+  `MAX_HISTORY_ENTRIES = 256` cap (`REVISION_HISTORY_LIMIT_REACHED`), and appends
+  a new hash-chained revision while preserving `baselineHeadSha`,
+  `originalForecast`, prior revisions, and `outcomeHistory` unchanged.
 - **`recordMilestoneOutcome(record, outcome, options)`**: appends a hash-chained
-  entry to `outcomeHistory` with CAS fencing while enforcing verified acceptance
+  entry to `outcomeHistory` with CAS fencing and `MAX_HISTORY_ENTRIES = 256`
+  bounding (`OUTCOME_HISTORY_LIMIT_REACHED`) while enforcing verified acceptance
   and chronological causality boundaries:
   - `accepted` requires a non-null `actualAcceptance` with a non-zero 40-hex
     `exactHeadSha`, `independentReviewVerified: true`, `requiredChecksPassed: true`
@@ -172,10 +174,13 @@ consumer telemetry receipt (`schemaVersion: 1`, `liveExport: false`,
   `defaultBranch`, and requires `milestone-eta-drift` plus every populated
   execution/gate category (`CATEGORY_NOT_CONSENTED`).
 - **Privacy boundary**: rejects forbidden privacy keys (`title`, `paths`, `body`,
-  `author`, `prompt`, `secret`, etc.), secret-like patterns, proxies, and getters.
-  The emitted `forecastDriftSummary` contains only numeric counts/drifts, enum
-  state, and `scopeChanged` boolean—never assumptions text, issue numbers, paths,
-  or private repository data.
+  `author`, `prompt`, `secret`, etc.), secret-like patterns, proxies, and getters
+  across all non-record telemetry inputs while validating `record` directly via
+  `verifyMilestoneForecastRecord` (so valid multi-transition histories up to
+  `MAX_HISTORY_ENTRIES` never hit node-budget false rejections). The emitted
+  `forecastDriftSummary` contains only numeric counts/drifts, enum state, and
+  `scopeChanged` boolean—never assumptions text, issue numbers, paths, or private
+  repository data.
 - **Cost and billing boundary**: when `billingAttribution` is omitted or `null`,
   all unverified fields default to `unverified` / `unknown` / `null` rather than
   coercing missing cost or budget to `0`. Any non-null credit/sandbox figure under

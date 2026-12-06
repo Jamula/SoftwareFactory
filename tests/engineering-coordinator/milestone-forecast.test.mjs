@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   MILESTONE_FORECAST_SCHEMA_VERSION,
   MIN_CALIBRATED_OUTCOMES,
+  MAX_HISTORY_ENTRIES,
   MILESTONE_FORECAST_HOSTED_BLOCKERS,
   computeScopeDigest,
   createMilestoneForecastRecord,
@@ -1475,4 +1476,149 @@ test('buildConsentedForecastTelemetry rejects privacy violations, unconsented ca
   assert.equal(buildConsentedForecastTelemetry({
     ...baseInput(), velocitySampleCount: -1
   }).reason, 'INVALID_TELEMETRY_INPUT');
+
+  // Getter on top-level telemetry input fails closed without executing
+  const withGetter = baseInput();
+  Object.defineProperty(withGetter, 'extra', {enumerable: true, get: () => 'boom'});
+  assert.equal(buildConsentedForecastTelemetry(withGetter).reason, 'MALFORMED_INPUT');
+});
+
+test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 120-outcome telemetry privacy scoping', () => {
+  // (1) Different genesis headSha produces distinct baselineDigest and blocks fast-forward reconciliation
+  const genesisA = createValidRecord({headSha: HEAD_A});
+  const genesisB = createValidRecord({headSha: HEAD_B});
+  assert.equal(genesisA.baselineHeadSha, HEAD_A);
+  assert.equal(genesisB.baselineHeadSha, HEAD_B);
+  assert.notEqual(genesisA.baselineDigest, genesisB.baselineDigest);
+
+  const revFromB = appendForecastRevision(genesisB, {
+    recordedAtMs: BASE_TIME + DAY_MS,
+    headSha: HEAD_C,
+    writer: trustedWriter(6001),
+    reasonCode: 'CAPACITY_UPDATE',
+    forecast: baseForecast({
+      forecastedAtMs: BASE_TIME + DAY_MS,
+      projectedAcceptanceMs: BASE_TIME + 11 * DAY_MS
+    })
+  }, {expectedVersion: 0}).record;
+  assert.equal(revFromB.baselineHeadSha, HEAD_B);
+  assert.equal(revFromB.headSha, HEAD_C);
+  assert.equal(reconcileMilestoneForecastHistory(genesisA, revFromB).reason, 'BASELINE_CONFLICT');
+
+  const tamperedBaselineHead = JSON.parse(JSON.stringify(genesisA));
+  tamperedBaselineHead.baselineHeadSha = HEAD_B;
+  assert.equal(verifyMilestoneForecastRecord(tamperedBaselineHead).reason, 'TAMPERED_BASELINE');
+
+  // (2) Outcome and revision histories enforce MAX_HISTORY_ENTRIES (256) fail-closed before appending 257th
+  let outcomeRec = createValidRecord();
+  for (let i = 0; i < MAX_HISTORY_ENTRIES; i++) {
+    const res = recordMilestoneOutcome(outcomeRec, {
+      status: i % 2 === 0 ? 'overdue' : 'open',
+      recordedAtMs: BASE_TIME + (i + 1) * 1000,
+      writer: trustedWriter(7000 + i)
+    }, {expectedVersion: i});
+    assert.equal(res.valid, true, `outcome ${i + 1} failed: ${res.reason}`);
+    outcomeRec = res.record;
+  }
+  assert.equal(outcomeRec.outcomeHistory.length, MAX_HISTORY_ENTRIES);
+  assert.equal(verifyMilestoneForecastRecord(outcomeRec).valid, true);
+  const outcome257 = recordMilestoneOutcome(outcomeRec, {
+    status: 'overdue',
+    recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
+    writer: trustedWriter(7999)
+  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  assert.equal(outcome257.valid, false);
+  assert.equal(outcome257.reason, 'OUTCOME_HISTORY_LIMIT_REACHED');
+
+  let revRec = createValidRecord();
+  for (let i = 0; i < MAX_HISTORY_ENTRIES; i++) {
+    const ts = BASE_TIME + (i + 1) * 1000;
+    const res = appendForecastRevision(revRec, {
+      recordedAtMs: ts,
+      headSha: HEAD_B,
+      writer: trustedWriter(8000 + i),
+      reasonCode: 'RECALIBRATION',
+      forecast: baseForecast({
+        forecastedAtMs: ts,
+        projectedAcceptanceMs: BASE_TIME + 10 * DAY_MS
+      })
+    }, {expectedVersion: i});
+    assert.equal(res.valid, true, `revision ${i + 1} failed: ${res.reason}`);
+    revRec = res.record;
+  }
+  assert.equal(revRec.revisions.length, MAX_HISTORY_ENTRIES);
+  assert.equal(verifyMilestoneForecastRecord(revRec).valid, true);
+  const rev257 = appendForecastRevision(revRec, {
+    recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
+    headSha: HEAD_B,
+    writer: trustedWriter(8999),
+    reasonCode: 'RECALIBRATION',
+    forecast: baseForecast({
+      forecastedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
+      projectedAcceptanceMs: BASE_TIME + 10 * DAY_MS
+    })
+  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  assert.equal(rev257.valid, false);
+  assert.equal(rev257.reason, 'REVISION_HISTORY_LIMIT_REACHED');
+
+  // (3) Valid record with 120 outcome transitions succeeds in buildConsentedForecastTelemetry & #205 quarantine
+  let rec120 = createValidRecord();
+  for (let i = 0; i < 119; i++) {
+    rec120 = recordMilestoneOutcome(rec120, {
+      status: i % 2 === 0 ? 'overdue' : 'open',
+      recordedAtMs: BASE_TIME + (i + 1) * 1000,
+      writer: trustedWriter(9000 + i)
+    }, {expectedVersion: i}).record;
+  }
+  const acceptedAt120 = BASE_TIME + 12 * DAY_MS;
+  rec120 = recordMilestoneOutcome(rec120, {
+    status: 'accepted',
+    recordedAtMs: acceptedAt120,
+    writer: trustedWriter(9999),
+    actualAcceptance: {
+      acceptedAtMs: acceptedAt120,
+      exactHeadSha: HEAD_C,
+      independentReviewVerified: true,
+      requiredChecksPassed: true,
+      verifiedIssueNumbers: [201, 205, 211]
+    }
+  }, {expectedVersion: 119}).record;
+  assert.equal(rec120.outcomeHistory.length, 120);
+
+  const observedAtMs = acceptedAt120 + DAY_MS;
+  const telemetry120 = buildConsentedForecastTelemetry({
+    record: rec120,
+    consent: makeConsent(),
+    consentContext: makeConsentContext(),
+    receiptId: 'forecast-rcpt-120',
+    evidenceClass: 'verified-autonomous-outcome',
+    observedAtMs,
+    provenance: {
+      runnerEnvironment: 'github-hosted',
+      calledWorkflowId: 'reusable-kpi-telemetry',
+      pinnedWorkflowSha: WORKFLOW_SHA,
+      headCommitSha: HEAD_C,
+      exactHeadVerified: true,
+      traceparent: TRACEPARENT
+    },
+    executionReceipt: makeExecutionReceipt({receiptId: 'exec-211-120', observedMs: observedAtMs}),
+    gateSummary: makeGateSummary()
+  });
+  assert.equal(telemetry120.valid, true, `expected valid telemetry, got ${telemetry120.reason}`);
+  assert.equal(telemetry120.liveExport, false);
+
+  const quarantine120 = verifyAndQuarantineConsumerReceipts({
+    nowMs: observedAtMs + 60_000,
+    maxAgeMs: 7 * DAY_MS,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [{
+      ...makeConsentContext(),
+      requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+      telemetryLearning: makeConsent()
+    }],
+    receipts: [telemetry120.receipt]
+  });
+  assert.equal(quarantine120.valid, true);
+  assert.equal(quarantine120.acceptedVerified.length, 1);
+  assert.equal(quarantine120.quarantinedRejected.length, 0);
 });

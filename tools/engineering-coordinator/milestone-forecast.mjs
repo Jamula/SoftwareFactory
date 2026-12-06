@@ -19,6 +19,7 @@ import {receiptStageRows} from '../engineering-factory/telemetry.mjs';
 export const MILESTONE_FORECAST_SCHEMA_VERSION = 1;
 export const MIN_CALIBRATED_OUTCOMES = 5;
 export const MAX_SIGNED_DRIFT_MS = 31_536_000_000;
+export const MAX_HISTORY_ENTRIES = 256;
 
 export const FORECAST_OUTCOME_STATUSES = Object.freeze([
   'open',
@@ -149,6 +150,7 @@ const RECORD_KEYS = [
   'repositoryId',
   'milestoneId',
   'milestoneBucket',
+  'baselineHeadSha',
   'headSha',
   'createdAtMs',
   'updatedAtMs',
@@ -506,6 +508,7 @@ function computeBaselineDigest(record) {
     repositoryId: record.repositoryId,
     milestoneId: record.milestoneId,
     milestoneBucket: record.milestoneBucket,
+    baselineHeadSha: record.baselineHeadSha,
     createdAtMs: record.createdAtMs,
     ownerTargetMs: record.ownerTargetMs,
     originalForecast: record.originalForecast,
@@ -549,6 +552,7 @@ function computeRecordDigest(record) {
     repositoryId: record.repositoryId,
     milestoneId: record.milestoneId,
     milestoneBucket: record.milestoneBucket,
+    baselineHeadSha: record.baselineHeadSha,
     headSha: record.headSha,
     createdAtMs: record.createdAtMs,
     updatedAtMs: record.updatedAtMs,
@@ -709,6 +713,7 @@ export function createMilestoneForecastRecord(input) {
     repositoryId: input.repositoryId,
     milestoneId: input.milestoneId,
     milestoneBucket: input.milestoneBucket,
+    baselineHeadSha: input.headSha,
     headSha: input.headSha,
     createdAtMs: input.createdAtMs,
     updatedAtMs: input.createdAtMs,
@@ -767,6 +772,7 @@ export function verifyMilestoneForecastRecord(record) {
       !positiveInt(record.repositoryId) ||
       !positiveInt(record.milestoneId) ||
       !milestoneBucketToken(record.milestoneBucket) ||
+      !hex40(record.baselineHeadSha) ||
       !hex40(record.headSha) ||
       !nonnegInt(record.createdAtMs) ||
       !nonnegInt(record.updatedAtMs) ||
@@ -776,8 +782,8 @@ export function verifyMilestoneForecastRecord(record) {
       !hex64(record.scopeDigest) ||
       !hex64(record.baselineScopeDigest) ||
       !nullableNonnegInt(record.ownerTargetMs) ||
-      !denseArray(record.revisions, 256) ||
-      !denseArray(record.outcomeHistory, 256) ||
+      !denseArray(record.revisions, MAX_HISTORY_ENTRIES) ||
+      !denseArray(record.outcomeHistory, MAX_HISTORY_ENTRIES) ||
       !hex64(record.baselineDigest) ||
       !hex64(record.chainHeadDigest) ||
       !hex64(record.recordDigest)) {
@@ -814,6 +820,7 @@ export function verifyMilestoneForecastRecord(record) {
   let prevTimestamp = record.createdAtMs;
   let prevScopeDigest = record.baselineScopeDigest;
   let prevScopeVersion = 1;
+  let activeHeadSha = record.baselineHeadSha;
   let activeScopeIssues = baselineScopeCheck.normalizedScope.issueNumbers;
   let forecastActivityMs = Math.max(record.createdAtMs, record.originalForecast.forecastedAtMs);
   let terminalReached = false;
@@ -865,6 +872,7 @@ export function verifyMilestoneForecastRecord(record) {
       prevTimestamp = entry.recordedAtMs;
       prevScopeDigest = entry.scopeDigest;
       prevScopeVersion = entry.scopeVersion;
+      activeHeadSha = entry.headSha;
       activeScopeIssues = revScope.normalizedScope.issueNumbers;
       forecastActivityMs = Math.max(forecastActivityMs, entry.recordedAtMs, entry.forecast.forecastedAtMs);
       revIdx += 1;
@@ -886,14 +894,19 @@ export function verifyMilestoneForecastRecord(record) {
         forecastActivityMs
       );
       if (!outCheck.ok) return invalidVerifyResult(outCheck.reason);
+      const expectedOutcomeHeadSha = entry.outcome.actualAcceptance
+        ? entry.outcome.actualAcceptance.exactHeadSha
+        : activeHeadSha;
       if (entry.outcome.casVersion !== cas ||
           entry.outcome.updatedAtMs !== entry.recordedAtMs ||
+          entry.headSha !== expectedOutcomeHeadSha ||
           entry.previousEntryDigest !== prevDigest ||
           computeOutcomeEntryDigest(entry) !== entry.entryDigest) {
         return invalidVerifyResult('TAMPERED_HISTORY');
       }
       prevDigest = entry.entryDigest;
       prevTimestamp = entry.recordedAtMs;
+      activeHeadSha = entry.headSha;
       if (entry.outcome.status === 'accepted' || entry.outcome.status === 'cancelled') {
         terminalReached = true;
       }
@@ -904,6 +917,7 @@ export function verifyMilestoneForecastRecord(record) {
   if (record.chainHeadDigest !== prevDigest ||
       record.scopeDigest !== prevScopeDigest ||
       record.scopeVersion !== prevScopeVersion ||
+      record.headSha !== activeHeadSha ||
       record.updatedAtMs !== prevTimestamp) {
     return invalidVerifyResult('TAMPERED_HISTORY');
   }
@@ -965,6 +979,10 @@ export function appendForecastRevision(record, revision, options) {
     return invalidRecordResult('MILESTONE_TERMINAL');
   }
 
+  if (record.revisions.length >= MAX_HISTORY_ENTRIES) {
+    return invalidRecordResult('REVISION_HISTORY_LIMIT_REACHED');
+  }
+
   if (!exactRecord(revision, REVISION_INPUT_REQUIRED_KEYS, REVISION_INPUT_OPTIONAL_KEYS) ||
       !nonnegInt(revision.recordedAtMs) ||
       revision.recordedAtMs < record.updatedAtMs ||
@@ -1010,6 +1028,7 @@ export function appendForecastRevision(record, revision, options) {
     repositoryId: record.repositoryId,
     milestoneId: record.milestoneId,
     milestoneBucket: record.milestoneBucket,
+    baselineHeadSha: record.baselineHeadSha,
     headSha: revision.headSha,
     createdAtMs: record.createdAtMs,
     updatedAtMs: revision.recordedAtMs,
@@ -1054,6 +1073,10 @@ export function recordMilestoneOutcome(record, outcome, options) {
 
   if (record.outcome.status === 'accepted' || record.outcome.status === 'cancelled') {
     return invalidRecordResult('MILESTONE_TERMINAL');
+  }
+
+  if (record.outcomeHistory.length >= MAX_HISTORY_ENTRIES) {
+    return invalidRecordResult('OUTCOME_HISTORY_LIMIT_REACHED');
   }
 
   if (!exactRecord(outcome, OUTCOME_INPUT_REQUIRED_KEYS, OUTCOME_INPUT_OPTIONAL_KEYS) ||
@@ -1121,6 +1144,7 @@ export function recordMilestoneOutcome(record, outcome, options) {
     repositoryId: record.repositoryId,
     milestoneId: record.milestoneId,
     milestoneBucket: record.milestoneBucket,
+    baselineHeadSha: record.baselineHeadSha,
     headSha: nextHeadSha,
     createdAtMs: record.createdAtMs,
     updatedAtMs: outcome.recordedAtMs,
@@ -1740,8 +1764,18 @@ function invalidTelemetryResult(reason) {
 }
 
 export function buildConsentedForecastTelemetry(input) {
-  const privacyCheck = inspectPrivacyTree(input);
-  if (privacyCheck !== 'OK') return invalidTelemetryResult(privacyCheck);
+  if (!isPlainObject(input)) return invalidTelemetryResult('MALFORMED_INPUT');
+  for (const key of Reflect.ownKeys(input)) {
+    if (typeof key !== 'string' || !hasOwnData(input, key)) {
+      return invalidTelemetryResult('MALFORMED_INPUT');
+    }
+    if (FORBIDDEN_PRIVACY_KEYS.has(key)) {
+      return invalidTelemetryResult('PRIVACY_BOUNDARY_VIOLATION');
+    }
+    if (key === 'record') continue;
+    const fieldPrivacy = inspectPrivacyTree(input[key]);
+    if (fieldPrivacy !== 'OK') return invalidTelemetryResult(fieldPrivacy);
+  }
 
   if (!exactRecord(input, TELEMETRY_REQUIRED_KEYS, TELEMETRY_OPTIONAL_KEYS) ||
       !auditToken(input.receiptId) ||
