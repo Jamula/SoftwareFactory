@@ -5302,20 +5302,7 @@ export function initFactoryBoardClient(win) {
     refreshing: false,
     sectionHtml: new Map(),
   };
-
-  function applyEnvelope(next) {
-    if (!next || typeof next !== "object") {
-      return;
-    }
-    if (typeof next.seq === "number") {
-      if (next.seq < state.lastSeq) {
-        return;
-      }
-      state.lastSeq = next.seq;
-    }
-    state.envelope = next;
-    render();
-  }
+  let hasRenderedSnapshot = false;
 
   const el = (id) => doc.getElementById(id);
 
@@ -5344,6 +5331,99 @@ export function initFactoryBoardClient(win) {
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;")
       .replaceAll("'", "&#39;");
+
+  const renderKpiCardsHtml = (cards) =>
+    cards
+      .map(
+        (k) =>
+          '<div class="kpi-card" data-kpi="' +
+          esc(k.id) +
+          '">' +
+          '<div class="kpi-top">' +
+          '<span class="kpi-label">' +
+          esc(k.label) +
+          "</span>" +
+          '<span class="pill' +
+          (k.statusTone ? " " + k.statusTone : "") +
+          '">' +
+          esc(k.statusLabel) +
+          "</span>" +
+          "</div>" +
+          '<span class="kpi-value">' +
+          esc(k.value) +
+          "</span>" +
+          '<span class="kpi-sub">' +
+          esc(k.sub) +
+          "</span>" +
+          "</div>",
+      )
+      .join("");
+
+  function invalidateBoardUi(bannerMsg, statusMsg, emptyMsg) {
+    state.envelope = null;
+    clearReceiptExpiryTimer();
+    const banner = el("error-banner");
+    banner.hidden = false;
+    banner.textContent = bannerMsg;
+    el("attention-badge").textContent = "UNAVAILABLE";
+    el("attention-badge").className = "pill muted";
+    el("attention-status").textContent = statusMsg;
+    el("merged-prs-summary").textContent = "Recently Updated Merged Pull Requests (—)";
+    el("kpi-grid").innerHTML = renderKpiCardsHtml(computeBoardKpiCards(null));
+    const emptyHtml = '<div class="empty-state">' + esc(emptyMsg) + "</div>";
+    updateSectionHtml("attention-wrap", emptyHtml);
+    updateSectionHtml("milestones-grid", emptyHtml);
+    updateSectionHtml("open-prs-wrap", emptyHtml);
+    updateSectionHtml("merged-prs-wrap", emptyHtml);
+  }
+
+  function applyEnvelope(next) {
+    const validObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
+    if (
+      !validObj(next) ||
+      (next.config !== undefined && next.config !== null && !validObj(next.config)) ||
+      (next.snapshot !== undefined && next.snapshot !== null && !validObj(next.snapshot))
+    ) {
+      if (hasRenderedSnapshot) {
+        setSseState("error", "Malformed update");
+        invalidateBoardUi(
+          "Malformed board update received — displayed state is unverified.",
+          "Board update malformed — awaiting valid snapshot.",
+          "Malformed board update received — inventory unverified.",
+        );
+      }
+      return;
+    }
+    if (typeof next.seq === "number") {
+      if (next.seq < state.lastSeq) {
+        return;
+      }
+      state.lastSeq = next.seq;
+    }
+    if (!next.snapshot && hasRenderedSnapshot) {
+      el("updated-text").textContent = "Snapshot unavailable — awaiting verified snapshot.";
+      invalidateBoardUi(
+        "Snapshot unavailable — awaiting verified snapshot.",
+        "Snapshot unavailable — awaiting verified snapshot.",
+        "Live GitHub metadata unavailable — awaiting verified snapshot.",
+      );
+      return;
+    }
+    state.envelope = next;
+    try {
+      render();
+      if (next.snapshot) {
+        hasRenderedSnapshot = true;
+      }
+    } catch {
+      setSseState("error", "Render error");
+      invalidateBoardUi(
+        "Unable to render board snapshot — displayed state is unverified.",
+        "Snapshot render failed — awaiting valid snapshot.",
+        "Snapshot could not be rendered — inventory unverified.",
+      );
+    }
+  }
 
   const safeHref = (url) => {
     try {
@@ -5548,11 +5628,54 @@ export function initFactoryBoardClient(win) {
       setSseState("error", "Freshness unverified (SSE)");
     }
 
-    const milestonesValid = Array.isArray(snap.milestones);
+    const isRenderableIssue = (iss) =>
+      Boolean(
+        iss &&
+          typeof iss === "object" &&
+          !Array.isArray(iss) &&
+          Number.isSafeInteger(iss.number) &&
+          Array.isArray(iss.linkedPullNumbers) &&
+          Array.isArray(iss.assignees) &&
+          Array.isArray(iss.labels),
+      );
+    const isRenderableMilestone = (m) =>
+      Boolean(
+        m &&
+          typeof m === "object" &&
+          !Array.isArray(m) &&
+          typeof m.id === "string" &&
+          Array.isArray(m.issues) &&
+          m.issues.every(isRenderableIssue) &&
+          m.eta &&
+          typeof m.eta === "object" &&
+          typeof m.eta.label === "string" &&
+          Array.isArray(m.eta.unsupportedAssumptions),
+      );
+    const isRenderableOpenPr = (pr) =>
+      Boolean(
+        pr &&
+          typeof pr === "object" &&
+          !Array.isArray(pr) &&
+          Number.isSafeInteger(pr.number) &&
+          pr.ci &&
+          typeof pr.ci === "object",
+      );
+    const isRenderableMergedPr = (pr) =>
+      Boolean(
+        pr &&
+          typeof pr === "object" &&
+          !Array.isArray(pr) &&
+          Number.isSafeInteger(pr.number),
+      );
+    const milestonesValid =
+      Array.isArray(snap.milestones) && snap.milestones.every(isRenderableMilestone);
     const unassignedValid =
-      snap.unassignedIssues === undefined || Array.isArray(snap.unassignedIssues);
-    const openPullsValid = Array.isArray(snap.openPulls);
-    const mergedPullsValid = Array.isArray(snap.mergedPulls);
+      snap.unassignedIssues === undefined ||
+      (Array.isArray(snap.unassignedIssues) && snap.unassignedIssues.every(isRenderableIssue));
+    const openPullsValid =
+      Array.isArray(snap.openPulls) && snap.openPulls.every(isRenderableOpenPr);
+    const mergedPullsValid =
+      Array.isArray(snap.mergedPulls) && snap.mergedPulls.every(isRenderableMergedPr);
     const inventoryMalformed =
       Boolean(snap.verified && t) &&
       (!milestonesValid || !unassignedValid || !openPullsValid || !mergedPullsValid);
@@ -5599,33 +5722,6 @@ export function initFactoryBoardClient(win) {
 
     const mergedSummaryEl = el("merged-prs-summary");
     mergedDrawerEl.open = state.mergedPrsOpen;
-
-    const renderKpiCardsHtml = (cards) =>
-      cards
-        .map(
-          (k) =>
-            '<div class="kpi-card" data-kpi="' +
-            esc(k.id) +
-            '">' +
-            '<div class="kpi-top">' +
-            '<span class="kpi-label">' +
-            esc(k.label) +
-            "</span>" +
-            '<span class="pill' +
-            (k.statusTone ? " " + k.statusTone : "") +
-            '">' +
-            esc(k.statusLabel) +
-            "</span>" +
-            "</div>" +
-            '<span class="kpi-value">' +
-            esc(k.value) +
-            "</span>" +
-            '<span class="kpi-sub">' +
-            esc(k.sub) +
-            "</span>" +
-            "</div>",
-        )
-        .join("");
 
     const renderAttentionSection = (attention, repoSlug) => {
       const badgeEl = el("attention-badge");
@@ -5936,9 +6032,6 @@ export function initFactoryBoardClient(win) {
       const activeMilestoneCards = [];
       const bottomMilestoneCards = [];
       for (const m of snap.milestones) {
-        if (!m || typeof m !== "object" || !Array.isArray(m.issues) || !m.eta) {
-          continue;
-        }
         const missingEmpty = m.state === "missing" && m.totalIssues === 0 && m.activePulls === 0;
         if (missingEmpty || isCompletedMilestone(m)) {
           bottomMilestoneCards.push(renderMilestoneCard(m));
@@ -6189,23 +6282,12 @@ export function initFactoryBoardClient(win) {
       parsed = JSON.parse(ev.data);
     } catch {
       setSseState("error", "Stream parse error");
-      if (state.envelope !== null) {
-        clearReceiptExpiryTimer();
-        const banner = el("error-banner");
-        banner.hidden = false;
-        banner.textContent =
-          "Stream parse error — latest board update could not be parsed; displayed state is unverified.";
-        const parseErrHtml =
-          '<div class="empty-state">Stream parse error — latest update could not be parsed; inventory unverified.</div>';
-        el("attention-badge").textContent = "UNAVAILABLE";
-        el("attention-badge").className = "pill muted";
-        el("attention-status").textContent =
-          "Stream parse error — latest update could not be parsed.";
-        updateSectionHtml("attention-wrap", parseErrHtml);
-        el("kpi-grid").innerHTML = parseErrHtml;
-        updateSectionHtml("milestones-grid", parseErrHtml);
-        updateSectionHtml("open-prs-wrap", parseErrHtml);
-        updateSectionHtml("merged-prs-wrap", parseErrHtml);
+      if (hasRenderedSnapshot) {
+        invalidateBoardUi(
+          "Stream parse error — latest board update could not be parsed; displayed state is unverified.",
+          "Stream parse error — latest update could not be parsed.",
+          "Stream parse error — latest update could not be parsed; inventory unverified.",
+        );
       }
       return;
     }

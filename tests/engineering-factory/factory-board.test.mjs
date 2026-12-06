@@ -7652,7 +7652,17 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   });
   for (const mode of ["canvas", "static-pages"]) {
     let seqClockMs = refMs;
-    const seqEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
+    const seqListeners = new Map();
+    const makeSeqEl = (id) => {
+      const base = makeStubEl();
+      return {
+        ...base,
+        addEventListener(ev, fn) {
+          seqListeners.set(`${id}:${ev}`, fn);
+        },
+      };
+    };
+    const seqEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
     let onSeqState = null;
     initFactoryBoardClient({
       Date: { now: () => seqClockMs },
@@ -7682,6 +7692,9 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
           snapshot,
         }),
       });
+    const triggerTimeframeChange = (tf) => {
+      seqListeners.get("pr-timeframe-select:change")({ target: { value: tf } });
+    };
 
     // Step 1: Valid fresh snapshot with 2 open PRs (#801, #802)
     emitSeq(1, seqFirstSnap);
@@ -7709,27 +7722,116 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
     assert.match(seqEls.get("open-prs-wrap").innerHTML, /No open pull requests match the current filter/);
 
-    // Step 4: Non-array openPulls and mergedPulls + malformed milestone entry inside array handled cleanly without throwing
+    // Step 4: milestones:[null] and malformed ETA MUST mark milestones panel unavailable (never "No milestones or issues found")
     emitSeq(4, {
       ...makeHealthySnap(),
       milestones: [null],
       openPulls: null,
       mergedPulls: null,
     });
+    assert.match(seqEls.get("milestones-grid").innerHTML, /Milestone and issue inventory unavailable or malformed/);
+    assert.doesNotMatch(seqEls.get("milestones-grid").innerHTML, /No milestones or issues found/);
     assert.match(seqEls.get("open-prs-wrap").innerHTML, /Open pull request inventory unavailable or malformed/);
     assert.match(seqEls.get("merged-prs-wrap").innerHTML, /Merged pull request inventory unavailable or malformed/);
     assert.match(seqEls.get("merged-prs-summary").textContent, /\(unverified\)/);
 
-    // Step 5: Valid snapshot followed by malformed SSE JSON parse failure clears stale PR #801 UI
-    emitSeq(5, seqFirstSnap);
+    emitSeq(5, {
+      ...makeHealthySnap(),
+      milestones: [
+        {
+          id: "M02",
+          title: "M02 malformed ETA",
+          state: "open",
+          openIssues: 0,
+          closedIssues: 0,
+          totalIssues: 0,
+          completionPercent: 0,
+          activePulls: 0,
+          ciPassingPulls: 0,
+          ciPendingPulls: 0,
+          ciFailingPulls: 0,
+          queuedPulls: 0,
+          issues: [],
+          eta: { label: "TBD", unsupportedAssumptions: null },
+        },
+      ],
+      openPulls: [],
+      mergedPulls: [],
+    });
+    assert.match(seqEls.get("milestones-grid").innerHTML, /Milestone and issue inventory unavailable or malformed/);
+    assert.doesNotMatch(seqEls.get("milestones-grid").innerHTML, /No milestones or issues found/);
+
+    // Step 5: Valid snapshot -> stream parse failure -> timeframe change MUST NOT resurrect old PR #801 or verified KPIs
+    emitSeq(6, seqFirstSnap);
     assert.match(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.match(seqEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
     onSeqState({ data: "{corrupted-json" });
     assert.equal(seqEls.get("sse-text").textContent, "Stream parse error");
     assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
     assert.equal(seqEls.get("error-banner").hidden, false);
     assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
-    assert.match(seqEls.get("open-prs-wrap").innerHTML, /Stream parse error/);
+    assert.doesNotMatch(seqEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+    triggerTimeframeChange("30d");
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.doesNotMatch(seqEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+
+    // Step 6: Valid snapshot -> malformed parsed envelope (null / array / bad config) -> clears UI & stays cleared on timeframe change
+    emitSeq(7, seqFirstSnap);
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    onSeqState({ data: "null" });
+    assert.equal(seqEls.get("sse-text").textContent, "Malformed update");
+    assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    triggerTimeframeChange("90d");
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // Step 7: Valid snapshot -> null snapshot envelope -> clears UI & stays cleared on timeframe change
+    emitSeq(8, seqFirstSnap);
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    emitSeq(9, null);
+    assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.doesNotMatch(seqEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+    triggerTimeframeChange("7d");
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // Step 8: Render error during applyEnvelope clears UI cleanly without leaving prior PRs on screen
+    emitSeq(10, seqFirstSnap);
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    const origGet = seqEls.get("attention-wrap");
+    let throwOnce = true;
+    seqEls.set("attention-wrap", {
+      ...origGet,
+      set innerHTML(v) {
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error("simulated render failure");
+        }
+        origGet.innerHTML = v;
+      },
+      get innerHTML() {
+        return origGet.innerHTML;
+      },
+    });
+    emitSeq(11, prPendingBlockedSnap);
+    seqEls.set("attention-wrap", origGet);
+    assert.equal(seqEls.get("sse-text").textContent, "Render error");
+    assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
   }
+
+  // Structural diagnostics are preserved ONLY when snapshot is verified (unverified snapshot returns UNAVAILABLE only)
+  const unverifiedConsumerSnap = {
+    ...unclockedStructuralSnap,
+    verified: false,
+  };
+  const unverifiedConsumerRes = computeBoardAttentionSummary(unverifiedConsumerSnap);
+  assert.equal(unverifiedConsumerRes.status, "unavailable");
+  assert.equal(unverifiedConsumerRes.missingSignals.length, 1);
+  assert.doesNotMatch(
+    unverifiedConsumerRes.missingSignals.join(" | "),
+    /Authoritative repository policy unavailable|Issue inventory is missing/,
+  );
 
   // (C) Future-dated / clock-skewed snapshot (evalNowMs < generatedAt): ALL 6 KPI cards downgrade to UNVERIFIED (no 0 MERGES / 0.0 PRs/d), header/banner/inventories mark unverified freshness in BOTH Canvas and Pages
   const skewedEvalMs = refMs - 2_000;
