@@ -32,6 +32,10 @@ const POLICY_SHA = 'd'.repeat(40);
 const WORKFLOW_SHA = 'e'.repeat(40);
 const BASIS_A = '1'.repeat(64);
 const BASIS_B = '2'.repeat(64);
+const CRITERIA_V1 = '3'.repeat(64);
+const CRITERIA_V2 = '4'.repeat(64);
+const ZERO_SHA40 = '0'.repeat(40);
+const ZERO_SHA64 = '0'.repeat(64);
 const TRACE_ID = '11223344556677889900aabbccddeeff';
 const SPAN_ID = '1122334455667788';
 const TRACEPARENT = `00-${TRACE_ID}-${SPAN_ID}-01`;
@@ -49,6 +53,7 @@ const baseScope = (overrides = {}) => ({
   issueNumbers: [211, 205, 201],
   dependencies: ['M01', 'dep:105'],
   acceptanceCriteriaCount: 6,
+  acceptanceCriteriaDigest: CRITERIA_V1,
   deliverableKeys: ['ledger', 'telemetry'],
   ...overrides
 });
@@ -56,9 +61,11 @@ const baseScope = (overrides = {}) => ({
 const baseForecast = (overrides = {}) => ({
   forecastedAtMs: BASE_TIME,
   projectedAcceptanceMs: BASE_TIME + 10 * DAY_MS,
-  confidenceBandMs: {
-    optimisticMs: BASE_TIME + 8 * DAY_MS,
-    pessimisticMs: BASE_TIME + 14 * DAY_MS
+  confidenceBandMs: null,
+  uncalibratedScenarioRangeMs: {
+    optimisticScenarioMs: BASE_TIME + 8 * DAY_MS,
+    pessimisticScenarioMs: BASE_TIME + 14 * DAY_MS,
+    statisticalConfidence: false
   },
   calibrationStatus: 'exploratory-uncalibrated',
   comparableOutcomeCount: 5,
@@ -153,54 +160,71 @@ const makeGateSummary = (overrides = {}) => ({
   ...overrides
 });
 
-test('computeScopeDigest produces deterministic order-independent digests and rejects invalid scopes', () => {
+test('computeScopeDigest produces deterministic order-independent digests, binds criterion identity digest, and rejects invalid scopes', () => {
   const first = computeScopeDigest({
     issueNumbers: [30, 10, 20],
     dependencies: ['dep:b', 'dep:a'],
     acceptanceCriteriaCount: 4,
+    acceptanceCriteriaDigest: CRITERIA_V1,
     deliverableKeys: ['z-doc', 'a-module']
   });
   const second = computeScopeDigest({
     issueNumbers: [20, 30, 10],
     dependencies: ['dep:a', 'dep:b'],
     acceptanceCriteriaCount: 4,
+    acceptanceCriteriaDigest: CRITERIA_V1,
     deliverableKeys: ['a-module', 'z-doc']
   });
   const withoutDeliverables = computeScopeDigest({
     issueNumbers: [10, 20, 30],
     dependencies: ['dep:a', 'dep:b'],
-    acceptanceCriteriaCount: 4
+    acceptanceCriteriaCount: 4,
+    acceptanceCriteriaDigest: CRITERIA_V1
+  });
+  // Finding (5): same acceptanceCriteriaCount with materially changed criteria identity digest MUST change scopeDigest
+  const changedCriteriaOnly = computeScopeDigest({
+    issueNumbers: [10, 20, 30],
+    dependencies: ['dep:a', 'dep:b'],
+    acceptanceCriteriaCount: 4,
+    acceptanceCriteriaDigest: CRITERIA_V2,
+    deliverableKeys: ['a-module', 'z-doc']
   });
   const changed = computeScopeDigest({
     issueNumbers: [10, 20, 30, 40],
     dependencies: ['dep:a', 'dep:b'],
     acceptanceCriteriaCount: 4,
+    acceptanceCriteriaDigest: CRITERIA_V1,
     deliverableKeys: ['a-module', 'z-doc']
   });
 
   assert.equal(first.valid, true);
+  assert.equal(first.digestAuthenticatesInputs, false);
   assert.equal(first.scopeDigest, second.scopeDigest);
   assert.deepEqual(first.normalizedScope.issueNumbers, [10, 20, 30]);
   assert.deepEqual(first.normalizedScope.dependencies, ['dep:a', 'dep:b']);
   assert.deepEqual(first.normalizedScope.deliverableKeys, ['a-module', 'z-doc']);
+  assert.equal(first.normalizedScope.acceptanceCriteriaDigest, CRITERIA_V1);
   assert.notEqual(first.scopeDigest, withoutDeliverables.scopeDigest);
+  assert.notEqual(first.scopeDigest, changedCriteriaOnly.scopeDigest);
   assert.notEqual(first.scopeDigest, changed.scopeDigest);
 
-  // Reject malformed, duplicate, proxy, and getter inputs
+  // Reject malformed, missing/all-zero criteria digest, duplicate, proxy, and getter inputs
   assert.equal(computeScopeDigest(null).valid, false);
-  assert.equal(computeScopeDigest({issueNumbers: [], dependencies: [], acceptanceCriteriaCount: 1}).valid, false);
-  assert.equal(computeScopeDigest({issueNumbers: [1, 1], dependencies: [], acceptanceCriteriaCount: 1}).valid, false);
-  assert.equal(computeScopeDigest({issueNumbers: [1], dependencies: ['a', 'a'], acceptanceCriteriaCount: 1}).valid, false);
-  assert.equal(computeScopeDigest({issueNumbers: [1], dependencies: [], acceptanceCriteriaCount: 1, deliverableKeys: ['x', 'x']}).valid, false);
+  assert.equal(computeScopeDigest({issueNumbers: [1], dependencies: [], acceptanceCriteriaCount: 1}).valid, false);
+  assert.equal(computeScopeDigest({issueNumbers: [1], dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: ZERO_SHA64}).valid, false);
+  assert.equal(computeScopeDigest({issueNumbers: [], dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1}).valid, false);
+  assert.equal(computeScopeDigest({issueNumbers: [1, 1], dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1}).valid, false);
+  assert.equal(computeScopeDigest({issueNumbers: [1], dependencies: ['a', 'a'], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1}).valid, false);
+  assert.equal(computeScopeDigest({issueNumbers: [1], dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1, deliverableKeys: ['x', 'x']}).valid, false);
   assert.equal(computeScopeDigest(new Proxy(baseScope(), {})).valid, false);
 
-  const withGetter = {issueNumbers: [1], dependencies: []};
+  const withGetter = {issueNumbers: [1], dependencies: [], acceptanceCriteriaDigest: CRITERIA_V1};
   Object.defineProperty(withGetter, 'acceptanceCriteriaCount', {enumerable: true, get: () => 2});
   assert.equal(computeScopeDigest(withGetter).valid, false);
 
   const sparse = [1];
   sparse.length = 2;
-  assert.equal(computeScopeDigest({issueNumbers: sparse, dependencies: [], acceptanceCriteriaCount: 1}).valid, false);
+  assert.equal(computeScopeDigest({issueNumbers: sparse, dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1}).valid, false);
 });
 
 test('createMilestoneForecastRecord creates immutable baseline record and fails closed on invalid inputs', () => {
@@ -219,6 +243,7 @@ test('createMilestoneForecastRecord creates immutable baseline record and fails 
   assert.equal(created.valid, true);
   assert.equal(created.shadow, true);
   assert.equal(created.liveMutation, false);
+  assert.equal(created.digestAuthenticatesWriter, false);
   assert.deepEqual(created.hostedBlockers, MILESTONE_FORECAST_HOSTED_BLOCKERS);
   const rec = created.record;
   assert.equal(rec.schemaVersion, MILESTONE_FORECAST_SCHEMA_VERSION);
@@ -227,9 +252,11 @@ test('createMilestoneForecastRecord creates immutable baseline record and fails 
   assert.equal(rec.scopeDigest, rec.baselineScopeDigest);
   assert.equal(rec.ownerTargetMs, BASE_TIME + 12 * DAY_MS);
   assert.equal(rec.originalForecast.projectedAcceptanceMs, BASE_TIME + 10 * DAY_MS);
+  assert.equal(rec.originalForecast.confidenceBandMs, null);
   assert.equal(rec.outcome.status, 'open');
   assert.equal(rec.outcome.actualAcceptance, null);
   assert.equal(rec.outcome.githubIssuesClosedAtMs, null);
+  assert.deepEqual(rec.outcomeHistory, []);
   assert.equal(Object.isFrozen(rec), true);
   assert.equal(Object.isFrozen(rec.originalForecast), true);
 
@@ -245,6 +272,7 @@ test('createMilestoneForecastRecord creates immutable baseline record and fails 
     originalForecast: baseForecast({
       projectedAcceptanceMs: null,
       confidenceBandMs: null,
+      uncalibratedScenarioRangeMs: null,
       calibrationStatus: 'unknown',
       comparableOutcomeCount: 0
     }),
@@ -252,8 +280,13 @@ test('createMilestoneForecastRecord creates immutable baseline record and fails 
   });
   assert.equal(unknownBaseline.valid, true);
 
-  // Failure cases
+  // Failure cases (including Finding (3) all-zero commit sentinel & Finding (6) non-null confidenceBandMs)
   assert.equal(createMilestoneForecastRecord(null).reason, 'INVALID_FORECAST_RECORD_INPUT');
+  assert.equal(createMilestoneForecastRecord({
+    repositoryId: 4201, milestoneId: 211, milestoneBucket: 'M02', headSha: ZERO_SHA40,
+    createdAtMs: BASE_TIME, writer: trustedWriter(),
+    ownerTargetMs: null, originalForecast: baseForecast(), scope: baseScope()
+  }).reason, 'INVALID_FORECAST_RECORD_INPUT');
   assert.equal(createMilestoneForecastRecord({
     repositoryId: 4201, milestoneId: 211, milestoneBucket: 'M02', headSha: HEAD_A,
     createdAtMs: BASE_TIME, writer: {...trustedWriter(), source: 'laptop-chat'},
@@ -279,14 +312,42 @@ test('createMilestoneForecastRecord creates immutable baseline record and fails 
     repositoryId: 4201, milestoneId: 211, milestoneBucket: 'M02', headSha: HEAD_A,
     createdAtMs: BASE_TIME, writer: trustedWriter(), ownerTargetMs: null,
     originalForecast: baseForecast({
-      confidenceBandMs: {optimisticMs: BASE_TIME + 12 * DAY_MS, pessimisticMs: BASE_TIME + 14 * DAY_MS}
+      confidenceBandMs: {optimisticMs: BASE_TIME + 8 * DAY_MS, pessimisticMs: BASE_TIME + 14 * DAY_MS}
     }),
     scope: baseScope()
-  }).reason, 'INVALID_CONFIDENCE_BAND');
+  }).reason, 'UNSUPPORTED_CONFIDENCE_BAND');
   assert.equal(createMilestoneForecastRecord({
     repositoryId: 4201, milestoneId: 211, milestoneBucket: 'M02', headSha: HEAD_A,
     createdAtMs: BASE_TIME, writer: trustedWriter(), ownerTargetMs: null,
-    originalForecast: baseForecast({projectedAcceptanceMs: null, confidenceBandMs: null, calibrationStatus: 'exploratory-uncalibrated'}),
+    originalForecast: baseForecast({
+      uncalibratedScenarioRangeMs: {
+        optimisticScenarioMs: BASE_TIME + 12 * DAY_MS,
+        pessimisticScenarioMs: BASE_TIME + 14 * DAY_MS,
+        statisticalConfidence: false
+      }
+    }),
+    scope: baseScope()
+  }).reason, 'INVALID_SCENARIO_RANGE');
+  assert.equal(createMilestoneForecastRecord({
+    repositoryId: 4201, milestoneId: 211, milestoneBucket: 'M02', headSha: HEAD_A,
+    createdAtMs: BASE_TIME, writer: trustedWriter(), ownerTargetMs: null,
+    originalForecast: baseForecast({
+      uncalibratedScenarioRangeMs: {
+        optimisticScenarioMs: BASE_TIME + 8 * DAY_MS,
+        pessimisticScenarioMs: BASE_TIME + 14 * DAY_MS,
+        statisticalConfidence: true
+      }
+    }),
+    scope: baseScope()
+  }).reason, 'INVALID_SCENARIO_RANGE');
+  assert.equal(createMilestoneForecastRecord({
+    repositoryId: 4201, milestoneId: 211, milestoneBucket: 'M02', headSha: HEAD_A,
+    createdAtMs: BASE_TIME, writer: trustedWriter(), ownerTargetMs: null,
+    originalForecast: baseForecast({
+      projectedAcceptanceMs: null,
+      uncalibratedScenarioRangeMs: null,
+      calibrationStatus: 'exploratory-uncalibrated'
+    }),
     scope: baseScope()
   }).reason, 'INVALID_FORECAST');
   // Secret-like string constructed at runtime must fail closed in assumptions
@@ -301,7 +362,7 @@ test('createMilestoneForecastRecord creates immutable baseline record and fails 
     repositoryId: 4201, milestoneId: 211, milestoneBucket: 'M02', headSha: HEAD_A,
     createdAtMs: BASE_TIME, writer: trustedWriter(), ownerTargetMs: null,
     originalForecast: baseForecast(),
-    scope: {issueNumbers: [], dependencies: [], acceptanceCriteriaCount: 1}
+    scope: {issueNumbers: [], dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1}
   }).reason, 'INVALID_SCOPE');
 });
 
@@ -319,7 +380,11 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
       forecast: baseForecast({
         forecastedAtMs: BASE_TIME + 2 * DAY_MS,
         projectedAcceptanceMs: BASE_TIME + 11 * DAY_MS,
-        confidenceBandMs: {optimisticMs: BASE_TIME + 9 * DAY_MS, pessimisticMs: BASE_TIME + 15 * DAY_MS},
+        uncalibratedScenarioRangeMs: {
+          optimisticScenarioMs: BASE_TIME + 9 * DAY_MS,
+          pessimisticScenarioMs: BASE_TIME + 15 * DAY_MS,
+          statisticalConfidence: false
+        },
         basisDigest: BASIS_B
       })
     },
@@ -332,8 +397,8 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
   assert.deepEqual(rev1.record.originalForecast, genesis.originalForecast);
   assert.equal(rev1.record.baselineDigest, genesis.baselineDigest);
 
-  // Revision 2: scope expansion increments scopeVersion and preserves rev1 + originalForecast
-  const expandedScope = baseScope({issueNumbers: [201, 205, 211, 214], acceptanceCriteriaCount: 7});
+  // Revision 2: criteria digest change with SAME acceptanceCriteriaCount increments scopeVersion (Finding 5)
+  const criteriaUpdatedScope = baseScope({acceptanceCriteriaDigest: CRITERIA_V2});
   const rev2 = appendForecastRevision(
     rev1.record,
     {
@@ -341,11 +406,11 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
       headSha: HEAD_C,
       writer: trustedWriter(1003),
       reasonCode: 'SCOPE_CHANGE',
-      scope: expandedScope,
+      scope: criteriaUpdatedScope,
       forecast: baseForecast({
         forecastedAtMs: BASE_TIME + 4 * DAY_MS,
         projectedAcceptanceMs: BASE_TIME + 14 * DAY_MS,
-        confidenceBandMs: null,
+        uncalibratedScenarioRangeMs: null,
         calibrationStatus: 'uncalibrated',
         comparableOutcomeCount: 3
       })
@@ -363,7 +428,9 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
 
   const verified = verifyMilestoneForecastRecord(rev2.record);
   assert.equal(verified.valid, true);
+  assert.equal(verified.digestAuthenticatesWriter, false);
   assert.equal(verified.revisionCount, 2);
+  assert.equal(verified.outcomeTransitionCount, 0);
   assert.equal(verified.scopeVersion, 2);
   assert.equal(verified.scopeChangedSinceBaseline, true);
 
@@ -389,10 +456,14 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
 
   assert.equal(appendForecastRevision(rev2.record, {}, null).reason, 'INVALID_CAS_OPTIONS');
 
-  // Backdated revision, untrusted writer, invalid forecast, invalid scope fail closed
+  // Backdated revision, all-zero headSha, untrusted writer, invalid forecast, invalid scope fail closed
   assert.equal(appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 3 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1005),
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 3 * DAY_MS})
+  }, {expectedVersion: 2}).reason, 'INVALID_REVISION_INPUT');
+  assert.equal(appendForecastRevision(rev2.record, {
+    recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: ZERO_SHA40, writer: trustedWriter(1005),
+    reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 5 * DAY_MS})
   }, {expectedVersion: 2}).reason, 'INVALID_REVISION_INPUT');
   assert.equal(appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: HEAD_C, writer: {...trustedWriter(1005), actorType: 'unknown-bot'},
@@ -405,7 +476,7 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
   assert.equal(appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1005),
     reasonCode: 'SCOPE_CHANGE', forecast: baseForecast({forecastedAtMs: BASE_TIME + 5 * DAY_MS}),
-    scope: {issueNumbers: [], dependencies: [], acceptanceCriteriaCount: 1}
+    scope: {issueNumbers: [], dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1}
   }, {expectedVersion: 2}).reason, 'INVALID_SCOPE');
 });
 
@@ -522,6 +593,44 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
   assert.equal(recordMilestoneOutcome(genesis, {
     status: 'closed_unaccepted', recordedAtMs: BASE_TIME + DAY_MS, writer: trustedWriter(1011)
   }, {expectedVersion: 0}).reason, 'MISSING_ISSUE_CLOSURE_TIMESTAMP');
+
+  // Finding (3): reject all-zero 40-hex commit sentinel for verified acceptance
+  assert.equal(recordMilestoneOutcome(closed.record, {
+    status: 'accepted',
+    recordedAtMs: BASE_TIME + 11 * DAY_MS,
+    writer: trustedWriter(1012),
+    actualAcceptance: {
+      acceptedAtMs: BASE_TIME + 11 * DAY_MS,
+      exactHeadSha: ZERO_SHA40,
+      independentReviewVerified: true,
+      requiredChecksPassed: true,
+      verifiedIssueNumbers: [201, 205, 211]
+    }
+  }, {expectedVersion: 1}).reason, 'INVALID_OUTCOME_STATE');
+
+  // Finding (2): reject verified acceptance preceding latest forecast revision (e.g. acceptance at +115 after revision at +120)
+  const revisedAt120 = appendForecastRevision(genesis, {
+    recordedAtMs: BASE_TIME + 120,
+    headSha: HEAD_B,
+    writer: trustedWriter(1099),
+    reasonCode: 'RECALIBRATION',
+    forecast: baseForecast({
+      forecastedAtMs: BASE_TIME + 120,
+      projectedAcceptanceMs: BASE_TIME + 10 * DAY_MS
+    })
+  }, {expectedVersion: 0}).record;
+  assert.equal(recordMilestoneOutcome(revisedAt120, {
+    status: 'accepted',
+    recordedAtMs: BASE_TIME + 125,
+    writer: trustedWriter(1100),
+    actualAcceptance: {
+      acceptedAtMs: BASE_TIME + 115,
+      exactHeadSha: HEAD_C,
+      independentReviewVerified: true,
+      requiredChecksPassed: true,
+      verifiedIssueNumbers: [201, 205, 211]
+    }
+  }, {expectedVersion: 1}).reason, 'ACCEPTANCE_PRECEDES_LATEST_FORECAST');
 
   // Reject unverified acceptance (review or checks missing)
   assert.equal(recordMilestoneOutcome(closed.record, {
@@ -652,7 +761,11 @@ test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejec
     forecast: baseForecast({
       forecastedAtMs: BASE_TIME + 2 * DAY_MS,
       projectedAcceptanceMs: BASE_TIME + 13 * DAY_MS,
-      confidenceBandMs: {optimisticMs: BASE_TIME + 11 * DAY_MS, pessimisticMs: BASE_TIME + 16 * DAY_MS}
+      uncalibratedScenarioRangeMs: {
+        optimisticScenarioMs: BASE_TIME + 11 * DAY_MS,
+        pessimisticScenarioMs: BASE_TIME + 16 * DAY_MS,
+        statisticalConfidence: false
+      }
     })
   }, {expectedVersion: 0}).record;
   assert.equal(reconcileMilestoneForecastHistory(rev1, altRev1).reason, 'CONFLICTING_HISTORY_FORK');
@@ -664,16 +777,99 @@ test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejec
     forecast: baseForecast({
       forecastedAtMs: BASE_TIME + 5 * DAY_MS,
       projectedAcceptanceMs: BASE_TIME + 14 * DAY_MS,
-      confidenceBandMs: {optimisticMs: BASE_TIME + 12 * DAY_MS, pessimisticMs: BASE_TIME + 18 * DAY_MS}
+      uncalibratedScenarioRangeMs: {
+        optimisticScenarioMs: BASE_TIME + 12 * DAY_MS,
+        pessimisticScenarioMs: BASE_TIME + 18 * DAY_MS,
+        statisticalConfidence: false
+      }
     })
   }, {expectedVersion: 1}).record;
   assert.equal(reconcileMilestoneForecastHistory(rev1, altRev2).reason, 'CONFLICTING_HISTORY_FORK');
+
+  // Finding (1) regression: divergent outcome histories MUST be rejected!
+  // Version-1 closed_unaccepted vs independent version-1 overdue + version-2 revision MUST NOT fast-forward or lose closure.
+  const closedAtV1 = recordMilestoneOutcome(genesis, {
+    status: 'closed_unaccepted',
+    recordedAtMs: BASE_TIME + 2 * DAY_MS,
+    writer: trustedWriter(2010),
+    githubIssuesClosedAtMs: BASE_TIME + 2 * DAY_MS
+  }, {expectedVersion: 0}).record;
+  const overdueAtV1 = recordMilestoneOutcome(genesis, {
+    status: 'overdue',
+    recordedAtMs: BASE_TIME + 2 * DAY_MS,
+    writer: trustedWriter(2011)
+  }, {expectedVersion: 0}).record;
+  const overdueThenRevAtV2 = appendForecastRevision(overdueAtV1, {
+    recordedAtMs: BASE_TIME + 3 * DAY_MS,
+    headSha: HEAD_B,
+    writer: trustedWriter(2012),
+    reasonCode: 'RECALIBRATION',
+    forecast: baseForecast({forecastedAtMs: BASE_TIME + 3 * DAY_MS, projectedAcceptanceMs: BASE_TIME + 12 * DAY_MS})
+  }, {expectedVersion: 1}).record;
+  const divergentOutcomeReconcile = reconcileMilestoneForecastHistory(closedAtV1, overdueThenRevAtV2);
+  assert.equal(divergentOutcomeReconcile.valid, false);
+  assert.equal(divergentOutcomeReconcile.reason, 'CONFLICTING_HISTORY_FORK');
+  assert.equal(divergentOutcomeReconcile.digestAuthenticatesWriter, false);
+
+  // Linear descendant extending closedAtV1 with a revision + acceptance fast-forwards cleanly preserving closure
+  const closedThenRev = appendForecastRevision(closedAtV1, {
+    recordedAtMs: BASE_TIME + 3 * DAY_MS,
+    headSha: HEAD_B,
+    writer: trustedWriter(2013),
+    reasonCode: 'RECALIBRATION',
+    forecast: baseForecast({forecastedAtMs: BASE_TIME + 3 * DAY_MS, projectedAcceptanceMs: BASE_TIME + 12 * DAY_MS})
+  }, {expectedVersion: 1}).record;
+  const closedThenAccepted = recordMilestoneOutcome(closedThenRev, {
+    status: 'accepted',
+    recordedAtMs: BASE_TIME + 4 * DAY_MS,
+    writer: trustedWriter(2014),
+    githubIssuesClosedAtMs: BASE_TIME + 2 * DAY_MS,
+    actualAcceptance: {
+      acceptedAtMs: BASE_TIME + 4 * DAY_MS,
+      exactHeadSha: HEAD_C,
+      independentReviewVerified: true,
+      requiredChecksPassed: true,
+      verifiedIssueNumbers: [201, 205, 211]
+    }
+  }, {expectedVersion: 2}).record;
+  const linearOutcomeFf = reconcileMilestoneForecastHistory(closedAtV1, closedThenAccepted);
+  assert.equal(linearOutcomeFf.valid, true);
+  assert.equal(linearOutcomeFf.action, 'FAST_FORWARD_ACCEPTED');
+  assert.equal(linearOutcomeFf.appendedRevisionCount, 1);
+  assert.equal(linearOutcomeFf.appendedOutcomeCount, 1);
+  assert.equal(linearOutcomeFf.record.outcomeHistory[0].outcome.status, 'closed_unaccepted');
+  assert.equal(linearOutcomeFf.record.outcomeHistory[1].outcome.status, 'accepted');
+
+  // Verify tampered outcomeHistory entries and terminal-violation chains fail closed
+  const badOutHistory = JSON.parse(JSON.stringify(closedThenAccepted));
+  badOutHistory.outcomeHistory[0].entryDigest = '5'.repeat(64);
+  assert.equal(verifyMilestoneForecastRecord(badOutHistory).reason, 'TAMPERED_HISTORY');
+
+  const badOutShape = JSON.parse(JSON.stringify(closedThenAccepted));
+  badOutShape.outcomeHistory[0].outcomeIndex = 9;
+  assert.equal(verifyMilestoneForecastRecord(badOutShape).reason, 'TAMPERED_HISTORY');
+
+  const badOutMismatchedHead = JSON.parse(JSON.stringify(closedThenAccepted));
+  badOutMismatchedHead.outcome.reasonCode = 'MUTATED';
+  assert.equal(verifyMilestoneForecastRecord(badOutMismatchedHead).reason, 'TAMPERED_HISTORY');
+
+  const badBaselineScope = JSON.parse(JSON.stringify(genesis));
+  badBaselineScope.baselineScope.acceptanceCriteriaDigest = CRITERIA_V2;
+  assert.equal(verifyMilestoneForecastRecord(badBaselineScope).reason, 'TAMPERED_BASELINE');
+
+  const badGenesisOutcome = JSON.parse(JSON.stringify(genesis));
+  badGenesisOutcome.outcome.reasonCode = 'TAMPERED';
+  assert.equal(verifyMilestoneForecastRecord(badGenesisOutcome).reason, 'TAMPERED_HISTORY');
 
   // Baseline conflict (different originalForecast for same repo & milestone) -> BASELINE_CONFLICT
   const diffBaseline = createValidRecord({
     originalForecast: baseForecast({
       projectedAcceptanceMs: BASE_TIME + 13 * DAY_MS,
-      confidenceBandMs: {optimisticMs: BASE_TIME + 11 * DAY_MS, pessimisticMs: BASE_TIME + 16 * DAY_MS}
+      uncalibratedScenarioRangeMs: {
+        optimisticScenarioMs: BASE_TIME + 11 * DAY_MS,
+        pessimisticScenarioMs: BASE_TIME + 16 * DAY_MS,
+        statisticalConfidence: false
+      }
     })
   });
   assert.equal(reconcileMilestoneForecastHistory(genesis, diffBaseline).reason, 'BASELINE_CONFLICT');
@@ -700,10 +896,11 @@ test('evaluateForwardMilestoneForecast enforces insufficient-evidence and uncali
     comparableOutcomes: makeComparableOutcomes(MIN_CALIBRATED_OUTCOMES)
   };
 
-  // >= 5 comparable verified outcomes produces deterministic exploratory forecast,
-  // while NEVER establishing calibrated accuracy from sample count alone!
+  // >= 5 comparable verified outcomes produces deterministic exploratory projection
+  // with confidenceBandMs strictly null and explicitly uncalibratedScenarioRangeMs (Finding 6)!
   const exploratory = evaluateForwardMilestoneForecast(validBase);
   assert.equal(exploratory.valid, true);
+  assert.equal(exploratory.digestAuthenticatesInputs, false);
   assert.equal(exploratory.status, 'uncalibrated');
   assert.equal(exploratory.calibrationStatus, 'exploratory-uncalibrated');
   assert.equal(exploratory.calibratedAccuracyEstablished, false);
@@ -713,15 +910,33 @@ test('evaluateForwardMilestoneForecast enforces insufficient-evidence and uncali
   assert.equal(exploratory.effectiveParallelism, 2);
   assert.equal(exploratory.scopeRiskBps, 0);
   assert.ok(exploratory.projectedAcceptanceMs > exploratory.effectiveStartMs);
-  assert.ok(exploratory.confidenceBandMs.optimisticMs <= exploratory.projectedAcceptanceMs);
-  assert.ok(exploratory.projectedAcceptanceMs <= exploratory.confidenceBandMs.pessimisticMs);
+  assert.equal(exploratory.confidenceBandMs, null);
+  assert.equal(exploratory.uncalibratedScenarioRangeMs.statisticalConfidence, false);
+  assert.ok(exploratory.uncalibratedScenarioRangeMs.optimisticScenarioMs <= exploratory.projectedAcceptanceMs);
+  assert.ok(exploratory.projectedAcceptanceMs <= exploratory.uncalibratedScenarioRangeMs.pessimisticScenarioMs);
 
-  // Positive scopeDeltaIssues widens pessimistic risk band deterministically
+  // Finding (4) regression: altering actualDurationMs or issueCount with IDENTICAL evidenceDigest MUST change basisDigest!
+  const alteredDurationOutcomes = makeComparableOutcomes(MIN_CALIBRATED_OUTCOMES).map((item, idx) =>
+    idx === 2 ? {...item, actualDurationMs: item.actualDurationMs * 3} : item
+  );
+  const alteredDuration = evaluateForwardMilestoneForecast({...validBase, comparableOutcomes: alteredDurationOutcomes});
+  assert.notEqual(alteredDuration.projectedAcceptanceMs, exploratory.projectedAcceptanceMs);
+  assert.notEqual(alteredDuration.basisDigest, exploratory.basisDigest);
+
+  const alteredIssueCountOutcomes = makeComparableOutcomes(MIN_CALIBRATED_OUTCOMES).map((item, idx) =>
+    idx === 2 ? {...item, issueCount: item.issueCount + 4} : item
+  );
+  const alteredIssueCount = evaluateForwardMilestoneForecast({...validBase, comparableOutcomes: alteredIssueCountOutcomes});
+  assert.notEqual(alteredIssueCount.basisDigest, exploratory.basisDigest);
+
+  // Positive scopeDeltaIssues widens pessimistic uncalibrated scenario deterministically
   const expanded = evaluateForwardMilestoneForecast({...validBase, scopeDeltaIssues: 2});
   assert.equal(expanded.scopeRiskBps, 1000);
-  assert.ok(expanded.confidenceBandMs.pessimisticMs > exploratory.confidenceBandMs.pessimisticMs);
+  assert.equal(expanded.confidenceBandMs, null);
+  assert.ok(expanded.uncalibratedScenarioRangeMs.pessimisticScenarioMs >
+    exploratory.uncalibratedScenarioRangeMs.pessimisticScenarioMs);
 
-  // < 5 comparable verified outcomes -> explicitly uncalibrated with null projection
+  // < 5 comparable verified outcomes -> explicitly uncalibrated with null projection & null scenario range
   const thinSample = evaluateForwardMilestoneForecast({
     ...validBase,
     comparableOutcomes: makeComparableOutcomes(4)
@@ -732,6 +947,7 @@ test('evaluateForwardMilestoneForecast enforces insufficient-evidence and uncali
   assert.equal(thinSample.reason, 'INSUFFICIENT_SAMPLE_UNCALIBRATED');
   assert.equal(thinSample.projectedAcceptanceMs, null);
   assert.equal(thinSample.confidenceBandMs, null);
+  assert.equal(thinSample.uncalibratedScenarioRangeMs, null);
 
   // Only closedOnly / unverified / scopeChanged outcomes -> excluded -> 0 usable -> unknown
   const excludedOnly = evaluateForwardMilestoneForecast({
@@ -800,7 +1016,11 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
     forecast: baseForecast({
       forecastedAtMs: BASE_TIME + 3 * DAY_MS,
       projectedAcceptanceMs: BASE_TIME + 13 * DAY_MS,
-      confidenceBandMs: {optimisticMs: BASE_TIME + 11 * DAY_MS, pessimisticMs: BASE_TIME + 16 * DAY_MS}
+      uncalibratedScenarioRangeMs: {
+        optimisticScenarioMs: BASE_TIME + 11 * DAY_MS,
+        pessimisticScenarioMs: BASE_TIME + 16 * DAY_MS,
+        statisticalConfidence: false
+      }
     })
   }, {expectedVersion: 0}).record;
 
@@ -888,7 +1108,11 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
     forecast: baseForecast({
       forecastedAtMs: BASE_TIME + DAY_MS,
       projectedAcceptanceMs: BASE_TIME + 15 * DAY_MS,
-      confidenceBandMs: {optimisticMs: BASE_TIME + 12 * DAY_MS, pessimisticMs: BASE_TIME + 18 * DAY_MS}
+      uncalibratedScenarioRangeMs: {
+        optimisticScenarioMs: BASE_TIME + 12 * DAY_MS,
+        pessimisticScenarioMs: BASE_TIME + 18 * DAY_MS,
+        statisticalConfidence: false
+      }
     })
   }, {expectedVersion: 0}).record;
   const acceptedChanged = recordMilestoneOutcome(scopeChangedRec, {
@@ -911,7 +1135,11 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
   const nullForecastRec = createValidRecord({
     ownerTargetMs: null,
     originalForecast: baseForecast({
-      projectedAcceptanceMs: null, confidenceBandMs: null, calibrationStatus: 'unknown', comparableOutcomeCount: 0
+      projectedAcceptanceMs: null,
+      confidenceBandMs: null,
+      uncalibratedScenarioRangeMs: null,
+      calibrationStatus: 'unknown',
+      comparableOutcomeCount: 0
     })
   });
   const acceptedNullForecast = recordMilestoneOutcome(nullForecastRec, {
@@ -961,7 +1189,11 @@ test('buildConsentedForecastTelemetry enforces privacy/cost boundaries and integ
     forecast: baseForecast({
       forecastedAtMs: BASE_TIME + 2 * DAY_MS,
       projectedAcceptanceMs: BASE_TIME + 13 * DAY_MS,
-      confidenceBandMs: {optimisticMs: BASE_TIME + 11 * DAY_MS, pessimisticMs: BASE_TIME + 16 * DAY_MS},
+      uncalibratedScenarioRangeMs: {
+        optimisticScenarioMs: BASE_TIME + 11 * DAY_MS,
+        pessimisticScenarioMs: BASE_TIME + 16 * DAY_MS,
+        statisticalConfidence: false
+      },
       comparableOutcomeCount: 6
     })
   }, {expectedVersion: 0}).record;
@@ -1143,16 +1375,25 @@ test('buildConsentedForecastTelemetry rejects privacy violations, unconsented ca
     ...baseInput(), consent: makeConsent({allowedCategories: ['milestone-eta-drift']})
   }).reason, 'CATEGORY_NOT_CONSENTED');
 
-  // Record tamper and timestamp ordering
+  // Record tamper (non-zero bad digest) and all-zero digest sentinel and timestamp ordering
   const tampered = JSON.parse(JSON.stringify(accepted));
-  tampered.recordDigest = '0'.repeat(64);
+  tampered.recordDigest = 'f'.repeat(64);
   assert.equal(buildConsentedForecastTelemetry({...baseInput(), record: tampered}).reason, 'TAMPERED_HISTORY');
+  const zeroDigestRecord = JSON.parse(JSON.stringify(accepted));
+  zeroDigestRecord.recordDigest = ZERO_SHA64;
+  assert.equal(buildConsentedForecastTelemetry({...baseInput(), record: zeroDigestRecord}).reason, 'INVALID_RECORD');
   assert.equal(buildConsentedForecastTelemetry({
     ...baseInput(), observedAtMs: BASE_TIME + 5 * DAY_MS,
     executionReceipt: makeExecutionReceipt({observedMs: BASE_TIME + 5 * DAY_MS})
   }).reason, 'OBSERVED_BEFORE_RECORD_UPDATE');
 
-  // Provenance and execution receipt mismatches
+  // Provenance (including Finding (3) all-zero commit SHA sentinel) and execution receipt mismatches
+  assert.equal(buildConsentedForecastTelemetry({
+    ...baseInput(), provenance: {...baseInput().provenance, headCommitSha: ZERO_SHA40}
+  }).reason, 'INVALID_PROVENANCE');
+  assert.equal(buildConsentedForecastTelemetry({
+    ...baseInput(), provenance: {...baseInput().provenance, pinnedWorkflowSha: ZERO_SHA40}
+  }).reason, 'INVALID_PROVENANCE');
   assert.equal(buildConsentedForecastTelemetry({
     ...baseInput(), provenance: {...baseInput().provenance, calledWorkflowId: 'unknown-wf'}
   }).reason, 'INVALID_PROVENANCE');

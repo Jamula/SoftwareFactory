@@ -110,19 +110,29 @@ const FORBIDDEN_PRIVACY_KEYS = new Set([
   'authorization'
 ]);
 
-const SCOPE_REQUIRED_KEYS = ['issueNumbers', 'dependencies', 'acceptanceCriteriaCount'];
+const SCOPE_REQUIRED_KEYS = [
+  'issueNumbers',
+  'dependencies',
+  'acceptanceCriteriaCount',
+  'acceptanceCriteriaDigest'
+];
 const SCOPE_OPTIONAL_KEYS = ['deliverableKeys'];
 const WRITER_KEYS = ['source', 'workflowRunId', 'runAttempt', 'actorType'];
 const FORECAST_KEYS = [
   'forecastedAtMs',
   'projectedAcceptanceMs',
   'confidenceBandMs',
+  'uncalibratedScenarioRangeMs',
   'calibrationStatus',
   'comparableOutcomeCount',
   'assumptions',
   'basisDigest'
 ];
-const CONFIDENCE_BAND_KEYS = ['optimisticMs', 'pessimisticMs'];
+const SCENARIO_RANGE_KEYS = [
+  'optimisticScenarioMs',
+  'pessimisticScenarioMs',
+  'statisticalConfidence'
+];
 const CREATE_INPUT_KEYS = [
   'repositoryId',
   'milestoneId',
@@ -146,11 +156,13 @@ const RECORD_KEYS = [
   'scopeVersion',
   'scopeDigest',
   'baselineScopeDigest',
+  'baselineScope',
   'scope',
   'writer',
   'ownerTargetMs',
   'originalForecast',
   'revisions',
+  'outcomeHistory',
   'outcome',
   'baselineDigest',
   'chainHeadDigest',
@@ -168,6 +180,15 @@ const REVISION_ENTRY_KEYS = [
   'scopeDigest',
   'scopeChanged',
   'scope',
+  'previousEntryDigest',
+  'entryDigest'
+];
+const OUTCOME_ENTRY_KEYS = [
+  'outcomeIndex',
+  'casVersion',
+  'recordedAtMs',
+  'headSha',
+  'outcome',
   'previousEntryDigest',
   'entryDigest'
 ];
@@ -296,8 +317,8 @@ const nonnegInt = n => Number.isSafeInteger(n) && n >= 0;
 const nullableNonnegInt = n => n === null || nonnegInt(n);
 const safeSignedInt = n => Number.isSafeInteger(n) && !Object.is(n, -0);
 const safeSignedDriftMs = n => safeSignedInt(n) && Math.abs(n) <= MAX_SIGNED_DRIFT_MS;
-const hex40 = s => typeof s === 'string' && /^[a-f0-9]{40}$/.test(s);
-const hex64 = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+const hex40 = s => typeof s === 'string' && /^[a-f0-9]{40}$/.test(s) && !/^0{40}$/.test(s);
+const hex64 = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s) && !/^0{64}$/.test(s);
 const tokenId = s => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(s);
 const auditToken = s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(s);
 const milestoneBucketToken = s =>
@@ -391,8 +412,11 @@ function validateForecastSnapshot(snapshot, maxTimestampMs) {
   if (snapshot.forecastedAtMs > maxTimestampMs) {
     return {ok: false, reason: 'FUTURE_FORECAST_TIMESTAMP'};
   }
+  if (snapshot.confidenceBandMs !== null) {
+    return {ok: false, reason: 'UNSUPPORTED_CONFIDENCE_BAND'};
+  }
   if (snapshot.projectedAcceptanceMs === null) {
-    if (snapshot.confidenceBandMs !== null ||
+    if (snapshot.uncalibratedScenarioRangeMs !== null ||
         snapshot.calibrationStatus === 'exploratory-uncalibrated') {
       return {ok: false, reason: 'INVALID_FORECAST'};
     }
@@ -401,13 +425,15 @@ function validateForecastSnapshot(snapshot, maxTimestampMs) {
         snapshot.calibrationStatus === 'exploratory-uncalibrated') {
       return {ok: false, reason: 'UNGROUNDED_CALIBRATION_STATUS'};
     }
-    if (snapshot.confidenceBandMs !== null) {
-      if (!exactRecord(snapshot.confidenceBandMs, CONFIDENCE_BAND_KEYS) ||
-          !nonnegInt(snapshot.confidenceBandMs.optimisticMs) ||
-          !nonnegInt(snapshot.confidenceBandMs.pessimisticMs) ||
-          snapshot.confidenceBandMs.optimisticMs > snapshot.projectedAcceptanceMs ||
-          snapshot.projectedAcceptanceMs > snapshot.confidenceBandMs.pessimisticMs) {
-        return {ok: false, reason: 'INVALID_CONFIDENCE_BAND'};
+    if (snapshot.uncalibratedScenarioRangeMs !== null) {
+      const range = snapshot.uncalibratedScenarioRangeMs;
+      if (!exactRecord(range, SCENARIO_RANGE_KEYS) ||
+          !nonnegInt(range.optimisticScenarioMs) ||
+          !nonnegInt(range.pessimisticScenarioMs) ||
+          range.statisticalConfidence !== false ||
+          range.optimisticScenarioMs > snapshot.projectedAcceptanceMs ||
+          snapshot.projectedAcceptanceMs > range.pessimisticScenarioMs) {
+        return {ok: false, reason: 'INVALID_SCENARIO_RANGE'};
       }
     }
   }
@@ -420,7 +446,7 @@ function sameNumberSet(left, right) {
   return set.size === right.length && right.every(item => set.has(item));
 }
 
-function validateOutcomeState(outcome, scopeIssueNumbers, createdAtMs) {
+function validateOutcomeState(outcome, scopeIssueNumbers, createdAtMs, minAcceptedAtMs = createdAtMs) {
   if (!exactRecord(outcome, OUTCOME_RECORD_KEYS) ||
       !outcomeStatusSet.has(outcome.status) ||
       !nonnegInt(outcome.casVersion) ||
@@ -453,6 +479,9 @@ function validateOutcomeState(outcome, scopeIssueNumbers, createdAtMs) {
         new Set(acc.verifiedIssueNumbers).size !== acc.verifiedIssueNumbers.length) {
       return {ok: false, reason: 'INVALID_OUTCOME_STATE'};
     }
+    if (acc.acceptedAtMs < minAcceptedAtMs) {
+      return {ok: false, reason: 'ACCEPTANCE_PRECEDES_LATEST_FORECAST'};
+    }
     if (acc.independentReviewVerified !== true || acc.requiredChecksPassed !== true) {
       return {ok: false, reason: 'UNVERIFIED_ACCEPTANCE'};
     }
@@ -481,6 +510,7 @@ function computeBaselineDigest(record) {
     ownerTargetMs: record.ownerTargetMs,
     originalForecast: record.originalForecast,
     baselineScopeDigest: record.baselineScopeDigest,
+    baselineScope: record.baselineScope,
     writer: record.writer
   });
 }
@@ -502,6 +532,17 @@ function computeRevisionEntryDigest(entry) {
   });
 }
 
+function computeOutcomeEntryDigest(entry) {
+  return sha256Json({
+    outcomeIndex: entry.outcomeIndex,
+    casVersion: entry.casVersion,
+    recordedAtMs: entry.recordedAtMs,
+    headSha: entry.headSha,
+    outcome: entry.outcome,
+    previousEntryDigest: entry.previousEntryDigest
+  });
+}
+
 function computeRecordDigest(record) {
   return sha256Json({
     schemaVersion: record.schemaVersion,
@@ -515,15 +556,41 @@ function computeRecordDigest(record) {
     scopeVersion: record.scopeVersion,
     scopeDigest: record.scopeDigest,
     baselineScopeDigest: record.baselineScopeDigest,
+    baselineScope: record.baselineScope,
     scope: record.scope,
     writer: record.writer,
     ownerTargetMs: record.ownerTargetMs,
     originalForecast: record.originalForecast,
     revisions: record.revisions,
+    outcomeHistory: record.outcomeHistory,
     outcome: record.outcome,
     baselineDigest: record.baselineDigest,
     chainHeadDigest: record.chainHeadDigest
   });
+}
+
+function latestForecastActivityMs(record) {
+  let latest = Math.max(record.createdAtMs, record.originalForecast.forecastedAtMs);
+  for (const rev of record.revisions) {
+    latest = Math.max(latest, rev.recordedAtMs, rev.forecast.forecastedAtMs);
+  }
+  return latest;
+}
+
+function orderedTransitionDigests(record) {
+  const ordered = [];
+  let revIdx = 0;
+  let outIdx = 0;
+  for (let cas = 1; cas <= record.recordVersion; cas++) {
+    if (revIdx < record.revisions.length && record.revisions[revIdx].casVersion === cas) {
+      ordered.push({kind: 'revision', casVersion: cas, entryDigest: record.revisions[revIdx].entryDigest});
+      revIdx += 1;
+    } else {
+      ordered.push({kind: 'outcome', casVersion: cas, entryDigest: record.outcomeHistory[outIdx].entryDigest});
+      outIdx += 1;
+    }
+  }
+  return ordered;
 }
 
 function validateCasOptions(options, record) {
@@ -556,24 +623,39 @@ export function computeScopeDigest(scope) {
       !denseArray(scope.dependencies, 64) ||
       !scope.dependencies.every(tokenId) ||
       new Set(scope.dependencies).size !== scope.dependencies.length ||
-      !positiveInt(scope.acceptanceCriteriaCount)) {
-    return Object.freeze({valid: false, reason: 'INVALID_SCOPE', scopeDigest: null, normalizedScope: null});
+      !positiveInt(scope.acceptanceCriteriaCount) ||
+      !hex64(scope.acceptanceCriteriaDigest)) {
+    return Object.freeze({
+      valid: false,
+      digestAuthenticatesInputs: false,
+      reason: 'INVALID_SCOPE',
+      scopeDigest: null,
+      normalizedScope: null
+    });
   }
   const hasDeliverables = hasOwnData(scope, 'deliverableKeys');
   if (hasDeliverables &&
       (!denseArray(scope.deliverableKeys, 64) ||
         !scope.deliverableKeys.every(tokenId) ||
         new Set(scope.deliverableKeys).size !== scope.deliverableKeys.length)) {
-    return Object.freeze({valid: false, reason: 'INVALID_SCOPE', scopeDigest: null, normalizedScope: null});
+    return Object.freeze({
+      valid: false,
+      digestAuthenticatesInputs: false,
+      reason: 'INVALID_SCOPE',
+      scopeDigest: null,
+      normalizedScope: null
+    });
   }
   const normalizedScope = Object.freeze({
     issueNumbers: Object.freeze([...scope.issueNumbers].sort((a, b) => a - b)),
     dependencies: Object.freeze([...scope.dependencies].sort()),
     acceptanceCriteriaCount: scope.acceptanceCriteriaCount,
+    acceptanceCriteriaDigest: scope.acceptanceCriteriaDigest,
     deliverableKeys: Object.freeze(hasDeliverables ? [...scope.deliverableKeys].sort() : [])
   });
   return Object.freeze({
     valid: true,
+    digestAuthenticatesInputs: false,
     reason: 'SCOPE_DIGEST_COMPUTED',
     scopeDigest: sha256Json(normalizedScope),
     normalizedScope
@@ -586,6 +668,7 @@ function invalidRecordResult(reason) {
     shadow: true,
     readOnly: true,
     liveMutation: false,
+    digestAuthenticatesWriter: false,
     reason,
     hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
     record: null
@@ -633,11 +716,13 @@ export function createMilestoneForecastRecord(input) {
     scopeVersion: 1,
     scopeDigest: scopeCheck.scopeDigest,
     baselineScopeDigest: scopeCheck.scopeDigest,
+    baselineScope: scopeCheck.normalizedScope,
     scope: scopeCheck.normalizedScope,
     writer: writerCheck.writer,
     ownerTargetMs: input.ownerTargetMs,
     originalForecast: forecastCheck.forecast,
     revisions: Object.freeze([]),
+    outcomeHistory: Object.freeze([]),
     outcome
   };
 
@@ -650,6 +735,7 @@ export function createMilestoneForecastRecord(input) {
     shadow: true,
     readOnly: true,
     liveMutation: false,
+    digestAuthenticatesWriter: false,
     reason: 'FORECAST_RECORD_CREATED',
     hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
     record
@@ -661,8 +747,10 @@ function invalidVerifyResult(reason) {
     valid: false,
     shadow: true,
     readOnly: true,
+    digestAuthenticatesWriter: false,
     reason,
     revisionCount: 0,
+    outcomeTransitionCount: 0,
     recordVersion: null,
     scopeVersion: null,
     scopeChangedSinceBaseline: null,
@@ -689,6 +777,7 @@ export function verifyMilestoneForecastRecord(record) {
       !hex64(record.baselineScopeDigest) ||
       !nullableNonnegInt(record.ownerTargetMs) ||
       !denseArray(record.revisions, 256) ||
+      !denseArray(record.outcomeHistory, 256) ||
       !hex64(record.baselineDigest) ||
       !hex64(record.chainHeadDigest) ||
       !hex64(record.recordDigest)) {
@@ -701,6 +790,11 @@ export function verifyMilestoneForecastRecord(record) {
   const originalCheck = validateForecastSnapshot(record.originalForecast, record.createdAtMs);
   if (!originalCheck.ok) return invalidVerifyResult(originalCheck.reason);
 
+  const baselineScopeCheck = computeScopeDigest(record.baselineScope);
+  if (!baselineScopeCheck.valid || baselineScopeCheck.scopeDigest !== record.baselineScopeDigest) {
+    return invalidVerifyResult('TAMPERED_BASELINE');
+  }
+
   const scopeCheck = computeScopeDigest(record.scope);
   if (!scopeCheck.valid) return invalidVerifyResult(scopeCheck.reason);
   if (scopeCheck.scopeDigest !== record.scopeDigest) {
@@ -712,71 +806,130 @@ export function verifyMilestoneForecastRecord(record) {
     return invalidVerifyResult('TAMPERED_BASELINE');
   }
 
+  if (record.revisions.length + record.outcomeHistory.length !== record.recordVersion) {
+    return invalidVerifyResult('TAMPERED_HISTORY');
+  }
+
   let prevDigest = record.baselineDigest;
   let prevTimestamp = record.createdAtMs;
   let prevScopeDigest = record.baselineScopeDigest;
   let prevScopeVersion = 1;
-  let prevCasVersion = 0;
+  let activeScopeIssues = baselineScopeCheck.normalizedScope.issueNumbers;
+  let forecastActivityMs = Math.max(record.createdAtMs, record.originalForecast.forecastedAtMs);
+  let terminalReached = false;
+  let revIdx = 0;
+  let outIdx = 0;
 
-  for (let i = 0; i < record.revisions.length; i++) {
-    const entry = record.revisions[i];
-    if (!exactRecord(entry, REVISION_ENTRY_KEYS) ||
-        entry.revisionIndex !== i + 1 ||
-        !positiveInt(entry.casVersion) ||
-        entry.casVersion <= prevCasVersion ||
-        entry.casVersion > record.recordVersion ||
-        !nonnegInt(entry.recordedAtMs) ||
-        entry.recordedAtMs < prevTimestamp ||
-        !hex40(entry.headSha) ||
-        !revisionReasonSet.has(entry.reasonCode) ||
-        !positiveInt(entry.scopeVersion) ||
-        !hex64(entry.scopeDigest) ||
-        typeof entry.scopeChanged !== 'boolean' ||
-        !hex64(entry.previousEntryDigest) ||
-        !hex64(entry.entryDigest)) {
-      return invalidVerifyResult('TAMPERED_HISTORY');
+  for (let cas = 1; cas <= record.recordVersion; cas++) {
+    if (terminalReached) return invalidVerifyResult('TAMPERED_HISTORY');
+    const nextRev = revIdx < record.revisions.length ? record.revisions[revIdx] : null;
+    const nextOut = outIdx < record.outcomeHistory.length ? record.outcomeHistory[outIdx] : null;
+    const isRev = nextRev !== null && isPlainObject(nextRev) && hasOwnData(nextRev, 'casVersion') &&
+      nextRev.casVersion === cas;
+    const isOut = nextOut !== null && isPlainObject(nextOut) && hasOwnData(nextOut, 'casVersion') &&
+      nextOut.casVersion === cas;
+    if (isRev === isOut) return invalidVerifyResult('TAMPERED_HISTORY');
+
+    if (isRev) {
+      const entry = nextRev;
+      if (!exactRecord(entry, REVISION_ENTRY_KEYS) ||
+          entry.revisionIndex !== revIdx + 1 ||
+          !nonnegInt(entry.recordedAtMs) ||
+          entry.recordedAtMs < prevTimestamp ||
+          !hex40(entry.headSha) ||
+          !revisionReasonSet.has(entry.reasonCode) ||
+          !positiveInt(entry.scopeVersion) ||
+          !hex64(entry.scopeDigest) ||
+          typeof entry.scopeChanged !== 'boolean' ||
+          !hex64(entry.previousEntryDigest) ||
+          !hex64(entry.entryDigest)) {
+        return invalidVerifyResult('TAMPERED_HISTORY');
+      }
+      const revWriter = validateWriter(entry.writer);
+      if (!revWriter.ok) return invalidVerifyResult('TAMPERED_HISTORY');
+      const revForecast = validateForecastSnapshot(entry.forecast, entry.recordedAtMs);
+      if (!revForecast.ok) return invalidVerifyResult('TAMPERED_HISTORY');
+      const revScope = computeScopeDigest(entry.scope);
+      if (!revScope.valid || revScope.scopeDigest !== entry.scopeDigest) {
+        return invalidVerifyResult('TAMPERED_HISTORY');
+      }
+      const expectedChanged = entry.scopeDigest !== prevScopeDigest;
+      const expectedScopeVersion = expectedChanged ? prevScopeVersion + 1 : prevScopeVersion;
+      if (entry.scopeChanged !== expectedChanged ||
+          entry.scopeVersion !== expectedScopeVersion ||
+          entry.previousEntryDigest !== prevDigest ||
+          computeRevisionEntryDigest(entry) !== entry.entryDigest) {
+        return invalidVerifyResult('TAMPERED_HISTORY');
+      }
+      prevDigest = entry.entryDigest;
+      prevTimestamp = entry.recordedAtMs;
+      prevScopeDigest = entry.scopeDigest;
+      prevScopeVersion = entry.scopeVersion;
+      activeScopeIssues = revScope.normalizedScope.issueNumbers;
+      forecastActivityMs = Math.max(forecastActivityMs, entry.recordedAtMs, entry.forecast.forecastedAtMs);
+      revIdx += 1;
+    } else {
+      const entry = nextOut;
+      if (!exactRecord(entry, OUTCOME_ENTRY_KEYS) ||
+          entry.outcomeIndex !== outIdx + 1 ||
+          !nonnegInt(entry.recordedAtMs) ||
+          entry.recordedAtMs < prevTimestamp ||
+          !hex40(entry.headSha) ||
+          !hex64(entry.previousEntryDigest) ||
+          !hex64(entry.entryDigest)) {
+        return invalidVerifyResult('TAMPERED_HISTORY');
+      }
+      const outCheck = validateOutcomeState(
+        entry.outcome,
+        activeScopeIssues,
+        record.createdAtMs,
+        forecastActivityMs
+      );
+      if (!outCheck.ok) return invalidVerifyResult(outCheck.reason);
+      if (entry.outcome.casVersion !== cas ||
+          entry.outcome.updatedAtMs !== entry.recordedAtMs ||
+          entry.previousEntryDigest !== prevDigest ||
+          computeOutcomeEntryDigest(entry) !== entry.entryDigest) {
+        return invalidVerifyResult('TAMPERED_HISTORY');
+      }
+      prevDigest = entry.entryDigest;
+      prevTimestamp = entry.recordedAtMs;
+      if (entry.outcome.status === 'accepted' || entry.outcome.status === 'cancelled') {
+        terminalReached = true;
+      }
+      outIdx += 1;
     }
-    const revWriter = validateWriter(entry.writer);
-    if (!revWriter.ok) return invalidVerifyResult('TAMPERED_HISTORY');
-    const revForecast = validateForecastSnapshot(entry.forecast, entry.recordedAtMs);
-    if (!revForecast.ok) return invalidVerifyResult('TAMPERED_HISTORY');
-    const revScope = computeScopeDigest(entry.scope);
-    if (!revScope.valid || revScope.scopeDigest !== entry.scopeDigest) {
-      return invalidVerifyResult('TAMPERED_HISTORY');
-    }
-    const expectedChanged = entry.scopeDigest !== prevScopeDigest;
-    const expectedScopeVersion = expectedChanged ? prevScopeVersion + 1 : prevScopeVersion;
-    if (entry.scopeChanged !== expectedChanged ||
-        entry.scopeVersion !== expectedScopeVersion ||
-        entry.previousEntryDigest !== prevDigest ||
-        computeRevisionEntryDigest(entry) !== entry.entryDigest) {
-      return invalidVerifyResult('TAMPERED_HISTORY');
-    }
-    prevDigest = entry.entryDigest;
-    prevTimestamp = entry.recordedAtMs;
-    prevScopeDigest = entry.scopeDigest;
-    prevScopeVersion = entry.scopeVersion;
-    prevCasVersion = entry.casVersion;
   }
 
   if (record.chainHeadDigest !== prevDigest ||
       record.scopeDigest !== prevScopeDigest ||
       record.scopeVersion !== prevScopeVersion ||
-      record.recordVersion < record.revisions.length) {
+      record.updatedAtMs !== prevTimestamp) {
     return invalidVerifyResult('TAMPERED_HISTORY');
   }
 
-  const outcomeCheck = validateOutcomeState(record.outcome, record.scope.issueNumbers, record.createdAtMs);
+  const outcomeCheck = validateOutcomeState(
+    record.outcome,
+    record.scope.issueNumbers,
+    record.createdAtMs,
+    forecastActivityMs
+  );
   if (!outcomeCheck.ok) return invalidVerifyResult(outcomeCheck.reason);
 
-  if (record.outcome.casVersion > record.recordVersion ||
-      (record.outcome.casVersion === 0 && record.recordVersion !== record.revisions.length)) {
-    return invalidVerifyResult('TAMPERED_HISTORY');
-  }
-
-  const expectedUpdatedAtMs = Math.max(record.createdAtMs, prevTimestamp, record.outcome.updatedAtMs);
-  if (record.updatedAtMs !== expectedUpdatedAtMs) {
-    return invalidVerifyResult('TAMPERED_HISTORY');
+  if (record.outcomeHistory.length === 0) {
+    if (record.outcome.casVersion !== 0 ||
+        record.outcome.status !== 'open' ||
+        record.outcome.updatedAtMs !== record.createdAtMs ||
+        record.outcome.githubIssuesClosedAtMs !== null ||
+        record.outcome.reasonCode !== null ||
+        canonicalJson(record.outcome.writer) !== canonicalJson(record.writer)) {
+      return invalidVerifyResult('TAMPERED_HISTORY');
+    }
+  } else {
+    const lastOutcome = record.outcomeHistory[record.outcomeHistory.length - 1].outcome;
+    if (canonicalJson(record.outcome) !== canonicalJson(lastOutcome)) {
+      return invalidVerifyResult('TAMPERED_HISTORY');
+    }
   }
 
   if (computeRecordDigest(record) !== record.recordDigest) {
@@ -787,8 +940,10 @@ export function verifyMilestoneForecastRecord(record) {
     valid: true,
     shadow: true,
     readOnly: true,
+    digestAuthenticatesWriter: false,
     reason: 'FORECAST_RECORD_VERIFIED',
     revisionCount: record.revisions.length,
+    outcomeTransitionCount: record.outcomeHistory.length,
     recordVersion: record.recordVersion,
     scopeVersion: record.scopeVersion,
     scopeChangedSinceBaseline: record.scopeDigest !== record.baselineScopeDigest || record.scopeVersion > 1,
@@ -862,11 +1017,13 @@ export function appendForecastRevision(record, revision, options) {
     scopeVersion: nextScopeVersion,
     scopeDigest: nextScopeCheck.scopeDigest,
     baselineScopeDigest: record.baselineScopeDigest,
+    baselineScope: record.baselineScope,
     scope: nextScopeCheck.normalizedScope,
     writer: record.writer,
     ownerTargetMs: record.ownerTargetMs,
     originalForecast: record.originalForecast,
     revisions: nextRevisions,
+    outcomeHistory: record.outcomeHistory,
     outcome: record.outcome,
     baselineDigest: record.baselineDigest,
     chainHeadDigest: entry.entryDigest
@@ -878,6 +1035,7 @@ export function appendForecastRevision(record, revision, options) {
     shadow: true,
     readOnly: true,
     liveMutation: false,
+    digestAuthenticatesWriter: false,
     reason: 'FORECAST_REVISION_APPENDED',
     scopeChanged,
     scopeVersion: nextScopeVersion,
@@ -923,7 +1081,12 @@ export function recordMilestoneOutcome(record, outcome, options) {
     writer: writerCheck.writer
   };
 
-  const outcomeCheck = validateOutcomeState(normalizedOutcome, record.scope.issueNumbers, record.createdAtMs);
+  const outcomeCheck = validateOutcomeState(
+    normalizedOutcome,
+    record.scope.issueNumbers,
+    record.createdAtMs,
+    latestForecastActivityMs(record)
+  );
   if (!outcomeCheck.ok) return invalidRecordResult(outcomeCheck.reason);
 
   const frozenOutcome = deepFreeze({
@@ -936,26 +1099,45 @@ export function recordMilestoneOutcome(record, outcome, options) {
       }
   });
 
+  const nextHeadSha = frozenOutcome.actualAcceptance
+    ? frozenOutcome.actualAcceptance.exactHeadSha
+    : record.headSha;
+  const outcomeEntryBase = {
+    outcomeIndex: record.outcomeHistory.length + 1,
+    casVersion: nextRecordVersion,
+    recordedAtMs: outcome.recordedAtMs,
+    headSha: nextHeadSha,
+    outcome: frozenOutcome,
+    previousEntryDigest: record.chainHeadDigest
+  };
+  const outcomeEntry = Object.freeze({
+    ...outcomeEntryBase,
+    entryDigest: computeOutcomeEntryDigest(outcomeEntryBase)
+  });
+  const nextOutcomeHistory = Object.freeze([...record.outcomeHistory, outcomeEntry]);
+
   const updatedBase = {
     schemaVersion: record.schemaVersion,
     repositoryId: record.repositoryId,
     milestoneId: record.milestoneId,
     milestoneBucket: record.milestoneBucket,
-    headSha: frozenOutcome.actualAcceptance ? frozenOutcome.actualAcceptance.exactHeadSha : record.headSha,
+    headSha: nextHeadSha,
     createdAtMs: record.createdAtMs,
     updatedAtMs: outcome.recordedAtMs,
     recordVersion: nextRecordVersion,
     scopeVersion: record.scopeVersion,
     scopeDigest: record.scopeDigest,
     baselineScopeDigest: record.baselineScopeDigest,
+    baselineScope: record.baselineScope,
     scope: record.scope,
     writer: record.writer,
     ownerTargetMs: record.ownerTargetMs,
     originalForecast: record.originalForecast,
     revisions: record.revisions,
+    outcomeHistory: nextOutcomeHistory,
     outcome: frozenOutcome,
     baselineDigest: record.baselineDigest,
-    chainHeadDigest: record.chainHeadDigest
+    chainHeadDigest: outcomeEntry.entryDigest
   };
   const nextRecord = Object.freeze({...updatedBase, recordDigest: computeRecordDigest(updatedBase)});
 
@@ -964,6 +1146,7 @@ export function recordMilestoneOutcome(record, outcome, options) {
     shadow: true,
     readOnly: true,
     liveMutation: false,
+    digestAuthenticatesWriter: false,
     reason: 'MILESTONE_OUTCOME_RECORDED',
     status: frozenOutcome.status,
     hasVerifiedAcceptance: frozenOutcome.status === 'accepted',
@@ -979,6 +1162,7 @@ function invalidReconcileResult(reason) {
     shadow: true,
     readOnly: true,
     liveMutation: false,
+    digestAuthenticatesWriter: false,
     action: 'REJECTED',
     reason,
     hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
@@ -1006,11 +1190,13 @@ export function reconcileMilestoneForecastHistory(baseRecord, incomingRecord) {
       shadow: true,
       readOnly: true,
       liveMutation: false,
+      digestAuthenticatesWriter: false,
       action: 'NO_OP_IDENTICAL',
       reason: 'HISTORIES_IDENTICAL',
       baseVersion: baseRecord.recordVersion,
       reconciledVersion: baseRecord.recordVersion,
       appendedRevisionCount: 0,
+      appendedOutcomeCount: 0,
       hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
       record: baseRecord
     });
@@ -1018,15 +1204,15 @@ export function reconcileMilestoneForecastHistory(baseRecord, incomingRecord) {
   if (incomingRecord.recordVersion < baseRecord.recordVersion) {
     return invalidReconcileResult('STALE_WRITE_CONFLICT');
   }
-  if (incomingRecord.recordVersion === baseRecord.recordVersion ||
-      incomingRecord.revisions.length < baseRecord.revisions.length ||
-      baseRecord.outcome.status === 'accepted' ||
-      baseRecord.outcome.status === 'cancelled' ||
-      incomingRecord.outcome.casVersion < baseRecord.outcome.casVersion) {
+  if (incomingRecord.recordVersion === baseRecord.recordVersion) {
     return invalidReconcileResult('CONFLICTING_HISTORY_FORK');
   }
-  for (let i = 0; i < baseRecord.revisions.length; i++) {
-    if (incomingRecord.revisions[i].entryDigest !== baseRecord.revisions[i].entryDigest) {
+
+  const baseChain = orderedTransitionDigests(baseRecord);
+  const incomingChain = orderedTransitionDigests(incomingRecord);
+  for (let i = 0; i < baseChain.length; i++) {
+    if (incomingChain[i].kind !== baseChain[i].kind ||
+        incomingChain[i].entryDigest !== baseChain[i].entryDigest) {
       return invalidReconcileResult('CONFLICTING_HISTORY_FORK');
     }
   }
@@ -1035,11 +1221,13 @@ export function reconcileMilestoneForecastHistory(baseRecord, incomingRecord) {
     shadow: true,
     readOnly: true,
     liveMutation: false,
+    digestAuthenticatesWriter: false,
     action: 'FAST_FORWARD_ACCEPTED',
     reason: 'HISTORY_FAST_FORWARD_RECONCILED',
     baseVersion: baseRecord.recordVersion,
     reconciledVersion: incomingRecord.recordVersion,
     appendedRevisionCount: incomingRecord.revisions.length - baseRecord.revisions.length,
+    appendedOutcomeCount: incomingRecord.outcomeHistory.length - baseRecord.outcomeHistory.length,
     hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
     record: incomingRecord
   });
@@ -1054,8 +1242,11 @@ function forwardResult(fields) {
     shadow: true,
     readOnly: true,
     liveMutation: false,
+    digestAuthenticatesInputs: false,
     calibratedAccuracyEstablished: false,
     sampleCountEstablishesAccuracy: false,
+    confidenceBandMs: null,
+    uncalibratedScenarioRangeMs: null,
     hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
     ...fields
   });
@@ -1082,7 +1273,6 @@ export function evaluateForwardMilestoneForecast(input) {
       calibrationStatus: 'unknown',
       reason: 'INVALID_FORWARD_FORECAST_INPUT',
       projectedAcceptanceMs: null,
-      confidenceBandMs: null,
       comparableOutcomeCount: 0,
       basisDigest: null
     });
@@ -1096,7 +1286,6 @@ export function evaluateForwardMilestoneForecast(input) {
       calibrationStatus: 'unknown',
       reason: 'INVALID_SCOPE',
       projectedAcceptanceMs: null,
-      confidenceBandMs: null,
       comparableOutcomeCount: 0,
       basisDigest: null
     });
@@ -1116,7 +1305,6 @@ export function evaluateForwardMilestoneForecast(input) {
         calibrationStatus: 'unknown',
         reason: 'INVALID_DEPENDENCY_INPUT',
         projectedAcceptanceMs: null,
-        confidenceBandMs: null,
         comparableOutcomeCount: 0,
         basisDigest: null
       });
@@ -1131,6 +1319,7 @@ export function evaluateForwardMilestoneForecast(input) {
 
   const seenOutcomeMilestones = new Set();
   const usableOutcomes = [];
+  const excludedOutcomes = [];
   let excludedUnverifiedCount = 0;
   let excludedScopeChangedCount = 0;
 
@@ -1150,7 +1339,6 @@ export function evaluateForwardMilestoneForecast(input) {
         calibrationStatus: 'unknown',
         reason: 'INVALID_COMPARABLE_OUTCOME',
         projectedAcceptanceMs: null,
-        confidenceBandMs: null,
         comparableOutcomeCount: 0,
         basisDigest: null
       });
@@ -1162,7 +1350,6 @@ export function evaluateForwardMilestoneForecast(input) {
         calibrationStatus: 'unknown',
         reason: 'CROSS_REPO_EVIDENCE_FORBIDDEN',
         projectedAcceptanceMs: null,
-        confidenceBandMs: null,
         comparableOutcomeCount: 0,
         basisDigest: null
       });
@@ -1174,7 +1361,6 @@ export function evaluateForwardMilestoneForecast(input) {
         calibrationStatus: 'unknown',
         reason: 'DUPLICATE_COMPARABLE_OUTCOME',
         projectedAcceptanceMs: null,
-        confidenceBandMs: null,
         comparableOutcomeCount: 0,
         basisDigest: null
       });
@@ -1183,10 +1369,12 @@ export function evaluateForwardMilestoneForecast(input) {
 
     if (outcome.verifiedAccepted !== true || outcome.closedOnly === true) {
       excludedUnverifiedCount += 1;
+      excludedOutcomes.push(outcome);
       continue;
     }
     if (outcome.scopeChanged) {
       excludedScopeChangedCount += 1;
+      excludedOutcomes.push(outcome);
       continue;
     }
     usableOutcomes.push(outcome);
@@ -1202,7 +1390,25 @@ export function evaluateForwardMilestoneForecast(input) {
     blockedDependencies: [...input.blockedDependencies]
       .sort((a, b) => a.dependencyId.localeCompare(b.dependencyId)),
     capacity: input.capacity,
-    usableEvidenceDigests: usableOutcomes.map(item => item.evidenceDigest).sort()
+    usableOutcomes: [...usableOutcomes]
+      .sort((a, b) => a.milestoneId - b.milestoneId)
+      .map(item => ({
+        milestoneId: item.milestoneId,
+        issueCount: item.issueCount,
+        actualDurationMs: item.actualDurationMs,
+        evidenceDigest: item.evidenceDigest
+      })),
+    excludedOutcomes: [...excludedOutcomes]
+      .sort((a, b) => a.milestoneId - b.milestoneId)
+      .map(item => ({
+        milestoneId: item.milestoneId,
+        issueCount: item.issueCount,
+        actualDurationMs: item.actualDurationMs,
+        verifiedAccepted: item.verifiedAccepted,
+        closedOnly: item.closedOnly,
+        scopeChanged: item.scopeChanged,
+        evidenceDigest: item.evidenceDigest
+      }))
   });
 
   const provenanceCounts = Object.freeze({
@@ -1221,7 +1427,6 @@ export function evaluateForwardMilestoneForecast(input) {
       calibrationStatus: 'unknown',
       reason: 'NO_REMAINING_ISSUES_AWAITING_ACCEPTANCE',
       projectedAcceptanceMs: null,
-      confidenceBandMs: null,
       ...provenanceCounts
     });
   }
@@ -1233,7 +1438,6 @@ export function evaluateForwardMilestoneForecast(input) {
       calibrationStatus: 'unknown',
       reason: 'CAPACITY_OR_BUDGET_UNVERIFIED',
       projectedAcceptanceMs: null,
-      confidenceBandMs: null,
       ...provenanceCounts
     });
   }
@@ -1245,7 +1449,6 @@ export function evaluateForwardMilestoneForecast(input) {
       calibrationStatus: 'unknown',
       reason: 'DEPENDENCY_UNBLOCK_UNKNOWN',
       projectedAcceptanceMs: null,
-      confidenceBandMs: null,
       ...provenanceCounts
     });
   }
@@ -1257,7 +1460,6 @@ export function evaluateForwardMilestoneForecast(input) {
       calibrationStatus: 'unknown',
       reason: 'INSUFFICIENT_COMPARABLE_OUTCOMES',
       projectedAcceptanceMs: null,
-      confidenceBandMs: null,
       ...provenanceCounts
     });
   }
@@ -1269,7 +1471,6 @@ export function evaluateForwardMilestoneForecast(input) {
       calibrationStatus: 'uncalibrated',
       reason: 'INSUFFICIENT_SAMPLE_UNCALIBRATED',
       projectedAcceptanceMs: null,
-      confidenceBandMs: null,
       ...provenanceCounts
     });
   }
@@ -1304,9 +1505,11 @@ export function evaluateForwardMilestoneForecast(input) {
     scopeRiskBps,
     perIssueMedianMs: p50Ms,
     projectedAcceptanceMs: maxUnblockAtMs + projectedWorkMs,
-    confidenceBandMs: Object.freeze({
-      optimisticMs: maxUnblockAtMs + optimisticWorkMs,
-      pessimisticMs: maxUnblockAtMs + pessimisticWorkMs
+    confidenceBandMs: null,
+    uncalibratedScenarioRangeMs: Object.freeze({
+      optimisticScenarioMs: maxUnblockAtMs + optimisticWorkMs,
+      pessimisticScenarioMs: maxUnblockAtMs + pessimisticWorkMs,
+      statisticalConfidence: false
     }),
     ...provenanceCounts
   });
@@ -1528,6 +1731,7 @@ function invalidTelemetryResult(reason) {
     shadow: true,
     readOnly: true,
     liveExport: false,
+    digestAuthenticatesWriter: false,
     transportStatus: 'OFFLINE_SYNTHETIC_ONLY',
     reason,
     hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
@@ -1671,6 +1875,7 @@ export function buildConsentedForecastTelemetry(input) {
     shadow: true,
     readOnly: true,
     liveExport: false,
+    digestAuthenticatesWriter: false,
     transportStatus: 'OFFLINE_SYNTHETIC_ONLY',
     reason: 'CONSENTED_FORECAST_TELEMETRY_BUILT',
     hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,

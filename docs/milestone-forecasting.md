@@ -15,9 +15,11 @@ for telemetry receipts).
 
 `computeScopeDigest(scope)` computes a canonical, order-independent SHA-256 digest
 over normalized milestone scope metadata (`issueNumbers`, `dependencies`,
-`acceptanceCriteriaCount`, and optional `deliverableKeys`). Any addition, removal,
-or acceptance-criteria change produces a distinct `scopeDigest` and increments
-`scopeVersion`.
+`acceptanceCriteriaCount`, privacy-preserving non-zero 64-hex
+`acceptanceCriteriaDigest`, and optional `deliverableKeys`). Binding
+`acceptanceCriteriaDigest` ensures materially changed acceptance criteria produce a
+distinct `scopeDigest` and increment `scopeVersion` even when
+`acceptanceCriteriaCount` is unchanged—without storing sensitive criterion prose.
 
 `createMilestoneForecastRecord(input)` initializes a version-1 record
 (`MILESTONE_FORECAST_SCHEMA_VERSION = 1`) scoped to a single numeric `repositoryId`
@@ -26,52 +28,69 @@ and `milestoneId`, explicitly separating:
 - `ownerTargetMs`: the repository owner's target date (nullable; never conflated
   with a forecast).
 - `originalForecast`: the immutable baseline forecast snapshot (`forecastedAtMs`,
-  `projectedAcceptanceMs`, optional `confidenceBandMs`, `calibrationStatus`,
-  `comparableOutcomeCount`, sanitized `assumptions`, and `basisDigest`).
-- `revisions`: an append-only, hash-chained list of timestamped forecast revisions
-  preserving all prior forecasts and scope versions.
-- `outcome`: tracks lifecycle state (`open`, `accepted`, `closed_unaccepted`,
+  `projectedAcceptanceMs`, `confidenceBandMs: null`, optional
+  `uncalibratedScenarioRangeMs` with `statisticalConfidence: false`,
+  `calibrationStatus`, `comparableOutcomeCount`, sanitized `assumptions`, and
+  `basisDigest`). Non-null `confidenceBandMs` is rejected fail-closed
+  (`UNSUPPORTED_CONFIDENCE_BAND`) because uncalibrated samples never justify
+  statistical confidence intervals.
+- `revisions` and `outcomeHistory`: append-only, unified hash-chained transition
+  histories across every `casVersion` (`1..recordVersion`), preserving all prior
+  forecasts, scope versions, and outcome state transitions without gaps.
+- `outcome`: current lifecycle snapshot (`open`, `accepted`, `closed_unaccepted`,
   `cancelled`, `overdue`), separating `githubIssuesClosedAtMs` from verified
-  `actualAcceptance` (initially `null`).
+  `actualAcceptance` (initially `null`), matching the tail of `outcomeHistory`.
 - Integrity digests: `baselineDigest` locks immutable genesis fields (including
-  `originalForecast`, `ownerTargetMs`, and `baselineScopeDigest`), `chainHeadDigest`
-  locks the revision hash chain, and `recordDigest` locks the full record state.
+  `originalForecast`, `ownerTargetMs`, `baselineScope`, and `baselineScopeDigest`),
+  `chainHeadDigest` locks the unified revision + outcome hash chain, and
+  `recordDigest` locks the full record state. Every API returns
+  `digestAuthenticatesWriter: false` (or `digestAuthenticatesInputs: false`):
+  digests check payload integrity only and never authenticate writer identity,
+  authorization, or external evidence truth.
 
 All inputs are validated fail-closed: proxies, getter properties, sparse arrays,
-extra keys, untrusted writer metadata, inverted confidence bands, future forecast
+extra keys, untrusted writer metadata, all-zero 40-hex commit sentinels or
+all-zero 64-hex digest sentinels, invalid scenario ranges, future forecast
 timestamps, ungrounded calibration claims, and secret-like strings are rejected.
 
 ## 2. CAS fencing, tamper verification, and history reconciliation
 
 - **`verifyMilestoneForecastRecord(record)`**: deterministically validates record
-  structure, trusted writer provenance, canonical `scopeDigest`
-  (`TAMPERED_SCOPE_DIGEST`), immutable `baselineDigest` (`TAMPERED_BASELINE`),
-  monotonic revision indices/CAS versions/timestamps/scope versions, hash-chain
-  linkage, outcome invariants, and full `recordDigest` (`TAMPERED_HISTORY`).
+  structure, trusted writer provenance, non-zero commit SHAs and digests,
+  immutable `baselineScope` and `baselineDigest` (`TAMPERED_BASELINE`), canonical
+  `scopeDigest` (`TAMPERED_SCOPE_DIGEST`), complete gap-free `1..recordVersion`
+  hash-chain ancestry across both `revisions` and `outcomeHistory`, terminal
+  fencing, chronological acceptance coherence (`ACCEPTANCE_PRECEDES_LATEST_FORECAST`),
+  outcome invariants, and full `recordDigest` (`TAMPERED_HISTORY`).
 - **`appendForecastRevision(record, revision, options)`**: verifies the input
   record, enforces compare-and-swap fencing via `options.expectedVersion`
   (`STALE_WRITE_CONFLICT`) and optional `expectedChainHeadDigest` /
   `expectedRecordDigest` (`REVISION_CONFLICT`), rejects mutations on terminal
   (`accepted` / `cancelled`) milestones (`MILESTONE_TERMINAL`), and appends a new
-  hash-chained revision while preserving `originalForecast` and all prior revisions
-  unchanged.
-- **`recordMilestoneOutcome(record, outcome, options)`**: records milestone
-  outcome transitions with CAS fencing while enforcing verified acceptance
-  boundaries:
-  - `accepted` requires a non-null `actualAcceptance` with `exactHeadSha`,
-    `independentReviewVerified: true`, `requiredChecksPassed: true`
-    (`UNVERIFIED_ACCEPTANCE`), and `verifiedIssueNumbers` matching every issue in
-    the current milestone scope (`INCOMPLETE_ACCEPTANCE_SCOPE`).
+  hash-chained revision while preserving `originalForecast`, prior revisions, and
+  `outcomeHistory` unchanged.
+- **`recordMilestoneOutcome(record, outcome, options)`**: appends a hash-chained
+  entry to `outcomeHistory` with CAS fencing while enforcing verified acceptance
+  and chronological causality boundaries:
+  - `accepted` requires a non-null `actualAcceptance` with a non-zero 40-hex
+    `exactHeadSha`, `independentReviewVerified: true`, `requiredChecksPassed: true`
+    (`UNVERIFIED_ACCEPTANCE`), `acceptedAtMs` no earlier than the latest forecast
+    or revision timestamp (`ACCEPTANCE_PRECEDES_LATEST_FORECAST`, preventing
+    retrospective forecast revisions), and `verifiedIssueNumbers` matching every
+    issue in the current milestone scope (`INCOMPLETE_ACCEPTANCE_SCOPE`).
   - `closed_unaccepted` requires `githubIssuesClosedAtMs` and `actualAcceptance: null`
     (`MISSING_ISSUE_CLOSURE_TIMESTAMP` if closure time is omitted).
   - `open`, `overdue`, and `cancelled` forbid a non-null `actualAcceptance`.
 - **`reconcileMilestoneForecastHistory(baseRecord, incomingRecord)`**: verifies
-  both records and accepts only identical (`NO_OP_IDENTICAL`) or strictly monotonic,
-  hash-chain-preserving fast-forward extensions (`FAST_FORWARD_ACCEPTED`). Cross-repo
-  or cross-milestone inputs (`IDENTITY_MISMATCH`), differing baselines
-  (`BASELINE_CONFLICT`), regressed CAS versions (`STALE_WRITE_CONFLICT`), and
-  diverged revision histories (`CONFLICTING_HISTORY_FORK`) fail closed rather than
-  silently overwriting original forecasts.
+  both records and accepts only identical (`NO_OP_IDENTICAL`) or strictly monotonic
+  fast-forward extensions (`FAST_FORWARD_ACCEPTED`) whose complete ordered
+  `1..baseRecord.recordVersion` revision-and-outcome hash chain matches
+  `baseRecord` entry-for-entry. Cross-repo or cross-milestone inputs
+  (`IDENTITY_MISMATCH`), differing baselines (`BASELINE_CONFLICT`), regressed CAS
+  versions (`STALE_WRITE_CONFLICT`), and divergent revision or outcome histories
+  (`CONFLICTING_HISTORY_FORK`) fail closed rather than silently overwriting
+  original forecasts or losing prior outcome transitions (such as
+  `closed_unaccepted`).
 
 ## 3. Forward milestone forecast evaluator and calibration guardrails
 
@@ -81,6 +100,13 @@ same-repository comparable outcomes, blocked dependency unblock timestamps,
 verified active agent capacity and `$0` budget authority, and positive scope-delta
 risk buffers:
 
+- **Input-bound `basisDigest`**: `basisDigest` commits to all normalized inputs
+  driving the projection—including each comparable outcome's `milestoneId`,
+  `issueCount`, `actualDurationMs`, and `evidenceDigest` (as well as excluded
+  outcome metadata, `scopeDigest`, capacity, blocked dependencies, and
+  `scopeDeltaIssues`)—so altering measured durations or issue counts always
+  changes `basisDigest`. The result explicitly sets
+  `digestAuthenticatesInputs: false`.
 - **Repository and evidence isolation**: cross-repository comparable outcomes fail
   closed (`CROSS_REPO_EVIDENCE_FORBIDDEN`). Outcomes marked `closedOnly: true`,
   `verifiedAccepted: false`, or `scopeChanged: true` are excluded from baseline
@@ -97,11 +123,16 @@ risk buffers:
   - Zero usable comparable verified outcomes returns `status: "unknown"`
     (`INSUFFICIENT_COMPARABLE_OUTCOMES`); `1..4` usable outcomes (`< MIN_CALIBRATED_OUTCOMES = 5`)
     returns `status: "uncalibrated"` (`INSUFFICIENT_SAMPLE_UNCALIBRATED`), both with
-    `projectedAcceptanceMs: null`.
-- **Uncalibrated sample-count guardrail**: even when `>= 5` comparable verified
-  outcomes are present, the evaluator emits `calibrationStatus: "exploratory-uncalibrated"`,
-  `calibratedAccuracyEstablished: false`, and `sampleCountEstablishesAccuracy: false`.
-  A raw sample count alone never establishes forecast accuracy or confidence.
+    `projectedAcceptanceMs: null`, `confidenceBandMs: null`, and
+    `uncalibratedScenarioRangeMs: null`.
+- **Uncalibrated sample-count and non-statistical scenario guardrail**: even when
+  `>= 5` comparable verified outcomes are present, the evaluator emits
+  `calibrationStatus: "exploratory-uncalibrated"`,
+  `calibratedAccuracyEstablished: false`, `sampleCountEstablishesAccuracy: false`,
+  and `confidenceBandMs: null`, exposing percentile spreads solely as an
+  explicitly named `uncalibratedScenarioRangeMs` (`optimisticScenarioMs`,
+  `pessimisticScenarioMs`, `statisticalConfidence: false`). A raw sample count
+  alone never establishes forecast accuracy or statistical confidence.
 
 ## 4. Signed delivery drift semantics
 
