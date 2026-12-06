@@ -8430,6 +8430,10 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     );
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(
+      notifyEls.get("sse-text").textContent,
+      mode === "static-pages" ? "Static snapshot" : "Live SSE",
+    );
 
     // A delayed initial fetch cannot bypass a target announced after it started.
     const targetInitFetches = [];

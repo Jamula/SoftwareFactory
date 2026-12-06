@@ -6301,7 +6301,6 @@ export function initFactoryBoardClient(win) {
     if (targetSeq !== null) {
       announcedSeqFloor = Math.max(announcedSeqFloor, targetSeq);
       if (!invalidated && state.envelope?.snapshot && targetSeq > state.lastSeq) {
-        setSseState("error", "Awaiting announced update");
         invalidateBoardUi(
           "A newer board update was announced — displayed state is unverified.",
           "Awaiting announced board update.",
