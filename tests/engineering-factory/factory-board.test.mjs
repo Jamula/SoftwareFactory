@@ -8137,6 +8137,52 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     notifyFailFetches.at(-1).resolve(new Response(JSON.stringify(notifyValidEnv(5)), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // Step 16: Controlled pull request-order races (both resolution orders):
+    // 16a) Pull #1 starts at seq:5 -> Pull #2 starts -> Pull #2 succeeds at SAME seq:5 -> older Pull #1 resolves with 503 -> MUST NOT invalidate!
+    onNotifyEvent();
+    const pullOldSameSeq503 = notifyFailFetches.at(-1);
+    onNotifyEvent();
+    const pullNewSameSeqOk = notifyFailFetches.at(-1);
+    pullNewSameSeqOk.resolve(new Response(JSON.stringify(notifyValidEnv(5)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    pullOldSameSeq503.resolve(new Response("Service Unavailable", { status: 503 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(notifyEls.get("error-banner").hidden, true);
+    assert.match(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // 16b) Pull #1 starts -> Pull #2 starts -> Pull #2 succeeds at seq:6 -> older Pull #1 resolves with null / malformed envelope -> MUST NOT invalidate!
+    onNotifyEvent();
+    const pullOldMalformed = notifyFailFetches.at(-1);
+    onNotifyEvent();
+    const pullNewSeq6 = notifyFailFetches.at(-1);
+    pullNewSeq6.resolve(new Response(JSON.stringify(notifyValidEnv(6)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    pullOldMalformed.resolve(new Response("null", { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(notifyEls.get("error-banner").hidden, true);
+    assert.match(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // 16c) Reverse order: Pull #1 starts -> Pull #2 starts -> Pull #1 resolves first with malformed JSON -> Pull #1 is obsolete so board stays VERIFIED CLEAR until Pull #2 settles; then Pull #2 resolves with 503 (latest) -> invalidates; then Pull #3 at seq:7 recovers
+    onNotifyEvent();
+    const pullFirstObsolete = notifyFailFetches.at(-1);
+    onNotifyEvent();
+    const pullLatestFails = notifyFailFetches.at(-1);
+    pullFirstObsolete.resolve(new Response("{bad-json", { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    pullLatestFails.resolve(new Response("Service Unavailable", { status: 503 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(notifyEls.get("sse-text").textContent, "State refresh failed");
+    onNotifyEvent();
+    notifyFailFetches.at(-1).resolve(new Response(JSON.stringify(notifyValidEnv(7)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
   }
 
   // Structural diagnostics are preserved ONLY when snapshot is verified (unverified snapshot returns UNAVAILABLE only)

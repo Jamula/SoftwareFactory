@@ -5305,6 +5305,7 @@ export function initFactoryBoardClient(win) {
   let hasRenderedSnapshot = false;
   let invalidationEpoch = 0;
   let invalidated = false;
+  let pullGeneration = 0;
 
   const el = (id) => doc.getElementById(id);
 
@@ -6278,10 +6279,14 @@ export function initFactoryBoardClient(win) {
   });
 
   const pullLatestState = () => {
+    pullGeneration += 1;
+    const reqGen = pullGeneration;
     const reqEpoch = invalidationEpoch;
     const reqSeq = state.lastSeq;
+    const isObsolete = () =>
+      reqGen !== pullGeneration || reqEpoch !== invalidationEpoch || state.lastSeq > reqSeq;
     const failPull = () => {
-      if (reqEpoch !== invalidationEpoch || state.lastSeq > reqSeq) {
+      if (isObsolete()) {
         return;
       }
       setSseState("error", "State refresh failed");
@@ -6293,6 +6298,9 @@ export function initFactoryBoardClient(win) {
     };
     return fetchImpl("/api/state")
       .then((r) => {
+        if (isObsolete()) {
+          return null;
+        }
         if (!r || !r.ok) {
           failPull();
           return null;
@@ -6306,7 +6314,7 @@ export function initFactoryBoardClient(win) {
         );
       })
       .then((outcome) => {
-        if (!outcome || reqEpoch !== invalidationEpoch) {
+        if (!outcome || isObsolete()) {
           return;
         }
         applyEnvelope(outcome.data);
@@ -6350,7 +6358,13 @@ export function initFactoryBoardClient(win) {
   fetchImpl("/api/state")
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
-      if (data && initialEpoch === invalidationEpoch && !state.envelope && !hasRenderedSnapshot) {
+      if (
+        data &&
+        pullGeneration === 0 &&
+        initialEpoch === invalidationEpoch &&
+        !state.envelope &&
+        !hasRenderedSnapshot
+      ) {
         applyEnvelope(data);
       }
     })
