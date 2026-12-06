@@ -53,6 +53,7 @@ export const MILESTONE_FORECAST_HOSTED_BLOCKERS = Object.freeze([
 ]);
 
 const outcomeStatusSet = new Set(FORECAST_OUTCOME_STATUSES);
+const isTerminalOutcomeStatus = status => status === 'accepted' || status === 'cancelled';
 const revisionReasonSet = new Set(FORECAST_REVISION_REASONS);
 const calibrationStatusSet = new Set(FORECAST_CALIBRATION_STATUSES);
 const trustedWriterSources = new Set(['trusted-default-branch-workflow']);
@@ -899,7 +900,7 @@ export function verifyMilestoneForecastRecord(record) {
         : activeHeadSha;
       if (entry.outcome.casVersion !== cas ||
           entry.outcome.updatedAtMs !== entry.recordedAtMs ||
-          (entry.outcomeIndex > MAX_HISTORY_ENTRIES && entry.outcome.status !== 'accepted') ||
+          (entry.outcomeIndex > MAX_HISTORY_ENTRIES && !isTerminalOutcomeStatus(entry.outcome.status)) ||
           entry.headSha !== expectedOutcomeHeadSha ||
           entry.previousEntryDigest !== prevDigest ||
           computeOutcomeEntryDigest(entry) !== entry.entryDigest) {
@@ -908,7 +909,7 @@ export function verifyMilestoneForecastRecord(record) {
       prevDigest = entry.entryDigest;
       prevTimestamp = entry.recordedAtMs;
       activeHeadSha = entry.headSha;
-      if (entry.outcome.status === 'accepted' || entry.outcome.status === 'cancelled') {
+      if (isTerminalOutcomeStatus(entry.outcome.status)) {
         terminalReached = true;
       }
       outIdx += 1;
@@ -976,7 +977,7 @@ export function appendForecastRevision(record, revision, options) {
   const casCheck = validateCasOptions(options, record);
   if (!casCheck.ok) return invalidRecordResult(casCheck.reason);
 
-  if (record.outcome.status === 'accepted' || record.outcome.status === 'cancelled') {
+  if (isTerminalOutcomeStatus(record.outcome.status)) {
     return invalidRecordResult('MILESTONE_TERMINAL');
   }
 
@@ -1072,7 +1073,7 @@ export function recordMilestoneOutcome(record, outcome, options) {
   const casCheck = validateCasOptions(options, record);
   if (!casCheck.ok) return invalidRecordResult(casCheck.reason);
 
-  if (record.outcome.status === 'accepted' || record.outcome.status === 'cancelled') {
+  if (isTerminalOutcomeStatus(record.outcome.status)) {
     return invalidRecordResult('MILESTONE_TERMINAL');
   }
 
@@ -1083,7 +1084,7 @@ export function recordMilestoneOutcome(record, outcome, options) {
     return invalidRecordResult('INVALID_OUTCOME_INPUT');
   }
 
-  if (record.outcomeHistory.length >= MAX_HISTORY_ENTRIES && outcome.status !== 'accepted') {
+  if (record.outcomeHistory.length >= MAX_HISTORY_ENTRIES && !isTerminalOutcomeStatus(outcome.status)) {
     return invalidRecordResult('OUTCOME_HISTORY_LIMIT_REACHED');
   }
 

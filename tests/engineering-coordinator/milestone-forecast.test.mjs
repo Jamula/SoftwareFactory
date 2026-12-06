@@ -1523,7 +1523,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
   assert.equal(outcomeRec.outcomeHistory.length, MAX_HISTORY_ENTRIES);
   assert.equal(verifyMilestoneForecastRecord(outcomeRec).valid, true);
 
-  // 257th non-terminal (overdue) and cancelled outcomes fail closed with OUTCOME_HISTORY_LIMIT_REACHED
+  // 257th non-terminal (overdue, closed_unaccepted) outcomes fail closed with OUTCOME_HISTORY_LIMIT_REACHED
   const outcome257 = recordMilestoneOutcome(outcomeRec, {
     status: 'overdue',
     recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
@@ -1532,16 +1532,36 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
   assert.equal(outcome257.valid, false);
   assert.equal(outcome257.reason, 'OUTCOME_HISTORY_LIMIT_REACHED');
 
+  const closed257 = recordMilestoneOutcome(outcomeRec, {
+    status: 'closed_unaccepted',
+    recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
+    writer: trustedWriter(7997),
+    githubIssuesClosedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000
+  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  assert.equal(closed257.valid, false);
+  assert.equal(closed257.reason, 'OUTCOME_HISTORY_LIMIT_REACHED');
+
+  // Reserved terminal slot 257 permits valid terminal `cancelled` while preserving all 256 prior entries
   const cancelled257 = recordMilestoneOutcome(outcomeRec, {
     status: 'cancelled',
     recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
-    writer: trustedWriter(7998)
+    writer: trustedWriter(7998),
+    reasonCode: 'OWNER_CANCELLED'
   }, {expectedVersion: MAX_HISTORY_ENTRIES});
-  assert.equal(cancelled257.valid, false);
-  assert.equal(cancelled257.reason, 'OUTCOME_HISTORY_LIMIT_REACHED');
+  assert.equal(cancelled257.valid, true, `expected 257th cancelled outcome to succeed, got ${cancelled257.reason}`);
+  assert.equal(cancelled257.record.outcomeHistory.length, MAX_HISTORY_ENTRIES + 1);
+  assert.equal(cancelled257.record.outcomeHistory[MAX_HISTORY_ENTRIES].previousEntryDigest, outcomeRec.chainHeadDigest);
+  assert.equal(verifyMilestoneForecastRecord(cancelled257.record).valid, true);
+  assert.equal(reconcileMilestoneForecastHistory(outcomeRec, cancelled257.record).action, 'FAST_FORWARD_ACCEPTED');
+  assert.equal(measureMilestoneDeliveryDrift(cancelled257.record).milestoneState, 'cancelled');
+  assert.equal(recordMilestoneOutcome(cancelled257.record, {
+    status: 'overdue',
+    recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 2) * 1000,
+    writer: trustedWriter(7996)
+  }, {expectedVersion: MAX_HISTORY_ENTRIES + 1}).reason, 'MILESTONE_TERMINAL');
 
-  // Reserved terminal acceptance slot: valid verified acceptance on a 256-entry non-terminal ledger succeeds,
-  // preserves all 256 prior ancestry entries, reconciles as fast-forward, and measures drift cleanly
+  // Reserved terminal slot 257 permits valid terminal `accepted` on the same 256-entry ledger,
+  // preserving all 256 prior ancestry entries, fast-forwarding cleanly, and measuring drift
   const acceptedAt257Ts = BASE_TIME + 12 * DAY_MS;
   const accepted257 = recordMilestoneOutcome(outcomeRec, {
     status: 'accepted',
