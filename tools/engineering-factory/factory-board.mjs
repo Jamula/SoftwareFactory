@@ -4414,11 +4414,12 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     summaryText: "Attention summary unavailable — awaiting verified repository snapshot.",
   });
 
+  // Options must not inherit the snapshot-specific root-field exemptions.
   if (
     options === null ||
     typeof options !== "object" ||
-    Array.isArray(options) ||
-    isNodeProxy(options)
+    !isPlainSnapshotData(options, 1) ||
+    Array.isArray(options)
   ) {
     return unavailable();
   }
@@ -5000,11 +5001,10 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
       );
     } else if (
       mainBranch !== null &&
-      (mainBranch.ci.state === "UNKNOWN" ||
-        (mainBranch.ci.state !== "FAIL" && !isRollupInventoryComplete(mainBranch.ci)))
+      (mainBranch.ci.state === "UNKNOWN" || !isRollupInventoryComplete(mainBranch.ci))
     ) {
       missingSignals.push(
-        `${staleSigPrefix}Default-branch (${mainName}) CI check rollup unknown or truncated.`,
+        `${staleSigPrefix}Default-branch (${mainName}) CI check rollup unknown, truncated, or incomplete.`,
       );
     }
     const pendingPrCiCount = snapshot.openPulls.filter((pr) => pr.ci.state === "PENDING").length;
@@ -5016,13 +5016,11 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     const unverifiedPrCiCount = snapshot.openPulls.filter(
       (pr) =>
         pr.ci.state === "UNKNOWN" ||
-        pr.ci.truncated === true ||
-        (pr.ci.state !== "FAIL" && pr.ci.state !== "PENDING" && !isRollupInventoryComplete(pr.ci)) ||
-        (pr.ci.state === "PENDING" && !isRollupInventoryComplete(pr.ci)),
+        !isRollupInventoryComplete(pr.ci),
     ).length;
     if (unverifiedPrCiCount > 0) {
       missingSignals.push(
-        `${staleSigPrefix}${unverifiedPrCiCount} open PR${unverifiedPrCiCount === 1 ? "" : "s"} with unknown or truncated CI checks.`,
+        `${staleSigPrefix}${unverifiedPrCiCount} open PR${unverifiedPrCiCount === 1 ? "" : "s"} with unknown or truncated CI checks or incomplete rollups.`,
       );
     }
     const hasUnknownReview = snapshot.openPulls.some(
@@ -5036,7 +5034,9 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     const unknownMergeConflictCount = snapshot.openPulls.filter(
       (pr) =>
         pr.isDraft !== true &&
-        (!pr.mergeStateStatus || pr.mergeStateStatus === "UNKNOWN"),
+        (typeof pr.mergeStateStatus !== "string" ||
+          pr.mergeStateStatus.length === 0 ||
+          pr.mergeStateStatus === "UNKNOWN"),
     ).length;
     if (unknownMergeConflictCount > 0) {
       missingSignals.push(
@@ -5310,8 +5310,21 @@ export function initFactoryBoardClient(win) {
   let pendingNotifyTargetSeq = null;
   let pendingNotifyBaselineSeq = -1;
   let announcedSeqFloor = -1;
+  let lastKnownConfig = null;
 
   const el = (id) => doc.getElementById(id);
+
+  function updatePauseControl(config) {
+    const paused = config?.paused;
+    const known = typeof paused === "boolean";
+    const button = el("toggle-pause");
+    button.disabled = !known;
+    button.setAttribute("aria-pressed", paused === true ? "true" : "false");
+    button.textContent = known
+      ? paused ? "Resume auto-refresh" : "Pause auto-refresh"
+      : "Auto-refresh state unavailable";
+  }
+  updatePauseControl(null);
 
   function updateSectionHtml(id, nextHtml, onUpdated) {
     const container = el(id);
@@ -5372,6 +5385,7 @@ export function initFactoryBoardClient(win) {
     }
     invalidated = true;
     state.envelope = null;
+    updatePauseControl(lastKnownConfig);
     clearReceiptExpiryTimer();
     const banner = el("error-banner");
     banner.hidden = false;
@@ -5393,10 +5407,11 @@ export function initFactoryBoardClient(win) {
     validObj(next) &&
     Number.isSafeInteger(next.seq) &&
     next.seq >= 0 &&
-    (next.config === undefined || next.config === null || validObj(next.config)) &&
+    validObj(next.config) &&
+    typeof next.config.paused === "boolean" &&
     (next.snapshot === undefined || next.snapshot === null || validObj(next.snapshot));
 
-  function applyEnvelope(next) {
+  function applyEnvelope(next, fromStream = false) {
     if (!isValidEnvelopeShape(next)) {
       setSseState("error", "Malformed update");
       invalidateBoardUi(
@@ -5414,6 +5429,7 @@ export function initFactoryBoardClient(win) {
     }
     state.lastSeq = next.seq;
     if (!next.snapshot && hasRenderedSnapshot) {
+      setSseState("error", "Snapshot unavailable");
       el("updated-text").textContent = "Snapshot unavailable — awaiting verified snapshot.";
       invalidateBoardUi(
         "Snapshot unavailable — awaiting verified snapshot.",
@@ -5422,9 +5438,13 @@ export function initFactoryBoardClient(win) {
       );
       return false;
     }
+    if (fromStream && next.snapshot && !isStaticPages) {
+      setSseState("live", "Live SSE");
+    }
     state.envelope = next;
     try {
       render();
+      lastKnownConfig = next.config;
       if (next.snapshot) {
         hasRenderedSnapshot = true;
         invalidated = false;
@@ -5566,9 +5586,7 @@ export function initFactoryBoardClient(win) {
       el("repo-pill").textContent = cfg.repo;
     }
     el("status-text").textContent = cfg.status || "Auto-refreshing";
-    const pauseBtn = el("toggle-pause");
-    pauseBtn.setAttribute("aria-pressed", cfg.paused ? "true" : "false");
-    pauseBtn.textContent = cfg.paused ? "Resume auto-refresh" : "Pause auto-refresh";
+    updatePauseControl(cfg);
 
     const select = el("interval-select");
     if (cfg.intervalSeconds) {
@@ -6252,8 +6270,12 @@ export function initFactoryBoardClient(win) {
   });
 
   el("toggle-pause").addEventListener("click", async () => {
-    const currentlyPaused = Boolean(state.envelope?.config?.paused);
-    await postJson("/api/control", { paused: !currentlyPaused });
+    const config = state.envelope ? state.envelope.config : lastKnownConfig;
+    if (typeof config?.paused !== "boolean") {
+      updatePauseControl(null);
+      return;
+    }
+    await postJson("/api/control", { paused: !config.paused });
   });
 
   el("interval-select").addEventListener("change", async (ev) => {
@@ -6301,6 +6323,7 @@ export function initFactoryBoardClient(win) {
     if (targetSeq !== null) {
       announcedSeqFloor = Math.max(announcedSeqFloor, targetSeq);
       if (!invalidated && state.envelope?.snapshot && targetSeq > state.lastSeq) {
+        setSseState("error", "Awaiting board update");
         invalidateBoardUi(
           "A newer board update was announced — displayed state is unverified.",
           "Awaiting announced board update.",
@@ -6363,7 +6386,7 @@ export function initFactoryBoardClient(win) {
         if (reqGen !== pullGeneration && data.seq <= state.lastSeq) {
           return;
         }
-        const accepted = applyEnvelope(data);
+        const accepted = applyEnvelope(data, true);
         if (
           accepted &&
           reqEpoch === invalidationEpoch &&
@@ -6379,9 +6402,11 @@ export function initFactoryBoardClient(win) {
   };
 
   const source = new EventSourceImpl("/events");
-  source.addEventListener("open", () =>
-    setSseState(isStaticPages ? "" : "live", isStaticPages ? "Static Pages polling" : "Live SSE"),
-  );
+  source.addEventListener("open", () => {
+    if (!invalidated) {
+      setSseState(isStaticPages ? "" : "live", isStaticPages ? "Static Pages polling" : "Live SSE");
+    }
+  });
   source.addEventListener("error", () =>
     setSseState("error", isStaticPages ? "REST refresh degraded" : "Reconnecting…"),
   );
@@ -6398,11 +6423,8 @@ export function initFactoryBoardClient(win) {
       );
       return;
     }
-    if (!isStaticPages) {
-      setSseState("live", "Live SSE");
-    }
     const epochBefore = invalidationEpoch;
-    const accepted = applyEnvelope(parsed);
+    const accepted = applyEnvelope(parsed, true);
     if (
       accepted &&
       epochBefore === invalidationEpoch &&
@@ -6416,7 +6438,6 @@ export function initFactoryBoardClient(win) {
     }
   });
   source.addEventListener("state_notify", (ev) => {
-    setSseState(isStaticPages ? "" : "live", isStaticPages ? "Static Pages polling" : "Live SSE");
     let announcedSeq = null;
     if (ev && typeof ev.data === "string" && ev.data.length > 0) {
       try {
@@ -6692,7 +6713,7 @@ export function renderBoardHtml({
           <option value="120">120s</option>
           <option value="300">300s</option>
         </select>
-        <button type="button" id="toggle-pause" aria-pressed="false">Pause auto-refresh</button>
+        <button type="button" id="toggle-pause" aria-pressed="false" disabled>Auto-refresh state unavailable</button>
         <button type="button" id="refresh-now" class="primary">Refresh now</button>
       </div>
     </header>

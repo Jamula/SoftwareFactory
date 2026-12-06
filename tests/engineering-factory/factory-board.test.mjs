@@ -2812,7 +2812,7 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
   reg.write(overflowRes, ": keepalive\n\n");
 });
 
-test("initFactoryBoardClient renders verified, partial, stale, and cold-unavailable states and handles UI controls", async () => {
+test("initFactoryBoardClient renders verified, partial, stale, and cold-unavailable states and handles UI controls", async (t) => {
   const makeEl = (tag = "div") => {
     const listeners = new Map();
     const classes = new Set();
@@ -3007,6 +3007,11 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   const client = initFactoryBoardClient(fakeWin);
   // Calling render() before envelope arrives is a safe no-op
   client.render();
+  await t.test("disables pause control until its state is known", async () => {
+    assert.equal(elements.get("toggle-pause").disabled, true);
+    await elements.get("toggle-pause").trigger("click");
+    assert.equal(posted.length, 0);
+  });
 
   // Unit assertions on pure client helpers
   assert.equal(client.safeHref("https://github.com/Jamula/SoftwareFactory/pull/1"), "https://github.com/Jamula/SoftwareFactory/pull/1");
@@ -3305,6 +3310,21 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("kpi-grid").innerHTML, /Unavailable until verified read/);
   assert.match(elements.get("milestones-grid").innerHTML, /awaiting verified snapshot/);
 
+  await t.test("preserves paused control intent after invalidating snapshot evidence", async () => {
+    sseHandlers.get("state")({
+      data: JSON.stringify({
+        config: { repo: DEFAULT_REPO, intervalSeconds: 60, paused: true, status: "Paused" },
+        snapshot: richSnap,
+      }),
+    });
+    sseHandlers.get("state")({ data: "{invalid-paused" });
+    assert.equal(elements.get("toggle-pause").textContent, "Resume auto-refresh");
+    assert.equal(elements.get("attention-badge").textContent, "UNAVAILABLE");
+    await elements.get("toggle-pause").trigger("click");
+    assert.deepEqual(posted.at(-1).body, { paused: false });
+    assert.equal(elements.get("attention-badge").textContent, "UNAVAILABLE");
+  });
+
   // Also test stale degraded snapshot banner rendering
   const completeSnap = buildFactoryBoardSnapshot(
     {
@@ -3326,6 +3346,11 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.equal(elements.get("error-banner").textContent, "");
   assert.match(elements.get("kpi-grid").innerHTML, /0 merged PRs in This week \(7d\) · SLO: p50 &lt;= 10m/);
   assert.match(elements.get("milestones-grid").innerHTML, /role="progressbar" aria-label="M01 - Auto closed issue activity proxy" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"/);
+
+  sseHandlers.get("state")({ data: "{invalid-running" });
+  assert.equal(elements.get("toggle-pause").textContent, "Pause auto-refresh");
+  await elements.get("toggle-pause").trigger("click");
+  assert.deepEqual(posted.at(-1).body, { paused: true });
 
   const staleDegraded = buildUnavailableSnapshot({
     repo: DEFAULT_REPO,
@@ -5982,7 +6007,7 @@ test("safeGitHubRepoUrl enforces strict https://github.com/<owner>/<repo>/... li
   }
 });
 
-test("computeBoardAttentionSummary enforces deterministic priority order, deduplication, states, truncation, and non-violation of open PR age", async () => {
+test("computeBoardAttentionSummary enforces deterministic priority order, deduplication, states, truncation, and non-violation of open PR age", async (t) => {
   assert.equal(DEFAULT_MAX_ATTENTION_ITEMS, 8);
   assert.deepEqual(ATTENTION_PRIORITY_ORDER, [
     "spend-violation",
@@ -6178,6 +6203,66 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   assert.equal(clearSummary.totalCount, 0);
   assert.deepEqual(clearSummary.items, []);
   assert.deepEqual(clearSummary.missingSignals, []);
+
+  await t.test("rejects accessor-backed and non-plain options without reading getters", () => {
+    for (const [key, value] of [["paused", true], ["maxSnapshotAgeMs", 1]]) {
+      let getterCalls = 0;
+      const options = { evalNowMs: refMs + 1_000, intervalSeconds: 20 };
+      Object.defineProperty(options, key, {
+        enumerable: true,
+        get() {
+          getterCalls += 1;
+          return value;
+        },
+      });
+      assert.equal(computeBoardAttentionSummary(clearSnap, options).statusLabel, "UNAVAILABLE");
+      assert.equal(getterCalls, 0);
+    }
+
+    const inherited = Object.assign(Object.create({ paused: true }), { evalNowMs: refMs + 1_000 });
+    assert.equal(computeBoardAttentionSummary(clearSnap, inherited).statusLabel, "UNAVAILABLE");
+    const hidden = { evalNowMs: refMs + 1_000 };
+    Object.defineProperty(hidden, "paused", { value: true });
+    assert.equal(computeBoardAttentionSummary(clearSnap, hidden).statusLabel, "UNAVAILABLE");
+    let nestedGetterCalls = 0;
+    const nested = Object.defineProperty({}, "value", {
+      enumerable: true,
+      get() {
+        nestedGetterCalls += 1;
+        return true;
+      },
+    });
+    assert.equal(
+      computeBoardAttentionSummary(clearSnap, { evalNowMs: refMs, error: nested }).statusLabel,
+      "UNAVAILABLE",
+    );
+    assert.equal(nestedGetterCalls, 0);
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    assert.equal(computeBoardAttentionSummary(clearSnap, revoked.proxy).statusLabel, "UNAVAILABLE");
+  });
+
+  await t.test("treats non-string merge states as unknown for non-draft PRs", () => {
+    for (const mergeStateStatus of [true, 1, {}, []]) {
+      const snapshot = {
+        ...clearSnap,
+        openPulls: clearSnap.openPulls.map((pr, index) =>
+          index === 0 ? { ...pr, mergeStateStatus } : pr,
+        ),
+      };
+      const result = computeBoardAttentionSummary(snapshot, { evalNowMs: refMs });
+      assert.equal(result.statusLabel, "PARTIAL EVIDENCE");
+      assert.equal(result.complete, false);
+      assert.match(result.missingSignals.join(" | "), /1 open non-draft PR with unknown merge-conflict state/);
+    }
+    const draftSnapshot = {
+      ...clearSnap,
+      openPulls: clearSnap.openPulls.map((pr, index) =>
+        index === 0 ? { ...pr, isDraft: true, mergeStateStatus: true } : pr,
+      ),
+    };
+    assert.equal(computeBoardAttentionSummary(draftSnapshot, { evalNowMs: refMs }).statusLabel, "VERIFIED CLEAR");
+  });
 
   // Omitted evalNowMs fails closed (age is unverifiable -> never VERIFIED CLEAR)
   const omittedClockSummary = computeBoardAttentionSummary(clearSnap);
@@ -6853,6 +6938,13 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
     assert.equal(evalPagesAttention(clearSnap, { evalNowMs: refMs }).statusLabel, "VERIFIED CLEAR");
     assert.equal(evalPagesAttention(clearSnap).statusLabel, "PARTIAL EVIDENCE");
     assert.equal(evalPagesAttention(allEightWithDupIssue, { evalNowMs: refMs }).truncated, true);
+    const accessorOptions = Object.defineProperty({ evalNowMs: refMs }, "paused", {
+      enumerable: true,
+      get() {
+        throw new Error("option getter must not run");
+      },
+    });
+    assert.equal(evalPagesAttention(clearSnap, accessorOptions).statusLabel, "UNAVAILABLE");
   } finally {
     rmSync(pagesDir, { recursive: true, force: true });
   }
@@ -6880,7 +6972,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   }
 });
 
-test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states, exhausted quota, missing issue inventories/labels, paused freshness, and honest billing links", async () => {
+test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states, exhausted quota, missing issue inventories/labels, paused freshness, and honest billing links", async (t) => {
   const refIso = "2026-12-05T18:00:00Z";
   const refMs = Date.parse(refIso);
   const headSha = "a".repeat(40);
@@ -6998,6 +7090,53 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
         ...optOverrides,
       },
     );
+
+  await t.test("preserves failures while reporting incomplete main and PR rollups", () => {
+    const failure = { status: "COMPLETED", conclusion: "FAILURE" };
+    const variants = [
+      { contexts: [failure], totalCount: 2, truncated: true, complete: false },
+      { contexts: [failure, {}], totalCount: 2, truncated: false, complete: false },
+      { contexts: [failure], totalCount: 1, truncated: false, complete: true },
+    ];
+    for (const variant of variants) {
+      const checkRollup = {
+        state: "FAILURE",
+        totalCount: variant.totalCount,
+        contexts: variant.contexts,
+      };
+      const mainSnap = makeHealthySnap({
+        defaultBranch: { name: "main", headSha, checkRollup },
+      });
+      assert.equal(mainSnap.mainBranch.ci.truncated, variant.truncated);
+      const mainResult = computeBoardAttentionSummary(mainSnap, { evalNowMs: refMs });
+      assert.equal(mainResult.items[0].category, "main-ci-fail");
+      assert.equal(mainResult.complete, variant.complete);
+      if (!variant.complete) {
+        assert.match(mainResult.missingSignals.join(" | "), /Default-branch.*rollup.*incomplete/i);
+      }
+
+      const prSnap = makeHealthySnap({
+        openPulls: [{
+          number: 303,
+          title: "Failing PR",
+          isDraft: false,
+          headRefName: "fix/303",
+          headSha: "c".repeat(40),
+          reviewDecision: "APPROVED",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: null,
+          checkRollup,
+        }],
+      });
+      assert.equal(prSnap.openPulls[0].ci.truncated, variant.truncated);
+      const prResult = computeBoardAttentionSummary(prSnap, { evalNowMs: refMs });
+      assert.equal(prResult.items[0].category, "pr-ci-fail");
+      assert.equal(prResult.complete, variant.complete);
+      if (!variant.complete) {
+        assert.match(prResult.missingSignals.join(" | "), /1 open PR.*incomplete rollup/i);
+      }
+    }
+  });
 
   // (1) PENDING CI rollups (default branch & open PR) and BLOCKED / BEHIND merge states never yield VERIFIED CLEAR
   const mainPendingSnap = makeHealthySnap({
@@ -7671,6 +7810,8 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     };
     const seqEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
     let onSeqState = null;
+    let onSeqOpen = null;
+    const seqPosts = [];
     initFactoryBoardClient({
       Date: { now: () => seqClockMs },
       setTimeout: () => ({ unref() {} }),
@@ -7687,15 +7828,19 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
       EventSource: class {
         addEventListener(ev, fn) {
           if (ev === "state") onSeqState = fn;
+          if (ev === "open") onSeqOpen = fn;
         }
       },
-      fetch: async () => new Response("{}", { status: 200 }),
+      fetch: async (path, opts) => {
+        if (path === "/api/control") seqPosts.push(JSON.parse(opts.body));
+        return new Response("{}", { status: 200 });
+      },
     });
-    const emitSeq = (seq, snapshot) =>
+    const emitSeq = (seq, snapshot, paused = false) =>
       onSeqState({
         data: JSON.stringify({
           seq,
-          config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+          config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused, status: paused ? "Paused" : "Auto-refreshing (20s)" },
           snapshot,
         }),
       });
@@ -7778,6 +7923,18 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(seqEls.get("error-banner").hidden, false);
     assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
     assert.doesNotMatch(seqEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+    await t.test(`${mode} reconnect cannot erase an invalidation error`, () => {
+      onSeqOpen();
+      assert.equal(seqEls.get("sse-text").textContent, "Stream parse error");
+      assert.equal(seqEls.get("sse-dot").className, "dot error");
+    });
+    await t.test(`${mode} rejected sequence cannot change error or pause state`, () => {
+      emitSeq(6, seqFirstSnap, true);
+      assert.equal(seqEls.get("sse-text").textContent, "Stream parse error");
+      assert.equal(seqEls.get("sse-dot").className, "dot error");
+      assert.equal(seqEls.get("toggle-pause").textContent, "Pause auto-refresh");
+      assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
+    });
     triggerTimeframeChange("30d");
     assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
     assert.doesNotMatch(seqEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
@@ -7797,14 +7954,16 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.match(seqEls.get("open-prs-wrap").innerHTML, /#801/);
     emitSeq(9, null);
     assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(seqEls.get("sse-text").textContent, "Snapshot unavailable");
     assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
     assert.doesNotMatch(seqEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
     triggerTimeframeChange("7d");
     assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
 
     // Step 8: Render error during applyEnvelope clears UI cleanly without leaving prior PRs on screen
-    emitSeq(10, seqFirstSnap);
+    emitSeq(10, seqFirstSnap, true);
     assert.match(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.equal(seqEls.get("toggle-pause").textContent, "Resume auto-refresh");
     const origGet = seqEls.get("attention-wrap");
     let throwOnce = true;
     seqEls.set("attention-wrap", {
@@ -7825,6 +7984,9 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(seqEls.get("sse-text").textContent, "Render error");
     assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
     assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.equal(seqEls.get("toggle-pause").textContent, "Resume auto-refresh");
+    await seqListeners.get("toggle-pause:click")();
+    assert.deepEqual(seqPosts.at(-1), { paused: false });
 
     // Step 9: Missing unassignedIssues (undefined) -> marks milestones/issues panel unavailable (never accepted as empty)
     emitSeq(12, {
@@ -7939,6 +8101,14 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     // Verify seq ordering remained unpoisoned after invalid seqs: seq:15 recovers cleanly
     emitSeq(15, healthyBase);
     assert.equal(seqEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    for (const config of [undefined, null, {}, { paused: "false" }]) {
+      onSeqState({ data: JSON.stringify({ seq: 16, config, snapshot: healthyBase }) });
+      assert.equal(seqEls.get("sse-text").textContent, "Malformed update");
+      assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
+      assert.equal(seqEls.get("toggle-pause").textContent, "Pause auto-refresh");
+    }
+    emitSeq(17, healthyBase);
+    assert.equal(seqEls.get("attention-badge").textContent, "VERIFIED CLEAR");
 
     // Step 13: First-frame parse error BEFORE any snapshot renders increments epoch so delayed initial /api/state MUST NOT restore VERIFIED CLEAR
     const firstFrameFetches = [];
@@ -7973,6 +8143,15 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(firstFrameEls.get("sse-text").textContent, "Stream parse error");
     assert.equal(firstFrameEls.get("attention-badge").textContent, "UNAVAILABLE");
     assert.equal(firstFrameEls.get("error-banner").hidden, false);
+    onFirstFrameState({
+      data: JSON.stringify({
+        seq: 1,
+        config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false },
+        snapshot: null,
+      }),
+    });
+    assert.equal(firstFrameEls.get("sse-text").textContent, "Stream parse error");
+    assert.equal(firstFrameEls.get("attention-badge").textContent, "UNAVAILABLE");
     // Delayed initial /api/state now resolves with seq:1 VERIFIED CLEAR -> MUST be dropped!
     firstFrameFetches[0](
       new Response(
@@ -8044,11 +8223,18 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     // Same-sequence SSE replay after invalidation is also rejected, while a strictly newer post-invalidation pull recovers cleanly
     onRaceState({ data: JSON.stringify(clearEnvSeq1) });
     assert.equal(raceEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(raceEls.get("sse-text").textContent, "Stream parse error");
+    assert.equal(raceEls.get("sse-dot").className, "dot error");
     onRaceNotify();
+    assert.equal(raceEls.get("sse-text").textContent, "Stream parse error");
     assert.equal(pendingFetches.length, 3);
     pendingFetches[2](new Response(JSON.stringify({ ...clearEnvSeq1, seq: 2 }), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(raceEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(
+      raceEls.get("sse-text").textContent,
+      mode === "static-pages" ? "Static snapshot" : "Live SSE",
+    );
 
     // Step 15: state_notify followed by 503, malformed JSON body, or malformed null envelope fails closed (clears PRs/KPIs/Live SSE) and recovers only on higher seq
     const notifyFailFetches = [];
@@ -8698,7 +8884,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   onFreshBakedError();
   assert.equal(freshBakedEls.get("sse-text").textContent, "REST refresh degraded");
   onFreshBakedNotify();
-  assert.equal(freshBakedEls.get("sse-text").textContent, "Static Pages polling");
+  assert.equal(freshBakedEls.get("sse-text").textContent, "REST refresh degraded");
   onFreshBakedState({
     data: JSON.stringify({
       seq: 1,
