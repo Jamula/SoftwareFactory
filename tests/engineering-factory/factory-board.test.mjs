@@ -8049,6 +8049,94 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     pendingFetches[2](new Response(JSON.stringify({ ...clearEnvSeq1, seq: 2 }), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(raceEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // Step 15: state_notify followed by 503, malformed JSON body, or malformed null envelope fails closed (clears PRs/KPIs/Live SSE) and recovers only on higher seq
+    const notifyFailFetches = [];
+    const notifyEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
+    let onNotifyState = null;
+    let onNotifyEvent = null;
+    initFactoryBoardClient({
+      Date: { now: () => refMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: {
+          getAttribute: (k) =>
+            k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+        },
+        activeElement: null,
+        getElementById: (id) => notifyEls.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(ev, fn) {
+          if (ev === "state") onNotifyState = fn;
+          if (ev === "state_notify") onNotifyEvent = fn;
+        }
+      },
+      fetch: () =>
+        new Promise((resolve, reject) => {
+          notifyFailFetches.push({ resolve, reject });
+        }),
+    });
+    const notifyValidEnv = (seq) => ({
+      seq,
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: seqFirstSnap,
+    });
+    // Hydrate valid VERIFIED CLEAR board with open PR #801
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(1)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.match(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // 15a) state_notify -> 503 fails closed (clears #801, removes VERIFIED CLEAR and Live SSE, shows error banner)
+    onNotifyEvent();
+    notifyFailFetches.at(-1).resolve(new Response("Service Unavailable", { status: 503 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("sse-text").textContent, "State refresh failed");
+    assert.equal(notifyEls.get("sse-dot").className, "dot error");
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(notifyEls.get("error-banner").hidden, false);
+    assert.doesNotMatch(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.doesNotMatch(notifyEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+
+    // Same-sequence replay stays rejected; strictly higher seq:2 recovers cleanly
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(1)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(2)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.match(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // 15b) state_notify -> malformed JSON body from /api/state fails closed
+    onNotifyEvent();
+    notifyFailFetches.at(-1).resolve(new Response("{not-json", { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("sse-text").textContent, "State refresh failed");
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.doesNotMatch(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // Recover at seq:3, then test state_notify -> malformed null JSON envelope fails closed
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(3)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    onNotifyEvent();
+    notifyFailFetches.at(-1).resolve(new Response("null", { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("sse-text").textContent, "Malformed update");
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.doesNotMatch(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // Recover at seq:4, then test state_notify -> network rejection fails closed, and seq:5 recovers via pull
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(4)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    onNotifyEvent();
+    notifyFailFetches.at(-1).reject(new Error("network down"));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("sse-text").textContent, "State refresh failed");
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyEvent();
+    notifyFailFetches.at(-1).resolve(new Response(JSON.stringify(notifyValidEnv(5)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
   }
 
   // Structural diagnostics are preserved ONLY when snapshot is verified (unverified snapshot returns UNAVAILABLE only)

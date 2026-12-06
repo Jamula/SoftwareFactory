@@ -6279,14 +6279,41 @@ export function initFactoryBoardClient(win) {
 
   const pullLatestState = () => {
     const reqEpoch = invalidationEpoch;
+    const reqSeq = state.lastSeq;
+    const failPull = () => {
+      if (reqEpoch !== invalidationEpoch || state.lastSeq > reqSeq) {
+        return;
+      }
+      setSseState("error", "State refresh failed");
+      invalidateBoardUi(
+        "State refresh failed after update notification — displayed state is unverified.",
+        "State refresh failed — awaiting valid snapshot.",
+        "State refresh failed — inventory unverified.",
+      );
+    };
     return fetchImpl("/api/state")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data && reqEpoch === invalidationEpoch) {
-          applyEnvelope(data);
+      .then((r) => {
+        if (!r || !r.ok) {
+          failPull();
+          return null;
         }
+        return r.json().then(
+          (data) => ({ ok: true, data }),
+          () => {
+            failPull();
+            return null;
+          },
+        );
       })
-      .catch(() => {});
+      .then((outcome) => {
+        if (!outcome || reqEpoch !== invalidationEpoch) {
+          return;
+        }
+        applyEnvelope(outcome.data);
+      })
+      .catch(() => {
+        failPull();
+      });
   };
 
   const source = new EventSourceImpl("/events");
