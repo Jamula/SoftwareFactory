@@ -783,7 +783,7 @@ export function verifyMilestoneForecastRecord(record) {
       !hex64(record.baselineScopeDigest) ||
       !nullableNonnegInt(record.ownerTargetMs) ||
       !denseArray(record.revisions, MAX_HISTORY_ENTRIES) ||
-      !denseArray(record.outcomeHistory, MAX_HISTORY_ENTRIES) ||
+      !denseArray(record.outcomeHistory, MAX_HISTORY_ENTRIES + 1) ||
       !hex64(record.baselineDigest) ||
       !hex64(record.chainHeadDigest) ||
       !hex64(record.recordDigest)) {
@@ -899,6 +899,7 @@ export function verifyMilestoneForecastRecord(record) {
         : activeHeadSha;
       if (entry.outcome.casVersion !== cas ||
           entry.outcome.updatedAtMs !== entry.recordedAtMs ||
+          (entry.outcomeIndex > MAX_HISTORY_ENTRIES && entry.outcome.status !== 'accepted') ||
           entry.headSha !== expectedOutcomeHeadSha ||
           entry.previousEntryDigest !== prevDigest ||
           computeOutcomeEntryDigest(entry) !== entry.entryDigest) {
@@ -1075,15 +1076,15 @@ export function recordMilestoneOutcome(record, outcome, options) {
     return invalidRecordResult('MILESTONE_TERMINAL');
   }
 
-  if (record.outcomeHistory.length >= MAX_HISTORY_ENTRIES) {
-    return invalidRecordResult('OUTCOME_HISTORY_LIMIT_REACHED');
-  }
-
   if (!exactRecord(outcome, OUTCOME_INPUT_REQUIRED_KEYS, OUTCOME_INPUT_OPTIONAL_KEYS) ||
       !outcomeStatusSet.has(outcome.status) ||
       !nonnegInt(outcome.recordedAtMs) ||
       outcome.recordedAtMs < record.updatedAtMs) {
     return invalidRecordResult('INVALID_OUTCOME_INPUT');
+  }
+
+  if (record.outcomeHistory.length >= MAX_HISTORY_ENTRIES && outcome.status !== 'accepted') {
+    return invalidRecordResult('OUTCOME_HISTORY_LIMIT_REACHED');
   }
 
   const writerCheck = validateWriter(outcome.writer);

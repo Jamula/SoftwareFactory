@@ -1522,6 +1522,8 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
   }
   assert.equal(outcomeRec.outcomeHistory.length, MAX_HISTORY_ENTRIES);
   assert.equal(verifyMilestoneForecastRecord(outcomeRec).valid, true);
+
+  // 257th non-terminal (overdue) and cancelled outcomes fail closed with OUTCOME_HISTORY_LIMIT_REACHED
   const outcome257 = recordMilestoneOutcome(outcomeRec, {
     status: 'overdue',
     recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
@@ -1529,6 +1531,59 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
   }, {expectedVersion: MAX_HISTORY_ENTRIES});
   assert.equal(outcome257.valid, false);
   assert.equal(outcome257.reason, 'OUTCOME_HISTORY_LIMIT_REACHED');
+
+  const cancelled257 = recordMilestoneOutcome(outcomeRec, {
+    status: 'cancelled',
+    recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
+    writer: trustedWriter(7998)
+  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  assert.equal(cancelled257.valid, false);
+  assert.equal(cancelled257.reason, 'OUTCOME_HISTORY_LIMIT_REACHED');
+
+  // Reserved terminal acceptance slot: valid verified acceptance on a 256-entry non-terminal ledger succeeds,
+  // preserves all 256 prior ancestry entries, reconciles as fast-forward, and measures drift cleanly
+  const acceptedAt257Ts = BASE_TIME + 12 * DAY_MS;
+  const accepted257 = recordMilestoneOutcome(outcomeRec, {
+    status: 'accepted',
+    recordedAtMs: acceptedAt257Ts,
+    writer: trustedWriter(8000),
+    actualAcceptance: {
+      acceptedAtMs: acceptedAt257Ts,
+      exactHeadSha: HEAD_C,
+      independentReviewVerified: true,
+      requiredChecksPassed: true,
+      verifiedIssueNumbers: [201, 205, 211]
+    }
+  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  assert.equal(accepted257.valid, true, `expected 257th accepted outcome to succeed, got ${accepted257.reason}`);
+  assert.equal(accepted257.record.outcomeHistory.length, MAX_HISTORY_ENTRIES + 1);
+  assert.equal(accepted257.record.outcomeHistory[MAX_HISTORY_ENTRIES].previousEntryDigest, outcomeRec.chainHeadDigest);
+  assert.equal(verifyMilestoneForecastRecord(accepted257.record).valid, true);
+  const ff257 = reconcileMilestoneForecastHistory(outcomeRec, accepted257.record);
+  assert.equal(ff257.valid, true);
+  assert.equal(ff257.action, 'FAST_FORWARD_ACCEPTED');
+  assert.equal(ff257.appendedOutcomeCount, 1);
+  assert.equal(measureMilestoneDeliveryDrift(accepted257.record).milestoneState, 'accepted-complete');
+
+  // Terminal fencing still blocks any 258th outcome or revision after reserved terminal acceptance
+  assert.equal(recordMilestoneOutcome(accepted257.record, {
+    status: 'accepted',
+    recordedAtMs: acceptedAt257Ts + 1000,
+    writer: trustedWriter(8001),
+    actualAcceptance: {
+      acceptedAtMs: acceptedAt257Ts + 1000,
+      exactHeadSha: HEAD_C,
+      independentReviewVerified: true,
+      requiredChecksPassed: true,
+      verifiedIssueNumbers: [201, 205, 211]
+    }
+  }, {expectedVersion: MAX_HISTORY_ENTRIES + 1}).reason, 'MILESTONE_TERMINAL');
+
+  // Forged 257th non-accepted entry is rejected fail-closed by verifyMilestoneForecastRecord
+  const forged257 = JSON.parse(JSON.stringify(accepted257.record));
+  forged257.outcomeHistory[MAX_HISTORY_ENTRIES].outcome.status = 'overdue';
+  forged257.outcomeHistory[MAX_HISTORY_ENTRIES].outcome.actualAcceptance = null;
+  assert.equal(verifyMilestoneForecastRecord(forged257).reason, 'TAMPERED_HISTORY');
 
   let revRec = createValidRecord();
   for (let i = 0; i < MAX_HISTORY_ENTRIES; i++) {

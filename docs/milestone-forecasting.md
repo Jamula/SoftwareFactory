@@ -72,8 +72,10 @@ timestamps, ungrounded calibration claims, and secret-like strings are rejected.
   `originalForecast`, prior revisions, and `outcomeHistory` unchanged.
 - **`recordMilestoneOutcome(record, outcome, options)`**: appends a hash-chained
   entry to `outcomeHistory` with CAS fencing and `MAX_HISTORY_ENTRIES = 256`
-  bounding (`OUTCOME_HISTORY_LIMIT_REACHED`) while enforcing verified acceptance
-  and chronological causality boundaries:
+  bounding for non-accepted transitions (`OUTCOME_HISTORY_LIMIT_REACHED`), while
+  reserving a single bounded 257th slot (`MAX_HISTORY_ENTRIES + 1`) exclusively
+  for valid terminal `accepted` completion so a full 256-entry non-terminal
+  ledger can still record verified acceptance without losing prior ancestry:
   - `accepted` requires a non-null `actualAcceptance` with a non-zero 40-hex
     `exactHeadSha`, `independentReviewVerified: true`, `requiredChecksPassed: true`
     (`UNVERIFIED_ACCEPTANCE`), `acceptedAtMs` no earlier than the latest forecast
