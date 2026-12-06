@@ -4371,8 +4371,22 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   const slos = rawSlos === undefined ? BOARD_KPI_SLOS : rawSlos;
   const rawEvalNowMs = readOwnPlainProp(options, "evalNowMs");
   const evalNowMs = rawEvalNowMs === undefined ? null : rawEvalNowMs;
+  const rawPaused = readOwnPlainProp(options, "paused");
+  const paused = rawPaused === undefined ? false : rawPaused;
+  const rawIntervalSeconds = readOwnPlainProp(options, "intervalSeconds");
+  const intervalSeconds = rawIntervalSeconds === undefined ? null : rawIntervalSeconds;
+  const rawMaxSnapshotAgeMs = readOwnPlainProp(options, "maxSnapshotAgeMs");
+  const maxSnapshotAgeMs = rawMaxSnapshotAgeMs === undefined ? null : rawMaxSnapshotAgeMs;
 
-  if (!Number.isSafeInteger(maxItems) || maxItems < 1) {
+  if (
+    !Number.isSafeInteger(maxItems) ||
+    maxItems < 1 ||
+    typeof paused !== "boolean" ||
+    (intervalSeconds !== null &&
+      (!Number.isSafeInteger(intervalSeconds) ||
+        intervalSeconds < MIN_INTERVAL_SECONDS ||
+        intervalSeconds > MAX_INTERVAL_SECONDS))
+  ) {
     return unavailable();
   }
 
@@ -4386,6 +4400,10 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     !isPlainSnapshotData(slos) ||
     Array.isArray(slos) ||
     !isValidBoardKpiSlos(slos) ||
+    (maxSnapshotAgeMs !== null &&
+      (!Number.isSafeInteger(maxSnapshotAgeMs) ||
+        maxSnapshotAgeMs < 1 ||
+        maxSnapshotAgeMs > slos.maxReceiptAgeMs)) ||
     snapshot.verified !== true ||
     (snapshot.stale !== undefined && typeof snapshot.stale !== "boolean") ||
     (snapshot.partial !== undefined && typeof snapshot.partial !== "boolean") ||
@@ -4397,10 +4415,47 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   }
 
   const repo = snapshot.repo.trim();
-  const isStale = snapshot.stale === true;
   const isPartial = snapshot.partial === true;
   const parsedRef = parseStrictIsoMs(snapshot.generatedAt);
   const refTimeValid = !Number.isNaN(parsedRef);
+  const hasEvalNow = evalNowMs !== null;
+  const evalClockValid = !hasEvalNow || (Number.isSafeInteger(evalNowMs) && evalNowMs >= 0);
+  const clockSkewed = hasEvalNow && evalClockValid && refTimeValid && evalNowMs < parsedRef;
+
+  let agedStaleReason = null;
+  let freshnessUnverifiedReason = null;
+  if (!refTimeValid) {
+    freshnessUnverifiedReason =
+      "Snapshot generatedAt timestamp missing or invalid — snapshot freshness cannot be verified.";
+  } else if (!evalClockValid) {
+    freshnessUnverifiedReason =
+      "Evaluation clock is invalid — snapshot freshness cannot be verified.";
+  } else if (clockSkewed) {
+    freshnessUnverifiedReason =
+      "Evaluation clock precedes snapshot generatedAt — snapshot freshness cannot be verified.";
+  } else if (hasEvalNow) {
+    const snapshotAgeMs = evalNowMs - parsedRef;
+    if (maxSnapshotAgeMs !== null) {
+      if (snapshotAgeMs > maxSnapshotAgeMs) {
+        agedStaleReason = `Snapshot age exceeded freshness limit (${Math.round(maxSnapshotAgeMs / 1000)}s) — current CI, review, policy gate, and spend status are unverified.`;
+      }
+    } else if (paused) {
+      if (intervalSeconds !== null) {
+        if (snapshotAgeMs > intervalSeconds * 1000) {
+          agedStaleReason = `Auto-refresh is paused and snapshot age exceeded configured ${intervalSeconds}s refresh interval (no authoritative longer paused-snapshot freshness window exists) — current CI, review, policy gate, and spend status are unverified.`;
+        }
+      } else if (snapshotAgeMs > 0) {
+        agedStaleReason =
+          "Auto-refresh is paused with no authoritative paused-snapshot freshness threshold — current CI, review, policy gate, and spend status are unverified.";
+      }
+    } else if (intervalSeconds !== null && snapshotAgeMs > MAX_INTERVAL_SECONDS * 1000) {
+      agedStaleReason = `Snapshot age exceeded maximum board refresh window (${MAX_INTERVAL_SECONDS}s) — current CI, review, policy gate, and spend status are unverified.`;
+    } else if (snapshotAgeMs > slos.maxReceiptAgeMs) {
+      agedStaleReason =
+        "Snapshot age exceeded repository 24h freshness ceiling — current CI, review, policy gate, and spend status are unverified.";
+    }
+  }
+  const isStale = snapshot.stale === true || agedStaleReason !== null;
   const isFactoryRepo = repo.toLowerCase() === slos.defaultRepo.toLowerCase();
   const expectedRepoId = resolveExpectedRepoId(isFactoryRepo, snapshot.repositoryId, slos);
   const repoIdConflict =
@@ -4455,40 +4510,58 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   const items = [];
   const missingSignals = [];
 
-  // Priority 1: Verified spend / $0 hard-stop violations
+  // Priority 1: Verified spend / $0 hard-stop / included-quota exhaustion
   const aiCredits = verifiedBilling ? verifiedBilling.aiCredits : null;
   const aiSpendViolation =
     aiCredits !== null &&
     aiCredits.attributionScope === "repository" &&
     aiCredits.incrementalBilledUsdCents !== null &&
     aiCredits.incrementalBilledUsdCents > 0;
-  if (hardStopViolation || aiSpendViolation) {
+  const execReceipt = verifiedReceipt ? verifiedReceipt.executionReceipt : null;
+  const quotaExhausted =
+    execReceipt !== null &&
+    (execReceipt.quota.state === "exhausted" ||
+      (execReceipt.outcome === "blocked" && execReceipt.reason === "QUOTA"));
+  if (hardStopViolation || aiSpendViolation || quotaExhausted) {
     const spendReasons = [];
     if (hardStopViolation) {
-      spendReasons.push("Account $0 hard-stop disabled or paid overage > $0");
+      spendReasons.push(
+        `Account $0 hard-stop disabled or paid overage > $0 (receipt ${hardStopCheck.receipt.receiptId}, provider ${hardStopCheck.receipt.provider})`,
+      );
     }
     if (aiSpendViolation) {
       spendReasons.push(
-        `Verified repository AI spend $${(aiCredits.incrementalBilledUsdCents / 100).toFixed(2)} > $0.00`,
+        `Verified repository AI spend $${(aiCredits.incrementalBilledUsdCents / 100).toFixed(2)} > $0.00 (receipt ${verifiedReceipt.receiptId}, workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)})`,
       );
     }
-    const spendHeadSha = verifiedReceipt ? verifiedReceipt.provenance.headCommitSha : "";
-    const spendUrl = /^[0-9a-f]{40}$/.test(spendHeadSha)
-      ? safeGitHubRepoUrl(`https://github.com/${repo}/commit/${spendHeadSha}`, repo)
-      : safeGitHubRepoUrl(`https://github.com/${repo}/actions`, repo);
+    if (quotaExhausted) {
+      const quotaBits = [];
+      if (execReceipt.quota.state === "exhausted") {
+        quotaBits.push('quota.state="exhausted"');
+      }
+      if (execReceipt.outcome === "blocked" && execReceipt.reason === "QUOTA") {
+        quotaBits.push(`outcome="blocked", reason="QUOTA" (stage="${execReceipt.stage}")`);
+      }
+      spendReasons.push(
+        `Verified included quota exhausted (${quotaBits.join("; ")}; receipt ${verifiedReceipt.receiptId}, workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)}, head ${verifiedReceipt.provenance.headCommitSha.slice(0, 7)})`,
+      );
+    }
+    spendReasons.push("No direct GitHub billing/quota evidence link available in metadata");
+    const quotaOnly = quotaExhausted && !hardStopViolation && !aiSpendViolation;
     items.push({
       category: "spend-violation",
       priority: 1,
       entityKey: `spend:${repo.toLowerCase()}`,
       focusKey: "attention-spend",
-      title: "Autonomous spend / $0 hard-stop violation",
-      badgeLabel: "SPEND VIOLATION",
+      title: quotaOnly ? "Included quota exhausted" : "Autonomous spend / $0 hard-stop violation",
+      badgeLabel: quotaOnly ? "QUOTA EXHAUSTED" : "SPEND VIOLATION",
       badgeTone: "red",
       labelDerived: false,
       matchedLabels: [],
       secondaryCategories: [],
       detail: spendReasons.join(" · "),
-      url: spendUrl,
+      url: null,
+      evidenceLinkUnavailable: true,
     });
   }
 
@@ -4671,36 +4744,58 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   const seenIssueNumbers = new Set();
   const issueCandidates = [];
   let anyOpenIssueLabelsTruncated = false;
+  let issueInventoryIncomplete = false;
+  let issueLabelsIncomplete = false;
+  let observedOpenIssueCount = 0;
 
   const inspectIssueList = (list) => {
     if (!Array.isArray(list) || isNodeProxy(list)) {
+      issueInventoryIncomplete = true;
       return;
     }
-    for (const iss of list) {
+    for (let i = 0; i < list.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(list, i);
+      const iss = desc && desc.enumerable && Object.hasOwn(desc, "value") ? desc.value : undefined;
       if (!iss || typeof iss !== "object" || Array.isArray(iss) || isNodeProxy(iss)) {
+        issueInventoryIncomplete = true;
         continue;
       }
       const issNum = readOwnPlainProp(iss, "number");
-      if (!Number.isSafeInteger(issNum) || issNum < 1 || seenIssueNumbers.has(issNum)) {
+      if (!Number.isSafeInteger(issNum) || issNum < 1) {
+        issueInventoryIncomplete = true;
+        continue;
+      }
+      if (seenIssueNumbers.has(issNum)) {
         continue;
       }
       seenIssueNumbers.add(issNum);
       const issState = readOwnPlainProp(iss, "state");
+      if (issState !== "OPEN" && issState !== "CLOSED") {
+        issueInventoryIncomplete = true;
+        continue;
+      }
       if (issState !== "OPEN") {
         continue;
       }
+      observedOpenIssueCount += 1;
       if (readOwnPlainProp(iss, "labelsTruncated") === true) {
         anyOpenIssueLabelsTruncated = true;
       }
       const labels = readOwnPlainProp(iss, "labels");
       if (!Array.isArray(labels) || isNodeProxy(labels)) {
+        issueLabelsIncomplete = true;
         continue;
       }
       const matchedLabels = [];
       const seenLabels = new Set();
-      for (const rawLabel of labels) {
+      for (let j = 0; j < labels.length; j += 1) {
+        const ld = Object.getOwnPropertyDescriptor(labels, j);
+        const rawLabel = ld && ld.enumerable && Object.hasOwn(ld, "value") ? ld.value : undefined;
+        if (typeof rawLabel !== "string") {
+          issueLabelsIncomplete = true;
+          continue;
+        }
         if (
-          typeof rawLabel === "string" &&
           ATTENTION_ISSUE_LABEL_PATTERN.test(rawLabel.trim()) &&
           !seenLabels.has(rawLabel)
         ) {
@@ -4737,14 +4832,27 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   };
 
   const milestonesProp = readOwnPlainProp(snapshot, "milestones");
-  if (Array.isArray(milestonesProp) && !isNodeProxy(milestonesProp)) {
-    for (const ms of milestonesProp) {
-      if (ms && typeof ms === "object" && !Array.isArray(ms) && !isNodeProxy(ms)) {
-        inspectIssueList(readOwnPlainProp(ms, "issues"));
+  if (!Array.isArray(milestonesProp) || isNodeProxy(milestonesProp)) {
+    issueInventoryIncomplete = true;
+  } else {
+    for (let i = 0; i < milestonesProp.length; i += 1) {
+      const md = Object.getOwnPropertyDescriptor(milestonesProp, i);
+      const ms = md && md.enumerable && Object.hasOwn(md, "value") ? md.value : undefined;
+      if (!ms || typeof ms !== "object" || Array.isArray(ms) || isNodeProxy(ms)) {
+        issueInventoryIncomplete = true;
+        continue;
       }
+      inspectIssueList(readOwnPlainProp(ms, "issues"));
     }
   }
   inspectIssueList(readOwnPlainProp(snapshot, "unassignedIssues"));
+  if (
+    !Number.isSafeInteger(snapshot.totals.issuesOpen) ||
+    snapshot.totals.issuesOpen < 0 ||
+    observedOpenIssueCount !== snapshot.totals.issuesOpen
+  ) {
+    issueInventoryIncomplete = true;
+  }
 
   issueCandidates.sort((a, b) => a._prioRank - b._prioRank || a._number - b._number);
   for (const { _prioRank: _p, _number: _n, ...issueItem } of issueCandidates) {
@@ -4754,8 +4862,12 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   // Always surface missing / unverified signals even when active attention items are present
   if (isStale) {
     missingSignals.push(
-      "Snapshot is stale — current CI, review, policy gate, and spend status are unverified.",
+      agedStaleReason ??
+        "Snapshot is stale — current CI, review, policy gate, and spend status are unverified.",
     );
+  }
+  if (freshnessUnverifiedReason !== null) {
+    missingSignals.push(freshnessUnverifiedReason);
   }
   if (isPartial) {
     missingSignals.push(
@@ -4766,19 +4878,40 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
       "One or more open issues have truncated labels — label-derived items may be incomplete.",
     );
   }
+  if (issueInventoryIncomplete) {
+    missingSignals.push(
+      "Issue inventory is missing, malformed, or inconsistent with open-issue totals — label-derived attention may be incomplete.",
+    );
+  }
+  if (issueLabelsIncomplete) {
+    missingSignals.push(
+      "One or more open issues have missing or invalid label lists — label-derived attention may be incomplete.",
+    );
+  }
   if (mainBranch === null) {
     missingSignals.push("Default-branch CI status unavailable.");
+  } else if (mainBranch.ci.state === "PENDING") {
+    missingSignals.push(
+      `Default-branch (${mainName}) CI checks are pending (${mainBranch.ci.pending} pending; outcome unverified${isRollupInventoryComplete(mainBranch.ci) ? "" : ", rollup incomplete"}).`,
+    );
   } else if (
     mainBranch.ci.state === "UNKNOWN" ||
     (mainBranch.ci.state !== "FAIL" && !isRollupInventoryComplete(mainBranch.ci))
   ) {
     missingSignals.push(`Default-branch (${mainName}) CI check rollup unknown or truncated.`);
   }
+  const pendingPrCiCount = snapshot.openPulls.filter((pr) => pr.ci.state === "PENDING").length;
+  if (pendingPrCiCount > 0) {
+    missingSignals.push(
+      `${pendingPrCiCount} open PR${pendingPrCiCount === 1 ? "" : "s"} with pending CI checks (outcome unverified).`,
+    );
+  }
   const unverifiedPrCiCount = snapshot.openPulls.filter(
     (pr) =>
       pr.ci.state === "UNKNOWN" ||
       pr.ci.truncated === true ||
-      (pr.ci.state !== "FAIL" && !isRollupInventoryComplete(pr.ci)),
+      (pr.ci.state !== "FAIL" && pr.ci.state !== "PENDING" && !isRollupInventoryComplete(pr.ci)) ||
+      (pr.ci.state === "PENDING" && !isRollupInventoryComplete(pr.ci)),
   ).length;
   if (unverifiedPrCiCount > 0) {
     missingSignals.push(
@@ -4799,6 +4932,37 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   if (unknownMergeConflictCount > 0) {
     missingSignals.push(
       `${unknownMergeConflictCount} open non-draft PR${unknownMergeConflictCount === 1 ? "" : "s"} with unknown merge-conflict state.`,
+    );
+  }
+  const blockedMergeCount = snapshot.openPulls.filter(
+    (pr) => pr.isDraft !== true && pr.mergeStateStatus === "BLOCKED",
+  ).length;
+  if (blockedMergeCount > 0) {
+    missingSignals.push(
+      `${blockedMergeCount} open non-draft PR${blockedMergeCount === 1 ? "" : "s"} report GitHub mergeStateStatus "BLOCKED" (specific blocking rule not exposed in metadata).`,
+    );
+  }
+  const otherNonCleanStatuses = new Set();
+  let otherNonCleanMergeCount = 0;
+  for (const pr of snapshot.openPulls) {
+    if (
+      pr.isDraft !== true &&
+      typeof pr.mergeStateStatus === "string" &&
+      pr.mergeStateStatus.length > 0 &&
+      pr.mergeStateStatus !== "CLEAN" &&
+      pr.mergeStateStatus !== "HAS_HOOKS" &&
+      pr.mergeStateStatus !== "DIRTY" &&
+      pr.mergeStateStatus !== "CONFLICTING" &&
+      pr.mergeStateStatus !== "UNKNOWN" &&
+      pr.mergeStateStatus !== "BLOCKED"
+    ) {
+      otherNonCleanMergeCount += 1;
+      otherNonCleanStatuses.add(pr.mergeStateStatus);
+    }
+  }
+  if (otherNonCleanMergeCount > 0) {
+    missingSignals.push(
+      `${otherNonCleanMergeCount} open non-draft PR${otherNonCleanMergeCount === 1 ? "" : "s"} report non-clean GitHub mergeStateStatus (${[...otherNonCleanStatuses].sort().join(", ")}; merge readiness unverified).`,
     );
   }
   if (snapshot.totals.queuedPulls === null) {
@@ -4933,6 +5097,8 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
 
 const CLIENT_KPI_PRELUDE = [
   "const isNodeProxy = () => false;",
+  `const MIN_INTERVAL_SECONDS = ${MIN_INTERVAL_SECONDS};`,
+  `const MAX_INTERVAL_SECONDS = ${MAX_INTERVAL_SECONDS};`,
   `const BOARD_KPI_SLOS = ${JSON.stringify(BOARD_KPI_SLOS)};`,
   `const DEFAULT_MAX_ATTENTION_ITEMS = ${DEFAULT_MAX_ATTENTION_ITEMS};`,
   `const ATTENTION_PRIORITY_ORDER = ${JSON.stringify(ATTENTION_PRIORITY_ORDER)};`,
@@ -4977,7 +5143,7 @@ export function initFactoryBoardClient(win) {
     }
   };
 
-  const scheduleReceiptExpiry = (snap, evalMs) => {
+  const scheduleReceiptExpiry = (snap, cfg, evalMs) => {
     clearReceiptExpiryTimer();
     if (!snap || snap.stale) return;
     const deadlines = [];
@@ -4988,6 +5154,23 @@ export function initFactoryBoardClient(win) {
     const trMs = snap.telemetryReceipt?.observedAtMs;
     if (Number.isSafeInteger(trMs) && trMs + BOARD_KPI_SLOS.maxReceiptAgeMs >= evalMs) {
       deadlines.push(trMs + BOARD_KPI_SLOS.maxReceiptAgeMs + 1);
+    }
+    const genMs = parseStrictIsoMs(snap.generatedAt);
+    if (!Number.isNaN(genMs)) {
+      const cfgInterval =
+        Number.isSafeInteger(cfg?.intervalSeconds) &&
+        cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+        cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
+          ? cfg.intervalSeconds * 1000
+          : null;
+      const snapLimitMs = cfg?.paused
+        ? cfgInterval ?? 0
+        : cfgInterval !== null
+          ? MAX_INTERVAL_SECONDS * 1000
+          : BOARD_KPI_SLOS.maxReceiptAgeMs;
+      if (genMs + snapLimitMs >= evalMs) {
+        deadlines.push(genMs + snapLimitMs + 1);
+      }
     }
     if (deadlines.length === 0) return;
     const delayMs = Math.min(2_147_483_647, Math.max(10, Math.min(...deadlines) - evalMs));
@@ -5277,7 +5460,9 @@ export function initFactoryBoardClient(win) {
                   '" target="_blank" rel="noopener noreferrer">' +
                   esc(item.title) +
                   "</a>"
-                : '<span class="attention-link">' + esc(item.title) + "</span>";
+                : '<span class="attention-link">' +
+                  esc(item.title) +
+                  '</span><span class="pill muted">NO DIRECT LINK</span>';
               return (
                 '<li class="attention-item" data-attention-category="' +
                 esc(item.category) +
@@ -5333,7 +5518,20 @@ export function initFactoryBoardClient(win) {
 
     const t = snap.totals;
     const evalNowMs = nowFn();
-    const attentionSummary = computeBoardAttentionSummary(snap, { evalNowMs });
+    const cfgIntervalSeconds =
+      Number.isSafeInteger(cfg.intervalSeconds) &&
+      cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+      cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
+        ? cfg.intervalSeconds
+        : null;
+    const attentionSummary = computeBoardAttentionSummary(snap, {
+      evalNowMs,
+      paused: Boolean(cfg.paused),
+      intervalSeconds: cfgIntervalSeconds,
+    });
+    if (attentionSummary.stale && !snap.stale) {
+      el("updated-text").textContent = "Stale snapshot from " + fmtTime(snap.generatedAt);
+    }
     renderAttentionSection(attentionSummary, snap.repo);
     if (!snap.verified || !t) {
       clearReceiptExpiryTimer();
@@ -5363,7 +5561,7 @@ export function initFactoryBoardClient(win) {
     el("kpi-grid").innerHTML = renderKpiCardsHtml(
       computeBoardKpiCards(snap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
     );
-    scheduleReceiptExpiry(snap, evalNowMs);
+    scheduleReceiptExpiry(snap, cfg, evalNowMs);
 
     const renderIssueItems = (issues) =>
       issues.length === 0
