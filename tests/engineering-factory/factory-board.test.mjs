@@ -7818,6 +7818,106 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(seqEls.get("sse-text").textContent, "Render error");
     assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
     assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+
+    // Step 9: Missing unassignedIssues (undefined) -> marks milestones/issues panel unavailable (never accepted as empty)
+    emitSeq(12, {
+      ...makeHealthySnap(),
+      unassignedIssues: undefined,
+    });
+    assert.equal(seqEls.get("error-banner").hidden, false);
+    assert.match(seqEls.get("milestones-grid").innerHTML, /Milestone and issue inventory unavailable or malformed/);
+
+    // Step 10: Invalid IDs (#0) and merged PR without valid mergedAt timestamp -> mark panels unverified (never render #0 or empty)
+    emitSeq(13, {
+      ...makeHealthySnap(),
+      unassignedIssues: [
+        { number: 0, title: "Invalid issue id", state: "OPEN", url: "", linkedPullNumbers: [], assignees: [], labels: [] },
+      ],
+      openPulls: [
+        {
+          number: 0,
+          title: "Invalid open PR id",
+          isDraft: false,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/0",
+          headRefName: "bad/0",
+          headSha: "1".repeat(40),
+          reviewStatus: "APPROVED",
+          mergeStateStatus: "CLEAN",
+          mergeQueue: { known: true, queued: false, state: null, position: null },
+          ci: { state: "PASS", total: 1, passed: 1, failed: 0, pending: 0, truncated: false },
+        },
+      ],
+      mergedPulls: [
+        { number: 12, title: "Missing mergedAt", url: "https://github.com/Jamula/SoftwareFactory/pull/12", mergedAt: null, headRefName: "feat/12" },
+      ],
+    });
+    assert.equal(seqEls.get("error-banner").hidden, false);
+    assert.match(seqEls.get("milestones-grid").innerHTML, /Milestone and issue inventory unavailable or malformed/);
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /Open pull request inventory unavailable or malformed/);
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#0/);
+    assert.match(seqEls.get("merged-prs-wrap").innerHTML, /Merged pull request inventory unavailable or malformed/);
+    assert.doesNotMatch(seqEls.get("merged-prs-wrap").innerHTML, /No merged pull requests/);
+
+    // Step 11: Deterministic delayed /api/state (both initial fetch AND state_notify pull started before parse error) MUST NOT restore VERIFIED CLEAR after invalidation
+    const pendingFetches = [];
+    const raceEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
+    let onRaceState = null;
+    let onRaceNotify = null;
+    initFactoryBoardClient({
+      Date: { now: () => refMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: {
+          getAttribute: (k) =>
+            k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+        },
+        activeElement: null,
+        getElementById: (id) => raceEls.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(ev, fn) {
+          if (ev === "state") onRaceState = fn;
+          if (ev === "state_notify") onRaceNotify = fn;
+        }
+      },
+      fetch: () =>
+        new Promise((resolve) => {
+          pendingFetches.push(resolve);
+        }),
+    });
+    // Initial /api/state is in-flight (pendingFetches[0]); SSE delivers seq:1 VERIFIED CLEAR, then state_notify starts a second pull (pendingFetches[1]), then parse error invalidates
+    assert.equal(pendingFetches.length, 1);
+    const clearEnvSeq1 = {
+      seq: 1,
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: healthyBase,
+    };
+    onRaceState({ data: JSON.stringify(clearEnvSeq1) });
+    assert.equal(raceEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    onRaceNotify();
+    assert.equal(pendingFetches.length, 2);
+    onRaceState({ data: "{broken-frame" });
+    assert.equal(raceEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(raceEls.get("error-banner").hidden, false);
+
+    // Now BOTH pre-invalidation delayed fetches resolve with seq:1 VERIFIED CLEAR -> MUST be rejected (UI stays UNAVAILABLE & error banner visible!)
+    pendingFetches[0](new Response(JSON.stringify(clearEnvSeq1), { status: 200 }));
+    pendingFetches[1](new Response(JSON.stringify(clearEnvSeq1), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(raceEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(raceEls.get("error-banner").hidden, false);
+    assert.doesNotMatch(raceEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+
+    // Same-sequence SSE replay after invalidation is also rejected, while a strictly newer post-invalidation pull recovers cleanly
+    onRaceState({ data: JSON.stringify(clearEnvSeq1) });
+    assert.equal(raceEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onRaceNotify();
+    assert.equal(pendingFetches.length, 3);
+    pendingFetches[2](new Response(JSON.stringify({ ...clearEnvSeq1, seq: 2 }), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(raceEls.get("attention-badge").textContent, "VERIFIED CLEAR");
   }
 
   // Structural diagnostics are preserved ONLY when snapshot is verified (unverified snapshot returns UNAVAILABLE only)

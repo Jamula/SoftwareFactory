@@ -5303,6 +5303,8 @@ export function initFactoryBoardClient(win) {
     sectionHtml: new Map(),
   };
   let hasRenderedSnapshot = false;
+  let invalidationEpoch = 0;
+  let invalidated = false;
 
   const el = (id) => doc.getElementById(id);
 
@@ -5360,6 +5362,8 @@ export function initFactoryBoardClient(win) {
       .join("");
 
   function invalidateBoardUi(bannerMsg, statusMsg, emptyMsg) {
+    invalidationEpoch += 1;
+    invalidated = true;
     state.envelope = null;
     clearReceiptExpiryTimer();
     const banner = el("error-banner");
@@ -5395,7 +5399,7 @@ export function initFactoryBoardClient(win) {
       return;
     }
     if (typeof next.seq === "number") {
-      if (next.seq < state.lastSeq) {
+      if (invalidated ? next.seq <= state.lastSeq : next.seq < state.lastSeq) {
         return;
       }
       state.lastSeq = next.seq;
@@ -5414,6 +5418,7 @@ export function initFactoryBoardClient(win) {
       render();
       if (next.snapshot) {
         hasRenderedSnapshot = true;
+        invalidated = false;
       }
     } catch {
       setSseState("error", "Render error");
@@ -5634,7 +5639,10 @@ export function initFactoryBoardClient(win) {
           typeof iss === "object" &&
           !Array.isArray(iss) &&
           Number.isSafeInteger(iss.number) &&
+          iss.number >= 1 &&
+          typeof iss.title === "string" &&
           Array.isArray(iss.linkedPullNumbers) &&
+          iss.linkedPullNumbers.every((n) => Number.isSafeInteger(n) && n >= 1) &&
           Array.isArray(iss.assignees) &&
           Array.isArray(iss.labels),
       );
@@ -5644,6 +5652,8 @@ export function initFactoryBoardClient(win) {
           typeof m === "object" &&
           !Array.isArray(m) &&
           typeof m.id === "string" &&
+          m.id.trim().length > 0 &&
+          typeof m.title === "string" &&
           Array.isArray(m.issues) &&
           m.issues.every(isRenderableIssue) &&
           m.eta &&
@@ -5657,6 +5667,8 @@ export function initFactoryBoardClient(win) {
           typeof pr === "object" &&
           !Array.isArray(pr) &&
           Number.isSafeInteger(pr.number) &&
+          pr.number >= 1 &&
+          typeof pr.title === "string" &&
           pr.ci &&
           typeof pr.ci === "object",
       );
@@ -5665,13 +5677,15 @@ export function initFactoryBoardClient(win) {
         pr &&
           typeof pr === "object" &&
           !Array.isArray(pr) &&
-          Number.isSafeInteger(pr.number),
+          Number.isSafeInteger(pr.number) &&
+          pr.number >= 1 &&
+          typeof pr.title === "string" &&
+          !Number.isNaN(parseStrictIsoMs(pr.mergedAt)),
       );
     const milestonesValid =
       Array.isArray(snap.milestones) && snap.milestones.every(isRenderableMilestone);
     const unassignedValid =
-      snap.unassignedIssues === undefined ||
-      (Array.isArray(snap.unassignedIssues) && snap.unassignedIssues.every(isRenderableIssue));
+      Array.isArray(snap.unassignedIssues) && snap.unassignedIssues.every(isRenderableIssue);
     const openPullsValid =
       Array.isArray(snap.openPulls) && snap.openPulls.every(isRenderableOpenPr);
     const mergedPullsValid =
@@ -6259,15 +6273,17 @@ export function initFactoryBoardClient(win) {
     render();
   });
 
-  const pullLatestState = () =>
-    fetchImpl("/api/state")
+  const pullLatestState = () => {
+    const reqEpoch = invalidationEpoch;
+    return fetchImpl("/api/state")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data) {
+        if (data && reqEpoch === invalidationEpoch) {
           applyEnvelope(data);
         }
       })
       .catch(() => {});
+  };
 
   const source = new EventSourceImpl("/events");
   source.addEventListener("open", () =>
@@ -6301,10 +6317,11 @@ export function initFactoryBoardClient(win) {
     void pullLatestState();
   });
 
+  const initialEpoch = invalidationEpoch;
   fetchImpl("/api/state")
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
-      if (data && !state.envelope) {
+      if (data && initialEpoch === invalidationEpoch && !state.envelope && !hasRenderedSnapshot) {
         applyEnvelope(data);
       }
     })
