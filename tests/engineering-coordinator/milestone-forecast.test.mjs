@@ -1316,6 +1316,30 @@ test('buildConsentedForecastTelemetry enforces privacy/cost boundaries and integ
   );
 });
 
+test('buildConsentedForecastTelemetry rejects synthetic receipts with a github-hosted runner', () => {
+  const observedAtMs = BASE_TIME + DAY_MS;
+  const result = buildConsentedForecastTelemetry({
+    record: createValidRecord(),
+    consent: makeConsent(),
+    consentContext: makeConsentContext(),
+    receiptId: 'forecast-runner-mismatch',
+    evidenceClass: 'synthetic-fixture',
+    observedAtMs,
+    provenance: {
+      runnerEnvironment: 'github-hosted',
+      calledWorkflowId: 'shadow-tests',
+      pinnedWorkflowSha: WORKFLOW_SHA,
+      headCommitSha: HEAD_C,
+      exactHeadVerified: false,
+      traceparent: TRACEPARENT
+    },
+    executionReceipt: makeExecutionReceipt({source: 'synthetic', observedMs: observedAtMs})
+  });
+  assert.equal(result.valid, false);
+  assert.equal(result.reason, 'SOURCE_PROVENANCE_MISMATCH');
+  assert.equal(result.receipt, null);
+});
+
 test('buildConsentedForecastTelemetry rejects privacy violations, unconsented categories, fabricated zero costs, and mismatched provenance', () => {
   const accepted = recordMilestoneOutcome(createValidRecord(), {
     status: 'accepted',

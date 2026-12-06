@@ -175,6 +175,9 @@ consumer telemetry receipt (`schemaVersion: 1`, `liveExport: false`,
   `verifyConsumerTelemetryConsent`, binds `repositoryId`, `policyCommitSha`, and
   `defaultBranch`, and requires `milestone-eta-drift` plus every populated
   execution/gate category (`CATEGORY_NOT_CONSENTED`).
+- **Source provenance**: synthetic fixtures require both the runner and
+  execution receipt source to be `synthetic`; verified outcomes require both
+  to be `github-hosted` and exact-head verification.
 - **Privacy boundary**: rejects forbidden privacy keys (`title`, `paths`, `body`,
   `author`, `prompt`, `secret`, etc.), secret-like patterns, proxies, and getters
   across all non-record telemetry inputs while validating `record` directly via

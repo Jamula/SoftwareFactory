@@ -1827,7 +1827,8 @@ export function buildConsentedForecastTelemetry(input) {
           input.executionReceipt.source !== 'github-hosted' ||
           prov.exactHeadVerified !== true)) ||
       (input.evidenceClass === 'synthetic-fixture' &&
-        input.executionReceipt.source !== 'synthetic')) {
+        (prov.runnerEnvironment !== 'synthetic' ||
+          input.executionReceipt.source !== 'synthetic'))) {
     return invalidTelemetryResult('SOURCE_PROVENANCE_MISMATCH');
   }
 
