@@ -8318,6 +8318,48 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     initMalformedFetches[0](new Response(JSON.stringify({ seq: "bad" }), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(initMalformedEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // 16f) Overlapping pull failure regression: Pull #1 (older) resolves seq:12 (VERIFIED CLEAR) advancing lastSeq, then Pull #2 (latest required refresh) returns 503 -> MUST fail closed to UNAVAILABLE (older pull did NOT satisfy latest notification!), then seq:13 recovers cleanly.
+    onNotifyEvent();
+    const overlapOlderPull = notifyFailFetches.at(-1);
+    onNotifyEvent();
+    const overlapLatestPull = notifyFailFetches.at(-1);
+    overlapOlderPull.resolve(new Response(JSON.stringify(notifyValidEnv(12)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    overlapLatestPull.resolve(new Response("Service Unavailable", { status: 503 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(notifyEls.get("sse-text").textContent, "State refresh failed");
+    assert.equal(notifyEls.get("error-banner").hidden, false);
+    // Strictly higher seq:13 recovers cleanly
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 13 }) });
+    notifyFailFetches.at(-1).resolve(new Response(JSON.stringify(notifyValidEnv(13)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // Announced targetSeq satisfaction: Pull #1 returns seq:15 satisfying announced seq:15 -> Pull #2 503 IS obsolete; whereas Pull #1 returning seq:14 (< announced seq:16) does NOT satisfy -> Pull #2 503 invalidates!
+    onNotifyEvent({ data: "{bad-notify-json" }); // malformed notify payload safely treated as unsequenced
+    const notifyTargetPull1 = notifyFailFetches.at(-1);
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 15 }) });
+    const notifyTargetPull2 = notifyFailFetches.at(-1);
+    notifyTargetPull1.resolve(new Response(JSON.stringify(notifyValidEnv(15)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    notifyTargetPull2.resolve(new Response("Service Unavailable", { status: 503 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    onNotifyEvent();
+    const notifyUnsatPull1 = notifyFailFetches.at(-1);
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 17 }) });
+    const notifyUnsatPull2 = notifyFailFetches.at(-1);
+    notifyUnsatPull1.resolve(new Response(JSON.stringify(notifyValidEnv(16)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    notifyUnsatPull2.resolve(new Response("Service Unavailable", { status: 503 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(17)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
   }
 
   // Structural diagnostics are preserved ONLY when snapshot is verified (unverified snapshot returns UNAVAILABLE only)

@@ -5306,6 +5306,8 @@ export function initFactoryBoardClient(win) {
   let invalidationEpoch = 0;
   let invalidated = false;
   let pullGeneration = 0;
+  let satisfiedPullGeneration = 0;
+  let pendingNotifyTargetSeq = null;
 
   const el = (id) => doc.getElementById(id);
 
@@ -6279,13 +6281,18 @@ export function initFactoryBoardClient(win) {
     render();
   });
 
-  const pullLatestState = () => {
+  const pullLatestState = (announcedSeq = null) => {
     pullGeneration += 1;
     const reqGen = pullGeneration;
     const reqEpoch = invalidationEpoch;
-    const reqSeq = state.lastSeq;
+    const targetSeq =
+      Number.isSafeInteger(announcedSeq) && announcedSeq >= 0 ? announcedSeq : null;
+    pendingNotifyTargetSeq = targetSeq;
     const isFailureObsolete = () =>
-      reqGen !== pullGeneration || reqEpoch !== invalidationEpoch || state.lastSeq > reqSeq;
+      reqGen !== pullGeneration ||
+      reqEpoch !== invalidationEpoch ||
+      satisfiedPullGeneration >= reqGen ||
+      (targetSeq !== null && state.lastSeq >= targetSeq);
     const failPull = () => {
       if (isFailureObsolete()) {
         return;
@@ -6329,6 +6336,13 @@ export function initFactoryBoardClient(win) {
           return;
         }
         applyEnvelope(data);
+        if (
+          reqEpoch === invalidationEpoch &&
+          !invalidated &&
+          (targetSeq === null || data.seq >= targetSeq)
+        ) {
+          satisfiedPullGeneration = Math.max(satisfiedPullGeneration, reqGen);
+        }
       })
       .catch(() => {
         failPull();
@@ -6358,11 +6372,36 @@ export function initFactoryBoardClient(win) {
     if (!isStaticPages) {
       setSseState("live", "Live SSE");
     }
+    const epochBefore = invalidationEpoch;
     applyEnvelope(parsed);
+    if (
+      epochBefore === invalidationEpoch &&
+      !invalidated &&
+      isValidEnvelopeShape(parsed) &&
+      (pendingNotifyTargetSeq === null || parsed.seq >= pendingNotifyTargetSeq)
+    ) {
+      satisfiedPullGeneration = Math.max(satisfiedPullGeneration, pullGeneration);
+    }
   });
-  source.addEventListener("state_notify", () => {
+  source.addEventListener("state_notify", (ev) => {
     setSseState(isStaticPages ? "" : "live", isStaticPages ? "Static Pages polling" : "Live SSE");
-    void pullLatestState();
+    let announcedSeq = null;
+    if (ev && typeof ev.data === "string" && ev.data.length > 0) {
+      try {
+        const parsedNotify = JSON.parse(ev.data);
+        if (
+          parsedNotify &&
+          typeof parsedNotify === "object" &&
+          Number.isSafeInteger(parsedNotify.seq) &&
+          parsedNotify.seq >= 0
+        ) {
+          announcedSeq = parsedNotify.seq;
+        }
+      } catch {
+        announcedSeq = null;
+      }
+    }
+    void pullLatestState(announcedSeq);
   });
 
   const initialEpoch = invalidationEpoch;
