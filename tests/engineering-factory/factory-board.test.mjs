@@ -6349,15 +6349,6 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
       { id: "empty-ms", issues: [null, { number: 201, state: "OPEN", labels: "bad" }, { number: 222, state: "OPEN", labels: "bad" }] },
       { id: "bad-ms", issues: "not-an-array" },
     ],
-    openPulls: [
-      ...allEightSnap.openPulls,
-      { ...allEightSnap.openPulls[0] }, // duplicate PR #101 must be deduplicated
-    ],
-    totals: {
-      ...allEightSnap.totals,
-      openPulls: allEightSnap.totals.openPulls + 1,
-      ciFailingPulls: allEightSnap.totals.ciFailingPulls + 1,
-    },
     unassignedIssues: [
       ...allEightSnap.unassignedIssues,
       allEightSnap.milestones[0].issues[0],
@@ -6365,7 +6356,10 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   };
 
   // Uncapped view verifies all 11 unique items in exact priority order
-  const fullOrdered = computeBoardAttentionSummary(allEightWithDupIssue, { maxItems: 20 });
+  const fullOrdered = computeBoardAttentionSummary(allEightWithDupIssue, {
+    maxItems: 20,
+    evalNowMs: refMs,
+  });
   assert.equal(fullOrdered.status, "attention-partial");
   assert.equal(fullOrdered.statusLabel, "ATTENTION · PARTIAL");
   assert.equal(fullOrdered.statusTone, "red");
@@ -6418,7 +6412,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   assert.match(fullOrdered.missingSignals.join(" | "), /spend attribution incomplete/i);
 
   // Default compact cap (8 items) discloses truncation explicitly
-  const capped = computeBoardAttentionSummary(allEightWithDupIssue);
+  const capped = computeBoardAttentionSummary(allEightWithDupIssue, { evalNowMs: refMs });
   assert.equal(capped.maxItems, 8);
   assert.equal(capped.totalCount, 11);
   assert.equal(capped.displayedCount, 8);
@@ -6530,7 +6524,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   );
   // Mark open issue labelsTruncated directly to exercise the non-partial labelsTruncated signal branch
   restPartialSnap.unassignedIssues[0].labelsTruncated = true;
-  const restPartialSummary = computeBoardAttentionSummary(restPartialSnap);
+  const restPartialSummary = computeBoardAttentionSummary(restPartialSnap, { evalNowMs: refMs });
   assert.equal(restPartialSummary.status, "partial-evidence");
   assert.equal(restPartialSummary.statusLabel, "PARTIAL EVIDENCE");
   assert.equal(restPartialSummary.verifiedClear, false);
@@ -6563,7 +6557,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
       hardStopReceipt: { ...validHardStop, paidUsageMicros: 10 },
     },
   );
-  const hsNoReceiptSummary = computeBoardAttentionSummary(partialMainUnknownSnap);
+  const hsNoReceiptSummary = computeBoardAttentionSummary(partialMainUnknownSnap, { evalNowMs: refMs });
   assert.equal(hsNoReceiptSummary.statusLabel, "ATTENTION · PARTIAL");
   assert.equal(hsNoReceiptSummary.items[0].category, "spend-violation");
   assert.equal(hsNoReceiptSummary.items[0].url, null);
@@ -6581,7 +6575,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
       gateSummary: { ...makeReceipt().gateSummary, coveredLines: null, totalLines: null, coveredBranches: null, totalBranches: null },
     }),
   };
-  const partialGateSummary = computeBoardAttentionSummary(partialGateSnap);
+  const partialGateSummary = computeBoardAttentionSummary(partialGateSnap, { evalNowMs: refMs });
   assert.equal(partialGateSummary.statusLabel, "PARTIAL EVIDENCE");
   assert.match(partialGateSummary.missingSignals.join(" | "), /Default-branch \(main\) CI check rollup unknown/);
   assert.match(partialGateSummary.missingSignals.join(" | "), /gate receipt is partial/);
@@ -7431,4 +7425,267 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.doesNotMatch(pagesEls.get("kpi-grid").innerHTML, /COMPLIANT/);
   assert.match(pagesEls.get("kpi-grid").innerHTML, /STALE/);
   pagesHost.stop();
+
+  // Exact-head regressions on 76e5c84 + live deployed GitHub Pages stale-header evidence:
+  // (A) Duplicate PR numbers fail closed to UNAVAILABLE (never silently skipping a later failing PR to VERIFIED CLEAR)
+  const dupPrFailingSecondSnap = {
+    ...makeHealthySnap(),
+    openPulls: [
+      {
+        number: 505,
+        title: "First passing duplicate",
+        isDraft: false,
+        url: "https://github.com/Jamula/SoftwareFactory/pull/505",
+        headRefName: "feat/a",
+        headSha: "1".repeat(40),
+        reviewStatus: "APPROVED",
+        mergeStateStatus: "CLEAN",
+        mergeQueue: { known: true, queued: false, state: null, position: null },
+        ci: { state: "PASS", total: 1, passed: 1, failed: 0, pending: 0, truncated: false },
+      },
+      {
+        number: 505,
+        title: "Second failing duplicate",
+        isDraft: false,
+        url: "https://github.com/Jamula/SoftwareFactory/pull/505",
+        headRefName: "feat/a",
+        headSha: "1".repeat(40),
+        reviewStatus: "CHANGES_REQUESTED",
+        mergeStateStatus: "DIRTY",
+        mergeQueue: { known: true, queued: false, state: null, position: null },
+        ci: { state: "FAIL", total: 1, passed: 0, failed: 1, pending: 0, truncated: false },
+      },
+    ],
+    totals: {
+      ...makeHealthySnap().totals,
+      openPulls: 2,
+      ciPassingPulls: 1,
+      ciFailingPulls: 1,
+      approvedPulls: 1,
+      queuedPulls: 0,
+    },
+  };
+  const dupPrRes = computeBoardAttentionSummary(dupPrFailingSecondSnap, { evalNowMs: refMs });
+  assert.equal(dupPrRes.status, "unavailable");
+  assert.equal(dupPrRes.statusLabel, "UNAVAILABLE");
+  assert.equal(dupPrRes.verifiedClear, false);
+
+  // (B) Without evalNowMs, receipt-derived gate/spend alerts are withheld rather than presented as current verified alerts
+  const omittedClockGateRes = computeBoardAttentionSummary(gateOnlyViolationSnap);
+  assert.equal(omittedClockGateRes.status, "partial-evidence");
+  assert.equal(omittedClockGateRes.statusLabel, "PARTIAL EVIDENCE");
+  assert.equal(omittedClockGateRes.freshnessVerified, false);
+  assert.equal(omittedClockGateRes.items.length, 0);
+  assert.match(omittedClockGateRes.missingSignals.join(" | "), /Evaluation clock omitted/);
+  assert.match(
+    omittedClockGateRes.missingSignals.join(" | "),
+    /Receipt-derived gate, spend, and quota claims withheld/,
+  );
+
+  // (C) Clock skew (evalNowMs < generatedAt, even when observedAtMs <= evalNowMs) propagates UNVERIFIED to KPI cards in both Canvas & Pages
+  const skewedEvalMs = refMs - 2_000;
+  const skewedReceiptsSnap = makeHealthySnap(
+    {},
+    {
+      telemetryReceipt: makeReceipt({
+        observedAtMs: refMs - 10_000,
+        executionReceipt: { ...makeReceipt().executionReceipt, observedMs: refMs - 10_000 },
+      }),
+      hardStopReceipt: { ...validHardStop, observedMs: refMs - 10_000 },
+    },
+  );
+  const skewedKpis = computeBoardKpiCards(skewedReceiptsSnap, "7d", BOARD_KPI_SLOS, skewedEvalMs);
+  assert.equal(skewedKpis[2].statusLabel, "UNVERIFIED");
+  assert.equal(skewedKpis[3].statusLabel, "UNVERIFIED");
+  assert.equal(skewedKpis[4].statusLabel, "UNVERIFIED");
+  assert.equal(skewedKpis[5].statusLabel, "UNVERIFIED");
+  const skewedEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
+  let onSkewState = null;
+  initFactoryBoardClient({
+    Date: { now: () => skewedEvalMs },
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout: () => {},
+    document: {
+      body: { getAttribute: () => "" },
+      activeElement: null,
+      getElementById: (id) => skewedEls.get(id),
+      createElement: () => makeStubEl(),
+    },
+    EventSource: class {
+      addEventListener(ev, fn) {
+        if (ev === "state") onSkewState = fn;
+      }
+    },
+    fetch: async () => new Response("{}", { status: 200 }),
+  });
+  onSkewState({
+    data: JSON.stringify({
+      seq: 1,
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: skewedReceiptsSnap,
+    }),
+  });
+  assert.equal(skewedEls.get("attention-badge").textContent, "PARTIAL EVIDENCE");
+  assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+  assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+  assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /COMPLIANT/);
+  assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /QUEUE CLEAR/);
+
+  // (D) Live deployed Static Pages stale-header & stale-inventory evidence (baked 2026-12-05T21:17:23Z opened at 2026-12-06T01:39:45Z)
+  const bakedIso = "2026-12-05T21:17:23Z";
+  const liveInspectIso = "2026-12-06T01:39:45Z";
+  let deployedClockMs = Date.parse(liveInspectIso);
+  const bakedEmptyPrSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: passRollup },
+      milestones: [{ number: 1, title: "M02 - Fast SoftwareFactory", state: "open" }],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: bakedIso },
+  );
+  const deployedEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
+  const deployedHost = createStaticPagesHost({
+    Date: { now: () => deployedClockMs },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout: () => {},
+    document: {
+      body: {
+        getAttribute: (k) =>
+          k === "data-static-pages" ? "true" : k === "data-repo" ? DEFAULT_REPO : "",
+      },
+      activeElement: null,
+      getElementById: (id) => deployedEls.get(id),
+      createElement: () => makeStubEl(),
+    },
+    fetch: async (url) => {
+      if (url === "./snapshot.json") {
+        return new Response(
+          JSON.stringify({
+            config: { repo: DEFAULT_REPO, intervalSeconds: 60 },
+            snapshot: bakedEmptyPrSnap,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/milestones")) {
+        return new Response(JSON.stringify([{ number: 1, title: "M02 - Fast SoftwareFactory", state: "open" }]), { status: 200 });
+      }
+      if (url.includes("/issues")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes("/pulls?state=open")) {
+        return new Response(
+          JSON.stringify([
+            { number: 228, title: "Live open PR 228", draft: false, html_url: "https://github.com/Jamula/SoftwareFactory/pull/228", created_at: liveInspectIso, updated_at: liveInspectIso, head: { ref: "feat/228", sha: "1".repeat(40) } },
+            { number: 229, title: "Live open PR 229", draft: false, html_url: "https://github.com/Jamula/SoftwareFactory/pull/229", created_at: liveInspectIso, updated_at: liveInspectIso, head: { ref: "feat/229", sha: "2".repeat(40) } },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/pulls?state=closed")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes("/check-runs")) {
+        return new Response(JSON.stringify({ total_count: 1, check_runs: [{ status: "completed", conclusion: "success" }] }), { status: 200 });
+      }
+      if (url.includes("/status")) {
+        return new Response(JSON.stringify({ state: "success", total_count: 0, statuses: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    },
+  });
+  initFactoryBoardClient(deployedHost);
+  await deployedHost.fetch("/api/state");
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Stale baked static snapshot MUST NOT claim Live SSE, fresh Source, or 0 live open PRs
+  assert.equal(deployedEls.get("sse-text").textContent, "Stale static snapshot");
+  assert.equal(deployedEls.get("sse-dot").className, "dot error");
+  assert.doesNotMatch(deployedEls.get("sse-text").textContent, /Live SSE/);
+  assert.equal(deployedEls.get("source-text").textContent, "Source: gh-graphql (baked static · stale)");
+  assert.equal(deployedEls.get("updated-text").textContent, "Stale snapshot from 2026-12-05 21:17:23 UTC");
+  assert.equal(deployedEls.get("error-banner").hidden, false);
+  assert.match(deployedEls.get("error-banner").textContent, /Stale snapshot \(last updated 2026-12-05 21:17:23 UTC\)/);
+  assert.equal(deployedEls.get("attention-badge").textContent, "STALE");
+  assert.doesNotMatch(deployedEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+  assert.match(deployedEls.get("milestones-grid").innerHTML, /Showing last-verified milestone inventory from stale snapshot/);
+  assert.match(
+    deployedEls.get("open-prs-wrap").innerHTML,
+    /No open pull requests in stale snapshot from 2026-12-05 21:17:23 UTC — live open PRs are unverified/,
+  );
+  assert.match(deployedEls.get("merged-prs-summary").textContent, /· stale/);
+
+  // After live browser REST refresh succeeds, header honestly reports Browser REST polling & shows PRs #228 and #229
+  await deployedHost.fetch("/api/refresh");
+  assert.equal(deployedEls.get("sse-text").textContent, "Browser REST polling");
+  assert.equal(deployedEls.get("sse-dot").className, "dot live");
+  assert.equal(deployedEls.get("source-text").textContent, "Source: github-rest");
+  assert.equal(deployedEls.get("updated-text").textContent, "Updated 2026-12-06 01:39:45 UTC");
+  assert.equal(deployedEls.get("error-banner").hidden, true);
+  assert.match(deployedEls.get("open-prs-wrap").innerHTML, /#228/);
+  assert.match(deployedEls.get("open-prs-wrap").innerHTML, /#229/);
+
+  // Also cover fresh baked static snapshot + unavailable static Pages transport labels
+  deployedClockMs = Date.parse(bakedIso) + 5_000;
+  const freshBakedEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
+  let onFreshBakedState = null;
+  let onFreshBakedOpen = null;
+  let onFreshBakedError = null;
+  let onFreshBakedNotify = null;
+  initFactoryBoardClient({
+    Date: { now: () => deployedClockMs },
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout: () => {},
+    document: {
+      body: {
+        getAttribute: (k) =>
+          k === "data-static-pages" ? "true" : k === "data-repo" ? DEFAULT_REPO : "",
+      },
+      activeElement: null,
+      getElementById: (id) => freshBakedEls.get(id),
+      createElement: () => makeStubEl(),
+    },
+    EventSource: class {
+      addEventListener(ev, fn) {
+        if (ev === "state") onFreshBakedState = fn;
+        if (ev === "open") onFreshBakedOpen = fn;
+        if (ev === "error") onFreshBakedError = fn;
+        if (ev === "state_notify") onFreshBakedNotify = fn;
+      }
+    },
+    fetch: async () => new Response("{}", { status: 404 }),
+  });
+  onFreshBakedOpen();
+  assert.equal(freshBakedEls.get("sse-text").textContent, "Static Pages polling");
+  onFreshBakedError();
+  assert.equal(freshBakedEls.get("sse-text").textContent, "REST refresh degraded");
+  onFreshBakedNotify();
+  assert.equal(freshBakedEls.get("sse-text").textContent, "Static Pages polling");
+  onFreshBakedState({
+    data: JSON.stringify({
+      seq: 1,
+      config: { repo: DEFAULT_REPO, intervalSeconds: 60, paused: false, status: "Auto-refreshing (60s)" },
+      snapshot: bakedEmptyPrSnap,
+    }),
+  });
+  assert.equal(freshBakedEls.get("sse-text").textContent, "Static snapshot");
+  assert.equal(freshBakedEls.get("source-text").textContent, "Source: gh-graphql (baked static)");
+  onFreshBakedState({
+    data: JSON.stringify({
+      seq: 2,
+      config: { repo: DEFAULT_REPO, intervalSeconds: 60, paused: false, status: "Auto-refreshing (60s)" },
+      snapshot: buildUnavailableSnapshot({
+        repo: DEFAULT_REPO,
+        generatedAt: bakedIso,
+        error: { code: "OFFLINE", message: "offline" },
+        previousSnapshot: null,
+      }),
+    }),
+  });
+  assert.equal(freshBakedEls.get("sse-text").textContent, "Unavailable (Static Pages)");
+  deployedHost.stop();
 });

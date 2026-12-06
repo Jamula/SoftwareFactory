@@ -3669,6 +3669,10 @@ export function computeBoardKpiCards(
     tf === "30d" ? "Last 30d" : tf === "90d" ? "Last 90d" : tf === "all" ? "All" : "This week (7d)";
   const parsedRef = parseStrictIsoMs(snapshot.generatedAt);
   const refTimeValid = !Number.isNaN(parsedRef);
+  const hasEvalNow = evalNowMs !== null && evalNowMs !== undefined;
+  const evalClockValid = !hasEvalNow || (Number.isSafeInteger(evalNowMs) && evalNowMs >= 0);
+  const kpiClockUnverified =
+    hasEvalNow && (!evalClockValid || !refTimeValid || evalNowMs < parsedRef);
   const windowDays = tf === "30d" ? 30 : tf === "90d" ? 90 : 7;
   const cutoffMs = refTimeValid ? parsedRef - windowDays * 86_400_000 : Number.NaN;
 
@@ -3721,7 +3725,7 @@ export function computeBoardKpiCards(
   const consumerPolicyVerified = !repoIdConflict && (isFactoryRepo || verifiedPolicy !== null);
 
   const receiptCheck =
-    policyCheck.status === "invalid" || repoIdConflict
+    policyCheck.status === "invalid" || repoIdConflict || kpiClockUnverified
       ? { status: "invalid", receipt: null }
       : validateBoardTelemetryReceipt(readOwnPlainProp(snapshot, "telemetryReceipt"), {
           repoSlug: snapshot.repo,
@@ -3739,14 +3743,15 @@ export function computeBoardKpiCards(
   const verifiedReceipt = receiptCheck.status === "verified" ? receiptCheck.receipt : null;
   const verifiedGateSummary = verifiedReceipt ? verifiedReceipt.gateSummary : null;
   const verifiedBilling = verifiedReceipt ? verifiedReceipt.billingAttribution : null;
-  const hardStopCheck = repoIdConflict
-    ? { status: "invalid", receipt: null }
-    : validateBoardHardStopReceipt(readOwnPlainProp(snapshot, "hardStopReceipt"), {
-        refTimeValid,
-        parsedRef,
-        evalNowMs,
-        slos,
-      });
+  const hardStopCheck =
+    repoIdConflict || kpiClockUnverified
+      ? { status: "invalid", receipt: null }
+      : validateBoardHardStopReceipt(readOwnPlainProp(snapshot, "hardStopReceipt"), {
+          refTimeValid,
+          parsedRef,
+          evalNowMs,
+          slos,
+        });
   const hardStopOk = !snapshot.stale && hardStopCheck.status === "verified";
   const hardStopViolation = !snapshot.stale && hardStopCheck.status === "violation";
   const hardStopStale = hardStopCheck.status === "stale";
@@ -3963,6 +3968,15 @@ export function computeBoardKpiCards(
       statusTone: "muted",
       sub: `Snapshot stale · ${ciSloText}`,
     };
+  } else if (kpiClockUnverified) {
+    ciCard = {
+      id: "ci-health",
+      label: "CI & Default-Branch Health",
+      value: "Unverified",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `Evaluation clock unverified · ${ciSloText}`,
+    };
   } else if (mainState === "FAIL" || t.ciFailingPulls > 0) {
     const failVal =
       mainState === "FAIL" && t.ciFailingPulls > 0
@@ -4040,6 +4054,15 @@ export function computeBoardKpiCards(
       statusLabel: "STALE",
       statusTone: "muted",
       sub: `Snapshot stale · ${mergeSloText} eligible->merge`,
+    };
+  } else if (kpiClockUnverified) {
+    reviewQueueCard = {
+      id: "review-queue",
+      label: "Review & Merge Queue",
+      value: "Unverified",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `Evaluation clock unverified · ${mergeSloText} eligible->merge`,
     };
   } else if (changesReqCount > 0 || conflictCount > 0) {
     reviewQueueCard = {
@@ -4344,6 +4367,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     statusTone: "muted",
     verifiedClear: false,
     complete: false,
+    freshnessVerified: false,
     stale: false,
     partial: false,
     maxItems: cap,
@@ -4412,7 +4436,8 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     typeof snapshot.repo !== "string" ||
     !REPO_SLUG_PATTERN.test(snapshot.repo.trim()) ||
     !isValidBoardTotals(snapshot.totals, snapshot.openPulls, snapshot.mainBranch, snapshot.source) ||
-    snapshot.openPulls.some((pr) => !Number.isSafeInteger(pr.number) || pr.number < 1)
+    snapshot.openPulls.some((pr) => !Number.isSafeInteger(pr.number) || pr.number < 1) ||
+    new Set(snapshot.openPulls.map((pr) => pr.number)).size !== snapshot.openPulls.length
   ) {
     return unavailable(maxItems);
   }
@@ -4462,6 +4487,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
       "Evaluation clock omitted — snapshot and receipt freshness cannot be verified.";
   }
   const isStale = snapshot.stale === true || agedStaleReason !== null;
+  const freshnessVerified = !isStale && freshnessUnverifiedReason === null;
   const isFactoryRepo = repo.toLowerCase() === slos.defaultRepo.toLowerCase();
   const expectedRepoId = resolveExpectedRepoId(isFactoryRepo, snapshot.repositoryId, slos);
   const repoIdConflict =
@@ -4481,10 +4507,12 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   const verifiedPolicy = policyCheck.status === "verified" ? policyCheck.policy : null;
   const consumerPolicyVerified = !repoIdConflict && (isFactoryRepo || verifiedPolicy !== null);
 
+  const rawTelemetryReceipt = readOwnPlainProp(snapshot, "telemetryReceipt");
+  const rawHardStopReceipt = readOwnPlainProp(snapshot, "hardStopReceipt");
   const receiptCheck =
-    policyCheck.status === "invalid" || repoIdConflict
+    !freshnessVerified || policyCheck.status === "invalid" || repoIdConflict
       ? { status: "invalid", receipt: null }
-      : validateBoardTelemetryReceipt(readOwnPlainProp(snapshot, "telemetryReceipt"), {
+      : validateBoardTelemetryReceipt(rawTelemetryReceipt, {
           repoSlug: repo,
           isFactoryRepo,
           expectedRepoId,
@@ -4497,20 +4525,22 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
           slos,
         });
   const receiptStatus = receiptCheck.status;
-  const verifiedReceipt = !isStale && receiptCheck.status === "verified" ? receiptCheck.receipt : null;
+  const verifiedReceipt =
+    freshnessVerified && receiptCheck.status === "verified" ? receiptCheck.receipt : null;
   const verifiedGateSummary = verifiedReceipt ? verifiedReceipt.gateSummary : null;
   const verifiedBilling = verifiedReceipt ? verifiedReceipt.billingAttribution : null;
 
-  const hardStopCheck = repoIdConflict
-    ? { status: "invalid", receipt: null }
-    : validateBoardHardStopReceipt(readOwnPlainProp(snapshot, "hardStopReceipt"), {
-        refTimeValid,
-        parsedRef,
-        evalNowMs,
-        slos,
-      });
-  const hardStopOk = !isStale && hardStopCheck.status === "verified";
-  const hardStopViolation = !isStale && hardStopCheck.status === "violation";
+  const hardStopCheck =
+    !freshnessVerified || repoIdConflict
+      ? { status: "invalid", receipt: null }
+      : validateBoardHardStopReceipt(rawHardStopReceipt, {
+          refTimeValid,
+          parsedRef,
+          evalNowMs,
+          slos,
+        });
+  const hardStopOk = freshnessVerified && hardStopCheck.status === "verified";
+  const hardStopViolation = freshnessVerified && hardStopCheck.status === "violation";
   const hardStopStale = hardStopCheck.status === "stale";
 
   const items = [];
@@ -4672,15 +4702,10 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     });
   }
 
-  // Priorities 4-7: Open PR conditions, deduplicated by PR number at highest priority
-  const seenPrNumbers = new Set();
+  // Priorities 4-7: Open PR conditions, deduplicated per PR at highest priority
   const prCandidates = [];
   for (const pr of snapshot.openPulls) {
     const prNum = pr.number;
-    if (seenPrNumbers.has(prNum)) {
-      continue;
-    }
-    seenPrNumbers.add(prNum);
     const isDraft = pr.isDraft === true;
     const conditions = [];
     if (pr.ci.state === "FAIL") {
@@ -4794,6 +4819,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
         continue;
       }
       if (seenIssueNumbers.has(issNum)) {
+        issueInventoryIncomplete = true;
         continue;
       }
       seenIssueNumbers.add(issNum);
@@ -4999,7 +5025,12 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   if (!consumerPolicyVerified) {
     missingSignals.push("Authoritative repository policy unavailable.");
   }
-  if (!isStale) {
+  if (!isStale && !freshnessVerified && (rawTelemetryReceipt !== null && rawTelemetryReceipt !== undefined || rawHardStopReceipt !== null && rawHardStopReceipt !== undefined)) {
+    missingSignals.push(
+      "Receipt-derived gate, spend, and quota claims withheld because evaluation clock freshness is unverified.",
+    );
+  }
+  if (freshnessVerified) {
     if (receiptStatus === "stale") {
       missingSignals.push("Coverage, gate, and spend telemetry receipt is stale (>24h).");
     } else if (verifiedGateSummary === null) {
@@ -5109,6 +5140,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     statusTone,
     verifiedClear,
     complete,
+    freshnessVerified,
     stale: isStale,
     partial: isPartial,
     maxItems,
@@ -5158,6 +5190,7 @@ export function initFactoryBoardClient(win) {
   const fetchImpl = win.fetch;
   const EventSourceImpl = win.EventSource;
   const boardToken = doc.body.getAttribute("data-board-token") || "";
+  const isStaticPages = doc.body.getAttribute("data-static-pages") === "true";
   const nowFn = win.Date && typeof win.Date.now === "function" ? () => win.Date.now() : Date.now;
   const setTimer = typeof win.setTimeout === "function" ? win.setTimeout.bind(win) : setTimeout;
   const clearTimer =
@@ -5410,18 +5443,59 @@ export function initFactoryBoardClient(win) {
       return;
     }
 
-    el("source-text").textContent = "Source: " + snap.source;
+    const t = snap.totals;
+    const evalNowMs = nowFn();
+    const cfgIntervalSeconds =
+      Number.isSafeInteger(cfg.intervalSeconds) &&
+      cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+      cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
+        ? cfg.intervalSeconds
+        : null;
+    const attentionSummary = computeBoardAttentionSummary(snap, {
+      evalNowMs,
+      paused: Boolean(cfg.paused),
+      intervalSeconds: cfgIntervalSeconds,
+    });
+    const effectiveStale = Boolean(snap.stale || attentionSummary.stale);
+    const effectiveSnap =
+      effectiveStale && !snap.stale ? { ...snap, stale: true } : snap;
+
+    const isBakedStatic =
+      isStaticPages && snap.source !== "github-rest" && snap.source !== "unavailable";
+    el("source-text").textContent = isBakedStatic
+      ? "Source: " + snap.source + (effectiveStale ? " (baked static · stale)" : " (baked static)")
+      : "Source: " + snap.source + (effectiveStale ? " (stale)" : "");
     el("updated-text").textContent =
-      (snap.stale ? "Stale snapshot from " : "Updated ") + fmtTime(snap.generatedAt);
+      (effectiveStale ? "Stale snapshot from " : "Updated ") + fmtTime(snap.generatedAt);
+
+    if (isStaticPages) {
+      if (!snap.verified || !t) {
+        setSseState("error", "Unavailable (Static Pages)");
+      } else if (effectiveStale) {
+        setSseState("error", "Stale static snapshot");
+      } else if (snap.source === "github-rest") {
+        setSseState("live", "Browser REST polling");
+      } else {
+        setSseState("", "Static snapshot");
+      }
+    } else if (effectiveStale) {
+      setSseState("error", "Stale snapshot (SSE)");
+    }
 
     const banner = el("error-banner");
     const notices = [];
     if (!snap.ok && snap.error) {
       notices.push(
-        (snap.stale ? "Degraded (showing last verified snapshot) — " : "Snapshot unavailable — ") +
+        (effectiveStale ? "Degraded (showing last verified snapshot) — " : "Snapshot unavailable — ") +
           snap.error.code +
           ": " +
           snap.error.message,
+      );
+    } else if (effectiveStale) {
+      notices.push(
+        "Stale snapshot (last updated " +
+          fmtTime(snap.generatedAt) +
+          ") — displayed KPIs, milestones, and PR inventory may be out of date.",
       );
     }
     if (snap.partial) {
@@ -5544,25 +5618,7 @@ export function initFactoryBoardClient(win) {
       updateSectionHtml("attention-wrap", itemsHtml + truncHtml + missingHtml);
     };
 
-    const t = snap.totals;
-    const evalNowMs = nowFn();
-    const cfgIntervalSeconds =
-      Number.isSafeInteger(cfg.intervalSeconds) &&
-      cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
-      cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
-        ? cfg.intervalSeconds
-        : null;
-    const attentionSummary = computeBoardAttentionSummary(snap, {
-      evalNowMs,
-      paused: Boolean(cfg.paused),
-      intervalSeconds: cfgIntervalSeconds,
-    });
-    if (attentionSummary.stale && !snap.stale) {
-      el("updated-text").textContent = "Stale snapshot from " + fmtTime(snap.generatedAt);
-    }
     renderAttentionSection(attentionSummary, snap.repo);
-    const effectiveSnap =
-      attentionSummary.stale && !snap.stale ? { ...snap, stale: true } : snap;
     if (!snap.verified || !t) {
       clearReceiptExpiryTimer();
       mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
@@ -5584,9 +5640,10 @@ export function initFactoryBoardClient(win) {
     );
     const activeTfLabel = timeframeLabel(state.prTimeframe);
     const mergedIncomplete = isWindowIncomplete(snap, state.prTimeframe);
+    const staleTag = effectiveStale ? " · stale" : "";
     mergedSummaryEl.textContent = mergedIncomplete
-      ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled)"
-      : "Recently Updated Merged Pull Requests (" + scopedMerged.length + ")";
+      ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled" + staleTag + ")"
+      : "Recently Updated Merged Pull Requests (" + scopedMerged.length + staleTag + ")";
 
     el("kpi-grid").innerHTML = renderKpiCardsHtml(
       computeBoardKpiCards(effectiveSnap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
@@ -5794,10 +5851,16 @@ export function initFactoryBoardClient(win) {
       uOpen > 0
         ? [...activeMilestoneCards, unassignedCardHtml, ...bottomMilestoneCards]
         : [...activeMilestoneCards, ...bottomMilestoneCards, unassignedCardHtml];
+    const staleMilestoneBanner = effectiveStale
+      ? '<div class="stale-inventory-note">Showing last-verified milestone inventory from stale snapshot (' +
+        esc(fmtTime(snap.generatedAt)) +
+        ") — current issue and PR counts are unverified.</div>"
+      : "";
     const milestonesHtml =
       orderedCards.filter(Boolean).length === 0
-        ? '<div class="empty-state">No milestones or issues found for this repository.</div>'
-        : orderedCards.join("");
+        ? staleMilestoneBanner +
+          '<div class="empty-state">No milestones or issues found for this repository.</div>'
+        : staleMilestoneBanner + orderedCards.join("");
 
     updateSectionHtml("milestones-grid", milestonesHtml, (grid) => {
       grid.querySelectorAll("details.issue-drawer").forEach((d) => {
@@ -5822,10 +5885,20 @@ export function initFactoryBoardClient(win) {
       return true;
     });
 
+    const staleOpenPrBanner = effectiveStale
+      ? '<div class="stale-inventory-note">Showing last-verified open pull requests from stale snapshot (' +
+        esc(fmtTime(snap.generatedAt)) +
+        ") — live PR inventory is unverified.</div>"
+      : "";
     const openPrsHtml =
       filteredPrs.length === 0
-        ? '<div class="empty-state">No open pull requests match the current filter.</div>'
-        : "<table><thead><tr>" +
+        ? effectiveStale
+          ? '<div class="empty-state">No open pull requests in stale snapshot from ' +
+            esc(fmtTime(snap.generatedAt)) +
+            " — live open PRs are unverified.</div>"
+          : '<div class="empty-state">No open pull requests match the current filter.</div>'
+        : staleOpenPrBanner +
+          "<table><thead><tr>" +
           "<th>PR</th><th>Milestone</th><th>Branch</th><th>CI Checks</th><th>Review</th><th>Merge / Queue</th>" +
           "</tr></thead><tbody>" +
           filteredPrs
@@ -5983,19 +6056,25 @@ export function initFactoryBoardClient(win) {
       .catch(() => {});
 
   const source = new EventSourceImpl("/events");
-  source.addEventListener("open", () => setSseState("live", "Live SSE"));
-  source.addEventListener("error", () => setSseState("error", "Reconnecting…"));
+  source.addEventListener("open", () =>
+    setSseState(isStaticPages ? "" : "live", isStaticPages ? "Static Pages polling" : "Live SSE"),
+  );
+  source.addEventListener("error", () =>
+    setSseState("error", isStaticPages ? "REST refresh degraded" : "Reconnecting…"),
+  );
   source.addEventListener("state", (ev) => {
     try {
       const parsed = JSON.parse(ev.data);
-      setSseState("live", "Live SSE");
+      if (!isStaticPages) {
+        setSseState("live", "Live SSE");
+      }
       applyEnvelope(parsed);
     } catch {
       setSseState("error", "Stream parse error");
     }
   });
   source.addEventListener("state_notify", () => {
-    setSseState("live", "Live SSE");
+    setSseState(isStaticPages ? "" : "live", isStaticPages ? "Static Pages polling" : "Live SSE");
     void pullLatestState();
   });
 
@@ -6147,6 +6226,8 @@ export function renderBoardHtml({
     code, .mono { font-family: var(--font-mono, "SFMono-Regular", Consolas, "Liberation Mono", monospace); font-size: var(--text-code-inline, 12px); }
     .banner { border: 1px solid var(--board-red); background: var(--board-red-soft); color: var(--board-red); border-radius: 8px; padding: 10px 14px; font-size: 13px; }
     .banner[hidden] { display: none; }
+    .stale-inventory-note { border: 1px solid var(--board-red); background: var(--board-red-soft); color: var(--board-red); border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: var(--font-weight-semibold, 600); }
+    .milestones-grid > .stale-inventory-note { grid-column: 1 / -1; }
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
     .kpi-card { border: 1px solid var(--board-border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
