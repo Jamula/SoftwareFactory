@@ -5382,15 +5382,16 @@ export function initFactoryBoardClient(win) {
     updateSectionHtml("merged-prs-wrap", emptyHtml);
   }
 
+  const validObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
+  const isValidEnvelopeShape = (next) =>
+    validObj(next) &&
+    Number.isSafeInteger(next.seq) &&
+    next.seq >= 0 &&
+    (next.config === undefined || next.config === null || validObj(next.config)) &&
+    (next.snapshot === undefined || next.snapshot === null || validObj(next.snapshot));
+
   function applyEnvelope(next) {
-    const validObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
-    if (
-      !validObj(next) ||
-      !Number.isSafeInteger(next.seq) ||
-      next.seq < 0 ||
-      (next.config !== undefined && next.config !== null && !validObj(next.config)) ||
-      (next.snapshot !== undefined && next.snapshot !== null && !validObj(next.snapshot))
-    ) {
+    if (!isValidEnvelopeShape(next)) {
       setSseState("error", "Malformed update");
       invalidateBoardUi(
         "Malformed board update received — displayed state is unverified.",
@@ -6283,10 +6284,10 @@ export function initFactoryBoardClient(win) {
     const reqGen = pullGeneration;
     const reqEpoch = invalidationEpoch;
     const reqSeq = state.lastSeq;
-    const isObsolete = () =>
+    const isFailureObsolete = () =>
       reqGen !== pullGeneration || reqEpoch !== invalidationEpoch || state.lastSeq > reqSeq;
     const failPull = () => {
-      if (isObsolete()) {
+      if (isFailureObsolete()) {
         return;
       }
       setSseState("error", "State refresh failed");
@@ -6298,7 +6299,7 @@ export function initFactoryBoardClient(win) {
     };
     return fetchImpl("/api/state")
       .then((r) => {
-        if (isObsolete()) {
+        if (reqEpoch !== invalidationEpoch) {
           return null;
         }
         if (!r || !r.ok) {
@@ -6314,10 +6315,20 @@ export function initFactoryBoardClient(win) {
         );
       })
       .then((outcome) => {
-        if (!outcome || isObsolete()) {
+        if (!outcome || reqEpoch !== invalidationEpoch) {
           return;
         }
-        applyEnvelope(outcome.data);
+        const data = outcome.data;
+        if (!isValidEnvelopeShape(data)) {
+          if (!isFailureObsolete()) {
+            applyEnvelope(data);
+          }
+          return;
+        }
+        if (reqGen !== pullGeneration && data.seq <= state.lastSeq) {
+          return;
+        }
+        applyEnvelope(data);
       })
       .catch(() => {
         failPull();

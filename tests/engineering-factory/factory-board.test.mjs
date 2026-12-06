@@ -8183,6 +8183,66 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     notifyFailFetches.at(-1).resolve(new Response(JSON.stringify(notifyValidEnv(7)), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // 16d) Both-order higher-seq race: older Pull #1 returns valid seq:9 (failing CI) AFTER newer Pull #2 rendered seq:8 (VERIFIED CLEAR) -> MUST accept seq:9 failing CI!
+    const failingCiSeqSnap = makeHealthySnap({
+      openPulls: [
+        {
+          number: 950,
+          title: "Newer failing PR on seq 9",
+          isDraft: false,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/950",
+          headRefName: "fix/950",
+          headSha: "9".repeat(40),
+          reviewDecision: "APPROVED",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: null,
+          checkRollup: { state: "FAILURE", totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "FAILURE" }] },
+        },
+      ],
+    });
+    const notifyFailingEnv = (seq) => ({
+      seq,
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: failingCiSeqSnap,
+    });
+    // Order A: Pull #2 (seq:8 VERIFIED CLEAR) settles first, then earlier Pull #1 (seq:9 FAIL) settles second -> accepts seq:9!
+    onNotifyEvent();
+    const olderHigherSeqPull = notifyFailFetches.at(-1);
+    onNotifyEvent();
+    const newerLowerSeqPull = notifyFailFetches.at(-1);
+    newerLowerSeqPull.resolve(new Response(JSON.stringify(notifyValidEnv(8)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    olderHigherSeqPull.resolve(new Response(JSON.stringify(notifyFailingEnv(9)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "NEEDS ATTENTION");
+    assert.match(notifyEls.get("attention-wrap").innerHTML, /PR #950/);
+    assert.match(notifyEls.get("open-prs-wrap").innerHTML, /#950/);
+
+    // Order B: Earlier Pull #1 (seq:11 FAIL) settles first, then newer Pull #2 (seq:10 VERIFIED CLEAR) settles second -> stays at seq:11 FAIL!
+    onNotifyEvent();
+    const orderBPull1 = notifyFailFetches.at(-1);
+    onNotifyEvent();
+    const orderBPull2 = notifyFailFetches.at(-1);
+    orderBPull1.resolve(new Response(JSON.stringify(notifyFailingEnv(11)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "NEEDS ATTENTION");
+    orderBPull2.resolve(new Response(JSON.stringify(notifyValidEnv(10)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "NEEDS ATTENTION");
+    assert.match(notifyEls.get("attention-wrap").innerHTML, /PR #950/);
+    // Also verify same-seq older pull (seq:11 VERIFIED CLEAR) is rejected when reqGen !== pullGeneration
+    onNotifyEvent();
+    const orderBSameSeqOld = notifyFailFetches.at(-1);
+    onNotifyEvent();
+    const orderBNewer = notifyFailFetches.at(-1);
+    orderBNewer.resolve(new Response(JSON.stringify(notifyFailingEnv(11)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    orderBSameSeqOld.resolve(new Response(JSON.stringify(notifyValidEnv(11)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "NEEDS ATTENTION");
+    assert.match(notifyEls.get("attention-wrap").innerHTML, /PR #950/);
   }
 
   // Structural diagnostics are preserved ONLY when snapshot is verified (unverified snapshot returns UNAVAILABLE only)
