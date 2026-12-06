@@ -2930,12 +2930,28 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   bodyEl.setAttribute("data-board-token", "tok-123");
 
   const sseHandlers = new Map();
+  let fakeNowMs = Date.parse("2026-11-27T03:00:00Z");
   class FakeEventSource {
     constructor(url) {
       this.url = url;
     }
     addEventListener(ev, fn) {
-      sseHandlers.set(ev, fn);
+      if (ev === "state") {
+        sseHandlers.set(ev, (payload) => {
+          try {
+            const parsed = JSON.parse(payload?.data ?? "");
+            const genMs = Date.parse(parsed?.snapshot?.generatedAt ?? "");
+            if (!Number.isNaN(genMs)) {
+              fakeNowMs = genMs;
+            }
+          } catch {
+            // Keep existing clock on intentionally malformed JSON test payloads
+          }
+          return fn(payload);
+        });
+      } else {
+        sseHandlers.set(ev, fn);
+      }
     }
   }
 
@@ -2946,6 +2962,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   };
 
   const fakeWin = {
+    Date: { now: () => fakeNowMs },
     document: {
       activeElement: null,
       body: bodyEl,
@@ -6129,7 +6146,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
       hardStopReceipt: validHardStop,
     },
   );
-  const clearSummary = computeBoardAttentionSummary(clearSnap);
+  const clearSummary = computeBoardAttentionSummary(clearSnap, { evalNowMs: refMs });
   assert.equal(clearSummary.status, "verified-clear");
   assert.equal(clearSummary.statusLabel, "VERIFIED CLEAR");
   assert.equal(clearSummary.statusTone, "blue");
@@ -6138,6 +6155,16 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   assert.equal(clearSummary.totalCount, 0);
   assert.deepEqual(clearSummary.items, []);
   assert.deepEqual(clearSummary.missingSignals, []);
+
+  // Omitted evalNowMs fails closed (age is unverifiable -> never VERIFIED CLEAR)
+  const omittedClockSummary = computeBoardAttentionSummary(clearSnap);
+  assert.equal(omittedClockSummary.status, "partial-evidence");
+  assert.equal(omittedClockSummary.statusLabel, "PARTIAL EVIDENCE");
+  assert.equal(omittedClockSummary.verifiedClear, false);
+  assert.match(
+    omittedClockSummary.missingSignals.join(" | "),
+    /Evaluation clock omitted — snapshot and receipt freshness cannot be verified/,
+  );
 
   // Evaluation-time expiry: >60s hard-stop expires on fresh snapshot (-> PARTIAL EVIDENCE); >24h snapshot age expires to STALE; stale telemetry receipt on fresh snapshot -> PARTIAL EVIDENCE
   const expiredHardStopSummary = computeBoardAttentionSummary(clearSnap, {
@@ -6433,7 +6460,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
       hardStopReceipt: validHardStop,
     },
   );
-  const reviewOnlySummary = computeBoardAttentionSummary(completeReviewReqSnap);
+  const reviewOnlySummary = computeBoardAttentionSummary(completeReviewReqSnap, { evalNowMs: refMs });
   assert.equal(reviewOnlySummary.status, "needs-attention");
   assert.equal(reviewOnlySummary.statusLabel, "NEEDS ATTENTION");
   assert.equal(reviewOnlySummary.statusTone, "");
@@ -6447,7 +6474,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
       { ...completeReviewReqSnap.openPulls[0], reviewStatus: "CHANGES_REQUESTED" },
     ],
   };
-  const completeRedSummary = computeBoardAttentionSummary(completeRedSnap);
+  const completeRedSummary = computeBoardAttentionSummary(completeRedSnap, { evalNowMs: refMs });
   assert.equal(completeRedSummary.status, "needs-attention");
   assert.equal(completeRedSummary.statusLabel, "NEEDS ATTENTION");
   assert.equal(completeRedSummary.statusTone, "red");
@@ -6597,7 +6624,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
       }),
     },
   );
-  assert.equal(computeBoardAttentionSummary(consumerClearSnap).statusLabel, "VERIFIED CLEAR");
+  assert.equal(computeBoardAttentionSummary(consumerClearSnap, { evalNowMs: refMs }).statusLabel, "VERIFIED CLEAR");
   // Conflicting repositoryId fails closed on receipts & policy
   assert.equal(
     computeBoardAttentionSummary({ ...consumerClearSnap, repositoryId: BOARD_KPI_SLOS.defaultRepoId })
@@ -6649,9 +6676,12 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
       }),
     },
   );
-  const twoUnknownSummary = computeBoardAttentionSummary(twoUnknownPrsSnap);
+  const twoUnknownSummary = computeBoardAttentionSummary(twoUnknownPrsSnap, { evalNowMs: refMs });
   assert.equal(twoUnknownSummary.statusLabel, "ATTENTION · PARTIAL");
-  assert.match(twoUnknownSummary.items[0].detail, /1 policy gate bypass$/);
+  assert.match(twoUnknownSummary.items[0].detail, /1 policy gate bypass · Verified receipt/);
+  assert.equal(twoUnknownSummary.items[0].url, null);
+  assert.equal(twoUnknownSummary.items[0].evidenceLinkUnavailable, true);
+  assert.match(twoUnknownSummary.items[0].detail, /No direct GitHub gate-receipt evidence link available in metadata/);
   assert.deepEqual(
     twoUnknownSummary.items.filter((i) => i.category === "issue-label-attention").map((i) => i.entityKey),
     ["issue:20", "issue:30"],
@@ -6800,10 +6830,12 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
     const initIdx = pagesClientJs.lastIndexOf("\ninitFactoryBoardClient(");
     const evalPagesAttention = new Function(
       "snap",
-      `${pagesClientJs.slice(0, initIdx)}\nreturn computeBoardAttentionSummary(snap);`,
+      "opts",
+      `${pagesClientJs.slice(0, initIdx)}\nreturn computeBoardAttentionSummary(snap, opts);`,
     );
-    assert.equal(evalPagesAttention(clearSnap).statusLabel, "VERIFIED CLEAR");
-    assert.equal(evalPagesAttention(allEightWithDupIssue).truncated, true);
+    assert.equal(evalPagesAttention(clearSnap, { evalNowMs: refMs }).statusLabel, "VERIFIED CLEAR");
+    assert.equal(evalPagesAttention(clearSnap).statusLabel, "PARTIAL EVIDENCE");
+    assert.equal(evalPagesAttention(allEightWithDupIssue, { evalNowMs: refMs }).truncated, true);
   } finally {
     rmSync(pagesDir, { recursive: true, force: true });
   }
@@ -6819,9 +6851,11 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
     const invokeIdx = loopbackClientJs.lastIndexOf("\n(function initFactoryBoardClient");
     const evalLoopbackAttention = new Function(
       "snap",
-      `${loopbackClientJs.slice(0, invokeIdx)}\nreturn computeBoardAttentionSummary(snap);`,
+      "opts",
+      `${loopbackClientJs.slice(0, invokeIdx)}\nreturn computeBoardAttentionSummary(snap, opts);`,
     );
-    assert.equal(evalLoopbackAttention(clearSnap).statusLabel, "VERIFIED CLEAR");
+    assert.equal(evalLoopbackAttention(clearSnap, { evalNowMs: refMs }).statusLabel, "VERIFIED CLEAR");
+    assert.equal(evalLoopbackAttention(clearSnap).statusLabel, "PARTIAL EVIDENCE");
     assert.equal(typeof uiClient.computeBoardAttentionSummary, "function");
     assert.equal(typeof uiClient.safeGitHubRepoUrl, "function");
   } finally {
@@ -7035,7 +7069,34 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.match(quotaRes.items[0].detail, /receipt rcpt-reg-1, workflow reusable-kpi-telemetry@/);
   assert.match(quotaRes.items[0].detail, /No direct GitHub billing\/quota evidence link available/);
 
-  // Outcome blocked + reason QUOTA alone (even if quota.state stayed verified-included) also triggers QUOTA EXHAUSTED
+  // Outcome blocked + reason QUOTA with quota.state="unknown" MUST NOT claim verified exhaustion (QUOTA BLOCKED + ATTENTION · PARTIAL)
+  const blockedUnknownQuotaSnap = makeHealthySnap(
+    {},
+    {
+      telemetryReceipt: makeReceipt({
+        executionReceipt: {
+          ...makeReceipt().executionReceipt,
+          outcome: "blocked",
+          reason: "QUOTA",
+          quota: { state: "unknown", verified: false, includedOnly: null },
+        },
+      }),
+    },
+  );
+  const blockedUnknownQuotaRes = computeBoardAttentionSummary(blockedUnknownQuotaSnap, { evalNowMs: refMs });
+  assert.equal(blockedUnknownQuotaRes.status, "attention-partial");
+  assert.equal(blockedUnknownQuotaRes.statusLabel, "ATTENTION · PARTIAL");
+  assert.equal(blockedUnknownQuotaRes.items[0].badgeLabel, "QUOTA BLOCKED");
+  assert.equal(blockedUnknownQuotaRes.items[0].title, "Execution blocked by quota gate");
+  assert.equal(blockedUnknownQuotaRes.items[0].url, null);
+  assert.equal(blockedUnknownQuotaRes.items[0].evidenceLinkUnavailable, true);
+  assert.doesNotMatch(blockedUnknownQuotaRes.items[0].detail, /Verified included quota exhausted/);
+  assert.match(
+    blockedUnknownQuotaRes.items[0].detail,
+    /quota\.state="unknown" — quota unverified, not confirmed exhausted/,
+  );
+
+  // Outcome blocked + reason QUOTA with quota.state="verified-included" reports QUOTA BLOCKED without claiming exhaustion
   const blockedQuotaOnlySnap = makeHealthySnap(
     {},
     {
@@ -7051,8 +7112,61 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   );
   const blockedQuotaOnlyRes = computeBoardAttentionSummary(blockedQuotaOnlySnap, { evalNowMs: refMs });
   assert.equal(blockedQuotaOnlyRes.statusLabel, "NEEDS ATTENTION");
-  assert.equal(blockedQuotaOnlyRes.items[0].badgeLabel, "QUOTA EXHAUSTED");
+  assert.equal(blockedQuotaOnlyRes.items[0].badgeLabel, "QUOTA BLOCKED");
+  assert.match(
+    blockedQuotaOnlyRes.items[0].detail,
+    /quota\.state="verified-included" — exhaustion not claimed/,
+  );
   assert.equal(blockedQuotaOnlyRes.items[0].url, null);
+
+  // Invalid PR number in openPulls fails closed to UNAVAILABLE (never silently skipped to VERIFIED CLEAR despite failing checks)
+  for (const badPrNumber of [null, 0, -3, "42"]) {
+    const invalidPrNumSnap = {
+      ...makeHealthySnap(),
+      openPulls: [
+        {
+          number: badPrNumber,
+          title: "Corrupted PR failing CI",
+          isDraft: false,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/999",
+          headRefName: "fix/bad",
+          headSha: "e".repeat(40),
+          reviewStatus: "APPROVED",
+          mergeStateStatus: "CLEAN",
+          mergeQueue: { known: true, queued: false, state: null, position: null },
+          ci: { state: "FAIL", total: 1, passed: 0, failed: 1, pending: 0, truncated: false },
+        },
+      ],
+      totals: {
+        ...makeHealthySnap().totals,
+        openPulls: 1,
+        ciFailingPulls: 1,
+        approvedPulls: 1,
+        queuedPulls: 0,
+      },
+    };
+    const invalidPrRes = computeBoardAttentionSummary(invalidPrNumSnap, { evalNowMs: refMs });
+    assert.equal(invalidPrRes.status, "unavailable");
+    assert.equal(invalidPrRes.statusLabel, "UNAVAILABLE");
+    assert.equal(invalidPrRes.verifiedClear, false);
+  }
+
+  // Receipt-derived gate violation omits misleading /commit/<sha> link (url: null, evidenceLinkUnavailable: true)
+  const gateOnlyViolationSnap = makeHealthySnap(
+    {},
+    {
+      telemetryReceipt: makeReceipt({
+        gateSummary: { ...makeReceipt().gateSummary, securityClear: false },
+      }),
+    },
+  );
+  const gateOnlyRes = computeBoardAttentionSummary(gateOnlyViolationSnap, { evalNowMs: refMs });
+  assert.equal(gateOnlyRes.statusLabel, "NEEDS ATTENTION");
+  assert.equal(gateOnlyRes.items[0].category, "gate-violation");
+  assert.equal(gateOnlyRes.items[0].url, null);
+  assert.equal(gateOnlyRes.items[0].evidenceLinkUnavailable, true);
+  assert.match(gateOnlyRes.items[0].detail, /Verified receipt rcpt-reg-1/);
+  assert.match(gateOnlyRes.items[0].detail, /No direct GitHub gate-receipt evidence link available in metadata/);
 
   // (3) Missing issue inventories or null/invalid issue labels fail closed (never VERIFIED CLEAR)
   const healthyBase = makeHealthySnap({
@@ -7257,13 +7371,17 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.equal(pausedNoReceiptEls.get("attention-badge").textContent, "PARTIAL EVIDENCE");
   assert.equal(typeof scheduledExpiryCb, "function");
   assert.equal(scheduledDelayMs, 20_001);
-  // Advance clock past paused 20s interval and fire timer -> transitions to STALE & updates #updated-text
+  // Advance clock past paused 20s interval and fire timer -> transitions BOTH attention AND KPI cards to STALE (no CHECKS PASS / VERIFIED $0 contradiction)
+  assert.match(pausedNoReceiptEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
   fakeClockMs = refMs + 25_000;
   scheduledExpiryCb();
   assert.equal(pausedNoReceiptEls.get("attention-badge").textContent, "STALE");
   assert.match(pausedNoReceiptEls.get("updated-text").textContent, /^Stale snapshot from /);
+  assert.doesNotMatch(pausedNoReceiptEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+  assert.doesNotMatch(pausedNoReceiptEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+  assert.match(pausedNoReceiptEls.get("kpi-grid").innerHTML, /STALE/);
 
-  // Static Pages host end-to-end with initFactoryBoardClient: hydrates fresh snapshot, pauses, and expires to STALE on injected clock
+  // Static Pages host end-to-end with initFactoryBoardClient: hydrates healthy snapshot, pauses, and expires BOTH attention and KPI cards to STALE
   let pagesClockMs = refMs;
   let pagesExpiryCb = null;
   const pagesEls = new Map(
@@ -7289,7 +7407,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
         return new Response(
           JSON.stringify({
             config: { repo: DEFAULT_REPO, intervalSeconds: 60 },
-            snapshot: receiptFreeSnap,
+            snapshot: healthyBase,
           }),
           { status: 200 },
         );
@@ -7300,11 +7418,17 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   initFactoryBoardClient(pagesHost);
   await pagesHost.fetch("/api/state");
   await pagesHost.fetch("/api/control", { method: "POST", body: JSON.stringify({ paused: true }) });
-  assert.equal(pagesEls.get("attention-badge").textContent, "PARTIAL EVIDENCE");
+  assert.equal(pagesEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+  assert.match(pagesEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+  assert.match(pagesEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
   assert.equal(typeof pagesExpiryCb, "function");
   pagesClockMs = refMs + 65_000;
   pagesExpiryCb();
   assert.equal(pagesEls.get("attention-badge").textContent, "STALE");
   assert.match(pagesEls.get("updated-text").textContent, /^Stale snapshot from /);
+  assert.doesNotMatch(pagesEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+  assert.doesNotMatch(pagesEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+  assert.doesNotMatch(pagesEls.get("kpi-grid").innerHTML, /COMPLIANT/);
+  assert.match(pagesEls.get("kpi-grid").innerHTML, /STALE/);
   pagesHost.stop();
 });

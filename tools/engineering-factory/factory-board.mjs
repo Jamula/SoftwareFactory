@@ -4178,7 +4178,9 @@ export function computeBoardKpiCards(
       value: "Unavailable",
       statusLabel: "STALE",
       statusTone: "muted",
-      sub: "Repo spend & hard-stop receipt stale",
+      sub: hardStopStale
+        ? "Hard-stop stale (>60s) · repo spend & snapshot stale"
+        : "Repo spend & hard-stop receipt stale",
     };
   } else if (hardStopViolation && verifiedBilling === null) {
     spendCard = {
@@ -4409,7 +4411,8 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     (snapshot.partial !== undefined && typeof snapshot.partial !== "boolean") ||
     typeof snapshot.repo !== "string" ||
     !REPO_SLUG_PATTERN.test(snapshot.repo.trim()) ||
-    !isValidBoardTotals(snapshot.totals, snapshot.openPulls, snapshot.mainBranch, snapshot.source)
+    !isValidBoardTotals(snapshot.totals, snapshot.openPulls, snapshot.mainBranch, snapshot.source) ||
+    snapshot.openPulls.some((pr) => !Number.isSafeInteger(pr.number) || pr.number < 1)
   ) {
     return unavailable(maxItems);
   }
@@ -4454,6 +4457,9 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
       agedStaleReason =
         "Snapshot age exceeded repository 24h freshness ceiling — current CI, review, policy gate, and spend status are unverified.";
     }
+  } else {
+    freshnessUnverifiedReason =
+      "Evaluation clock omitted — snapshot and receipt freshness cannot be verified.";
   }
   const isStale = snapshot.stale === true || agedStaleReason !== null;
   const isFactoryRepo = repo.toLowerCase() === slos.defaultRepo.toLowerCase();
@@ -4510,7 +4516,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   const items = [];
   const missingSignals = [];
 
-  // Priority 1: Verified spend / $0 hard-stop / included-quota exhaustion
+  // Priority 1: Verified spend / $0 hard-stop / included-quota exhaustion or quota-gate block
   const aiCredits = verifiedBilling ? verifiedBilling.aiCredits : null;
   const aiSpendViolation =
     aiCredits !== null &&
@@ -4518,11 +4524,13 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     aiCredits.incrementalBilledUsdCents !== null &&
     aiCredits.incrementalBilledUsdCents > 0;
   const execReceipt = verifiedReceipt ? verifiedReceipt.executionReceipt : null;
-  const quotaExhausted =
+  const verifiedQuotaExhausted = execReceipt !== null && execReceipt.quota.state === "exhausted";
+  const quotaGateBlocked =
     execReceipt !== null &&
-    (execReceipt.quota.state === "exhausted" ||
-      (execReceipt.outcome === "blocked" && execReceipt.reason === "QUOTA"));
-  if (hardStopViolation || aiSpendViolation || quotaExhausted) {
+    !verifiedQuotaExhausted &&
+    execReceipt.outcome === "blocked" &&
+    execReceipt.reason === "QUOTA";
+  if (hardStopViolation || aiSpendViolation || verifiedQuotaExhausted || quotaGateBlocked) {
     const spendReasons = [];
     if (hardStopViolation) {
       spendReasons.push(
@@ -4534,27 +4542,42 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
         `Verified repository AI spend $${(aiCredits.incrementalBilledUsdCents / 100).toFixed(2)} > $0.00 (receipt ${verifiedReceipt.receiptId}, workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)})`,
       );
     }
-    if (quotaExhausted) {
-      const quotaBits = [];
-      if (execReceipt.quota.state === "exhausted") {
-        quotaBits.push('quota.state="exhausted"');
-      }
+    if (verifiedQuotaExhausted) {
+      const quotaBits = ['quota.state="exhausted"'];
       if (execReceipt.outcome === "blocked" && execReceipt.reason === "QUOTA") {
         quotaBits.push(`outcome="blocked", reason="QUOTA" (stage="${execReceipt.stage}")`);
       }
       spendReasons.push(
         `Verified included quota exhausted (${quotaBits.join("; ")}; receipt ${verifiedReceipt.receiptId}, workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)}, head ${verifiedReceipt.provenance.headCommitSha.slice(0, 7)})`,
       );
+    } else if (quotaGateBlocked) {
+      const stateNote =
+        execReceipt.quota.state === "unknown"
+          ? 'quota.state="unknown" — quota unverified, not confirmed exhausted'
+          : `quota.state="${execReceipt.quota.state}" — exhaustion not claimed`;
+      spendReasons.push(
+        `Execution blocked by quota gate (outcome="blocked", reason="QUOTA", stage="${execReceipt.stage}", ${stateNote}; receipt ${verifiedReceipt.receiptId}, workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)}, head ${verifiedReceipt.provenance.headCommitSha.slice(0, 7)})`,
+      );
     }
     spendReasons.push("No direct GitHub billing/quota evidence link available in metadata");
-    const quotaOnly = quotaExhausted && !hardStopViolation && !aiSpendViolation;
+    const spendBreach = hardStopViolation || aiSpendViolation;
+    const itemTitle = spendBreach
+      ? "Autonomous spend / $0 hard-stop violation"
+      : verifiedQuotaExhausted
+        ? "Included quota exhausted"
+        : "Execution blocked by quota gate";
+    const itemBadge = spendBreach
+      ? "SPEND VIOLATION"
+      : verifiedQuotaExhausted
+        ? "QUOTA EXHAUSTED"
+        : "QUOTA BLOCKED";
     items.push({
       category: "spend-violation",
       priority: 1,
       entityKey: `spend:${repo.toLowerCase()}`,
       focusKey: "attention-spend",
-      title: quotaOnly ? "Included quota exhausted" : "Autonomous spend / $0 hard-stop violation",
-      badgeLabel: quotaOnly ? "QUOTA EXHAUSTED" : "SPEND VIOLATION",
+      title: itemTitle,
+      badgeLabel: itemBadge,
       badgeTone: "red",
       labelDerived: false,
       matchedLabels: [],
@@ -4602,6 +4625,10 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
       );
     }
     if (gateReasons.length > 0) {
+      gateReasons.push(
+        `Verified receipt ${verifiedReceipt.receiptId} (workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)}, head ${gs.headCommitSha.slice(0, 7)})`,
+      );
+      gateReasons.push("No direct GitHub gate-receipt evidence link available in metadata");
       items.push({
         category: "gate-violation",
         priority: 2,
@@ -4614,7 +4641,8 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
         matchedLabels: [],
         secondaryCategories: [],
         detail: gateReasons.join(" · "),
-        url: safeGitHubRepoUrl(`https://github.com/${repo}/commit/${gs.headCommitSha}`, repo),
+        url: null,
+        evidenceLinkUnavailable: true,
       });
     }
   }
@@ -4648,8 +4676,8 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   const seenPrNumbers = new Set();
   const prCandidates = [];
   for (const pr of snapshot.openPulls) {
-    const prNum = Number.isSafeInteger(pr.number) && pr.number > 0 ? pr.number : null;
-    if (prNum === null || seenPrNumbers.has(prNum)) {
+    const prNum = pr.number;
+    if (seenPrNumbers.has(prNum)) {
       continue;
     }
     seenPrNumbers.add(prNum);
@@ -5533,11 +5561,13 @@ export function initFactoryBoardClient(win) {
       el("updated-text").textContent = "Stale snapshot from " + fmtTime(snap.generatedAt);
     }
     renderAttentionSection(attentionSummary, snap.repo);
+    const effectiveSnap =
+      attentionSummary.stale && !snap.stale ? { ...snap, stale: true } : snap;
     if (!snap.verified || !t) {
       clearReceiptExpiryTimer();
       mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
       el("kpi-grid").innerHTML = renderKpiCardsHtml(
-        computeBoardKpiCards(snap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
+        computeBoardKpiCards(effectiveSnap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
       );
       const unavailableHtml =
         '<div class="empty-state">Live GitHub metadata unavailable — awaiting verified snapshot.</div>';
@@ -5559,7 +5589,7 @@ export function initFactoryBoardClient(win) {
       : "Recently Updated Merged Pull Requests (" + scopedMerged.length + ")";
 
     el("kpi-grid").innerHTML = renderKpiCardsHtml(
-      computeBoardKpiCards(snap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
+      computeBoardKpiCards(effectiveSnap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
     );
     scheduleReceiptExpiry(snap, cfg, evalNowMs);
 
