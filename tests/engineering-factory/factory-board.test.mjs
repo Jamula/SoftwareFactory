@@ -3812,7 +3812,8 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     const cappedState = await (await cappedCheckHost.fetch("/api/refresh")).json();
     assert.equal(cappedState.snapshot.openPulls[0].ci.total, 150);
     assert.equal(cappedState.snapshot.openPulls[0].ci.truncated, true);
-    const cappedKpis = computeBoardKpiCards(cappedState.snapshot, "7d");
+    const cappedEvalMs = Date.parse("2026-11-28T12:00:00Z");
+    const cappedKpis = computeBoardKpiCards(cappedState.snapshot, "7d", BOARD_KPI_SLOS, cappedEvalMs);
     assert.equal(cappedKpis[2].statusLabel, "UNVERIFIED");
     assert.equal(cappedKpis[2].value, "Unverified");
     assert.match(cappedKpis[2].sub, /PR checks truncated/);
@@ -3820,12 +3821,18 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     legacyStatusMode = "legacy-fail";
     const legacyFailState = await (await cappedCheckHost.fetch("/api/refresh")).json();
     assert.equal(legacyFailState.snapshot.openPulls[0].ci.state, "FAIL");
-    assert.equal(computeBoardKpiCards(legacyFailState.snapshot, "7d")[2].statusLabel, "FAIL");
+    assert.equal(
+      computeBoardKpiCards(legacyFailState.snapshot, "7d", BOARD_KPI_SLOS, cappedEvalMs)[2].statusLabel,
+      "FAIL",
+    );
 
     legacyStatusMode = "status-missing";
     const statusMissingState = await (await cappedCheckHost.fetch("/api/refresh")).json();
     assert.equal(statusMissingState.snapshot.openPulls[0].ci.state, "UNKNOWN");
-    assert.equal(computeBoardKpiCards(statusMissingState.snapshot, "7d")[2].statusLabel, "UNVERIFIED");
+    assert.equal(
+      computeBoardKpiCards(statusMissingState.snapshot, "7d", BOARD_KPI_SLOS, cappedEvalMs)[2].statusLabel,
+      "UNVERIFIED",
+    );
 
     // Consumer static bundle (Jamula/Spellbook) uses Spellbook Live Board title, Phase1–Phase2 milestones, and rejects invalid repo slugs
     const consumerDir = mkdtempSync(join(tmpdir(), "sf-spellbook-pages-"));
@@ -4625,8 +4632,9 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       hardStopReceipt: baseHardStopReceipt,
     },
   );
+  const evalBoardKpis = (snap, tf = "7d", slos = BOARD_KPI_SLOS, now = refMs) => computeBoardKpiCards(snap, tf, slos, now);
 
-  const cards7d = computeBoardKpiCards(healthySnap, "7d");
+  const cards7d = evalBoardKpis(healthySnap, "7d");
   assert.equal(cards7d[0].value, "45s p50");
   assert.equal(cards7d[0].statusLabel, "SLO MET");
   assert.equal(cards7d[0].statusTone, "blue");
@@ -4677,7 +4685,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
   );
-  const largeKpiCards = computeBoardKpiCards(largeInventorySnap, "7d");
+  const largeKpiCards = evalBoardKpis(largeInventorySnap, "7d");
   assert.equal(largeKpiCards[0].statusLabel, "SLO MET");
   assert.equal(largeKpiCards[2].statusLabel, "CHECKS PASS");
   assert.equal(largeKpiCards[3].statusLabel, "QUEUE CLEAR");
@@ -4687,7 +4695,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     observedAtMs: refMs - 7_200_000,
     executionReceipt: { ...baseValidReceipt.executionReceipt, observedMs: refMs - 7_200_000 },
   });
-  const noHardStopCards = computeBoardKpiCards(
+  const noHardStopCards = evalBoardKpis(
     { ...healthySnap, telemetryReceipt: twoHourOldTelemetry, hardStopReceipt: null },
     "7d",
   );
@@ -4697,7 +4705,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   assert.match(noHardStopCards[5].sub, /Hard-stop unverified · 0 bypasses/);
 
   // Stale hardStopReceipt (>60s) also stays PARTIAL and notes stale (>60s), while violated hardStopReceipt flags VIOLATION
-  const staleHardStopCards = computeBoardKpiCards(
+  const staleHardStopCards = evalBoardKpis(
     {
       ...healthySnap,
       hardStopReceipt: { ...baseHardStopReceipt, observedMs: refMs - 65_000 },
@@ -4707,7 +4715,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   assert.equal(staleHardStopCards[5].statusLabel, "PARTIAL");
   assert.match(staleHardStopCards[5].sub, /Hard-stop stale \(>60s\)/);
 
-  const violatedHardStopNoTel = computeBoardKpiCards(
+  const violatedHardStopNoTel = evalBoardKpis(
     {
       ...healthySnap,
       telemetryReceipt: null,
@@ -4718,7 +4726,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   assert.equal(violatedHardStopNoTel[5].statusLabel, "VIOLATION");
   assert.equal(violatedHardStopNoTel[5].statusTone, "red");
 
-  const staleHardStopNoTel = computeBoardKpiCards(
+  const staleHardStopNoTel = evalBoardKpis(
     {
       ...healthySnap,
       telemetryReceipt: null,
@@ -4728,27 +4736,27 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   );
   assert.match(staleHardStopNoTel[5].sub, /Hard-stop receipt stale \(>60s\)/);
 
-  const verifiedHardStopNoTel = computeBoardKpiCards(
+  const verifiedHardStopNoTel = evalBoardKpis(
     { ...healthySnap, telemetryReceipt: null, hardStopReceipt: baseHardStopReceipt },
     "7d",
   );
   assert.match(verifiedHardStopNoTel[5].sub, /Acct hard-stop verified \(<=60s\) · repo spend & bypasses unavailable/);
 
-  const unverifiedHardStopFlag = computeBoardKpiCards(
+  const unverifiedHardStopFlag = evalBoardKpis(
     { ...healthySnap, hardStopReceipt: { ...baseHardStopReceipt, hardStopEnforced: false } },
     "7d",
   );
   assert.equal(unverifiedHardStopFlag[5].statusLabel, "PARTIAL");
 
   // Switching windows dynamically updates cycle-time p50/p95 and throughput across 30d, 90d, and all
-  const cards30d = computeBoardKpiCards(healthySnap, "30d");
+  const cards30d = evalBoardKpis(healthySnap, "30d");
   assert.equal(cards30d[0].value, "10m p50");
   assert.equal(cards30d[0].statusLabel, "SLO MET");
   assert.match(cards30d[0].sub, /p95 25\.5m/);
-  const cards90d = computeBoardKpiCards(healthySnap, "90d");
+  const cards90d = evalBoardKpis(healthySnap, "90d");
   assert.equal(cards90d[0].value, "10m p50");
   assert.match(cards90d[0].sub, /p95 2h/);
-  const cardsAll = computeBoardKpiCards(healthySnap, "all");
+  const cardsAll = evalBoardKpis(healthySnap, "all");
   assert.equal(cardsAll[0].value, "25.5m p50");
   assert.equal(cardsAll[0].statusLabel, "SLO WARN");
   assert.equal(cardsAll[0].statusTone, "red");
@@ -4764,7 +4772,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
   };
-  const unsupportedMergeCards = computeBoardKpiCards(unsupportedMergeStageSnap, "7d");
+  const unsupportedMergeCards = evalBoardKpis(unsupportedMergeStageSnap, "7d");
   assert.equal(unsupportedMergeCards[4].statusLabel, "UNVERIFIED");
   assert.equal(unsupportedMergeCards[5].statusLabel, "UNATTRIBUTED" === unsupportedMergeCards[5].statusLabel ? "UNATTRIBUTED" : "UNVERIFIED");
   assert.equal(unsupportedMergeCards[3].value, "1 queued");
@@ -4791,7 +4799,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   );
   assert.equal(truncatedMainPassSnap.mainBranch.ci.state, "PASS");
   assert.equal(truncatedMainPassSnap.mainBranch.ci.truncated, true);
-  const truncMainNoReceiptCards = computeBoardKpiCards(truncatedMainPassSnap, "7d");
+  const truncMainNoReceiptCards = evalBoardKpis(truncatedMainPassSnap, "7d");
   assert.equal(truncMainNoReceiptCards[2].statusLabel, "UNVERIFIED");
   assert.equal(truncMainNoReceiptCards[2].statusTone, "muted");
   assert.match(truncMainNoReceiptCards[2].sub, /main truncated/);
@@ -4823,8 +4831,8 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso, telemetryReceipt: baseValidReceipt },
   );
-  assert.equal(computeBoardKpiCards(truncatedPrPassSnap, "7d")[2].statusLabel, "UNVERIFIED");
-  assert.match(computeBoardKpiCards(truncatedPrPassSnap, "7d")[2].sub, /PR checks truncated/);
+  assert.equal(evalBoardKpis(truncatedPrPassSnap, "7d")[2].statusLabel, "UNVERIFIED");
+  assert.match(evalBoardKpis(truncatedPrPassSnap, "7d")[2].sub, /PR checks truncated/);
   const truncatedPrFailSnap = buildFactoryBoardSnapshot(
     {
       defaultBranch: {
@@ -4845,7 +4853,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
   );
-  assert.equal(computeBoardKpiCards(truncatedPrFailSnap, "7d")[2].statusLabel, "FAIL");
+  assert.equal(evalBoardKpis(truncatedPrFailSnap, "7d")[2].statusLabel, "FAIL");
 
   // Missing check inventories (e.g. state: "SUCCESS" with contexts: null / []) stay UNVERIFIED while preserving observed failures (#222 review r4735651780)
   const missingMainCheckInvSnap = buildFactoryBoardSnapshot(
@@ -4858,9 +4866,9 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
   );
-  assert.equal(computeBoardKpiCards(missingMainCheckInvSnap, "7d")[2].statusLabel, "UNVERIFIED");
-  assert.equal(computeBoardKpiCards(missingMainCheckInvSnap, "7d")[2].value, "Unverified");
-  assert.match(computeBoardKpiCards(missingMainCheckInvSnap, "7d")[2].sub, /main unverified/);
+  assert.equal(evalBoardKpis(missingMainCheckInvSnap, "7d")[2].statusLabel, "UNVERIFIED");
+  assert.equal(evalBoardKpis(missingMainCheckInvSnap, "7d")[2].value, "Unverified");
+  assert.match(evalBoardKpis(missingMainCheckInvSnap, "7d")[2].sub, /main unverified/);
 
   const missingPrCheckInvSnap = buildFactoryBoardSnapshot(
     {
@@ -4874,8 +4882,8 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
   );
-  assert.equal(computeBoardKpiCards(missingPrCheckInvSnap, "7d")[2].statusLabel, "UNVERIFIED");
-  assert.equal(computeBoardKpiCards(missingPrCheckInvSnap, "7d")[2].value, "Unverified");
+  assert.equal(evalBoardKpis(missingPrCheckInvSnap, "7d")[2].statusLabel, "UNVERIFIED");
+  assert.equal(evalBoardKpis(missingPrCheckInvSnap, "7d")[2].value, "Unverified");
 
   const missingMainFailInvSnap = buildFactoryBoardSnapshot(
     {
@@ -4887,7 +4895,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
   );
-  assert.equal(computeBoardKpiCards(missingMainFailInvSnap, "7d")[2].statusLabel, "FAIL");
+  assert.equal(evalBoardKpis(missingMainFailInvSnap, "7d")[2].statusLabel, "FAIL");
 
   // Incomplete merge timestamps or missing/malformed generatedAt withhold cycle-time & throughput claims without wall-clock fallback while preserving check & receipt cards (#222 review r4730269920)
   const missingMergedAtSnap = {
@@ -4897,7 +4905,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       { number: 205, title: "Missing mergedAt", createdAt: "2026-11-29T09:00:00Z", mergedAt: null, cycleTimeMs: null },
     ],
   };
-  const missingMergedCards = computeBoardKpiCards(missingMergedAtSnap, "7d");
+  const missingMergedCards = evalBoardKpis(missingMergedAtSnap, "7d");
   assert.equal(missingMergedCards[0].value, "—");
   assert.equal(missingMergedCards[0].statusLabel, "UNVERIFIED");
   assert.match(missingMergedCards[0].sub, /Merge timestamps incomplete/);
@@ -4909,11 +4917,11 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   assert.equal(missingMergedCards[4].statusLabel, "COMPLIANT");
   assert.equal(missingMergedCards[5].statusLabel, "VERIFIED $0");
 
-  const missingMergedStaleCards = computeBoardKpiCards({ ...missingMergedAtSnap, stale: true }, "7d");
+  const missingMergedStaleCards = evalBoardKpis({ ...missingMergedAtSnap, stale: true }, "7d");
   assert.equal(missingMergedStaleCards[0].statusLabel, "STALE");
   assert.equal(missingMergedStaleCards[1].statusLabel, "STALE");
 
-  const futureMergedCards = computeBoardKpiCards(
+  const futureMergedCards = evalBoardKpis(
     {
       ...healthySnap,
       mergedPulls: [{ number: 206, title: "Future skew", createdAt: refIso, mergedAt: "2026-11-30T00:00:00Z", cycleTimeMs: 3600_000 }],
@@ -4925,14 +4933,15 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
 
   for (const badGenAt of [null, "", "not-a-date"]) {
     for (const tf of ["7d", "all"]) {
-      const badGenCards = computeBoardKpiCards({ ...healthySnap, generatedAt: badGenAt }, tf);
+      const badGenCards = evalBoardKpis({ ...healthySnap, generatedAt: badGenAt }, tf);
       assert.equal(badGenCards[0].value, "—");
       assert.equal(badGenCards[0].statusLabel, "UNVERIFIED");
       assert.match(badGenCards[0].sub, /Reference time unavailable/);
       assert.equal(badGenCards[1].value, "Unavailable");
       assert.equal(badGenCards[1].statusLabel, "UNVERIFIED");
-      // Non-time-dependent queue check remains preserved
-      assert.equal(badGenCards[3].statusLabel, "QUEUED");
+      // Invalid reference timestamp fails freshness-sensitive CI/review/queue cards closed to UNVERIFIED
+      assert.equal(badGenCards[2].statusLabel, "UNVERIFIED");
+      assert.equal(badGenCards[3].statusLabel, "UNVERIFIED");
     }
   }
 
@@ -4942,8 +4951,8 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     mainBranch: null,
     telemetryReceipt: baseValidReceipt,
   };
-  assert.equal(computeBoardKpiCards(missingHeadSnap, "7d")[4].statusLabel, "UNVERIFIED");
-  assert.equal(computeBoardKpiCards(missingHeadSnap, "7d")[5].statusLabel, "UNVERIFIED");
+  assert.equal(evalBoardKpis(missingHeadSnap, "7d")[4].statusLabel, "UNVERIFIED");
+  assert.equal(evalBoardKpis(missingHeadSnap, "7d")[5].statusLabel, "UNVERIFIED");
 
   // Non-strict-less custom SLO configuration branch + no stage receipt + main PASS with 0 vs >0 open PRs + QUEUE CLEAR vs QUEUED
   const noReceiptMainPassZeroOpen = buildFactoryBoardSnapshot(
@@ -4960,7 +4969,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
   );
-  const zeroOpenCards = computeBoardKpiCards(noReceiptMainPassZeroOpen, "all", {
+  const zeroOpenCards = evalBoardKpis(noReceiptMainPassZeroOpen, "all", {
     ...BOARD_KPI_SLOS,
     ciStrictLessInitial: false,
   });
@@ -4978,7 +4987,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     ...healthySnap,
     telemetryReceipt: null,
   };
-  const oneQueuedCards = computeBoardKpiCards(noReceiptMainPassOneQueued, "7d");
+  const oneQueuedCards = evalBoardKpis(noReceiptMainPassOneQueued, "7d");
   assert.equal(oneQueuedCards[2].value, "main + 1/1 pass");
   assert.equal(oneQueuedCards[3].statusLabel, "QUEUED");
 
@@ -5006,7 +5015,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
   );
-  const mainAndPrFailCards = computeBoardKpiCards(mainFailOnlySnap, "7d");
+  const mainAndPrFailCards = evalBoardKpis(mainFailOnlySnap, "7d");
   assert.equal(mainAndPrFailCards[2].value, "main + 1 PR fail");
   assert.equal(mainAndPrFailCards[2].statusLabel, "FAIL");
   assert.equal(mainAndPrFailCards[3].value, "1 conflicting");
@@ -5016,21 +5025,21 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     ...noReceiptMainPassZeroOpen,
     mainBranch: { name: "main", headSha: "", ci: { state: "FAIL", total: 1, passed: 0, failed: 1, pending: 0, truncated: false } },
   };
-  assert.equal(computeBoardKpiCards(mainFailZeroPrFail, "7d")[2].value, "main FAIL");
+  assert.equal(evalBoardKpis(mainFailZeroPrFail, "7d")[2].value, "main FAIL");
 
   const mainPendingSnap = {
     ...noReceiptMainPassZeroOpen,
     mainBranch: { name: "main", headSha: "", ci: { state: "PENDING", total: 1, passed: 0, failed: 0, pending: 1, truncated: false } },
   };
-  assert.equal(computeBoardKpiCards(mainPendingSnap, "7d")[2].value, "main pending");
-  assert.equal(computeBoardKpiCards(mainPendingSnap, "7d")[2].statusLabel, "PENDING");
+  assert.equal(evalBoardKpis(mainPendingSnap, "7d")[2].value, "main pending");
+  assert.equal(evalBoardKpis(mainPendingSnap, "7d")[2].statusLabel, "PENDING");
 
   // Incomplete or truncated main PENDING rollups stay UNVERIFIED rather than PENDING (#222 review r4735742758)
   for (const incompleteMainPendingCi of [
     { state: "PENDING", total: 0, passed: 0, failed: 0, pending: 0, truncated: false },
     { state: "PENDING", total: 10, passed: 0, failed: 0, pending: 1, truncated: true },
   ]) {
-    const incPendCards = computeBoardKpiCards(
+    const incPendCards = evalBoardKpis(
       {
         ...noReceiptMainPassZeroOpen,
         mainBranch: { name: "main", headSha: "", ci: incompleteMainPendingCi },
@@ -5063,27 +5072,27 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: refIso },
   );
-  assert.equal(computeBoardKpiCards(prPendingSnap, "7d")[2].value, "1 PR pending");
+  assert.equal(evalBoardKpis(prPendingSnap, "7d")[2].value, "1 PR pending");
   assert.equal(
-    computeBoardKpiCards({ ...prPendingSnap, partial: true }, "7d")[3].value,
+    evalBoardKpis({ ...prPendingSnap, partial: true }, "7d")[3].value,
     "≥ 0 queued",
   );
   // Stale snapshot with >=1 valid merged PR (non-truncated vs truncated)
-  const staleCompleteSample = computeBoardKpiCards({ ...prPendingSnap, stale: true }, "7d");
+  const staleCompleteSample = evalBoardKpis({ ...prPendingSnap, stale: true }, "7d");
   assert.equal(staleCompleteSample[0].statusLabel, "STALE");
   assert.match(staleCompleteSample[0].value, /5m p50/);
-  const staleTruncatedSample = computeBoardKpiCards(
+  const staleTruncatedSample = evalBoardKpis(
     { ...prPendingSnap, stale: true, mergedPullsTruncated: true, mergedHistoryBoundaryAt: refIso },
     "7d",
   );
   assert.equal(staleTruncatedSample[0].statusLabel, "STALE");
   assert.equal(staleTruncatedSample[0].value, "—");
   assert.equal(staleTruncatedSample[1].value, "≥ 1 merged");
-  const staleZeroMerges = computeBoardKpiCards({ ...noReceiptMainPassZeroOpen, stale: true }, "7d");
+  const staleZeroMerges = evalBoardKpis({ ...noReceiptMainPassZeroOpen, stale: true }, "7d");
   assert.equal(staleZeroMerges[0].statusLabel, "STALE");
   assert.equal(staleZeroMerges[0].value, "—");
   // Capped window with >=1 valid merged PR withholds p50 value and renders SAMPLED
-  const cappedSampleCard = computeBoardKpiCards(
+  const cappedSampleCard = evalBoardKpis(
     { ...prPendingSnap, mergedPullsTruncated: true, mergedHistoryBoundaryAt: refIso },
     "7d",
   )[0];
@@ -5118,7 +5127,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   );
   assert.equal(snapFromProxyReceipt.telemetryReceipt, null);
   assert.equal(
-    computeBoardKpiCards({ ...noReceiptMainPassZeroOpen, telemetryReceipt: proxyReceipt }, "7d")[4].statusLabel,
+    evalBoardKpis({ ...noReceiptMainPassZeroOpen, telemetryReceipt: proxyReceipt }, "7d")[4].statusLabel,
     "UNVERIFIED",
   );
   const nestedProxyReceipt = makeValidReceipt({
@@ -5130,7 +5139,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     }),
   });
   assert.equal(
-    computeBoardKpiCards({ ...noReceiptMainPassZeroOpen, telemetryReceipt: nestedProxyReceipt }, "7d")[4].statusLabel,
+    evalBoardKpis({ ...noReceiptMainPassZeroOpen, telemetryReceipt: nestedProxyReceipt }, "7d")[4].statusLabel,
     "UNVERIFIED",
   );
   assert.equal(receiptTrapCalls, 0);
@@ -5238,7 +5247,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     }),
   ];
   for (const badReceipt of invalidReceipts) {
-    const cards = computeBoardKpiCards(
+    const cards = evalBoardKpis(
       { ...noReceiptMainPassZeroOpen, telemetryReceipt: badReceipt },
       "7d",
     );
@@ -5261,7 +5270,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
   };
-  assert.equal(computeBoardKpiCards(partialGateSnap, "7d")[4].statusLabel, "UNVERIFIED");
+  assert.equal(evalBoardKpis(partialGateSnap, "7d")[4].statusLabel, "UNVERIFIED");
   const partialReviewNullSnap = {
     ...noReceiptMainPassZeroOpen,
     telemetryReceipt: makeValidReceipt({
@@ -5271,8 +5280,8 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
   };
-  assert.equal(computeBoardKpiCards(partialReviewNullSnap, "7d")[4].statusLabel, "UNVERIFIED");
-  assert.match(computeBoardKpiCards(partialReviewNullSnap, "7d")[4].value, /99\.0%L/);
+  assert.equal(evalBoardKpis(partialReviewNullSnap, "7d")[4].statusLabel, "UNVERIFIED");
+  assert.match(evalBoardKpis(partialReviewNullSnap, "7d")[4].value, /99\.0%L/);
 
   // Consumer repo trying to reuse SoftwareFactory repositoryId (1471342715) fails closed
   const consumerSpoofSnap = buildFactoryBoardSnapshot(
@@ -5292,7 +5301,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
   );
   assert.equal(consumerSpoofSnap.telemetryReceipt, null);
-  assert.equal(computeBoardKpiCards(consumerSpoofSnap, "7d")[4].statusLabel, "UNVERIFIED");
+  assert.equal(evalBoardKpis(consumerSpoofSnap, "7d")[4].statusLabel, "UNVERIFIED");
 
   // Explicitly conflicting repositoryId on Jamula/SoftwareFactory fails closed in both normalization and hydrated KPI evaluation (#222 review r4736243887)
   const factoryConflictNormSnap = buildFactoryBoardSnapshot(
@@ -5316,7 +5325,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   assert.equal(factoryConflictNormSnap.telemetryReceipt, null);
   assert.equal(factoryConflictNormSnap.hardStopReceipt, null);
   for (const hydratedConflictId of [999, 0, "999"]) {
-    const hydratedFactoryConflictCards = computeBoardKpiCards(
+    const hydratedFactoryConflictCards = evalBoardKpis(
       { ...healthySnap, repositoryId: hydratedConflictId },
       "7d",
     );
@@ -5333,7 +5342,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     ...noReceiptMainPassZeroOpen,
     telemetryReceipt: staleReceipt,
   };
-  const staleReceiptCards = computeBoardKpiCards(staleReceiptSnap, "7d");
+  const staleReceiptCards = evalBoardKpis(staleReceiptSnap, "7d");
   assert.equal(staleReceiptCards[4].statusLabel, "STALE");
   assert.equal(staleReceiptCards[5].statusLabel, "STALE");
 
@@ -5357,7 +5366,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
   };
-  const accountPooledCards = computeBoardKpiCards(accountPooledSnap, "7d");
+  const accountPooledCards = evalBoardKpis(accountPooledSnap, "7d");
   assert.equal(accountPooledCards[5].value, "Unavailable");
   assert.equal(accountPooledCards[5].statusLabel, "UNATTRIBUTED");
   assert.match(accountPooledCards[5].sub, /Acct hard-stop verified \(<=60s\) · repo AI spend unattributed · 0 bypasses/);
@@ -5381,7 +5390,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
   };
-  const repoNullSpendCards = computeBoardKpiCards(repoNullSpendSnap, "7d");
+  const repoNullSpendCards = evalBoardKpis(repoNullSpendSnap, "7d");
   assert.equal(repoNullSpendCards[4].statusLabel, "COMPLIANT");
   assert.equal(repoNullSpendCards[5].value, "Unavailable");
   assert.equal(repoNullSpendCards[5].statusLabel, "UNVERIFIED");
@@ -5412,7 +5421,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     }),
   };
   assert.match(
-    computeBoardKpiCards(accountUnknownNoGateSnap, "7d")[5].sub,
+    evalBoardKpis(accountUnknownNoGateSnap, "7d")[5].sub,
     /Hard-stop unverified · repo AI spend unattributed/,
   );
 
@@ -5432,7 +5441,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
   };
-  assert.equal(computeBoardKpiCards(repoZeroPartialSnap, "7d")[5].statusLabel, "PARTIAL");
+  assert.equal(evalBoardKpis(repoZeroPartialSnap, "7d")[5].statusLabel, "PARTIAL");
 
   // Consumer coverage floors (#222 reviews r4735077908 & r4735104377):
   // 1) Spellbook receipt claiming 95% floor with 96% coverage is rejected (< 97% enrolled Spellbook floor -> UNVERIFIED)
@@ -5464,7 +5473,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
   );
   assert.equal(spellbookWeakReceiptSnap.telemetryReceipt, null);
-  assert.equal(computeBoardKpiCards(spellbookWeakReceiptSnap, "7d")[4].statusLabel, "UNVERIFIED");
+  assert.equal(evalBoardKpis(spellbookWeakReceiptSnap, "7d")[4].statusLabel, "UNVERIFIED");
 
   // 2) Consumer receipt with >=97% floor but WITHOUT authoritative repoPolicy stays UNVERIFIED (never COMPLIANT)
   const spellbookNoPolicySnap = buildFactoryBoardSnapshot(
@@ -5494,7 +5503,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       }),
     },
   );
-  const spellbookNoPolicyCards = computeBoardKpiCards(spellbookNoPolicySnap, "7d");
+  const spellbookNoPolicyCards = evalBoardKpis(spellbookNoPolicySnap, "7d");
   assert.equal(spellbookNoPolicyCards[4].value, "Unavailable");
   assert.equal(spellbookNoPolicyCards[4].statusLabel, "UNVERIFIED");
   assert.match(spellbookNoPolicyCards[4].sub, /Repo policy unavailable \(>=97%L \/ >=90%B min\)/);
@@ -5535,7 +5544,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       }),
     },
   );
-  const sbCompliantCards = computeBoardKpiCards(spellbookCompliantSnap, "7d");
+  const sbCompliantCards = evalBoardKpis(spellbookCompliantSnap, "7d");
   assert.equal(sbCompliantCards[4].statusLabel, "COMPLIANT");
   assert.equal(sbCompliantCards[5].statusLabel, "VERIFIED $0");
 
@@ -5547,12 +5556,12 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     { ...validSpellbookPolicy, defaultBranch: "trunk" },
   ]) {
     assert.equal(
-      computeBoardKpiCards({ ...spellbookCompliantSnap, repoPolicy: badPolicy }, "7d")[4].statusLabel,
+      evalBoardKpis({ ...spellbookCompliantSnap, repoPolicy: badPolicy }, "7d")[4].statusLabel,
       "UNVERIFIED",
     );
   }
   assert.equal(
-    computeBoardKpiCards({ ...spellbookCompliantSnap, telemetryReceipt: null }, "7d")[4].sub,
+    evalBoardKpis({ ...spellbookCompliantSnap, telemetryReceipt: null }, "7d")[4].sub,
     "Floor >=97%L / >=90%B · receipt unavailable",
   );
   assert.equal(
@@ -5574,7 +5583,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     null,
   );
   assert.equal(
-    computeBoardKpiCards(
+    evalBoardKpis(
       { ...staleReceiptSnap, hardStopReceipt: baseHardStopReceipt },
       "7d",
     )[5].sub,
@@ -5583,7 +5592,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
 
   // Inherited prototype keys on repoSlug (e.g. "constructor") never resolve NaN coverage floors or bypass 95%/90% baseline (#222 review r4735827955)
   assert.equal(
-    computeBoardKpiCards({ ...validMinimalSnap, repo: "constructor" }, "7d").every(
+    evalBoardKpis({ ...validMinimalSnap, repo: "constructor" }, "7d").every(
       (c) => c.statusLabel === "UNAVAILABLE",
     ),
     true,
@@ -5638,7 +5647,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: "Jamula/constructor", source: "gh-graphql", generatedAt: refIso },
   );
-  assert.match(computeBoardKpiCards(orgConstructorSnap, "7d")[4].sub, />=95%L \/ >=90%B/);
+  assert.match(evalBoardKpis(orgConstructorSnap, "7d")[4].sub, />=95%L \/ >=90%B/);
 
   // Canonical slug keys for enrolled consumer floors including Jamula/FamilyHub (#222 review r4736486648)
   assert.equal(Object.hasOwn(BOARD_KPI_SLOS.enrolledConsumerFloors, "jamula/familyhub"), true);
@@ -5658,7 +5667,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
     { repo: "Jamula/FamilyHub", source: "gh-graphql", generatedAt: refIso },
   );
-  assert.match(computeBoardKpiCards(familyHubSnap, "7d")[4].sub, />=95%L \/ >=90%B/);
+  assert.match(evalBoardKpis(familyHubSnap, "7d")[4].sub, />=95%L \/ >=90%B/);
   const stricterFamilyHubSlos = {
     ...BOARD_KPI_SLOS,
     enrolledConsumerFloors: {
@@ -5667,11 +5676,11 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     },
   };
   assert.match(
-    computeBoardKpiCards(familyHubSnap, "7d", stricterFamilyHubSlos)[4].sub,
+    evalBoardKpis(familyHubSnap, "7d", stricterFamilyHubSlos)[4].sub,
     />=96%L \/ >=92%B/,
   );
   assert.equal(
-    computeBoardKpiCards(familyHubSnap, "7d", {
+    evalBoardKpis(familyHubSnap, "7d", {
       ...BOARD_KPI_SLOS,
       enrolledConsumerFloors: { familyhub: { minLinePct: 95, minBranchPct: 90 } },
     })[4].statusLabel,
@@ -5722,7 +5731,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       }),
     },
   );
-  const violationCards = computeBoardKpiCards(consumerViolationSnap, "7d");
+  const violationCards = evalBoardKpis(consumerViolationSnap, "7d");
   assert.equal(violationCards[4].value, "Gate failed");
   assert.equal(violationCards[4].statusLabel, "VIOLATION");
   assert.equal(violationCards[4].statusTone, "red");
@@ -5757,7 +5766,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
   ]) {
-    const aiOnlyCards = computeBoardKpiCards(
+    const aiOnlyCards = evalBoardKpis(
       { ...healthySnap, telemetryReceipt: aiOnlyReceipt, hardStopReceipt: baseHardStopReceipt },
       "7d",
     );
@@ -5775,8 +5784,8 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       gateSummary: { ...baseValidReceipt.gateSummary, securityClear: false, gateBypasses: null },
     }),
   };
-  assert.match(computeBoardKpiCards(repoZeroSafetyBadSnap, "7d")[4].sub, /Bypasses unknown/);
-  assert.match(computeBoardKpiCards(repoZeroSafetyBadSnap, "7d")[5].sub, /Security\/policy gate violation · acct hard-stop verified \(<=60s\)/);
+  assert.match(evalBoardKpis(repoZeroSafetyBadSnap, "7d")[4].sub, /Bypasses unknown/);
+  assert.match(evalBoardKpis(repoZeroSafetyBadSnap, "7d")[5].sub, /Security\/policy gate violation · acct hard-stop verified \(<=60s\)/);
 
   const unattributedSafetyBadSnap = {
     ...noReceiptMainPassZeroOpen,
@@ -5794,11 +5803,11 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
   };
-  assert.equal(computeBoardKpiCards(unattributedSafetyBadSnap, "7d")[5].statusLabel, "VIOLATION");
+  assert.equal(evalBoardKpis(unattributedSafetyBadSnap, "7d")[5].statusLabel, "VIOLATION");
 
   // Evaluation-time expiry (#222 review r4735210979): aged baked snapshots and paused boards expire receipt-derived badges deterministically against evalNowMs
   const twoDaysLaterMs = refMs + 2 * 86_400_000;
-  const agedEvalCards = computeBoardKpiCards(healthySnap, "7d", BOARD_KPI_SLOS, twoDaysLaterMs);
+  const agedEvalCards = evalBoardKpis(healthySnap, "7d", BOARD_KPI_SLOS, twoDaysLaterMs);
   assert.equal(agedEvalCards[4].statusLabel, "STALE");
   assert.equal(agedEvalCards[5].statusLabel, "STALE");
   // Hard-stop expires at >60s while 24h telemetryReceipt stays fresh (downgrading VERIFIED $0 -> PARTIAL)
@@ -7470,22 +7479,57 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.equal(dupPrRes.statusLabel, "UNAVAILABLE");
   assert.equal(dupPrRes.verifiedClear, false);
 
-  // (B) Without evalNowMs, receipt-derived gate/spend alerts are withheld rather than presented as current verified alerts
+  // (B) Without evalNowMs, BOTH receipt claims AND CI/PR/issue items are withheld (never presented as current), and direct computeBoardKpiCards fails closed
   const omittedClockGateRes = computeBoardAttentionSummary(gateOnlyViolationSnap);
   assert.equal(omittedClockGateRes.status, "partial-evidence");
   assert.equal(omittedClockGateRes.statusLabel, "PARTIAL EVIDENCE");
   assert.equal(omittedClockGateRes.freshnessVerified, false);
+  assert.equal(omittedClockGateRes.totalCount, null);
   assert.equal(omittedClockGateRes.items.length, 0);
   assert.match(omittedClockGateRes.missingSignals.join(" | "), /Evaluation clock omitted/);
   assert.match(
     omittedClockGateRes.missingSignals.join(" | "),
-    /Receipt-derived gate, spend, and quota claims withheld/,
+    /Snapshot-derived CI, PR, issue, and receipt items withheld/,
   );
 
-  // (C) Clock skew (evalNowMs < generatedAt, even when observedAtMs <= evalNowMs) propagates UNVERIFIED to KPI cards in both Canvas & Pages
+  const failingPrOmittedClockSnap = makeHealthySnap({
+    openPulls: [
+      {
+        number: 601,
+        title: "Failing PR with omitted clock",
+        isDraft: false,
+        url: "https://github.com/Jamula/SoftwareFactory/pull/601",
+        headRefName: "fix/601",
+        headSha: "7".repeat(40),
+        reviewDecision: "CHANGES_REQUESTED",
+        mergeStateStatus: "DIRTY",
+        mergeQueueEntry: null,
+        checkRollup: { state: "FAILURE", totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "FAILURE" }] },
+      },
+    ],
+  });
+  const failingPrNoClockRes = computeBoardAttentionSummary(failingPrOmittedClockSnap);
+  assert.equal(failingPrNoClockRes.status, "partial-evidence");
+  assert.equal(failingPrNoClockRes.totalCount, null);
+  assert.deepEqual(failingPrNoClockRes.items, []);
+  assert.match(failingPrNoClockRes.summaryText, /Freshness unverified/);
+
+  // Direct computeBoardKpiCards with omitted evaluation clock fails closed (never CHECKS PASS, QUEUE CLEAR, COMPLIANT, or VERIFIED $0)
+  const omittedClockKpis = computeBoardKpiCards(healthyBase, "7d");
+  assert.equal(omittedClockKpis[2].statusLabel, "UNVERIFIED");
+  assert.match(omittedClockKpis[2].sub, /Evaluation clock omitted/);
+  assert.equal(omittedClockKpis[3].statusLabel, "UNVERIFIED");
+  assert.equal(omittedClockKpis[4].statusLabel, "UNVERIFIED");
+  assert.equal(omittedClockKpis[5].statusLabel, "UNVERIFIED");
+
+  // (C) Future-dated / clock-skewed snapshot (evalNowMs < generatedAt): header, alert banner, KPIs, attention, and inventories ALL explicitly mark unverified freshness in BOTH Canvas and Pages
   const skewedEvalMs = refMs - 2_000;
   const skewedReceiptsSnap = makeHealthySnap(
-    {},
+    {
+      milestones: [{ number: 1, title: "M02 - Fast SoftwareFactory", state: "open" }],
+      issues: [],
+      openPulls: [],
+    },
     {
       telemetryReceipt: makeReceipt({
         observedAtMs: refMs - 10_000,
@@ -7499,37 +7543,71 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.equal(skewedKpis[3].statusLabel, "UNVERIFIED");
   assert.equal(skewedKpis[4].statusLabel, "UNVERIFIED");
   assert.equal(skewedKpis[5].statusLabel, "UNVERIFIED");
-  const skewedEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
-  let onSkewState = null;
-  initFactoryBoardClient({
-    Date: { now: () => skewedEvalMs },
-    setTimeout: () => ({ unref() {} }),
-    clearTimeout: () => {},
-    document: {
-      body: { getAttribute: () => "" },
-      activeElement: null,
-      getElementById: (id) => skewedEls.get(id),
-      createElement: () => makeStubEl(),
-    },
-    EventSource: class {
-      addEventListener(ev, fn) {
-        if (ev === "state") onSkewState = fn;
-      }
-    },
-    fetch: async () => new Response("{}", { status: 200 }),
-  });
-  onSkewState({
-    data: JSON.stringify({
-      seq: 1,
-      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
-      snapshot: skewedReceiptsSnap,
-    }),
-  });
-  assert.equal(skewedEls.get("attention-badge").textContent, "PARTIAL EVIDENCE");
-  assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
-  assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
-  assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /COMPLIANT/);
-  assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /QUEUE CLEAR/);
+
+  for (const mode of ["canvas", "static-pages"]) {
+    const skewedEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
+    let onSkewState = null;
+    initFactoryBoardClient({
+      Date: { now: () => skewedEvalMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: {
+          getAttribute: (k) =>
+            k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+        },
+        activeElement: null,
+        getElementById: (id) => skewedEls.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(ev, fn) {
+          if (ev === "state") onSkewState = fn;
+        }
+      },
+      fetch: async () => new Response("{}", { status: 200 }),
+    });
+    onSkewState({
+      data: JSON.stringify({
+        seq: 1,
+        config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+        snapshot: skewedReceiptsSnap,
+      }),
+    });
+    assert.equal(skewedEls.get("attention-badge").textContent, "PARTIAL EVIDENCE");
+    assert.match(skewedEls.get("attention-wrap").innerHTML, /Snapshot freshness is unverified/);
+    assert.equal(
+      skewedEls.get("sse-text").textContent,
+      mode === "static-pages" ? "Freshness unverified (Static Pages)" : "Freshness unverified (SSE)",
+    );
+    assert.equal(skewedEls.get("sse-dot").className, "dot error");
+    assert.match(skewedEls.get("source-text").textContent, /freshness unverified/);
+    assert.match(skewedEls.get("updated-text").textContent, /^Unverified timestamp /);
+    assert.doesNotMatch(skewedEls.get("updated-text").textContent, /^Updated /);
+    assert.equal(skewedEls.get("error-banner").hidden, false);
+    assert.match(skewedEls.get("error-banner").textContent, /Snapshot freshness unverified/);
+    assert.match(skewedEls.get("milestones-grid").innerHTML, /Showing milestone inventory with unverified freshness/);
+    assert.match(
+      skewedEls.get("open-prs-wrap").innerHTML,
+      /No open pull requests in freshness-unverified snapshot .* — live open PRs are unverified/,
+    );
+    assert.match(skewedEls.get("merged-prs-summary").textContent, /· freshness unverified/);
+    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
+    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /COMPLIANT/);
+    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /QUEUE CLEAR/);
+
+    // With non-empty openPulls under clock skew, open PR table prepends freshness-unverified banner and attention withholds current PR failure
+    onSkewState({
+      data: JSON.stringify({
+        seq: 2,
+        config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+        snapshot: failingPrOmittedClockSnap,
+      }),
+    });
+    assert.match(skewedEls.get("open-prs-wrap").innerHTML, /Showing open pull requests with unverified freshness/);
+    assert.doesNotMatch(skewedEls.get("attention-wrap").innerHTML, /PR CI FAIL/);
+  }
 
   // (D) Live deployed Static Pages stale-header & stale-inventory evidence (baked 2026-12-05T21:17:23Z opened at 2026-12-06T01:39:45Z)
   const bakedIso = "2026-12-05T21:17:23Z";

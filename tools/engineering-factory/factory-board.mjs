@@ -3670,9 +3670,14 @@ export function computeBoardKpiCards(
   const parsedRef = parseStrictIsoMs(snapshot.generatedAt);
   const refTimeValid = !Number.isNaN(parsedRef);
   const hasEvalNow = evalNowMs !== null && evalNowMs !== undefined;
-  const evalClockValid = !hasEvalNow || (Number.isSafeInteger(evalNowMs) && evalNowMs >= 0);
+  const evalClockValid = hasEvalNow && Number.isSafeInteger(evalNowMs) && evalNowMs >= 0;
   const kpiClockUnverified =
-    hasEvalNow && (!evalClockValid || !refTimeValid || evalNowMs < parsedRef);
+    !hasEvalNow || !evalClockValid || !refTimeValid || evalNowMs < parsedRef;
+  const kpiClockReason = !hasEvalNow
+    ? "Evaluation clock omitted"
+    : !refTimeValid
+      ? "Reference time unavailable"
+      : "Evaluation clock unverified";
   const windowDays = tf === "30d" ? 30 : tf === "90d" ? 90 : 7;
   const cutoffMs = refTimeValid ? parsedRef - windowDays * 86_400_000 : Number.NaN;
 
@@ -3975,7 +3980,7 @@ export function computeBoardKpiCards(
       value: "Unverified",
       statusLabel: "UNVERIFIED",
       statusTone: "muted",
-      sub: `Evaluation clock unverified · ${ciSloText}`,
+      sub: `${kpiClockReason} · ${ciSloText}`,
     };
   } else if (mainState === "FAIL" || t.ciFailingPulls > 0) {
     const failVal =
@@ -4062,7 +4067,7 @@ export function computeBoardKpiCards(
       value: "Unverified",
       statusLabel: "UNVERIFIED",
       statusTone: "muted",
-      sub: `Evaluation clock unverified · ${mergeSloText} eligible->merge`,
+      sub: `${kpiClockReason} · ${mergeSloText} eligible->merge`,
     };
   } else if (changesReqCount > 0 || conflictCount > 0) {
     reviewQueueCard = {
@@ -4545,6 +4550,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
 
   const items = [];
   const missingSignals = [];
+  const withholdSnapshotItems = !isStale && !freshnessVerified;
 
   // Priority 1: Verified spend / $0 hard-stop / included-quota exhaustion or quota-gate block
   const aiCredits = verifiedBilling ? verifiedBilling.aiCredits : null;
@@ -4678,7 +4684,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   }
 
   // Priority 3: Default-branch CI failure
-  if (mainBranch !== null && mainBranch.ci.state === "FAIL") {
+  if (!withholdSnapshotItems && mainBranch !== null && mainBranch.ci.state === "FAIL") {
     const mainUrl = /^[0-9a-f]{40}$/.test(mainHeadSha)
       ? safeGitHubRepoUrl(`https://github.com/${repo}/commit/${mainHeadSha}`, repo)
       : safeGitHubRepoUrl(`https://github.com/${repo}/tree/${encodeURIComponent(mainName)}`, repo);
@@ -4697,14 +4703,14 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
       labelDerived: false,
       matchedLabels: [],
       secondaryCategories: [],
-      detail: mainDetail,
+      detail: isStale ? `Last-verified (stale snapshot): ${mainDetail}` : mainDetail,
       url: mainUrl,
     });
   }
 
   // Priorities 4-7: Open PR conditions, deduplicated per PR at highest priority
   const prCandidates = [];
-  for (const pr of snapshot.openPulls) {
+  for (const pr of withholdSnapshotItems ? [] : snapshot.openPulls) {
     const prNum = pr.number;
     const isDraft = pr.isDraft === true;
     const conditions = [];
@@ -4772,7 +4778,9 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
         labelDerived: false,
         matchedLabels: [],
         secondaryCategories: secondary.map((c) => c.category),
-        detail: detailParts.join(" · "),
+        detail: isStale
+          ? `Last-verified (stale snapshot): ${detailParts.join(" · ")}`
+          : detailParts.join(" · "),
         url: prUrl,
         _isDraft: isDraft,
         _number: prNum,
@@ -4857,7 +4865,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
           matchedLabels.push(rawLabel);
         }
       }
-      if (matchedLabels.length > 0) {
+      if (!withholdSnapshotItems && matchedLabels.length > 0) {
         const rawTitle = readOwnPlainProp(iss, "title");
         const issTitle = typeof rawTitle === "string" ? rawTitle : `Issue #${issNum}`;
         const rawUrl = readOwnPlainProp(iss, "url");
@@ -4865,6 +4873,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
           safeGitHubRepoUrl(rawUrl, repo) ??
           safeGitHubRepoUrl(`https://github.com/${repo}/issues/${issNum}`, repo);
         const quotedLabels = matchedLabels.map((l) => `"${l}"`).join(", ");
+        const issueDetail = `Label-derived observation from GitHub ${matchedLabels.length === 1 ? "label" : "labels"} ${quotedLabels} (cause/resolution not inferred).`;
         issueCandidates.push({
           category: "issue-label-attention",
           priority: 8,
@@ -4876,7 +4885,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
           labelDerived: true,
           matchedLabels,
           secondaryCategories: [],
-          detail: `Label-derived observation from GitHub ${matchedLabels.length === 1 ? "label" : "labels"} ${quotedLabels} (cause/resolution not inferred).`,
+          detail: isStale ? `Last-verified (stale snapshot): ${issueDetail}` : issueDetail,
           url: issUrl,
           _prioRank: issuePriorityRank(readOwnPlainProp(iss, "priority")),
           _number: issNum,
@@ -5025,9 +5034,9 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   if (!consumerPolicyVerified) {
     missingSignals.push("Authoritative repository policy unavailable.");
   }
-  if (!isStale && !freshnessVerified && (rawTelemetryReceipt !== null && rawTelemetryReceipt !== undefined || rawHardStopReceipt !== null && rawHardStopReceipt !== undefined)) {
+  if (withholdSnapshotItems) {
     missingSignals.push(
-      "Receipt-derived gate, spend, and quota claims withheld because evaluation clock freshness is unverified.",
+      "Snapshot-derived CI, PR, issue, and receipt items withheld because evaluation clock freshness is unverified.",
     );
   }
   if (freshnessVerified) {
@@ -5079,13 +5088,13 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     }
   }
 
-  const totalCount = items.length;
+  const totalCount = withholdSnapshotItems ? null : items.length;
   const displayedItems = items.slice(0, maxItems);
   const displayedCount = displayedItems.length;
-  const omittedCount = Math.max(0, totalCount - displayedCount);
+  const omittedCount = withholdSnapshotItems ? 0 : Math.max(0, items.length - displayedCount);
   const truncated = omittedCount > 0;
   const truncationNotice = truncated
-    ? `Showing top ${displayedCount} of ${totalCount} items (${omittedCount} more omitted by ${maxItems}-item cap in deterministic priority order).`
+    ? `Showing top ${displayedCount} of ${items.length} items (${omittedCount} more omitted by ${maxItems}-item cap in deterministic priority order).`
     : null;
 
   const hasRedItem = items.some((it) => it.badgeTone === "red");
@@ -5101,24 +5110,29 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     statusLabel = "STALE";
     statusTone = "muted";
     summaryText =
-      totalCount > 0
-        ? `Stale snapshot — showing ${displayedCount} of ${totalCount} last-verified item${totalCount === 1 ? "" : "s"}; current blockers, costs, and gates unverified.`
+      items.length > 0
+        ? `Stale snapshot — showing ${displayedCount} of ${items.length} last-verified item${items.length === 1 ? "" : "s"}; current blockers, costs, and gates unverified.`
         : "Stale snapshot — current blockers, costs, and gates are unverified.";
-  } else if (totalCount > 0 && missingSignals.length > 0) {
+  } else if (withholdSnapshotItems) {
+    status = "partial-evidence";
+    statusLabel = "PARTIAL EVIDENCE";
+    statusTone = "muted";
+    summaryText = `Freshness unverified — ${missingSignals.length} unverified signal${missingSignals.length === 1 ? "" : "s"}; current blockers, costs, and gates cannot be confirmed`;
+  } else if (items.length > 0 && missingSignals.length > 0) {
     status = "attention-partial";
     statusLabel = "ATTENTION · PARTIAL";
     statusTone = hasRedItem ? "red" : "";
     summaryText =
-      `${totalCount} item${totalCount === 1 ? " needs" : "s need"} attention` +
+      `${items.length} item${items.length === 1 ? " needs" : "s need"} attention` +
       (truncated ? ` (showing ${displayedCount})` : "") +
       ` · ${missingSignals.length} unverified signal${missingSignals.length === 1 ? "" : "s"}`;
-  } else if (totalCount > 0) {
+  } else if (items.length > 0) {
     status = "needs-attention";
     statusLabel = "NEEDS ATTENTION";
     statusTone = hasRedItem ? "red" : "";
     complete = true;
     summaryText =
-      `${totalCount} item${totalCount === 1 ? " needs" : "s need"} attention` +
+      `${items.length} item${items.length === 1 ? " needs" : "s need"} attention` +
       (truncated ? ` (showing ${displayedCount})` : "");
   } else if (missingSignals.length > 0) {
     status = "partial-evidence";
@@ -5457,22 +5471,36 @@ export function initFactoryBoardClient(win) {
       intervalSeconds: cfgIntervalSeconds,
     });
     const effectiveStale = Boolean(snap.stale || attentionSummary.stale);
+    const freshnessUnverified = Boolean(
+      snap.verified && t && !effectiveStale && !attentionSummary.freshnessVerified,
+    );
     const effectiveSnap =
       effectiveStale && !snap.stale ? { ...snap, stale: true } : snap;
 
     const isBakedStatic =
       isStaticPages && snap.source !== "github-rest" && snap.source !== "unavailable";
+    const sourceQual = effectiveStale
+      ? "stale"
+      : freshnessUnverified
+        ? "freshness unverified"
+        : "";
     el("source-text").textContent = isBakedStatic
-      ? "Source: " + snap.source + (effectiveStale ? " (baked static · stale)" : " (baked static)")
-      : "Source: " + snap.source + (effectiveStale ? " (stale)" : "");
+      ? "Source: " + snap.source + " (baked static" + (sourceQual ? " · " + sourceQual : "") + ")"
+      : "Source: " + snap.source + (sourceQual ? " (" + sourceQual + ")" : "");
     el("updated-text").textContent =
-      (effectiveStale ? "Stale snapshot from " : "Updated ") + fmtTime(snap.generatedAt);
+      (effectiveStale
+        ? "Stale snapshot from "
+        : freshnessUnverified
+          ? "Unverified timestamp "
+          : "Updated ") + fmtTime(snap.generatedAt);
 
     if (isStaticPages) {
       if (!snap.verified || !t) {
         setSseState("error", "Unavailable (Static Pages)");
       } else if (effectiveStale) {
         setSseState("error", "Stale static snapshot");
+      } else if (freshnessUnverified) {
+        setSseState("error", "Freshness unverified (Static Pages)");
       } else if (snap.source === "github-rest") {
         setSseState("live", "Browser REST polling");
       } else {
@@ -5480,6 +5508,8 @@ export function initFactoryBoardClient(win) {
       }
     } else if (effectiveStale) {
       setSseState("error", "Stale snapshot (SSE)");
+    } else if (freshnessUnverified) {
+      setSseState("error", "Freshness unverified (SSE)");
     }
 
     const banner = el("error-banner");
@@ -5496,6 +5526,12 @@ export function initFactoryBoardClient(win) {
         "Stale snapshot (last updated " +
           fmtTime(snap.generatedAt) +
           ") — displayed KPIs, milestones, and PR inventory may be out of date.",
+      );
+    } else if (freshnessUnverified) {
+      notices.push(
+        "Snapshot freshness unverified (timestamp " +
+          fmtTime(snap.generatedAt) +
+          ") — displayed KPIs, milestones, and PR inventory cannot be verified as current.",
       );
     }
     if (snap.partial) {
@@ -5594,8 +5630,9 @@ export function initFactoryBoardClient(win) {
         itemsHtml =
           '<div class="empty-state">Snapshot is stale — current blockers, costs, and gates are unverified.</div>';
       } else if (attention.status === "partial-evidence") {
-        itemsHtml =
-          '<div class="empty-state">No active attention items observed in available data, but unverified signals remain below.</div>';
+        itemsHtml = !attention.freshnessVerified
+          ? '<div class="empty-state">Snapshot freshness is unverified — current attention items are withheld below.</div>'
+          : '<div class="empty-state">No active attention items observed in available data, but unverified signals remain below.</div>';
       } else {
         itemsHtml =
           '<div class="empty-state">Live GitHub metadata unavailable — awaiting verified snapshot.</div>';
@@ -5640,7 +5677,11 @@ export function initFactoryBoardClient(win) {
     );
     const activeTfLabel = timeframeLabel(state.prTimeframe);
     const mergedIncomplete = isWindowIncomplete(snap, state.prTimeframe);
-    const staleTag = effectiveStale ? " · stale" : "";
+    const staleTag = effectiveStale
+      ? " · stale"
+      : freshnessUnverified
+        ? " · freshness unverified"
+        : "";
     mergedSummaryEl.textContent = mergedIncomplete
       ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled" + staleTag + ")"
       : "Recently Updated Merged Pull Requests (" + scopedMerged.length + staleTag + ")";
@@ -5855,7 +5896,11 @@ export function initFactoryBoardClient(win) {
       ? '<div class="stale-inventory-note">Showing last-verified milestone inventory from stale snapshot (' +
         esc(fmtTime(snap.generatedAt)) +
         ") — current issue and PR counts are unverified.</div>"
-      : "";
+      : freshnessUnverified
+        ? '<div class="stale-inventory-note">Showing milestone inventory with unverified freshness (' +
+          esc(fmtTime(snap.generatedAt)) +
+          ") — current issue and PR counts are unverified.</div>"
+        : "";
     const milestonesHtml =
       orderedCards.filter(Boolean).length === 0
         ? staleMilestoneBanner +
@@ -5889,14 +5934,22 @@ export function initFactoryBoardClient(win) {
       ? '<div class="stale-inventory-note">Showing last-verified open pull requests from stale snapshot (' +
         esc(fmtTime(snap.generatedAt)) +
         ") — live PR inventory is unverified.</div>"
-      : "";
+      : freshnessUnverified
+        ? '<div class="stale-inventory-note">Showing open pull requests with unverified freshness (' +
+          esc(fmtTime(snap.generatedAt)) +
+          ") — live PR inventory is unverified.</div>"
+        : "";
     const openPrsHtml =
       filteredPrs.length === 0
         ? effectiveStale
           ? '<div class="empty-state">No open pull requests in stale snapshot from ' +
             esc(fmtTime(snap.generatedAt)) +
             " — live open PRs are unverified.</div>"
-          : '<div class="empty-state">No open pull requests match the current filter.</div>'
+          : freshnessUnverified
+            ? '<div class="empty-state">No open pull requests in freshness-unverified snapshot (' +
+              esc(fmtTime(snap.generatedAt)) +
+              ") — live open PRs are unverified.</div>"
+            : '<div class="empty-state">No open pull requests match the current filter.</div>'
         : staleOpenPrBanner +
           "<table><thead><tr>" +
           "<th>PR</th><th>Milestone</th><th>Branch</th><th>CI Checks</th><th>Review</th><th>Merge / Queue</th>" +
