@@ -3797,6 +3797,15 @@ export function computeBoardKpiCards(
           statusTone: "muted",
           sub: `${!refTimeValid ? "Reference time unavailable" : "Merge timestamps incomplete"} (${tfLabel}) · ${cycleSloText}`,
         };
+  } else if (!snapshot.stale && kpiClockUnverified) {
+    cycleCard = {
+      id: "cycle-time",
+      label: "PR Cycle Time (Proxy)",
+      value: "—",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${kpiClockReason} (${tfLabel}) · ${cycleSloText}`,
+    };
   } else if (mergedIncomplete || missingCycleCount > 0) {
     cycleCard = snapshot.stale
       ? {
@@ -3886,6 +3895,15 @@ export function computeBoardKpiCards(
       statusLabel: "STALE",
       statusTone: "muted",
       sub: `Stale (${tfLabel} PR proxy) · ${openPart}`,
+    };
+  } else if (kpiClockUnverified) {
+    throughputCard = {
+      id: "throughput",
+      label: "Delivery Throughput (Proxy)",
+      value: "Unavailable",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${kpiClockReason} (${tfLabel} PR proxy)`,
     };
   } else if (mergedIncomplete) {
     throughputCard = {
@@ -4932,112 +4950,114 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   if (freshnessUnverifiedReason !== null) {
     missingSignals.push(freshnessUnverifiedReason);
   }
-  if (isPartial) {
-    missingSignals.push(
-      "Bounded repository inventory is partial/truncated — additional blockers or labeled issues may be omitted.",
-    );
-  } else if (anyOpenIssueLabelsTruncated) {
-    missingSignals.push(
-      "One or more open issues have truncated labels — label-derived items may be incomplete.",
-    );
-  }
-  if (issueInventoryIncomplete) {
-    missingSignals.push(
-      "Issue inventory is missing, malformed, or inconsistent with open-issue totals — label-derived attention may be incomplete.",
-    );
-  }
-  if (issueLabelsIncomplete) {
-    missingSignals.push(
-      "One or more open issues have missing or invalid label lists — label-derived attention may be incomplete.",
-    );
-  }
-  if (mainBranch === null) {
-    missingSignals.push("Default-branch CI status unavailable.");
-  } else if (mainBranch.ci.state === "PENDING") {
-    missingSignals.push(
-      `Default-branch (${mainName}) CI checks are pending (${mainBranch.ci.pending} pending; outcome unverified${isRollupInventoryComplete(mainBranch.ci) ? "" : ", rollup incomplete"}).`,
-    );
-  } else if (
-    mainBranch.ci.state === "UNKNOWN" ||
-    (mainBranch.ci.state !== "FAIL" && !isRollupInventoryComplete(mainBranch.ci))
-  ) {
-    missingSignals.push(`Default-branch (${mainName}) CI check rollup unknown or truncated.`);
-  }
-  const pendingPrCiCount = snapshot.openPulls.filter((pr) => pr.ci.state === "PENDING").length;
-  if (pendingPrCiCount > 0) {
-    missingSignals.push(
-      `${pendingPrCiCount} open PR${pendingPrCiCount === 1 ? "" : "s"} with pending CI checks (outcome unverified).`,
-    );
-  }
-  const unverifiedPrCiCount = snapshot.openPulls.filter(
-    (pr) =>
-      pr.ci.state === "UNKNOWN" ||
-      pr.ci.truncated === true ||
-      (pr.ci.state !== "FAIL" && pr.ci.state !== "PENDING" && !isRollupInventoryComplete(pr.ci)) ||
-      (pr.ci.state === "PENDING" && !isRollupInventoryComplete(pr.ci)),
-  ).length;
-  if (unverifiedPrCiCount > 0) {
-    missingSignals.push(
-      `${unverifiedPrCiCount} open PR${unverifiedPrCiCount === 1 ? "" : "s"} with unknown or truncated CI checks.`,
-    );
-  }
-  const hasUnknownReview = snapshot.openPulls.some(
-    (pr) => pr.reviewStatus === "UNKNOWN" || pr.reviewStatus === "HAS_APPROVAL",
-  );
-  if ((snapshot.openPulls.length > 0 && snapshot.totals.approvedPulls === null) || hasUnknownReview) {
-    missingSignals.push("Open PR review decisions unverified (public REST or incomplete review data).");
-  }
-  const unknownMergeConflictCount = snapshot.openPulls.filter(
-    (pr) =>
-      pr.isDraft !== true &&
-      (!pr.mergeStateStatus || pr.mergeStateStatus === "UNKNOWN"),
-  ).length;
-  if (unknownMergeConflictCount > 0) {
-    missingSignals.push(
-      `${unknownMergeConflictCount} open non-draft PR${unknownMergeConflictCount === 1 ? "" : "s"} with unknown merge-conflict state.`,
-    );
-  }
-  const blockedMergeCount = snapshot.openPulls.filter(
-    (pr) => pr.isDraft !== true && pr.mergeStateStatus === "BLOCKED",
-  ).length;
-  if (blockedMergeCount > 0) {
-    missingSignals.push(
-      `${blockedMergeCount} open non-draft PR${blockedMergeCount === 1 ? "" : "s"} report GitHub mergeStateStatus "BLOCKED" (specific blocking rule not exposed in metadata).`,
-    );
-  }
-  const otherNonCleanStatuses = new Set();
-  let otherNonCleanMergeCount = 0;
-  for (const pr of snapshot.openPulls) {
-    if (
-      pr.isDraft !== true &&
-      typeof pr.mergeStateStatus === "string" &&
-      pr.mergeStateStatus.length > 0 &&
-      pr.mergeStateStatus !== "CLEAN" &&
-      pr.mergeStateStatus !== "HAS_HOOKS" &&
-      pr.mergeStateStatus !== "DIRTY" &&
-      pr.mergeStateStatus !== "CONFLICTING" &&
-      pr.mergeStateStatus !== "UNKNOWN" &&
-      pr.mergeStateStatus !== "BLOCKED"
-    ) {
-      otherNonCleanMergeCount += 1;
-      otherNonCleanStatuses.add(pr.mergeStateStatus);
-    }
-  }
-  if (otherNonCleanMergeCount > 0) {
-    missingSignals.push(
-      `${otherNonCleanMergeCount} open non-draft PR${otherNonCleanMergeCount === 1 ? "" : "s"} report non-clean GitHub mergeStateStatus (${[...otherNonCleanStatuses].sort().join(", ")}; merge readiness unverified).`,
-    );
-  }
-  if (snapshot.totals.queuedPulls === null) {
-    missingSignals.push("Merge Queue state unknown (GraphQL required).");
-  }
-  if (!consumerPolicyVerified) {
-    missingSignals.push("Authoritative repository policy unavailable.");
-  }
   if (withholdSnapshotItems) {
     missingSignals.push(
       "Snapshot-derived CI, PR, issue, and receipt items withheld because evaluation clock freshness is unverified.",
     );
+  } else {
+    const staleSigPrefix = isStale ? "In stale snapshot: " : "";
+    if (isPartial) {
+      missingSignals.push(
+        "Bounded repository inventory is partial/truncated — additional blockers or labeled issues may be omitted.",
+      );
+    } else if (anyOpenIssueLabelsTruncated) {
+      missingSignals.push(
+        "One or more open issues have truncated labels — label-derived items may be incomplete.",
+      );
+    }
+    if (issueInventoryIncomplete) {
+      missingSignals.push(
+        "Issue inventory is missing, malformed, or inconsistent with open-issue totals — label-derived attention may be incomplete.",
+      );
+    }
+    if (issueLabelsIncomplete) {
+      missingSignals.push(
+        "One or more open issues have missing or invalid label lists — label-derived attention may be incomplete.",
+      );
+    }
+    if (mainBranch === null) {
+      missingSignals.push("Default-branch CI status unavailable.");
+    } else if (mainBranch.ci.state === "PENDING") {
+      missingSignals.push(
+        `${staleSigPrefix}Default-branch (${mainName}) CI checks are pending (${mainBranch.ci.pending} pending; outcome unverified${isRollupInventoryComplete(mainBranch.ci) ? "" : ", rollup incomplete"}).`,
+      );
+    } else if (
+      mainBranch.ci.state === "UNKNOWN" ||
+      (mainBranch.ci.state !== "FAIL" && !isRollupInventoryComplete(mainBranch.ci))
+    ) {
+      missingSignals.push(`Default-branch (${mainName}) CI check rollup unknown or truncated.`);
+    }
+    const pendingPrCiCount = snapshot.openPulls.filter((pr) => pr.ci.state === "PENDING").length;
+    if (pendingPrCiCount > 0) {
+      missingSignals.push(
+        `${staleSigPrefix}${pendingPrCiCount} open PR${pendingPrCiCount === 1 ? "" : "s"} with pending CI checks (outcome unverified).`,
+      );
+    }
+    const unverifiedPrCiCount = snapshot.openPulls.filter(
+      (pr) =>
+        pr.ci.state === "UNKNOWN" ||
+        pr.ci.truncated === true ||
+        (pr.ci.state !== "FAIL" && pr.ci.state !== "PENDING" && !isRollupInventoryComplete(pr.ci)) ||
+        (pr.ci.state === "PENDING" && !isRollupInventoryComplete(pr.ci)),
+    ).length;
+    if (unverifiedPrCiCount > 0) {
+      missingSignals.push(
+        `${unverifiedPrCiCount} open PR${unverifiedPrCiCount === 1 ? "" : "s"} with unknown or truncated CI checks.`,
+      );
+    }
+    const hasUnknownReview = snapshot.openPulls.some(
+      (pr) => pr.reviewStatus === "UNKNOWN" || pr.reviewStatus === "HAS_APPROVAL",
+    );
+    if ((snapshot.openPulls.length > 0 && snapshot.totals.approvedPulls === null) || hasUnknownReview) {
+      missingSignals.push("Open PR review decisions unverified (public REST or incomplete review data).");
+    }
+    const unknownMergeConflictCount = snapshot.openPulls.filter(
+      (pr) =>
+        pr.isDraft !== true &&
+        (!pr.mergeStateStatus || pr.mergeStateStatus === "UNKNOWN"),
+    ).length;
+    if (unknownMergeConflictCount > 0) {
+      missingSignals.push(
+        `${unknownMergeConflictCount} open non-draft PR${unknownMergeConflictCount === 1 ? "" : "s"} with unknown merge-conflict state.`,
+      );
+    }
+    const blockedMergeCount = snapshot.openPulls.filter(
+      (pr) => pr.isDraft !== true && pr.mergeStateStatus === "BLOCKED",
+    ).length;
+    if (blockedMergeCount > 0) {
+      missingSignals.push(
+        `${staleSigPrefix}${blockedMergeCount} open non-draft PR${blockedMergeCount === 1 ? "" : "s"} report GitHub mergeStateStatus "BLOCKED" (specific blocking rule not exposed in metadata).`,
+      );
+    }
+    const otherNonCleanStatuses = new Set();
+    let otherNonCleanMergeCount = 0;
+    for (const pr of snapshot.openPulls) {
+      if (
+        pr.isDraft !== true &&
+        typeof pr.mergeStateStatus === "string" &&
+        pr.mergeStateStatus.length > 0 &&
+        pr.mergeStateStatus !== "CLEAN" &&
+        pr.mergeStateStatus !== "HAS_HOOKS" &&
+        pr.mergeStateStatus !== "DIRTY" &&
+        pr.mergeStateStatus !== "CONFLICTING" &&
+        pr.mergeStateStatus !== "UNKNOWN" &&
+        pr.mergeStateStatus !== "BLOCKED"
+      ) {
+        otherNonCleanMergeCount += 1;
+        otherNonCleanStatuses.add(pr.mergeStateStatus);
+      }
+    }
+    if (otherNonCleanMergeCount > 0) {
+      missingSignals.push(
+        `${staleSigPrefix}${otherNonCleanMergeCount} open non-draft PR${otherNonCleanMergeCount === 1 ? "" : "s"} report non-clean GitHub mergeStateStatus (${[...otherNonCleanStatuses].sort().join(", ")}; merge readiness unverified).`,
+      );
+    }
+    if (snapshot.totals.queuedPulls === null) {
+      missingSignals.push("Merge Queue state unknown (GraphQL required).");
+    }
+    if (!consumerPolicyVerified) {
+      missingSignals.push("Authoritative repository policy unavailable.");
+    }
   }
   if (freshnessVerified) {
     if (receiptStatus === "stale") {

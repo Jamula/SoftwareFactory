@@ -1387,8 +1387,15 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
     },
   });
   assert.equal(inflightMergeSnap.generatedAt, "2026-11-27T01:00:04Z");
-  assert.equal(computeBoardKpiCards(inflightMergeSnap, "7d")[0].statusLabel, "SLO MET");
-  assert.equal(computeBoardKpiCards(inflightMergeSnap, "7d")[1].statusLabel, "PR PROXY");
+  const inflightEvalMs = Date.parse(inflightMergeSnap.generatedAt);
+  assert.equal(
+    computeBoardKpiCards(inflightMergeSnap, "7d", BOARD_KPI_SLOS, inflightEvalMs)[0].statusLabel,
+    "SLO MET",
+  );
+  assert.equal(
+    computeBoardKpiCards(inflightMergeSnap, "7d", BOARD_KPI_SLOS, inflightEvalMs)[1].statusLabel,
+    "PR PROXY",
+  );
 
   // Multi-page cursor pagination + truncation detection + pinned --hostname github.com
   let gqlCalls = 0;
@@ -4404,7 +4411,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   );
   assert.equal(skewSnap.mergedPulls[0].cycleTimeMs, null);
   assert.equal(skewSnap.mergedPulls[1].cycleTimeMs, 60_000);
-  const skewCards = computeBoardKpiCards(skewSnap, "7d");
+  const skewCards = computeBoardKpiCards(skewSnap, "7d", BOARD_KPI_SLOS, refMs);
   assert.equal(skewCards[0].value, "—");
   assert.equal(skewCards[0].statusLabel, "UNVERIFIED");
   assert.match(skewCards[0].sub, /Timestamps incomplete/);
@@ -7514,15 +7521,35 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.deepEqual(failingPrNoClockRes.items, []);
   assert.match(failingPrNoClockRes.summaryText, /Freshness unverified/);
 
-  // Direct computeBoardKpiCards with omitted evaluation clock fails closed (never CHECKS PASS, QUEUE CLEAR, COMPLIANT, or VERIFIED $0)
+  // Direct computeBoardKpiCards with omitted evaluation clock fails closed on ALL 6 cards (never 0 MERGES, 0.0 PRs/d, AWAITING SAMPLE, CHECKS PASS, QUEUE CLEAR, COMPLIANT, or VERIFIED $0)
   const omittedClockKpis = computeBoardKpiCards(healthyBase, "7d");
-  assert.equal(omittedClockKpis[2].statusLabel, "UNVERIFIED");
+  assert.equal(omittedClockKpis.every((c) => c.statusLabel === "UNVERIFIED"), true);
+  assert.equal(omittedClockKpis[0].value, "—");
+  assert.equal(omittedClockKpis[1].value, "Unavailable");
+  assert.match(omittedClockKpis[0].sub, /Evaluation clock omitted/);
+  assert.match(omittedClockKpis[1].sub, /Evaluation clock omitted/);
   assert.match(omittedClockKpis[2].sub, /Evaluation clock omitted/);
-  assert.equal(omittedClockKpis[3].statusLabel, "UNVERIFIED");
-  assert.equal(omittedClockKpis[4].statusLabel, "UNVERIFIED");
-  assert.equal(omittedClockKpis[5].statusLabel, "UNVERIFIED");
 
-  // (C) Future-dated / clock-skewed snapshot (evalNowMs < generatedAt): header, alert banner, KPIs, attention, and inventories ALL explicitly mark unverified freshness in BOTH Canvas and Pages
+  // Unclocked PR snapshot with PENDING CI and BLOCKED mergeStateStatus withholds present-tense pending/BLOCKED claims too
+  const unclockedPendingBlockedRes = computeBoardAttentionSummary(prPendingBlockedSnap);
+  assert.equal(unclockedPendingBlockedRes.status, "partial-evidence");
+  assert.equal(unclockedPendingBlockedRes.totalCount, null);
+  assert.deepEqual(unclockedPendingBlockedRes.items, []);
+  const unclockedSignals = unclockedPendingBlockedRes.missingSignals.join(" | ");
+  assert.match(unclockedSignals, /Evaluation clock omitted/);
+  assert.match(unclockedSignals, /Snapshot-derived CI, PR, issue, and receipt items withheld/);
+  assert.doesNotMatch(unclockedSignals, /pending CI checks|mergeStateStatus "BLOCKED"|BEHIND/);
+
+  // Stale PR snapshot with PENDING CI and BLOCKED mergeStateStatus explicitly dates those signals as "In stale snapshot:"
+  const stalePendingBlockedRes = computeBoardAttentionSummary(
+    { ...prPendingBlockedSnap, stale: true },
+    { evalNowMs: refMs },
+  );
+  assert.equal(stalePendingBlockedRes.status, "stale");
+  assert.match(stalePendingBlockedRes.missingSignals.join(" | "), /In stale snapshot: 2 open PRs with pending CI checks/);
+  assert.match(stalePendingBlockedRes.missingSignals.join(" | "), /In stale snapshot: 1 open non-draft PR report GitHub mergeStateStatus "BLOCKED"/);
+
+  // (C) Future-dated / clock-skewed snapshot (evalNowMs < generatedAt): ALL 6 KPI cards downgrade to UNVERIFIED (no 0 MERGES / 0.0 PRs/d), header/banner/inventories mark unverified freshness in BOTH Canvas and Pages
   const skewedEvalMs = refMs - 2_000;
   const skewedReceiptsSnap = makeHealthySnap(
     {
@@ -7539,10 +7566,9 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     },
   );
   const skewedKpis = computeBoardKpiCards(skewedReceiptsSnap, "7d", BOARD_KPI_SLOS, skewedEvalMs);
-  assert.equal(skewedKpis[2].statusLabel, "UNVERIFIED");
-  assert.equal(skewedKpis[3].statusLabel, "UNVERIFIED");
-  assert.equal(skewedKpis[4].statusLabel, "UNVERIFIED");
-  assert.equal(skewedKpis[5].statusLabel, "UNVERIFIED");
+  assert.equal(skewedKpis.every((c) => c.statusLabel === "UNVERIFIED"), true);
+  assert.equal(skewedKpis[0].value, "—");
+  assert.equal(skewedKpis[1].value, "Unavailable");
 
   for (const mode of ["canvas", "static-pages"]) {
     const skewedEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
@@ -7592,10 +7618,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
       /No open pull requests in freshness-unverified snapshot .* — live open PRs are unverified/,
     );
     assert.match(skewedEls.get("merged-prs-summary").textContent, /· freshness unverified/);
-    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /CHECKS PASS/);
-    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
-    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /COMPLIANT/);
-    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /QUEUE CLEAR/);
+    assert.doesNotMatch(skewedEls.get("kpi-grid").innerHTML, /0 MERGES|0\.0 PRs\/d|AWAITING SAMPLE|CHECKS PASS|VERIFIED \$0|COMPLIANT|QUEUE CLEAR/);
 
     // With non-empty openPulls under clock skew, open PR table prepends freshness-unverified banner and attention withholds current PR failure
     onSkewState({
