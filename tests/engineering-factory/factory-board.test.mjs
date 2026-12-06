@@ -8360,6 +8360,97 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
     onNotifyState({ data: JSON.stringify(notifyValidEnv(17)) });
     assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // A response below an announced target cannot restore the board after invalidation.
+    onNotifyState({ data: "{malformed-sse-frame" });
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 19 }) });
+    notifyFailFetches.at(-1).resolve(
+      new Response(JSON.stringify(notifyValidEnv(18)), { status: 200 }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 19 }) });
+    notifyFailFetches.at(-1).resolve(
+      new Response(JSON.stringify(notifyValidEnv(19)), { status: 200 }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // A rejected stale SSE replay cannot satisfy a refresh and suppress its failure.
+    onNotifyEvent();
+    const staleReplayPull = notifyFailFetches.at(-1);
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(18)) });
+    staleReplayPull.resolve(new Response("Service Unavailable", { status: 503 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(notifyEls.get("sse-text").textContent, "State refresh failed");
+
+    // The highest announced target survives later unsequenced notifications.
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 22 }) });
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(20)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyEvent();
+    notifyFailFetches.at(-1).resolve(
+      new Response(JSON.stringify(notifyValidEnv(21)), { status: 200 }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(22)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // An equal-sequence replay cannot satisfy a later unsequenced notification.
+    onNotifyEvent();
+    const equalReplayPull = notifyFailFetches.at(-1);
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(22)) });
+    equalReplayPull.resolve(new Response("Service Unavailable", { status: 503 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(23)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // A latest pull below its target invalidates even a previously verified board.
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 25 }) });
+    notifyFailFetches.at(-1).resolve(
+      new Response(JSON.stringify(notifyValidEnv(24)), { status: 200 }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(25)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // A delayed initial fetch cannot bypass a target announced after it started.
+    const targetInitFetches = [];
+    const targetInitEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
+    let onTargetInitNotify = null;
+    let onTargetInitState = null;
+    const targetInitClient = initFactoryBoardClient({
+      Date: { now: () => refMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: {
+          getAttribute: (k) =>
+            k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+        },
+        activeElement: null,
+        getElementById: (id) => targetInitEls.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(ev, fn) {
+          if (ev === "state") onTargetInitState = fn;
+          if (ev === "state_notify") onTargetInitNotify = fn;
+        }
+      },
+      fetch: () => new Promise((resolve) => targetInitFetches.push(resolve)),
+    });
+    onTargetInitNotify({ data: JSON.stringify({ pull: true, seq: 7 }) });
+    targetInitFetches[0](new Response(JSON.stringify(notifyValidEnv(6)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(targetInitClient.state.envelope, null);
+    onTargetInitState({ data: JSON.stringify(notifyValidEnv(7)) });
+    assert.equal(targetInitEls.get("attention-badge").textContent, "VERIFIED CLEAR");
   }
 
   // Structural diagnostics are preserved ONLY when snapshot is verified (unverified snapshot returns UNAVAILABLE only)

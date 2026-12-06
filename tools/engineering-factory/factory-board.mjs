@@ -5308,6 +5308,8 @@ export function initFactoryBoardClient(win) {
   let pullGeneration = 0;
   let satisfiedPullGeneration = 0;
   let pendingNotifyTargetSeq = null;
+  let pendingNotifyBaselineSeq = -1;
+  let announcedSeqFloor = -1;
 
   const el = (id) => doc.getElementById(id);
 
@@ -5400,10 +5402,13 @@ export function initFactoryBoardClient(win) {
         "Board update malformed — awaiting valid snapshot.",
         "Malformed board update received — inventory unverified.",
       );
-      return;
+      return false;
     }
-    if (invalidated ? next.seq <= state.lastSeq : next.seq < state.lastSeq) {
-      return;
+    if (
+      next.seq < announcedSeqFloor ||
+      (invalidated ? next.seq <= state.lastSeq : next.seq < state.lastSeq)
+    ) {
+      return false;
     }
     state.lastSeq = next.seq;
     if (!next.snapshot && hasRenderedSnapshot) {
@@ -5413,7 +5418,7 @@ export function initFactoryBoardClient(win) {
         "Snapshot unavailable — awaiting verified snapshot.",
         "Live GitHub metadata unavailable — awaiting verified snapshot.",
       );
-      return;
+      return false;
     }
     state.envelope = next;
     try {
@@ -5429,7 +5434,9 @@ export function initFactoryBoardClient(win) {
         "Snapshot render failed — awaiting valid snapshot.",
         "Snapshot could not be rendered — inventory unverified.",
       );
+      return false;
     }
+    return Boolean(next.snapshot) && !invalidated;
   }
 
   const safeHref = (url) => {
@@ -6288,11 +6295,18 @@ export function initFactoryBoardClient(win) {
     const targetSeq =
       Number.isSafeInteger(announcedSeq) && announcedSeq >= 0 ? announcedSeq : null;
     pendingNotifyTargetSeq = targetSeq;
+    pendingNotifyBaselineSeq = state.lastSeq;
+    if (targetSeq !== null) {
+      announcedSeqFloor = Math.max(announcedSeqFloor, targetSeq);
+    }
     const isFailureObsolete = () =>
       reqGen !== pullGeneration ||
       reqEpoch !== invalidationEpoch ||
       satisfiedPullGeneration >= reqGen ||
-      (targetSeq !== null && state.lastSeq >= targetSeq);
+      (targetSeq !== null &&
+        !invalidated &&
+        Boolean(state.envelope?.snapshot) &&
+        state.lastSeq >= Math.max(targetSeq, announcedSeqFloor));
     const failPull = () => {
       if (isFailureObsolete()) {
         return;
@@ -6332,11 +6346,16 @@ export function initFactoryBoardClient(win) {
           }
           return;
         }
+        if (data.seq < announcedSeqFloor) {
+          failPull();
+          return;
+        }
         if (reqGen !== pullGeneration && data.seq <= state.lastSeq) {
           return;
         }
-        applyEnvelope(data);
+        const accepted = applyEnvelope(data);
         if (
+          accepted &&
           reqEpoch === invalidationEpoch &&
           !invalidated &&
           (targetSeq === null || data.seq >= targetSeq)
@@ -6373,12 +6392,15 @@ export function initFactoryBoardClient(win) {
       setSseState("live", "Live SSE");
     }
     const epochBefore = invalidationEpoch;
-    applyEnvelope(parsed);
+    const accepted = applyEnvelope(parsed);
     if (
+      accepted &&
       epochBefore === invalidationEpoch &&
       !invalidated &&
       isValidEnvelopeShape(parsed) &&
-      (pendingNotifyTargetSeq === null || parsed.seq >= pendingNotifyTargetSeq)
+      (pendingNotifyTargetSeq === null
+        ? parsed.seq > pendingNotifyBaselineSeq
+        : parsed.seq >= pendingNotifyTargetSeq)
     ) {
       satisfiedPullGeneration = Math.max(satisfiedPullGeneration, pullGeneration);
     }
