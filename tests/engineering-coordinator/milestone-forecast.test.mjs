@@ -1805,7 +1805,7 @@ test('accepted milestone telemetry is bound to the acceptance head for every evi
   }).reason, 'ACCEPTANCE_HEAD_MISMATCH');
 });
 
-test('telemetry defaults drift evaluation to observation time while respecting explicit options', () => {
+test('telemetry evaluates drift at observation time and rejects mislabeled overrides', () => {
   const input = makeTelemetryInput();
   for (const driftOptions of [undefined, {}]) {
     const result = buildConsentedForecastTelemetry(
@@ -1815,13 +1815,21 @@ test('telemetry defaults drift evaluation to observation time while respecting e
     assert.equal(result.receipt.forecastDriftSummary.milestoneState, 'overdue');
   }
   assert.equal(buildConsentedForecastTelemetry({
-    ...input, driftOptions: {asOfMs: BASE_TIME + DAY_MS}
-  }).receipt.forecastDriftSummary.milestoneState, 'open');
+    ...input, driftOptions: {asOfMs: input.observedAtMs}
+  }).receipt.forecastDriftSummary.milestoneState, 'overdue');
+  for (const asOfMs of [BASE_TIME + DAY_MS, input.observedAtMs + 1]) {
+    const result = buildConsentedForecastTelemetry({...input, driftOptions: {asOfMs}});
+    assert.equal(result.reason, 'DRIFT_AS_OF_MISMATCH');
+    assert.equal(result.receipt, null);
+  }
   assert.equal(buildConsentedForecastTelemetry({
     ...input, driftOptions: {missingEvidence: true}
   }).receipt.forecastDriftSummary.milestoneState, 'missing-evidence');
   assert.equal(buildConsentedForecastTelemetry({
     ...input, driftOptions: null
+  }).reason, 'INVALID_DRIFT_OPTIONS');
+  assert.equal(buildConsentedForecastTelemetry({
+    ...input, driftOptions: {missingEvidence: 1}
   }).reason, 'INVALID_DRIFT_OPTIONS');
 });
 

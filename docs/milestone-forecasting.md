@@ -207,8 +207,9 @@ consumer telemetry receipt (`schemaVersion: 1`, `liveExport: false`,
 - **Unaccepted drift invariant**: for every non-`accepted-complete` state,
   `baselineForecastDriftMs`, `revisedForecastDriftMs`, and `ownerTargetDriftMs` are
   emitted as `null`, matching `#205`'s `UNACCEPTED_MILESTONE_DRIFT_FORBIDDEN` check.
-  Drift evaluation defaults to the receipt's `observedAtMs`; an explicit
-  `driftOptions.asOfMs` overrides that default.
+  Drift evaluation uses the receipt's `observedAtMs`; an explicit
+  `driftOptions.asOfMs` must match it (`DRIFT_AS_OF_MISMATCH`) because the receipt
+  does not carry a separate evaluation time.
 
 ## 6. Remaining live-persistence and owner-approval blockers
 

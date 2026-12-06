@@ -1584,13 +1584,17 @@ function invalidDriftResult(reason) {
   });
 }
 
+function validDriftOptions(options) {
+  return exactRecord(options, [], DRIFT_OPTIONS_KEYS) &&
+    (!hasOwnData(options, 'asOfMs') || nonnegInt(options.asOfMs)) &&
+    (!hasOwnData(options, 'missingEvidence') || typeof options.missingEvidence === 'boolean');
+}
+
 export function measureMilestoneDeliveryDrift(record, options = {}) {
   const verified = verifyMilestoneForecastRecord(record);
   if (!verified.valid) return invalidDriftResult(verified.reason);
 
-  if (!exactRecord(options, [], DRIFT_OPTIONS_KEYS) ||
-      (hasOwnData(options, 'asOfMs') && !nonnegInt(options.asOfMs)) ||
-      (hasOwnData(options, 'missingEvidence') && typeof options.missingEvidence !== 'boolean')) {
+  if (!validDriftOptions(options)) {
     return invalidDriftResult('INVALID_DRIFT_OPTIONS');
   }
 
@@ -1947,8 +1951,11 @@ export function buildConsentedForecastTelemetry(input) {
   }
 
   const driftOptions = hasOwnData(input, 'driftOptions') ? input.driftOptions : {};
-  if (!exactRecord(driftOptions, [], DRIFT_OPTIONS_KEYS)) {
+  if (!validDriftOptions(driftOptions)) {
     return invalidTelemetryResult('INVALID_DRIFT_OPTIONS');
+  }
+  if (hasOwnData(driftOptions, 'asOfMs') && driftOptions.asOfMs !== input.observedAtMs) {
+    return invalidTelemetryResult('DRIFT_AS_OF_MISMATCH');
   }
   const drift = measureMilestoneDeliveryDrift(input.record, {asOfMs: input.observedAtMs, ...driftOptions});
   if (!drift.valid) return invalidTelemetryResult(drift.reason);
