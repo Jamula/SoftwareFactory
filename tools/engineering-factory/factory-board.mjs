@@ -6367,17 +6367,24 @@ export function initFactoryBoardClient(win) {
 
   const initialEpoch = invalidationEpoch;
   fetchImpl("/api/state")
-    .then((r) => (r.ok ? r.json() : null))
+    .then((r) => (r && r.ok ? r.json() : null))
     .then((data) => {
-      if (
-        data &&
-        pullGeneration === 0 &&
-        initialEpoch === invalidationEpoch &&
-        !state.envelope &&
-        !hasRenderedSnapshot
-      ) {
-        applyEnvelope(data);
+      if (data === null || data === undefined || initialEpoch !== invalidationEpoch) {
+        return;
       }
+      if (!isValidEnvelopeShape(data)) {
+        if (pullGeneration === 0 && !hasRenderedSnapshot) {
+          applyEnvelope(data);
+        }
+        return;
+      }
+      if (
+        (pullGeneration > 0 || hasRenderedSnapshot || state.envelope) &&
+        data.seq <= state.lastSeq
+      ) {
+        return;
+      }
+      applyEnvelope(data);
     })
     .catch(() => {});
 

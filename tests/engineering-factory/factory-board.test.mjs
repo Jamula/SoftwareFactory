@@ -8243,6 +8243,81 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(notifyEls.get("attention-badge").textContent, "NEEDS ATTENTION");
     assert.match(notifyEls.get("attention-wrap").innerHTML, /PR #950/);
+
+    // 16e) Initial /api/state starvation regression: state_notify pull renders seq:6 (VERIFIED CLEAR), then delayed initial /api/state resolves with valid seq:7 (failing CI) -> MUST accept seq:7! Also verify same-seq initial response is dropped and malformed obsolete initial response is suppressed.
+    const initRaceFetches = [];
+    const initRaceEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
+    let onInitRaceNotify = null;
+    initFactoryBoardClient({
+      Date: { now: () => refMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: {
+          getAttribute: (k) =>
+            k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+        },
+        activeElement: null,
+        getElementById: (id) => initRaceEls.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(ev, fn) {
+          if (ev === "state_notify") onInitRaceNotify = fn;
+        }
+      },
+      fetch: () =>
+        new Promise((resolve) => {
+          initRaceFetches.push(resolve);
+        }),
+    });
+    assert.equal(initRaceFetches.length, 1); // initRaceFetches[0] is initial /api/state
+    onInitRaceNotify();
+    assert.equal(initRaceFetches.length, 2); // initRaceFetches[1] is notification pull
+    initRaceFetches[1](new Response(JSON.stringify(notifyValidEnv(6)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(initRaceEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    // Delayed initial /api/state resolves with strictly newer valid seq:7 failing CI -> MUST NOT be starved!
+    initRaceFetches[0](new Response(JSON.stringify(notifyFailingEnv(7)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(initRaceEls.get("attention-badge").textContent, "NEEDS ATTENTION");
+    assert.match(initRaceEls.get("attention-wrap").innerHTML, /PR #950/);
+    assert.match(initRaceEls.get("open-prs-wrap").innerHTML, /#950/);
+
+    // Delayed initial /api/state with malformed envelope after notification pull succeeded is suppressed (does not invalidate seq:6)
+    const initMalformedFetches = [];
+    const initMalformedEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
+    let onInitMalformedNotify = null;
+    initFactoryBoardClient({
+      Date: { now: () => refMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: {
+          getAttribute: (k) =>
+            k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+        },
+        activeElement: null,
+        getElementById: (id) => initMalformedEls.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(ev, fn) {
+          if (ev === "state_notify") onInitMalformedNotify = fn;
+        }
+      },
+      fetch: () =>
+        new Promise((resolve) => {
+          initMalformedFetches.push(resolve);
+        }),
+    });
+    onInitMalformedNotify();
+    initMalformedFetches[1](new Response(JSON.stringify(notifyValidEnv(6)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(initMalformedEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    initMalformedFetches[0](new Response(JSON.stringify({ seq: "bad" }), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(initMalformedEls.get("attention-badge").textContent, "VERIFIED CLEAR");
   }
 
   // Structural diagnostics are preserved ONLY when snapshot is verified (unverified snapshot returns UNAVAILABLE only)
