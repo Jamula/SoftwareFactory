@@ -6,9 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
+  ATTENTION_ISSUE_LABEL_PATTERN,
+  ATTENTION_PRIORITY_ORDER,
   BOARD_KPI_SLOS,
   CANONICAL_MILESTONES,
   DEFAULT_INTERVAL_SECONDS,
+  DEFAULT_MAX_ATTENTION_ITEMS,
   DEFAULT_PR_TIMEFRAME,
   DEFAULT_REPO,
   MIN_FORECAST_VELOCITY_SAMPLES,
@@ -18,6 +21,7 @@ import {
   buildStaticBoardPagesBundle,
   buildUnavailableSnapshot,
   combineRestChecksAndStatus,
+  computeBoardAttentionSummary,
   computeBoardKpiCards,
   computeMilestoneEta,
   createBoardPoller,
@@ -46,6 +50,7 @@ import {
   parseRepoSlug,
   readBoundedJson,
   resolveMilestoneIdFromTitle,
+  safeGitHubRepoUrl,
   sortMilestoneIssues,
   sortMilestones,
   summarizeSnapshot,
@@ -2895,6 +2900,9 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
       "source-text",
       "error-banner",
       "kpi-grid",
+      "attention-badge",
+      "attention-status",
+      "attention-wrap",
       "milestones-grid",
       "open-prs-wrap",
       "merged-prs-wrap",
@@ -5824,6 +5832,9 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       "source-text",
       "error-banner",
       "kpi-grid",
+      "attention-badge",
+      "attention-status",
+      "attention-wrap",
       "milestones-grid",
       "open-prs-wrap",
       "merged-prs-wrap",
@@ -5884,4 +5895,916 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     }),
   });
   assert.equal(clearedTimers >= 1, true);
+});
+
+test("safeGitHubRepoUrl enforces strict https://github.com/<owner>/<repo>/... links", () => {
+  assert.equal(
+    safeGitHubRepoUrl("https://github.com/Jamula/SoftwareFactory/pull/210", "Jamula/SoftwareFactory"),
+    "https://github.com/Jamula/SoftwareFactory/pull/210",
+  );
+  assert.equal(
+    safeGitHubRepoUrl(
+      "https://github.com/jamula/softwarefactory/issues/210?tab=comments#top",
+      "Jamula/SoftwareFactory",
+    ),
+    "https://github.com/jamula/softwarefactory/issues/210?tab=comments#top",
+  );
+  assert.equal(
+    safeGitHubRepoUrl("https://github.com/Jamula/SoftwareFactory/actions", "Jamula/SoftwareFactory"),
+    "https://github.com/Jamula/SoftwareFactory/actions",
+  );
+
+  const rejected = [
+    [null, "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/SoftwareFactory/pull/1", null],
+    ["https://github.com/Jamula/SoftwareFactory/pull/1", "invalid-slug"],
+    ["   ", "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/SoftwareFactory/pull/1\nX: y", "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/SoftwareFactory/pull\\1", "Jamula/SoftwareFactory"],
+    ["not-a-valid-url", "Jamula/SoftwareFactory"],
+    ["http://github.com/Jamula/SoftwareFactory/pull/1", "Jamula/SoftwareFactory"],
+    ["javascript:alert(1)", "Jamula/SoftwareFactory"],
+    ["data:text/html,hi", "Jamula/SoftwareFactory"],
+    ["https://evil.example/Jamula/SoftwareFactory/pull/1", "Jamula/SoftwareFactory"],
+    ["https://github.com.evil.example/Jamula/SoftwareFactory/pull/1", "Jamula/SoftwareFactory"],
+    ["https://github.com:8443/Jamula/SoftwareFactory/pull/1", "Jamula/SoftwareFactory"],
+    ["https://user:pass@github.com/Jamula/SoftwareFactory/pull/1", "Jamula/SoftwareFactory"],
+    ["https://github.com/OtherOwner/SoftwareFactory/pull/1", "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/OtherRepo/pull/1", "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/SoftwareFactory", "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/SoftwareFactory/", "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/SoftwareFactory/../OtherRepo/pull/1", "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/SoftwareFactory/pull/%2e%2e/OtherRepo", "Jamula/SoftwareFactory"],
+    ["https://github.com/Jamula/SoftwareFactory/pull/%2f1", "Jamula/SoftwareFactory"],
+  ];
+  for (const [candidate, repo] of rejected) {
+    assert.equal(safeGitHubRepoUrl(candidate, repo), null, `expected reject for ${String(candidate)}`);
+  }
+});
+
+test("computeBoardAttentionSummary enforces deterministic priority order, deduplication, states, truncation, and non-violation of open PR age", async () => {
+  assert.equal(DEFAULT_MAX_ATTENTION_ITEMS, 8);
+  assert.deepEqual(ATTENTION_PRIORITY_ORDER, [
+    "spend-violation",
+    "gate-violation",
+    "main-ci-fail",
+    "pr-ci-fail",
+    "pr-merge-conflict",
+    "pr-changes-requested",
+    "pr-review-required",
+    "issue-label-attention",
+  ]);
+  assert.equal(ATTENTION_ISSUE_LABEL_PATTERN.test("blocked"), true);
+  assert.equal(ATTENTION_ISSUE_LABEL_PATTERN.test("needs-decision"), true);
+  assert.equal(ATTENTION_ISSUE_LABEL_PATTERN.test("status:blocked"), true);
+  assert.equal(ATTENTION_ISSUE_LABEL_PATTERN.test("P0"), false);
+  assert.equal(ATTENTION_ISSUE_LABEL_PATTERN.test("enhancement"), false);
+
+  const refIso = "2026-12-05T18:00:00Z";
+  const refMs = Date.parse(refIso);
+  const headSha = "a".repeat(40);
+  const policySha = "b".repeat(40);
+  const trustedSha = BOARD_KPI_SLOS.trustedWorkflowShas[0];
+  const traceId = "1".repeat(32);
+  const spanId = "2".repeat(16);
+
+  const makeReceipt = (overrides = {}) => ({
+    schemaVersion: BOARD_KPI_SLOS.receiptSchemaVersion,
+    receiptId: "rcpt-att-1",
+    repositoryId: BOARD_KPI_SLOS.defaultRepoId,
+    evidenceClass: "verified-autonomous-outcome",
+    milestoneBucket: "M02",
+    observedAtMs: refMs - 5_000,
+    consentBinding: {
+      consentVersion: 1,
+      policyCommitSha: policySha,
+      defaultBranchRef: "main",
+    },
+    provenance: {
+      runnerEnvironment: "github-hosted",
+      callerRepositoryId: BOARD_KPI_SLOS.defaultRepoId,
+      calledWorkflowRepoId: BOARD_KPI_SLOS.defaultRepoId,
+      calledWorkflowId: "reusable-kpi-telemetry",
+      pinnedWorkflowSha: trustedSha,
+      headCommitSha: headSha,
+      exactHeadVerified: true,
+      traceparent: `00-${traceId}-${spanId}-01`,
+    },
+    executionReceipt: {
+      schemaVersion: 1,
+      valid: true,
+      shadow: true,
+      liveDispatch: false,
+      liveMerge: false,
+      source: "github-hosted",
+      repositoryId: BOARD_KPI_SLOS.defaultRepoId,
+      receiptId: "exec-att-1",
+      observedMs: refMs - 5_000,
+      stage: "verify-main",
+      outcome: "eligible",
+      reason: "NONE",
+      durationMs: 1200,
+      stages: { "verify-main": 1200 },
+      quota: { state: "verified-included", verified: true, includedOnly: true },
+      cost: { state: "verified-zero", verified: true, currency: "USD", amountMicros: 0 },
+      humanTouches: { state: "verified", verified: true, count: 0 },
+      correlation: { traceId, spanId },
+    },
+    billingAttribution: {
+      actionsCompute: { attributionScope: "repository", billedEntityScope: "caller-owner-account" },
+      artifactStorage: {
+        attributionScope: "repository",
+        billedEntityScope: "caller-owner-account-pooled",
+      },
+      cloudSandbox: { attributionScope: "repository", sandboxSeconds: 0 },
+      aiCredits: { attributionScope: "repository", aiCreditsUsed: 0, incrementalBilledUsdCents: 0 },
+      accountHardStopStatus: "verified-enforced",
+    },
+    gateSummary: {
+      headCommitSha: headSha,
+      coveredLines: 9900,
+      totalLines: 10000,
+      coveredBranches: 9600,
+      totalBranches: 10000,
+      minLinePct: 98,
+      minBranchPct: 95,
+      requiredChecksPassed: true,
+      exactHeadApprovedReview: true,
+      securityClear: true,
+      gateBypasses: 0,
+      candidateRounds: 1,
+      reworkRounds: 0,
+    },
+    ...overrides,
+  });
+
+  const validHardStop = {
+    receiptId: "hs-att-1",
+    provider: "github-copilot",
+    includedOnly: true,
+    overageDisabled: true,
+    hardStopEnforced: true,
+    paidUsageMicros: 0,
+    observedMs: refMs - 5_000,
+  };
+
+  const passRollup = {
+    state: "SUCCESS",
+    totalCount: 2,
+    contexts: [
+      { status: "COMPLETED", conclusion: "SUCCESS" },
+      { status: "COMPLETED", conclusion: "SUCCESS" },
+    ],
+  };
+
+  // 1) UNAVAILABLE state for invalid / proxy / unverified snapshots or bad options
+  const unavailableSnap = buildUnavailableSnapshot({
+    repo: DEFAULT_REPO,
+    generatedAt: refIso,
+    error: { code: "OFFLINE", message: "offline" },
+    previousSnapshot: null,
+  });
+  const unavailSummary = computeBoardAttentionSummary(unavailableSnap);
+  assert.equal(unavailSummary.status, "unavailable");
+  assert.equal(unavailSummary.statusLabel, "UNAVAILABLE");
+  assert.equal(unavailSummary.verifiedClear, false);
+  assert.equal(unavailSummary.totalCount, null);
+  assert.equal(unavailSummary.items.length, 0);
+  assert.equal(unavailSummary.missingSignals.length, 1);
+
+  assert.equal(computeBoardAttentionSummary(null).statusLabel, "UNAVAILABLE");
+  assert.equal(computeBoardAttentionSummary({}, null).statusLabel, "UNAVAILABLE");
+  assert.equal(computeBoardAttentionSummary({}, []).statusLabel, "UNAVAILABLE");
+  assert.equal(computeBoardAttentionSummary({}, new Proxy({}, {})).statusLabel, "UNAVAILABLE");
+  assert.equal(computeBoardAttentionSummary({}, { maxItems: 0 }).statusLabel, "UNAVAILABLE");
+  assert.equal(computeBoardAttentionSummary({}, { maxItems: 2.5 }).statusLabel, "UNAVAILABLE");
+  assert.equal(computeBoardAttentionSummary({}, { slos: {} }).statusLabel, "UNAVAILABLE");
+
+  // 2) VERIFIED CLEAR state — including a 7-day-old open PR that MUST NOT trigger a 10m p50 SLO violation
+  const clearSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: passRollup },
+      milestones: [{ number: 1, title: "M02 - Fast SoftwareFactory", state: "open" }],
+      issues: [
+        { number: 10, title: "Normal P0 backlog issue", state: "OPEN", labels: ["M02", "P0"] },
+        { number: 11, title: "Closed blocked issue", state: "CLOSED", labels: ["M02", "blocked"] },
+      ],
+      openPulls: [
+        {
+          number: 50,
+          title: "Long-lived healthy open PR",
+          isDraft: false,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/50",
+          createdAt: "2026-11-28T18:00:00Z", // 7 days old — NOT a violation of 10m merged-PR p50 SLO
+          updatedAt: refIso,
+          headRefName: "feat/old-healthy",
+          headSha: "c".repeat(40),
+          reviewDecision: "APPROVED",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: null,
+          checkRollup: passRollup,
+        },
+        {
+          number: 51,
+          title: "Draft PR with merge conflict and review required (excluded from #5 and #7)",
+          isDraft: true,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/51",
+          createdAt: "2026-11-20T18:00:00Z",
+          updatedAt: refIso,
+          headRefName: "draft/wip",
+          headSha: "d".repeat(40),
+          reviewDecision: "REVIEW_REQUIRED",
+          mergeStateStatus: "DIRTY",
+          mergeQueueEntry: null,
+          checkRollup: passRollup,
+        },
+      ],
+      mergedPulls: [],
+    },
+    {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      telemetryReceipt: makeReceipt(),
+      hardStopReceipt: validHardStop,
+    },
+  );
+  const clearSummary = computeBoardAttentionSummary(clearSnap);
+  assert.equal(clearSummary.status, "verified-clear");
+  assert.equal(clearSummary.statusLabel, "VERIFIED CLEAR");
+  assert.equal(clearSummary.statusTone, "blue");
+  assert.equal(clearSummary.verifiedClear, true);
+  assert.equal(clearSummary.complete, true);
+  assert.equal(clearSummary.totalCount, 0);
+  assert.deepEqual(clearSummary.items, []);
+  assert.deepEqual(clearSummary.missingSignals, []);
+
+  // Evaluation-time expiry downgrades VERIFIED CLEAR -> PARTIAL EVIDENCE (>60s hard-stop, >24h telemetry)
+  const expiredHardStopSummary = computeBoardAttentionSummary(clearSnap, {
+    evalNowMs: refMs + 70_000,
+  });
+  assert.equal(expiredHardStopSummary.status, "partial-evidence");
+  assert.equal(expiredHardStopSummary.statusLabel, "PARTIAL EVIDENCE");
+  assert.equal(expiredHardStopSummary.verifiedClear, false);
+  assert.match(expiredHardStopSummary.missingSignals.join(" | "), /hard-stop receipt is stale/i);
+
+  const expiredTelemetrySummary = computeBoardAttentionSummary(clearSnap, {
+    evalNowMs: refMs + 2 * 86_400_000,
+  });
+  assert.equal(expiredTelemetrySummary.statusLabel, "PARTIAL EVIDENCE");
+  assert.match(expiredTelemetrySummary.missingSignals.join(" | "), /telemetry receipt is stale/i);
+
+  // 3) All 8 priority categories in deterministic order + deduplication + truncation (> 8 items)
+  const allEightSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: {
+        name: "main",
+        headSha,
+        checkRollup: {
+          state: "FAILURE",
+          totalCount: 2,
+          contexts: [
+            { status: "COMPLETED", conclusion: "SUCCESS" },
+            { status: "COMPLETED", conclusion: "FAILURE" },
+          ],
+        },
+      },
+      milestones: [{ number: 1, title: "M02 - Fast SoftwareFactory", state: "open" }],
+      issues: [
+        {
+          number: 205,
+          title: "P1 escalated issue",
+          state: "OPEN",
+          labels: ["M02", "P1", "needs-decision", "blocked", "needs-decision"],
+          url: "https://github.com/Jamula/SoftwareFactory/issues/205",
+        },
+        {
+          number: 201,
+          title: "P0 blocked issue",
+          state: "OPEN",
+          labels: ["M02", "P0", "blocked"],
+          url: "https://evil.example/spoof-issue", // spoofed URL must fall back to safe same-repo URL
+        },
+        {
+          number: 209,
+          title: "Unassigned awaiting-owner issue",
+          state: "OPEN",
+          labels: ["awaiting-owner"],
+          url: "https://github.com/Jamula/SoftwareFactory/issues/209",
+        },
+      ],
+      openPulls: [
+        {
+          number: 101,
+          title: "Multi-issue PR (CI fail + conflict + changes req -> deduped at #4)",
+          isDraft: false,
+          url: "https://github.com/OtherOwner/OtherRepo/pull/101", // cross-repo URL rejected -> safe fallback
+          headRefName: "fix/multi",
+          headSha: "1".repeat(40),
+          reviewDecision: "CHANGES_REQUESTED",
+          mergeStateStatus: "DIRTY",
+          mergeQueueEntry: null,
+          checkRollup: {
+            state: "FAILURE",
+            totalCount: 3,
+            contexts: [
+              { status: "COMPLETED", conclusion: "SUCCESS" },
+              { status: "COMPLETED", conclusion: "FAILURE" },
+              { status: "COMPLETED", conclusion: "FAILURE" },
+            ],
+          },
+        },
+        {
+          number: 100,
+          title: "Draft PR with CI fail (sorts after non-draft CI fail #101)",
+          isDraft: true,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/100",
+          headRefName: "draft/fail",
+          headSha: "2".repeat(40),
+          reviewDecision: "PENDING",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: null,
+          checkRollup: { state: "FAILURE", totalCount: 0, contexts: [] },
+        },
+        {
+          number: 102,
+          title: "Conflicting non-draft PR",
+          isDraft: false,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/102",
+          headRefName: "fix/conflict",
+          headSha: "3".repeat(40),
+          reviewDecision: "APPROVED",
+          mergeStateStatus: "CONFLICTING",
+          mergeQueueEntry: null,
+          checkRollup: passRollup,
+        },
+        {
+          number: 103,
+          title: "PR with changes requested",
+          isDraft: false,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/103",
+          headRefName: "fix/changes",
+          headSha: "4".repeat(40),
+          reviewDecision: "CHANGES_REQUESTED",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: null,
+          checkRollup: passRollup,
+        },
+        {
+          number: 104,
+          title: "PR needing review",
+          isDraft: false,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/104",
+          headRefName: "fix/review",
+          headSha: "5".repeat(40),
+          reviewDecision: "REVIEW_REQUIRED",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: null,
+          checkRollup: passRollup,
+        },
+      ],
+      mergedPulls: [],
+    },
+    {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      hardStopReceipt: { ...validHardStop, overageDisabled: false, paidUsageMicros: 500 },
+      telemetryReceipt: makeReceipt({
+        executionReceipt: {
+          ...makeReceipt().executionReceipt,
+          cost: { state: "unknown", verified: false, currency: null, amountMicros: null },
+        },
+        billingAttribution: {
+          ...makeReceipt().billingAttribution,
+          aiCredits: {
+            attributionScope: "repository",
+            aiCreditsUsed: 2,
+            incrementalBilledUsdCents: 150,
+          },
+        },
+        gateSummary: {
+          ...makeReceipt().gateSummary,
+          coveredLines: 9500,
+          totalLines: 10000,
+          coveredBranches: 9000,
+          totalBranches: 10000,
+          requiredChecksPassed: false,
+          exactHeadApprovedReview: false,
+          securityClear: false,
+          gateBypasses: 2,
+        },
+      }),
+    },
+  );
+
+  // Also inject a duplicate issue in unassignedIssues to verify entity deduplication across lists
+  const allEightWithDupIssue = {
+    ...allEightSnap,
+    milestones: [
+      ...allEightSnap.milestones,
+      { id: "empty-ms", issues: [null, { number: 201, state: "OPEN", labels: "bad" }, { number: 222, state: "OPEN", labels: "bad" }] },
+      { id: "bad-ms", issues: "not-an-array" },
+    ],
+    openPulls: [
+      ...allEightSnap.openPulls,
+      { ...allEightSnap.openPulls[0] }, // duplicate PR #101 must be deduplicated
+    ],
+    totals: {
+      ...allEightSnap.totals,
+      openPulls: allEightSnap.totals.openPulls + 1,
+      ciFailingPulls: allEightSnap.totals.ciFailingPulls + 1,
+    },
+    unassignedIssues: [
+      ...allEightSnap.unassignedIssues,
+      allEightSnap.milestones[0].issues[0],
+    ],
+  };
+
+  // Uncapped view verifies all 11 unique items in exact priority order
+  const fullOrdered = computeBoardAttentionSummary(allEightWithDupIssue, { maxItems: 20 });
+  assert.equal(fullOrdered.status, "attention-partial");
+  assert.equal(fullOrdered.statusLabel, "ATTENTION · PARTIAL");
+  assert.equal(fullOrdered.statusTone, "red");
+  assert.equal(fullOrdered.verifiedClear, false);
+  assert.equal(fullOrdered.truncated, false);
+  assert.equal(fullOrdered.totalCount, 11);
+  assert.deepEqual(
+    fullOrdered.items.map((it) => `${it.priority}:${it.category}:${it.entityKey}`),
+    [
+      "1:spend-violation:spend:jamula/softwarefactory",
+      `2:gate-violation:gate:${headSha}`,
+      "3:main-ci-fail:main-ci:main",
+      "4:pr-ci-fail:pr:101",
+      "4:pr-ci-fail:pr:100",
+      "5:pr-merge-conflict:pr:102",
+      "6:pr-changes-requested:pr:103",
+      "7:pr-review-required:pr:104",
+      "8:issue-label-attention:issue:201",
+      "8:issue-label-attention:issue:205",
+      "8:issue-label-attention:issue:209",
+    ],
+  );
+  // Multi-condition PR #101 deduplicated with secondaryCategories & safe same-repo fallback URL
+  assert.deepEqual(fullOrdered.items[3].secondaryCategories, [
+    "pr-merge-conflict",
+    "pr-changes-requested",
+  ]);
+  assert.equal(fullOrdered.items[3].url, "https://github.com/Jamula/SoftwareFactory/pull/101");
+  assert.match(fullOrdered.items[3].detail, /CI FAIL.*Merge conflict \(DIRTY\).*CHANGES_REQUESTED/);
+  // Draft PR #100 detail notes draft PR
+  assert.match(fullOrdered.items[4].detail, /draft PR/);
+  // Spend violation notes both hard-stop and AI spend > $0
+  assert.match(fullOrdered.items[0].detail, /hard-stop disabled.*\$1\.50 > \$0\.00/i);
+  // Gate violation lists all 5 failed gate reasons
+  assert.match(
+    fullOrdered.items[1].detail,
+    /Coverage 95\.0%L \/ 90\.0%B.*Required checks failed.*Exact-head approved review missing.*Security gate violation.*2 policy gate bypasses/,
+  );
+  // Label-derived issue #201 uses safe fallback URL and quotes raw label without inventing causes
+  assert.equal(fullOrdered.items[8].labelDerived, true);
+  assert.equal(fullOrdered.items[8].badgeLabel, "LABEL-DERIVED");
+  assert.equal(fullOrdered.items[8].url, "https://github.com/Jamula/SoftwareFactory/issues/201");
+  assert.deepEqual(fullOrdered.items[8].matchedLabels, ["blocked"]);
+  assert.match(fullOrdered.items[8].detail, /GitHub label "blocked" \(cause\/resolution not inferred\)/);
+  // Multi-label issue #205 deduplicates repeated label and quotes exact raw labels
+  assert.deepEqual(fullOrdered.items[9].matchedLabels, ["needs-decision", "blocked"]);
+  assert.match(fullOrdered.items[9].detail, /GitHub labels "needs-decision", "blocked"/);
+  // Missing signal surfaced alongside active items (incomplete spend attribution because cost is unknown)
+  assert.equal(fullOrdered.missingSignals.length >= 1, true);
+  assert.match(fullOrdered.missingSignals.join(" | "), /spend attribution incomplete/i);
+
+  // Default compact cap (8 items) discloses truncation explicitly
+  const capped = computeBoardAttentionSummary(allEightWithDupIssue);
+  assert.equal(capped.maxItems, 8);
+  assert.equal(capped.totalCount, 11);
+  assert.equal(capped.displayedCount, 8);
+  assert.equal(capped.omittedCount, 3);
+  assert.equal(capped.truncated, true);
+  assert.match(
+    capped.truncationNotice,
+    /Showing top 8 of 11 items \(3 more omitted by 8-item cap in deterministic priority order\)/,
+  );
+  assert.match(capped.summaryText, /11 items need attention \(showing 8\)/);
+
+  // 4) NEEDS ATTENTION (complete evidence, 0 missing signals) — both red and neutral badge tone
+  const completeReviewReqSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: passRollup },
+      milestones: [],
+      issues: [],
+      openPulls: [
+        {
+          number: 70,
+          title: "Ready for review",
+          isDraft: false,
+          url: "https://github.com/Jamula/SoftwareFactory/pull/70",
+          headRefName: "feat/review-only",
+          headSha: "e".repeat(40),
+          reviewDecision: "REVIEW_REQUIRED",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: null,
+          checkRollup: passRollup,
+        },
+      ],
+      mergedPulls: [],
+    },
+    {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      telemetryReceipt: makeReceipt(),
+      hardStopReceipt: validHardStop,
+    },
+  );
+  const reviewOnlySummary = computeBoardAttentionSummary(completeReviewReqSnap);
+  assert.equal(reviewOnlySummary.status, "needs-attention");
+  assert.equal(reviewOnlySummary.statusLabel, "NEEDS ATTENTION");
+  assert.equal(reviewOnlySummary.statusTone, "");
+  assert.equal(reviewOnlySummary.complete, true);
+  assert.equal(reviewOnlySummary.missingSignals.length, 0);
+  assert.equal(reviewOnlySummary.summaryText, "1 item needs attention");
+
+  const completeRedSnap = {
+    ...completeReviewReqSnap,
+    openPulls: [
+      { ...completeReviewReqSnap.openPulls[0], reviewStatus: "CHANGES_REQUESTED" },
+    ],
+  };
+  const completeRedSummary = computeBoardAttentionSummary(completeRedSnap);
+  assert.equal(completeRedSummary.status, "needs-attention");
+  assert.equal(completeRedSummary.statusLabel, "NEEDS ATTENTION");
+  assert.equal(completeRedSummary.statusTone, "red");
+  assert.equal(completeRedSummary.complete, true);
+
+  // 5) STALE states (both with 0 items and with last-verified items)
+  const staleClearSummary = computeBoardAttentionSummary({ ...clearSnap, stale: true });
+  assert.equal(staleClearSummary.status, "stale");
+  assert.equal(staleClearSummary.statusLabel, "STALE");
+  assert.equal(staleClearSummary.verifiedClear, false);
+  assert.equal(staleClearSummary.stale, true);
+  assert.equal(staleClearSummary.items.length, 0);
+  assert.match(staleClearSummary.summaryText, /Stale snapshot — current blockers, costs, and gates are unverified/);
+
+  const staleWithItemSummary = computeBoardAttentionSummary({
+    ...completeRedSnap,
+    stale: true,
+  });
+  assert.equal(staleWithItemSummary.statusLabel, "STALE");
+  assert.equal(staleWithItemSummary.items.length, 1);
+  assert.match(staleWithItemSummary.summaryText, /showing 1 of 1 last-verified item/);
+
+  // 6) PARTIAL EVIDENCE missing-signal coverage: REST / truncated / missing policy / partial gate receipt / hard-stop violation without telemetry receipt
+  const restPartialSnap = buildFactoryBoardSnapshot(
+    {
+      truncated: false,
+      defaultBranch: null,
+      milestones: [],
+      issues: [
+        { number: 300, title: "Open with truncated labels", state: "OPEN", labels: [], labelsTruncated: false },
+      ],
+      openPulls: [
+        {
+          number: 80,
+          title: "REST PR unknown everything",
+          isDraft: false,
+          headRefName: "feat/rest",
+          headSha: "f".repeat(40),
+          reviewDecision: undefined,
+          reviews: undefined,
+          mergeStateStatus: "UNKNOWN",
+          mergeQueueEntry: undefined,
+          checkRollup: null,
+        },
+      ],
+      mergedPulls: [],
+    },
+    {
+      repo: "Jamula/Spellbook",
+      source: "github-rest",
+      generatedAt: refIso,
+    },
+  );
+  // Mark open issue labelsTruncated directly to exercise the non-partial labelsTruncated signal branch
+  restPartialSnap.unassignedIssues[0].labelsTruncated = true;
+  const restPartialSummary = computeBoardAttentionSummary(restPartialSnap);
+  assert.equal(restPartialSummary.status, "partial-evidence");
+  assert.equal(restPartialSummary.statusLabel, "PARTIAL EVIDENCE");
+  assert.equal(restPartialSummary.verifiedClear, false);
+  const joinedMissing = restPartialSummary.missingSignals.join(" | ");
+  assert.match(joinedMissing, /truncated labels/i);
+  assert.match(joinedMissing, /Default-branch CI status unavailable/i);
+  assert.match(joinedMissing, /1 open PR with unknown or truncated CI checks/i);
+  assert.match(joinedMissing, /review decisions unverified/i);
+  assert.match(joinedMissing, /1 open non-draft PR with unknown merge-conflict state/i);
+  assert.match(joinedMissing, /Merge Queue state unknown/i);
+  assert.match(joinedMissing, /Authoritative repository policy unavailable/i);
+  assert.match(joinedMissing, /gate compliance receipt unavailable/i);
+  assert.match(joinedMissing, /hard-stop receipt unavailable/i);
+  assert.match(joinedMissing, /autonomous spend receipt unavailable/i);
+
+  // Partial inventory + mainBranch CI unknown + mainBranch FAIL without headSha + hardStop violation without receipt -> /actions URL + partial gateSummary
+  const partialMainUnknownSnap = buildFactoryBoardSnapshot(
+    {
+      truncated: true,
+      defaultBranch: { name: "main", headSha: "", checkRollup: { state: "FAILURE", totalCount: 0, contexts: [] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      hardStopReceipt: { ...validHardStop, paidUsageMicros: 10 },
+    },
+  );
+  const hsNoReceiptSummary = computeBoardAttentionSummary(partialMainUnknownSnap);
+  assert.equal(hsNoReceiptSummary.statusLabel, "ATTENTION · PARTIAL");
+  assert.equal(hsNoReceiptSummary.items[0].category, "spend-violation");
+  assert.equal(hsNoReceiptSummary.items[0].url, "https://github.com/Jamula/SoftwareFactory/actions");
+  assert.equal(hsNoReceiptSummary.items[1].category, "main-ci-fail");
+  assert.equal(hsNoReceiptSummary.items[1].url, "https://github.com/Jamula/SoftwareFactory/tree/main");
+  assert.match(hsNoReceiptSummary.missingSignals.join(" | "), /Bounded repository inventory is partial/);
+
+  const partialGateSnap = {
+    ...clearSnap,
+    mainBranch: { name: "main", headSha, ci: { state: "UNKNOWN", total: 0, passed: 0, failed: 0, pending: 0, truncated: false } },
+    telemetryReceipt: makeReceipt({
+      gateSummary: { ...makeReceipt().gateSummary, coveredLines: null, totalLines: null, coveredBranches: null, totalBranches: null },
+    }),
+  };
+  const partialGateSummary = computeBoardAttentionSummary(partialGateSnap);
+  assert.equal(partialGateSummary.statusLabel, "PARTIAL EVIDENCE");
+  assert.match(partialGateSummary.missingSignals.join(" | "), /Default-branch \(main\) CI check rollup unknown/);
+  assert.match(partialGateSummary.missingSignals.join(" | "), /gate receipt is partial/);
+
+  // Consumer repo with verified policy + verified spend/gate compliance reaches VERIFIED CLEAR
+  const consumerPolicy = {
+    repositoryId: 4242,
+    defaultBranch: "main",
+    policyCommitSha: policySha,
+    requiredCoverage: { minLinePct: 97, minBranchPct: 90 },
+  };
+  const consumerClearSnap = buildFactoryBoardSnapshot(
+    {
+      repositoryId: 4242,
+      defaultBranch: { name: "main", headSha, checkRollup: passRollup },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: "Jamula/Spellbook",
+      source: "gh-graphql",
+      generatedAt: refIso,
+      repoPolicy: consumerPolicy,
+      hardStopReceipt: validHardStop,
+      telemetryReceipt: makeReceipt({
+        repositoryId: 4242,
+        provenance: { ...makeReceipt().provenance, callerRepositoryId: 4242 },
+        executionReceipt: { ...makeReceipt().executionReceipt, repositoryId: 4242 },
+        gateSummary: {
+          ...makeReceipt().gateSummary,
+          minLinePct: 97,
+          minBranchPct: 90,
+          coveredLines: 9800,
+          totalLines: 10000,
+          coveredBranches: 9200,
+          totalBranches: 10000,
+        },
+      }),
+    },
+  );
+  assert.equal(computeBoardAttentionSummary(consumerClearSnap).statusLabel, "VERIFIED CLEAR");
+  // Conflicting repositoryId fails closed on receipts & policy
+  assert.equal(
+    computeBoardAttentionSummary({ ...consumerClearSnap, repositoryId: BOARD_KPI_SLOS.defaultRepoId })
+      .statusLabel,
+    "PARTIAL EVIDENCE",
+  );
+  // Plural singular/plural messages for 2+ open PRs with unknown CI / merge state + 1 policy bypass + PR number tie-breaking
+  const twoUnknownPrsSnap = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: passRollup },
+      milestones: [],
+      issues: [
+        { number: 30, title: "Second P1 blocked", state: "OPEN", labels: ["P1", "blocked"] },
+        { number: 20, title: "First P1 blocked", state: "OPEN", labels: ["P1", "blocked"] },
+      ],
+      openPulls: [
+        {
+          number: 22,
+          title: "Second PR failing",
+          isDraft: false,
+          headRefName: "fix/22",
+          headSha: "1".repeat(40),
+          reviewDecision: "REVIEW_REQUIRED",
+          mergeStateStatus: "UNKNOWN",
+          mergeQueueEntry: null,
+          checkRollup: { state: "FAILURE", totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "FAILURE" }], truncated: true },
+        },
+        {
+          number: 21,
+          title: "First PR failing",
+          isDraft: false,
+          headRefName: "fix/21",
+          headSha: "2".repeat(40),
+          reviewDecision: "REVIEW_REQUIRED",
+          mergeStateStatus: "UNKNOWN",
+          mergeQueueEntry: null,
+          checkRollup: { state: "UNKNOWN", totalCount: 0, contexts: [] },
+        },
+      ],
+      mergedPulls: [],
+    },
+    {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      hardStopReceipt: validHardStop,
+      telemetryReceipt: makeReceipt({
+        gateSummary: { ...makeReceipt().gateSummary, gateBypasses: 1 },
+      }),
+    },
+  );
+  const twoUnknownSummary = computeBoardAttentionSummary(twoUnknownPrsSnap);
+  assert.equal(twoUnknownSummary.statusLabel, "ATTENTION · PARTIAL");
+  assert.match(twoUnknownSummary.items[0].detail, /1 policy gate bypass$/);
+  assert.deepEqual(
+    twoUnknownSummary.items.filter((i) => i.category === "issue-label-attention").map((i) => i.entityKey),
+    ["issue:20", "issue:30"],
+  );
+  assert.match(twoUnknownSummary.missingSignals.join(" | "), /2 open PRs with unknown or truncated CI checks/);
+  assert.match(twoUnknownSummary.missingSignals.join(" | "), /2 open non-draft PRs with unknown merge-conflict state/);
+
+  // 7) HTML accessibility, narrow-screen CSS, client focus restoration, and both Canvas + Pages bundles
+  const html = renderBoardHtml({ repo: DEFAULT_REPO });
+  assert.match(html, /aria-labelledby="attention-heading"/);
+  assert.match(html, /id="attention-heading">Needs Attention<\/h2>/);
+  assert.match(html, /id="attention-badge"/);
+  assert.match(html, /id="attention-status" role="status" aria-live="polite"/);
+  assert.match(html, /id="attention-wrap"/);
+  assert.match(html, /\.attention-link\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(html, /@media \(max-width: 640px\)[\s\S]*\.attention-link\s*\{[^}]*min-height:\s*36px/);
+
+  // Client renders all 6 states and restores focus on attention links via data-focus-key
+  const focusedKeys = [];
+  let activeFocusKey = "attention-pr-101";
+  const makeFocusEl = (id) => {
+    let htmlStr = "";
+    return {
+      id,
+      hidden: false,
+      open: false,
+      value: "20",
+      options: [{ value: "20" }],
+      textContent: "",
+      className: "",
+      get innerHTML() {
+        return htmlStr;
+      },
+      set innerHTML(v) {
+        htmlStr = v;
+      },
+      setAttribute() {},
+      getAttribute(name) {
+        return name === "data-focus-key" ? activeFocusKey : null;
+      },
+      addEventListener() {},
+      appendChild() {},
+      querySelectorAll(sel) {
+        if (sel === "[data-focus-key]") {
+          const matches = [...htmlStr.matchAll(/data-focus-key="([^"]+)"/g)];
+          return matches.map((m) => ({
+            getAttribute: (k) => (k === "data-focus-key" ? m[1] : null),
+            focus: () => focusedKeys.push(m[1]),
+          }));
+        }
+        return [];
+      },
+    };
+  };
+  const uiEls = new Map(
+    [
+      "sse-dot",
+      "sse-text",
+      "repo-pill",
+      "status-text",
+      "toggle-pause",
+      "interval-select",
+      "pr-timeframe-select",
+      "updated-text",
+      "source-text",
+      "error-banner",
+      "kpi-grid",
+      "attention-badge",
+      "attention-status",
+      "attention-wrap",
+      "milestones-grid",
+      "open-prs-wrap",
+      "merged-prs-wrap",
+      "merged-prs-drawer",
+      "merged-prs-summary",
+      "refresh-now",
+      "pr-filters",
+    ].map((id) => [id, makeFocusEl(id)]),
+  );
+  let stateHandler = null;
+  const uiWin = {
+    Date: { now: () => refMs },
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout: () => {},
+    document: {
+      body: { getAttribute: () => "" },
+      get activeElement() {
+        return activeFocusKey
+          ? { getAttribute: (k) => (k === "data-focus-key" ? activeFocusKey : null) }
+          : null;
+      },
+      getElementById: (id) => uiEls.get(id),
+      createElement: (tag) => makeFocusEl(tag),
+    },
+    EventSource: class {
+      addEventListener(ev, fn) {
+        if (ev === "state") stateHandler = fn;
+      }
+    },
+    fetch: async () => new Response("{}", { status: 200 }),
+  };
+  const uiClient = initFactoryBoardClient(uiWin);
+  const pushSnap = (seq, snapshot) =>
+    stateHandler({
+      data: JSON.stringify({
+        seq,
+        config: { repo: snapshot.repo, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+        snapshot,
+      }),
+    });
+
+  // Render ATTENTION · PARTIAL with truncation & missing signals & focus restoration
+  pushSnap(1, allEightWithDupIssue);
+  assert.equal(uiEls.get("attention-badge").textContent, "ATTENTION · PARTIAL");
+  assert.match(uiEls.get("attention-status").textContent, /11 items need attention \(showing 8\)/);
+  assert.match(uiEls.get("attention-wrap").innerHTML, /data-focus-key="attention-pr-101"/);
+  assert.match(uiEls.get("attention-wrap").innerHTML, /Showing top 8 of 11 items/);
+  assert.match(uiEls.get("attention-wrap").innerHTML, /Unverified \/ Missing Signals/);
+  assert.equal(focusedKeys.includes("attention-pr-101"), true);
+
+  // Render VERIFIED CLEAR, PARTIAL EVIDENCE, STALE, and UNAVAILABLE states in client UI
+  activeFocusKey = null;
+  pushSnap(2, clearSnap);
+  assert.equal(uiEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+  assert.match(uiEls.get("attention-wrap").innerHTML, /All verified repository checks, reviews, gates, and \$0 spend evidence are clear/);
+
+  pushSnap(3, restPartialSnap);
+  assert.equal(uiEls.get("attention-badge").textContent, "PARTIAL EVIDENCE");
+  assert.match(uiEls.get("attention-wrap").innerHTML, /No active attention items observed in available data/);
+  assert.match(uiEls.get("attention-wrap").innerHTML, /Unverified \/ Missing Signals/);
+
+  pushSnap(4, { ...clearSnap, stale: true });
+  assert.equal(uiEls.get("attention-badge").textContent, "STALE");
+  assert.match(uiEls.get("attention-wrap").innerHTML, /Snapshot is stale/);
+
+  pushSnap(5, unavailableSnap);
+  assert.equal(uiEls.get("attention-badge").textContent, "UNAVAILABLE");
+  assert.match(uiEls.get("attention-wrap").innerHTML, /Live GitHub metadata unavailable/);
+
+  // Verify static GitHub Pages client.mjs bundle AND loopback Canvas /client.mjs both execute computeBoardAttentionSummary cleanly
+  const pagesDir = mkdtempSync(join(process.cwd(), ".sf-attention-pages-"));
+  try {
+    buildStaticBoardPagesBundle({ outputDir: pagesDir, snapshot: clearSnap });
+    const pagesClientJs = readFileSync(join(pagesDir, "client.mjs"), "utf8");
+    const initIdx = pagesClientJs.lastIndexOf("\ninitFactoryBoardClient(");
+    const evalPagesAttention = new Function(
+      "snap",
+      `${pagesClientJs.slice(0, initIdx)}\nreturn computeBoardAttentionSummary(snap);`,
+    );
+    assert.equal(evalPagesAttention(clearSnap).statusLabel, "VERIFIED CLEAR");
+    assert.equal(evalPagesAttention(allEightWithDupIssue).truncated, true);
+  } finally {
+    rmSync(pagesDir, { recursive: true, force: true });
+  }
+
+  const loopbackSrv = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => clearSnap,
+  });
+  try {
+    const clientRes = await fetch(`${loopbackSrv.url}client.mjs`);
+    assert.equal(clientRes.status, 200);
+    const loopbackClientJs = await clientRes.text();
+    const invokeIdx = loopbackClientJs.lastIndexOf("\n(function initFactoryBoardClient");
+    const evalLoopbackAttention = new Function(
+      "snap",
+      `${loopbackClientJs.slice(0, invokeIdx)}\nreturn computeBoardAttentionSummary(snap);`,
+    );
+    assert.equal(evalLoopbackAttention(clearSnap).statusLabel, "VERIFIED CLEAR");
+    assert.equal(typeof uiClient.computeBoardAttentionSummary, "function");
+    assert.equal(typeof uiClient.safeGitHubRepoUrl, "function");
+  } finally {
+    await loopbackSrv.close();
+  }
 });
