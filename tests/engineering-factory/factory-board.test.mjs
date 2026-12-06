@@ -7606,6 +7606,131 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.doesNotMatch(skewedIncompleteKpis[1].sub, /1 open/);
   assert.match(skewedIncompleteKpis[1].sub, /Evaluation clock unverified; merge timestamps incomplete/);
 
+  // Stale snapshot with unverified clock (both omitted and future-dated, complete and incomplete merge timestamps) suppresses open-PR count in throughput card
+  for (const staleSnapVariant of [
+    { ...prPendingBlockedSnap, stale: true },
+    { ...incompleteMergeUnclockedSnap, stale: true },
+  ]) {
+    for (const badNow of [null, refMs - 5_000]) {
+      const staleUnclockedKpis = computeBoardKpiCards(staleSnapVariant, "7d", BOARD_KPI_SLOS, badNow);
+      assert.equal(staleUnclockedKpis[1].statusLabel, "STALE");
+      assert.equal(staleUnclockedKpis[1].value, "Unavailable");
+      assert.doesNotMatch(staleUnclockedKpis[1].sub, /\b[12] open\b/);
+    }
+  }
+
+  // Sequential Canvas & Static Pages renders: (1) stale + future-dated suppresses open count; (2) milestones:null with 0 PRs never throws and clears previous PR #801; (3) openPulls/mergedPulls:null clears panels; (4) stream parse failure after valid render clears stale UI
+  const seqFirstSnap = makeHealthySnap({
+    milestones: [{ number: 1, title: "M02 - Fast SoftwareFactory", state: "open" }],
+    issues: [],
+    openPulls: [
+      {
+        number: 801,
+        title: "Prior open PR 801",
+        isDraft: false,
+        url: "https://github.com/Jamula/SoftwareFactory/pull/801",
+        headRefName: "feat/801",
+        headSha: "8".repeat(40),
+        reviewDecision: "APPROVED",
+        mergeStateStatus: "CLEAN",
+        mergeQueueEntry: null,
+        checkRollup: passRollup,
+      },
+      {
+        number: 802,
+        title: "Prior open PR 802",
+        isDraft: false,
+        url: "https://github.com/Jamula/SoftwareFactory/pull/802",
+        headRefName: "feat/802",
+        headSha: "9".repeat(40),
+        reviewDecision: "APPROVED",
+        mergeStateStatus: "CLEAN",
+        mergeQueueEntry: null,
+        checkRollup: passRollup,
+      },
+    ],
+  });
+  for (const mode of ["canvas", "static-pages"]) {
+    let seqClockMs = refMs;
+    const seqEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
+    let onSeqState = null;
+    initFactoryBoardClient({
+      Date: { now: () => seqClockMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: {
+          getAttribute: (k) =>
+            k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+        },
+        activeElement: null,
+        getElementById: (id) => seqEls.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(ev, fn) {
+          if (ev === "state") onSeqState = fn;
+        }
+      },
+      fetch: async () => new Response("{}", { status: 200 }),
+    });
+    const emitSeq = (seq, snapshot) =>
+      onSeqState({
+        data: JSON.stringify({
+          seq,
+          config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+          snapshot,
+        }),
+      });
+
+    // Step 1: Valid fresh snapshot with 2 open PRs (#801, #802)
+    emitSeq(1, seqFirstSnap);
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.match(seqEls.get("milestones-grid").innerHTML, /M02 - Fast SoftwareFactory/);
+
+    // Step 2: Stale + future-dated snapshot MUST NOT show "2 open" in KPI throughput card
+    seqClockMs = refMs - 5_000;
+    emitSeq(2, { ...seqFirstSnap, stale: true });
+    assert.doesNotMatch(seqEls.get("kpi-grid").innerHTML, /2 open/);
+    assert.match(seqEls.get("kpi-grid").innerHTML, /STALE/);
+
+    // Step 3: Fresh snapshot with milestones:null and 0 PRs MUST NOT throw and MUST clear prior PR #801
+    seqClockMs = refMs;
+    emitSeq(3, {
+      ...makeHealthySnap(),
+      milestones: null,
+      openPulls: [],
+      mergedPulls: [],
+    });
+    assert.equal(seqEls.get("attention-badge").textContent, "PARTIAL EVIDENCE");
+    assert.equal(seqEls.get("error-banner").hidden, false);
+    assert.match(seqEls.get("error-banner").textContent, /Snapshot inventory incomplete or malformed/);
+    assert.match(seqEls.get("milestones-grid").innerHTML, /Milestone and issue inventory unavailable or malformed/);
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /No open pull requests match the current filter/);
+
+    // Step 4: Non-array openPulls and mergedPulls + malformed milestone entry inside array handled cleanly without throwing
+    emitSeq(4, {
+      ...makeHealthySnap(),
+      milestones: [null],
+      openPulls: null,
+      mergedPulls: null,
+    });
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /Open pull request inventory unavailable or malformed/);
+    assert.match(seqEls.get("merged-prs-wrap").innerHTML, /Merged pull request inventory unavailable or malformed/);
+    assert.match(seqEls.get("merged-prs-summary").textContent, /\(unverified\)/);
+
+    // Step 5: Valid snapshot followed by malformed SSE JSON parse failure clears stale PR #801 UI
+    emitSeq(5, seqFirstSnap);
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    onSeqState({ data: "{corrupted-json" });
+    assert.equal(seqEls.get("sse-text").textContent, "Stream parse error");
+    assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(seqEls.get("error-banner").hidden, false);
+    assert.doesNotMatch(seqEls.get("open-prs-wrap").innerHTML, /#801/);
+    assert.match(seqEls.get("open-prs-wrap").innerHTML, /Stream parse error/);
+  }
+
   // (C) Future-dated / clock-skewed snapshot (evalNowMs < generatedAt): ALL 6 KPI cards downgrade to UNVERIFIED (no 0 MERGES / 0.0 PRs/d), header/banner/inventories mark unverified freshness in BOTH Canvas and Pages
   const skewedEvalMs = refMs - 2_000;
   const skewedReceiptsSnap = makeHealthySnap(

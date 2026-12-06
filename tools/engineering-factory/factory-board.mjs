@@ -3877,7 +3877,9 @@ export function computeBoardKpiCards(
           value: "Unavailable",
           statusLabel: "STALE",
           statusTone: "muted",
-          sub: `Stale (${tfLabel} PR proxy) · ${openPart}`,
+          sub: kpiClockUnverified
+            ? `Stale (${tfLabel} PR proxy · ${kpiClockReason})`
+            : `Stale (${tfLabel} PR proxy) · ${openPart}`,
         }
       : {
           id: "throughput",
@@ -3893,10 +3895,14 @@ export function computeBoardKpiCards(
     throughputCard = {
       id: "throughput",
       label: "Delivery Throughput (Proxy)",
-      value: `${mergedIncomplete ? "≥ " : ""}${scopedMerged.length} merged`,
+      value: kpiClockUnverified
+        ? "Unavailable"
+        : `${mergedIncomplete ? "≥ " : ""}${scopedMerged.length} merged`,
       statusLabel: "STALE",
       statusTone: "muted",
-      sub: `Stale (${tfLabel} PR proxy) · ${openPart}`,
+      sub: kpiClockUnverified
+        ? `Stale (${tfLabel} PR proxy · ${kpiClockReason})`
+        : `Stale (${tfLabel} PR proxy) · ${openPart}`,
     };
   } else if (kpiClockUnverified) {
     throughputCard = {
@@ -5542,6 +5548,15 @@ export function initFactoryBoardClient(win) {
       setSseState("error", "Freshness unverified (SSE)");
     }
 
+    const milestonesValid = Array.isArray(snap.milestones);
+    const unassignedValid =
+      snap.unassignedIssues === undefined || Array.isArray(snap.unassignedIssues);
+    const openPullsValid = Array.isArray(snap.openPulls);
+    const mergedPullsValid = Array.isArray(snap.mergedPulls);
+    const inventoryMalformed =
+      Boolean(snap.verified && t) &&
+      (!milestonesValid || !unassignedValid || !openPullsValid || !mergedPullsValid);
+
     const banner = el("error-banner");
     const notices = [];
     if (!snap.ok && snap.error) {
@@ -5562,6 +5577,11 @@ export function initFactoryBoardClient(win) {
         "Snapshot freshness unverified (timestamp " +
           fmtTime(snap.generatedAt) +
           ") — displayed KPIs, milestones, and PR inventory cannot be verified as current.",
+      );
+    }
+    if (inventoryMalformed) {
+      notices.push(
+        "Snapshot inventory incomplete or malformed — affected milestone or pull-request panels are unverified.",
       );
     }
     if (snap.partial) {
@@ -5700,11 +5720,9 @@ export function initFactoryBoardClient(win) {
       return;
     }
 
-    const scopedMerged = filterMergedByTimeframe(
-      snap.mergedPulls,
-      state.prTimeframe,
-      snap.generatedAt,
-    );
+    const scopedMerged = mergedPullsValid
+      ? filterMergedByTimeframe(snap.mergedPulls, state.prTimeframe, snap.generatedAt)
+      : [];
     const activeTfLabel = timeframeLabel(state.prTimeframe);
     const mergedIncomplete = isWindowIncomplete(snap, state.prTimeframe);
     const staleTag = effectiveStale
@@ -5712,9 +5730,11 @@ export function initFactoryBoardClient(win) {
       : freshnessUnverified
         ? " · freshness unverified"
         : "";
-    mergedSummaryEl.textContent = mergedIncomplete
-      ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled" + staleTag + ")"
-      : "Recently Updated Merged Pull Requests (" + scopedMerged.length + staleTag + ")";
+    mergedSummaryEl.textContent = !mergedPullsValid
+      ? "Recently Updated Merged Pull Requests (unverified)"
+      : mergedIncomplete
+        ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled" + staleTag + ")"
+        : "Recently Updated Merged Pull Requests (" + scopedMerged.length + staleTag + ")";
 
     el("kpi-grid").innerHTML = renderKpiCardsHtml(
       computeBoardKpiCards(effectiveSnap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
@@ -5907,121 +5927,139 @@ export function initFactoryBoardClient(win) {
       );
     };
 
-    const activeMilestoneCards = [];
-    const bottomMilestoneCards = [];
-    for (const m of snap.milestones) {
-      const missingEmpty = m.state === "missing" && m.totalIssues === 0 && m.activePulls === 0;
-      if (missingEmpty || isCompletedMilestone(m)) {
-        bottomMilestoneCards.push(renderMilestoneCard(m));
-      } else {
-        activeMilestoneCards.push(renderMilestoneCard(m));
+    if (!milestonesValid || !unassignedValid) {
+      updateSectionHtml(
+        "milestones-grid",
+        '<div class="empty-state">Milestone and issue inventory unavailable or malformed in snapshot — unverified.</div>',
+      );
+    } else {
+      const activeMilestoneCards = [];
+      const bottomMilestoneCards = [];
+      for (const m of snap.milestones) {
+        if (!m || typeof m !== "object" || !Array.isArray(m.issues) || !m.eta) {
+          continue;
+        }
+        const missingEmpty = m.state === "missing" && m.totalIssues === 0 && m.activePulls === 0;
+        if (missingEmpty || isCompletedMilestone(m)) {
+          bottomMilestoneCards.push(renderMilestoneCard(m));
+        } else {
+          activeMilestoneCards.push(renderMilestoneCard(m));
+        }
       }
-    }
 
-    const orderedCards =
-      uOpen > 0
-        ? [...activeMilestoneCards, unassignedCardHtml, ...bottomMilestoneCards]
-        : [...activeMilestoneCards, ...bottomMilestoneCards, unassignedCardHtml];
-    const staleMilestoneBanner = effectiveStale
-      ? '<div class="stale-inventory-note">Showing last-verified milestone inventory from stale snapshot (' +
-        esc(fmtTime(snap.generatedAt)) +
-        ") — current issue and PR counts are unverified.</div>"
-      : freshnessUnverified
-        ? '<div class="stale-inventory-note">Showing milestone inventory with unverified freshness (' +
+      const orderedCards =
+        uOpen > 0
+          ? [...activeMilestoneCards, unassignedCardHtml, ...bottomMilestoneCards]
+          : [...activeMilestoneCards, ...bottomMilestoneCards, unassignedCardHtml];
+      const staleMilestoneBanner = effectiveStale
+        ? '<div class="stale-inventory-note">Showing last-verified milestone inventory from stale snapshot (' +
           esc(fmtTime(snap.generatedAt)) +
           ") — current issue and PR counts are unverified.</div>"
-        : "";
-    const milestonesHtml =
-      orderedCards.filter(Boolean).length === 0
-        ? staleMilestoneBanner +
-          '<div class="empty-state">No milestones or issues found for this repository.</div>'
-        : staleMilestoneBanner + orderedCards.join("");
+        : freshnessUnverified
+          ? '<div class="stale-inventory-note">Showing milestone inventory with unverified freshness (' +
+            esc(fmtTime(snap.generatedAt)) +
+            ") — current issue and PR counts are unverified.</div>"
+          : "";
+      const milestonesHtml =
+        orderedCards.filter(Boolean).length === 0
+          ? staleMilestoneBanner +
+            '<div class="empty-state">No milestones or issues found for this repository.</div>'
+          : staleMilestoneBanner + orderedCards.join("");
 
-    updateSectionHtml("milestones-grid", milestonesHtml, (grid) => {
-      grid.querySelectorAll("details.issue-drawer").forEach((d) => {
-        d.addEventListener("toggle", () => {
-          const id = d.getAttribute("data-ms");
-          if (d.open) state.openDrawers.add(id);
-          else state.openDrawers.delete(id);
+      updateSectionHtml("milestones-grid", milestonesHtml, (grid) => {
+        grid.querySelectorAll("details.issue-drawer").forEach((d) => {
+          d.addEventListener("toggle", () => {
+            const id = d.getAttribute("data-ms");
+            if (d.open) state.openDrawers.add(id);
+            else state.openDrawers.delete(id);
+          });
         });
       });
-    });
+    }
 
-    const filteredPrs = snap.openPulls.filter((pr) => {
-      if (state.prFilter === "queue") {
-        return Boolean(
-          pr.mergeQueue &&
-            (pr.mergeQueue.queued === true || pr.mergeQueue.known === false),
-        );
-      }
-      if (state.prFilter === "fail") return pr.ci.state === "FAIL";
-      if (state.prFilter === "pending") return pr.ci.state === "PENDING";
-      if (state.prFilter === "pass") return pr.ci.state === "PASS";
-      return true;
-    });
+    if (!openPullsValid) {
+      updateSectionHtml(
+        "open-prs-wrap",
+        '<div class="empty-state">Open pull request inventory unavailable or malformed in snapshot — unverified.</div>',
+      );
+    } else {
+      const filteredPrs = snap.openPulls.filter((pr) => {
+        if (state.prFilter === "queue") {
+          return Boolean(
+            pr.mergeQueue &&
+              (pr.mergeQueue.queued === true || pr.mergeQueue.known === false),
+          );
+        }
+        if (state.prFilter === "fail") return pr.ci.state === "FAIL";
+        if (state.prFilter === "pending") return pr.ci.state === "PENDING";
+        if (state.prFilter === "pass") return pr.ci.state === "PASS";
+        return true;
+      });
 
-    const staleOpenPrBanner = effectiveStale
-      ? '<div class="stale-inventory-note">Showing last-verified open pull requests from stale snapshot (' +
-        esc(fmtTime(snap.generatedAt)) +
-        ") — live PR inventory is unverified.</div>"
-      : freshnessUnverified
-        ? '<div class="stale-inventory-note">Showing open pull requests with unverified freshness (' +
+      const staleOpenPrBanner = effectiveStale
+        ? '<div class="stale-inventory-note">Showing last-verified open pull requests from stale snapshot (' +
           esc(fmtTime(snap.generatedAt)) +
           ") — live PR inventory is unverified.</div>"
-        : "";
-    const openPrsHtml =
-      filteredPrs.length === 0
-        ? effectiveStale
-          ? '<div class="empty-state">No open pull requests in stale snapshot from ' +
+        : freshnessUnverified
+          ? '<div class="stale-inventory-note">Showing open pull requests with unverified freshness (' +
             esc(fmtTime(snap.generatedAt)) +
-            " — live open PRs are unverified.</div>"
-          : freshnessUnverified
-            ? '<div class="empty-state">No open pull requests in freshness-unverified snapshot (' +
+            ") — live PR inventory is unverified.</div>"
+          : "";
+      const openPrsHtml =
+        filteredPrs.length === 0
+          ? effectiveStale
+            ? '<div class="empty-state">No open pull requests in stale snapshot from ' +
               esc(fmtTime(snap.generatedAt)) +
-              ") — live open PRs are unverified.</div>"
-            : '<div class="empty-state">No open pull requests match the current filter.</div>'
-        : staleOpenPrBanner +
-          "<table><thead><tr>" +
-          "<th>PR</th><th>Milestone</th><th>Branch</th><th>CI Checks</th><th>Review</th><th>Merge / Queue</th>" +
-          "</tr></thead><tbody>" +
-          filteredPrs
-            .map(
-              (pr) =>
-                "<tr>" +
-                '<td><a data-focus-key="open-pr-' +
-                pr.number +
-                '" href="' +
-                safeHref(pr.url) +
-                '" target="_blank" rel="noopener noreferrer"><span class="mono">#' +
-                pr.number +
-                "</span> " +
-                esc(pr.title) +
-                "</a></td>" +
-                "<td>" +
-                (pr.milestoneId
-                  ? '<span class="pill mono">' + esc(pr.milestoneId) + "</span>"
-                  : '<span class="pill muted">—</span>') +
-                "</td>" +
-                "<td><code>" +
-                esc(pr.headRefName || "—") +
-                "</code></td>" +
-                "<td>" +
-                ciBadge(pr.ci) +
-                "</td>" +
-                "<td>" +
-                reviewBadge(pr.reviewStatus) +
-                "</td>" +
-                "<td>" +
-                queueBadge(pr) +
-                "</td>" +
-                "</tr>",
-            )
-            .join("") +
-          "</tbody></table>";
-    updateSectionHtml("open-prs-wrap", openPrsHtml);
+              " — live open PRs are unverified.</div>"
+            : freshnessUnverified
+              ? '<div class="empty-state">No open pull requests in freshness-unverified snapshot (' +
+                esc(fmtTime(snap.generatedAt)) +
+                ") — live open PRs are unverified.</div>"
+              : '<div class="empty-state">No open pull requests match the current filter.</div>'
+          : staleOpenPrBanner +
+            "<table><thead><tr>" +
+            "<th>PR</th><th>Milestone</th><th>Branch</th><th>CI Checks</th><th>Review</th><th>Merge / Queue</th>" +
+            "</tr></thead><tbody>" +
+            filteredPrs
+              .map(
+                (pr) =>
+                  "<tr>" +
+                  '<td><a data-focus-key="open-pr-' +
+                  pr.number +
+                  '" href="' +
+                  safeHref(pr.url) +
+                  '" target="_blank" rel="noopener noreferrer"><span class="mono">#' +
+                  pr.number +
+                  "</span> " +
+                  esc(pr.title) +
+                  "</a></td>" +
+                  "<td>" +
+                  (pr.milestoneId
+                    ? '<span class="pill mono">' + esc(pr.milestoneId) + "</span>"
+                    : '<span class="pill muted">—</span>') +
+                  "</td>" +
+                  "<td><code>" +
+                  esc(pr.headRefName || "—") +
+                  "</code></td>" +
+                  "<td>" +
+                  ciBadge(pr.ci) +
+                  "</td>" +
+                  "<td>" +
+                  reviewBadge(pr.reviewStatus) +
+                  "</td>" +
+                  "<td>" +
+                  queueBadge(pr) +
+                  "</td>" +
+                  "</tr>",
+              )
+              .join("") +
+            "</tbody></table>";
+      updateSectionHtml("open-prs-wrap", openPrsHtml);
+    }
 
-    const mergedPrsHtml =
-      scopedMerged.length === 0
+    const mergedPrsHtml = !mergedPullsValid
+      ? '<div class="empty-state">Merged pull request inventory unavailable or malformed in snapshot — unverified.</div>'
+      : scopedMerged.length === 0
         ? mergedIncomplete
           ? '<div class="empty-state">Merged pull request history is capped before covering ' +
             esc(activeTfLabel.toLowerCase()) +
@@ -6146,15 +6184,35 @@ export function initFactoryBoardClient(win) {
     setSseState("error", isStaticPages ? "REST refresh degraded" : "Reconnecting…"),
   );
   source.addEventListener("state", (ev) => {
+    let parsed;
     try {
-      const parsed = JSON.parse(ev.data);
-      if (!isStaticPages) {
-        setSseState("live", "Live SSE");
-      }
-      applyEnvelope(parsed);
+      parsed = JSON.parse(ev.data);
     } catch {
       setSseState("error", "Stream parse error");
+      if (state.envelope !== null) {
+        clearReceiptExpiryTimer();
+        const banner = el("error-banner");
+        banner.hidden = false;
+        banner.textContent =
+          "Stream parse error — latest board update could not be parsed; displayed state is unverified.";
+        const parseErrHtml =
+          '<div class="empty-state">Stream parse error — latest update could not be parsed; inventory unverified.</div>';
+        el("attention-badge").textContent = "UNAVAILABLE";
+        el("attention-badge").className = "pill muted";
+        el("attention-status").textContent =
+          "Stream parse error — latest update could not be parsed.";
+        updateSectionHtml("attention-wrap", parseErrHtml);
+        el("kpi-grid").innerHTML = parseErrHtml;
+        updateSectionHtml("milestones-grid", parseErrHtml);
+        updateSectionHtml("open-prs-wrap", parseErrHtml);
+        updateSectionHtml("merged-prs-wrap", parseErrHtml);
+      }
+      return;
     }
+    if (!isStaticPages) {
+      setSseState("live", "Live SSE");
+    }
+    applyEnvelope(parsed);
   });
   source.addEventListener("state_notify", () => {
     setSseState(isStaticPages ? "" : "live", isStaticPages ? "Static Pages polling" : "Live SSE");
