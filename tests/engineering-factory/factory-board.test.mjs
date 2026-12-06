@@ -8419,6 +8419,18 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     onNotifyState({ data: JSON.stringify(notifyValidEnv(25)) });
     assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
 
+    // Announcing a newer sequence immediately withholds the older verified state.
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 27 }) });
+    const announcedTargetPull = notifyFailFetches.at(-1);
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyState({ data: JSON.stringify(notifyValidEnv(26)) });
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    announcedTargetPull.resolve(
+      new Response(JSON.stringify(notifyValidEnv(27)), { status: 200 }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
     // A delayed initial fetch cannot bypass a target announced after it started.
     const targetInitFetches = [];
     const targetInitEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));

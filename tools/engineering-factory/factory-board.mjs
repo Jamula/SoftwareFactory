@@ -5366,8 +5366,10 @@ export function initFactoryBoardClient(win) {
       )
       .join("");
 
-  function invalidateBoardUi(bannerMsg, statusMsg, emptyMsg) {
-    invalidationEpoch += 1;
+  function invalidateBoardUi(bannerMsg, statusMsg, emptyMsg, advanceEpoch = true) {
+    if (advanceEpoch) {
+      invalidationEpoch += 1;
+    }
     invalidated = true;
     state.envelope = null;
     clearReceiptExpiryTimer();
@@ -6298,6 +6300,15 @@ export function initFactoryBoardClient(win) {
     pendingNotifyBaselineSeq = state.lastSeq;
     if (targetSeq !== null) {
       announcedSeqFloor = Math.max(announcedSeqFloor, targetSeq);
+      if (!invalidated && state.envelope?.snapshot && targetSeq > state.lastSeq) {
+        setSseState("error", "Awaiting announced update");
+        invalidateBoardUi(
+          "A newer board update was announced — displayed state is unverified.",
+          "Awaiting announced board update.",
+          "Awaiting announced board update — inventory unverified.",
+          false,
+        );
+      }
     }
     const isFailureObsolete = () =>
       reqGen !== pullGeneration ||
