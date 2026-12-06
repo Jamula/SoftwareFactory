@@ -5385,25 +5385,23 @@ export function initFactoryBoardClient(win) {
     const validObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
     if (
       !validObj(next) ||
+      !Number.isSafeInteger(next.seq) ||
+      next.seq < 0 ||
       (next.config !== undefined && next.config !== null && !validObj(next.config)) ||
       (next.snapshot !== undefined && next.snapshot !== null && !validObj(next.snapshot))
     ) {
-      if (hasRenderedSnapshot) {
-        setSseState("error", "Malformed update");
-        invalidateBoardUi(
-          "Malformed board update received — displayed state is unverified.",
-          "Board update malformed — awaiting valid snapshot.",
-          "Malformed board update received — inventory unverified.",
-        );
-      }
+      setSseState("error", "Malformed update");
+      invalidateBoardUi(
+        "Malformed board update received — displayed state is unverified.",
+        "Board update malformed — awaiting valid snapshot.",
+        "Malformed board update received — inventory unverified.",
+      );
       return;
     }
-    if (typeof next.seq === "number") {
-      if (invalidated ? next.seq <= state.lastSeq : next.seq < state.lastSeq) {
-        return;
-      }
-      state.lastSeq = next.seq;
+    if (invalidated ? next.seq <= state.lastSeq : next.seq < state.lastSeq) {
+      return;
     }
+    state.lastSeq = next.seq;
     if (!next.snapshot && hasRenderedSnapshot) {
       el("updated-text").textContent = "Snapshot unavailable — awaiting verified snapshot.";
       invalidateBoardUi(
@@ -5672,16 +5670,22 @@ export function initFactoryBoardClient(win) {
           pr.ci &&
           typeof pr.ci === "object",
       );
-    const isRenderableMergedPr = (pr) =>
-      Boolean(
-        pr &&
-          typeof pr === "object" &&
-          !Array.isArray(pr) &&
-          Number.isSafeInteger(pr.number) &&
-          pr.number >= 1 &&
-          typeof pr.title === "string" &&
-          !Number.isNaN(parseStrictIsoMs(pr.mergedAt)),
-      );
+    const parsedSnapRef = parseStrictIsoMs(snap.generatedAt);
+    const snapRefValid = !Number.isNaN(parsedSnapRef);
+    const isRenderableMergedPr = (pr) => {
+      if (
+        !pr ||
+        typeof pr !== "object" ||
+        Array.isArray(pr) ||
+        !Number.isSafeInteger(pr.number) ||
+        pr.number < 1 ||
+        typeof pr.title !== "string"
+      ) {
+        return false;
+      }
+      const mergedMs = parseStrictIsoMs(pr.mergedAt);
+      return !Number.isNaN(mergedMs) && (!snapRefValid || mergedMs <= parsedSnapRef);
+    };
     const milestonesValid =
       Array.isArray(snap.milestones) && snap.milestones.every(isRenderableMilestone);
     const unassignedValid =
@@ -6298,13 +6302,11 @@ export function initFactoryBoardClient(win) {
       parsed = JSON.parse(ev.data);
     } catch {
       setSseState("error", "Stream parse error");
-      if (hasRenderedSnapshot) {
-        invalidateBoardUi(
-          "Stream parse error — latest board update could not be parsed; displayed state is unverified.",
-          "Stream parse error — latest update could not be parsed.",
-          "Stream parse error — latest update could not be parsed; inventory unverified.",
-        );
-      }
+      invalidateBoardUi(
+        "Stream parse error — latest board update could not be parsed; displayed state is unverified.",
+        "Stream parse error — latest update could not be parsed.",
+        "Stream parse error — latest update could not be parsed; inventory unverified.",
+      );
       return;
     }
     if (!isStaticPages) {

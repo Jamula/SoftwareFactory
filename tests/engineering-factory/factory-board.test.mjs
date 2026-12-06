@@ -2938,6 +2938,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
 
   const sseHandlers = new Map();
   let fakeNowMs = Date.parse("2026-11-27T03:00:00Z");
+  let fakeAutoSeq = 0;
   class FakeEventSource {
     constructor(url) {
       this.url = url;
@@ -2945,16 +2946,21 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     addEventListener(ev, fn) {
       if (ev === "state") {
         sseHandlers.set(ev, (payload) => {
+          let nextPayload = payload;
           try {
             const parsed = JSON.parse(payload?.data ?? "");
             const genMs = Date.parse(parsed?.snapshot?.generatedAt ?? "");
             if (!Number.isNaN(genMs)) {
               fakeNowMs = genMs;
             }
+            if (parsed && typeof parsed === "object" && parsed.seq === undefined) {
+              fakeAutoSeq += 1;
+              nextPayload = { ...payload, data: JSON.stringify({ seq: fakeAutoSeq, ...parsed }) };
+            }
           } catch {
             // Keep existing clock on intentionally malformed JSON test payloads
           }
-          return fn(payload);
+          return fn(nextPayload);
         });
       } else {
         sseHandlers.set(ev, fn);
@@ -2964,6 +2970,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
 
   const posted = [];
   let initialStateEnvelope = {
+    seq: 0,
     config: { repo: DEFAULT_REPO, intervalSeconds: 45, paused: false, status: "Auto-refreshing (45s)" },
     snapshot: null,
   };
@@ -3395,7 +3402,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
 
   // state_notify triggers /api/state pull, and stale lower seq envelopes are ignored
   initialStateEnvelope = {
-    seq: 10,
+    seq: 20,
     config: { repo: DEFAULT_REPO, intervalSeconds: 25, paused: false, status: "Auto-refreshing (25s)" },
     snapshot: updatedFocusSnap,
   };
@@ -3405,7 +3412,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   // Stale lower-seq envelope must be ignored
   sseHandlers.get("state")({
     data: JSON.stringify({
-      seq: 9,
+      seq: 19,
       config: { repo: DEFAULT_REPO, intervalSeconds: 120, paused: true, status: "Paused" },
       snapshot: updatedFocusSnap,
     }),
@@ -7858,7 +7865,131 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.match(seqEls.get("merged-prs-wrap").innerHTML, /Merged pull request inventory unavailable or malformed/);
     assert.doesNotMatch(seqEls.get("merged-prs-wrap").innerHTML, /No merged pull requests/);
 
-    // Step 11: Deterministic delayed /api/state (both initial fetch AND state_notify pull started before parse error) MUST NOT restore VERIFIED CLEAR after invalidation
+    // Step 11: Future mergedAt (> snapshot.generatedAt) is rejected as invalid/unverified in merged PR inventory (never rendered as merged)
+    emitSeq(14, {
+      ...makeHealthySnap(),
+      mergedPulls: [
+        {
+          number: 901,
+          title: "Future-dated merged PR",
+          url: "https://github.com/Jamula/SoftwareFactory/pull/901",
+          createdAt: refIso,
+          mergedAt: "2026-12-05T19:00:00Z", // 1 hour AFTER refIso (2026-12-05T18:00:00Z)
+          headRefName: "feat/future-merge",
+        },
+      ],
+    });
+    assert.equal(seqEls.get("error-banner").hidden, false);
+    assert.match(seqEls.get("merged-prs-wrap").innerHTML, /Merged pull request inventory unavailable or malformed/);
+    assert.doesNotMatch(seqEls.get("merged-prs-wrap").innerHTML, /#901/);
+    assert.match(seqEls.get("merged-prs-summary").textContent, /\(unverified\)/);
+
+    // Step 12: Missing, negative, non-integer, NaN, and Infinity seq values fail closed as Malformed update without poisoning lastSeq
+    for (const badSeq of [undefined, null, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "20"]) {
+      const payloadObj =
+        badSeq === undefined
+          ? { config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false }, snapshot: healthyBase }
+          : { seq: badSeq, config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false }, snapshot: healthyBase };
+      // Test both via JSON SSE (where NaN/Infinity become null) and via direct /api/state pull (where NaN/Infinity stay numeric)
+      if (typeof badSeq === "number" && !Number.isFinite(badSeq)) {
+        const seqPoisonEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
+        let onPoisonState = null;
+        let onPoisonNotify = null;
+        let pullResponse = payloadObj;
+        initFactoryBoardClient({
+          Date: { now: () => refMs },
+          setTimeout: () => ({ unref() {} }),
+          clearTimeout: () => {},
+          document: {
+            body: {
+              getAttribute: (k) =>
+                k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+            },
+            activeElement: null,
+            getElementById: (id) => seqPoisonEls.get(id),
+            createElement: () => makeStubEl(),
+          },
+          EventSource: class {
+            addEventListener(ev, fn) {
+              if (ev === "state") onPoisonState = fn;
+              if (ev === "state_notify") onPoisonNotify = fn;
+            }
+          },
+          fetch: async () => ({ ok: true, json: async () => pullResponse }),
+        });
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(seqPoisonEls.get("sse-text").textContent, "Malformed update");
+        assert.equal(seqPoisonEls.get("attention-badge").textContent, "UNAVAILABLE");
+        // Verify lastSeq was NOT poisoned by NaN/Infinity: valid seq:1 recovers cleanly
+        onPoisonState({
+          data: JSON.stringify({
+            seq: 1,
+            config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+            snapshot: healthyBase,
+          }),
+        });
+        assert.equal(seqPoisonEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+        assert.equal(typeof onPoisonNotify, "function");
+      } else {
+        onSeqState({ data: JSON.stringify(payloadObj) });
+        assert.equal(seqEls.get("sse-text").textContent, "Malformed update");
+        assert.equal(seqEls.get("attention-badge").textContent, "UNAVAILABLE");
+      }
+    }
+    // Verify seq ordering remained unpoisoned after invalid seqs: seq:15 recovers cleanly
+    emitSeq(15, healthyBase);
+    assert.equal(seqEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    // Step 13: First-frame parse error BEFORE any snapshot renders increments epoch so delayed initial /api/state MUST NOT restore VERIFIED CLEAR
+    const firstFrameFetches = [];
+    const firstFrameEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
+    let onFirstFrameState = null;
+    initFactoryBoardClient({
+      Date: { now: () => refMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: {
+          getAttribute: (k) =>
+            k === "data-static-pages" && mode === "static-pages" ? "true" : "",
+        },
+        activeElement: null,
+        getElementById: (id) => firstFrameEls.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(ev, fn) {
+          if (ev === "state") onFirstFrameState = fn;
+        }
+      },
+      fetch: () =>
+        new Promise((resolve) => {
+          firstFrameFetches.push(resolve);
+        }),
+    });
+    assert.equal(firstFrameFetches.length, 1);
+    // Corrupted first SSE frame arrives BEFORE initial /api/state resolves
+    onFirstFrameState({ data: "{first-frame-corrupt" });
+    assert.equal(firstFrameEls.get("sse-text").textContent, "Stream parse error");
+    assert.equal(firstFrameEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(firstFrameEls.get("error-banner").hidden, false);
+    // Delayed initial /api/state now resolves with seq:1 VERIFIED CLEAR -> MUST be dropped!
+    firstFrameFetches[0](
+      new Response(
+        JSON.stringify({
+          seq: 1,
+          config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+          snapshot: healthyBase,
+        }),
+        { status: 200 },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(firstFrameEls.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(firstFrameEls.get("error-banner").hidden, false);
+    assert.doesNotMatch(firstFrameEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
+
+    // Step 14: Deterministic delayed /api/state (both initial fetch AND state_notify pull started before parse error) MUST NOT restore VERIFIED CLEAR after invalidation
     const pendingFetches = [];
     const raceEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeSeqEl(id)]));
     let onRaceState = null;
