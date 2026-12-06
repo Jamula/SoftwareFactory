@@ -4779,5 +4779,362 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(dotnetGovernedResult.proposals[0].requiresHumanApproval, true);
 });
 
+test('hardens consumer telemetry provenance, retention boundaries, non-NONE acceptance reasons, and AI-credit safe-integer overflow', () => {
+  const ZERO_SHA = '0'.repeat(40);
+  const POLICY_SHA_A = 'a'.repeat(40);
+  const POLICY_SHA_B = 'b'.repeat(40);
+  const WORKFLOW_SHA = '1'.repeat(40);
+  const HEAD_SHA = 'c'.repeat(40);
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const NOW = 1_800_000_000_000;
+  const DAY_MS = 86_400_000;
+  const REPO_A = 210001;
+  const REPO_B = 210002;
 
+  const makeSpanId = idx => Number(idx).toString(16).padStart(16, '0');
+  const makeTraceparent = idx => `00-${TRACE_ID}-${makeSpanId(idx)}-01`;
+  const makeConsent = (overrides = {}) => ({
+    schemaVersion: 1,
+    enabled: true,
+    consentVersion: 1,
+    scope: 'sanitized-stage-and-gate-receipts',
+    targetFactoryRepository: 'Jamula/SoftwareFactory',
+    targetFactoryRepositoryId: SF_REPO_ID,
+    retentionDays: 7,
+    allowedCategories: ['stage-latency', 'gate-outcomes', 'coverage-counts', 'rework-counts'],
+    ...overrides
+  });
+  const makeConsumer = (repoId, slug, policySha, retentionDays = 7) => ({
+    repositoryId: repoId,
+    repositorySlug: slug,
+    defaultBranch: 'main',
+    policyCommitSha: policySha,
+    policySource: 'trusted-default-branch',
+    requiredCoverage: {minLinePct: 95, minBranchPct: 90},
+    telemetryLearning: makeConsent({retentionDays})
+  });
+  const makeReceipt = (repoId, idx, policySha, overrides = {}) => {
+    const observedAtMs = overrides.observedAtMs ?? NOW - 1_000;
+    const source = overrides.source ?? 'github-hosted';
+    const runnerEnvironment = overrides.runnerEnvironment ?? source;
+    const pinnedWorkflowSha = overrides.pinnedWorkflowSha ?? WORKFLOW_SHA;
+    const headCommitSha = overrides.headCommitSha ?? HEAD_SHA;
+    const aiCredits = overrides.aiCredits ?? {
+      attributionScope: 'account',
+      aiCreditsUsed: null,
+      incrementalBilledUsdCents: null
+    };
+    return {
+      schemaVersion: 1,
+      receiptId: `harden-${repoId}-${idx}`,
+      repositoryId: repoId,
+      evidenceClass: overrides.evidenceClass ?? 'verified-autonomous-outcome',
+      milestoneBucket: 'onboarding',
+      observedAtMs,
+      consentBinding: {
+        consentVersion: 1,
+        policyCommitSha: policySha,
+        defaultBranchRef: 'main'
+      },
+      provenance: {
+        runnerEnvironment,
+        callerRepositoryId: repoId,
+        calledWorkflowRepoId: SF_REPO_ID,
+        calledWorkflowId: 'reusable-kpi-telemetry',
+        pinnedWorkflowSha,
+        headCommitSha,
+        exactHeadVerified: overrides.exactHeadVerified ?? true,
+        traceparent: makeTraceparent(idx)
+      },
+      billingAttribution: {
+        actionsCompute: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account'},
+        artifactStorage: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account-pooled'},
+        cloudSandbox: {attributionScope: 'account', sandboxSeconds: null},
+        aiCredits,
+        accountHardStopStatus: 'verified-enforced'
+      },
+      executionReceipt: createExecutionReceipt({
+        source,
+        repositoryId: repoId,
+        receiptId: `exec-harden-${repoId}-${idx}`,
+        observedMs: observedAtMs,
+        stage: overrides.stage ?? 'acceptance',
+        outcome: overrides.outcome ?? 'eligible',
+        reason: overrides.reason ?? 'NONE',
+        durationMs: 5_000,
+        stages: {ci: 40_000, 'merge-shadow': 30_000, [overrides.stage ?? 'acceptance']: 5_000},
+        quota: {verified: false},
+        cost: {verified: false},
+        humanTouches: {verified: true, count: 0},
+        correlation: {traceId: TRACE_ID, spanId: makeSpanId(idx)}
+      }),
+      gateSummary: overrides.gateSummary === undefined
+        ? {
+            headCommitSha,
+            coveredLines: 960,
+            totalLines: 1000,
+            coveredBranches: 910,
+            totalBranches: 1000,
+            minLinePct: 95,
+            minBranchPct: 90,
+            requiredChecksPassed: true,
+            exactHeadApprovedReview: true,
+            securityClear: true,
+            gateBypasses: 0,
+            candidateRounds: 1,
+            reworkRounds: 0
+          }
+        : overrides.gateSummary
+    };
+  };
 
+  // 1. All-zero 40-hex placeholder rejection across policyCommitSha, trustedWorkflowShas, pinnedWorkflowSha, and headCommitSha
+  assert.equal(
+    verifyConsumerTelemetryConsent(makeConsent(), {
+      repositoryId: REPO_A,
+      repositorySlug: 'example/repo-a',
+      defaultBranch: 'main',
+      policyCommitSha: ZERO_SHA,
+      policySource: 'trusted-default-branch'
+    }).reason,
+    'INVALID_CONSENT_CONTEXT'
+  );
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      nowMs: NOW,
+      maxAgeMs: 60_000,
+      trustedWorkflowShas: [ZERO_SHA],
+      consumers: [makeConsumer(REPO_A, 'example/repo-a', POLICY_SHA_A)],
+      receipts: []
+    }).reason,
+    'INVALID_INGESTION_INPUT'
+  );
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      nowMs: NOW,
+      maxAgeMs: 60_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [makeConsumer(REPO_A, 'example/repo-a', ZERO_SHA)],
+      receipts: []
+    }).reason,
+    'INVALID_CONSENT_CONTEXT'
+  );
+
+  const zeroShaRun = verifyAndQuarantineConsumerReceipts({
+    nowMs: NOW,
+    maxAgeMs: 60_000,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [makeConsumer(REPO_A, 'example/repo-a', POLICY_SHA_A)],
+    receipts: [
+      makeReceipt(REPO_A, 1, POLICY_SHA_A),
+      makeReceipt(REPO_A, 2, POLICY_SHA_A, {pinnedWorkflowSha: ZERO_SHA}),
+      makeReceipt(REPO_A, 3, POLICY_SHA_A, {headCommitSha: ZERO_SHA})
+    ]
+  });
+  assert.equal(zeroShaRun.valid, true);
+  assert.equal(zeroShaRun.acceptedVerified.length, 1);
+  assert.deepEqual(
+    zeroShaRun.quarantinedRejected.map(r => [r.receiptId, r.quarantineReason]),
+    [
+      [`harden-${REPO_A}-2`, 'INVALID_RECEIPT_SCHEMA'],
+      [`harden-${REPO_A}-3`, 'INVALID_RECEIPT_SCHEMA']
+    ]
+  );
+
+  // 2. Strict runnerEnvironment === executionReceipt.source and evidenceClass alignment (SOURCE_PROVENANCE_MISMATCH)
+  const provenanceRun = verifyAndQuarantineConsumerReceipts({
+    nowMs: NOW,
+    maxAgeMs: 60_000,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [makeConsumer(REPO_A, 'example/repo-a', POLICY_SHA_A)],
+    receipts: [
+      // Valid controls for all three evidence classes
+      makeReceipt(REPO_A, 10, POLICY_SHA_A, {
+        evidenceClass: 'verified-autonomous-outcome',
+        runnerEnvironment: 'github-hosted',
+        source: 'github-hosted',
+        exactHeadVerified: true
+      }),
+      makeReceipt(REPO_A, 11, POLICY_SHA_A, {
+        evidenceClass: 'historical-github-proxy',
+        runnerEnvironment: 'github-hosted',
+        source: 'github-hosted',
+        exactHeadVerified: false
+      }),
+      makeReceipt(REPO_A, 12, POLICY_SHA_A, {
+        evidenceClass: 'synthetic-fixture',
+        runnerEnvironment: 'synthetic',
+        source: 'synthetic',
+        exactHeadVerified: false
+      }),
+      // Mismatches rejected fail-closed as SOURCE_PROVENANCE_MISMATCH
+      makeReceipt(REPO_A, 13, POLICY_SHA_A, {
+        evidenceClass: 'verified-autonomous-outcome',
+        runnerEnvironment: 'synthetic',
+        source: 'synthetic'
+      }),
+      makeReceipt(REPO_A, 14, POLICY_SHA_A, {
+        evidenceClass: 'verified-autonomous-outcome',
+        runnerEnvironment: 'github-hosted',
+        source: 'synthetic'
+      }),
+      makeReceipt(REPO_A, 15, POLICY_SHA_A, {
+        evidenceClass: 'verified-autonomous-outcome',
+        runnerEnvironment: 'synthetic',
+        source: 'github-hosted'
+      }),
+      makeReceipt(REPO_A, 16, POLICY_SHA_A, {
+        evidenceClass: 'synthetic-fixture',
+        runnerEnvironment: 'github-hosted',
+        source: 'synthetic'
+      }),
+      makeReceipt(REPO_A, 17, POLICY_SHA_A, {
+        evidenceClass: 'synthetic-fixture',
+        runnerEnvironment: 'synthetic',
+        source: 'github-hosted'
+      }),
+      makeReceipt(REPO_A, 18, POLICY_SHA_A, {
+        evidenceClass: 'synthetic-fixture',
+        runnerEnvironment: 'github-hosted',
+        source: 'github-hosted'
+      }),
+      makeReceipt(REPO_A, 19, POLICY_SHA_A, {
+        evidenceClass: 'historical-github-proxy',
+        runnerEnvironment: 'synthetic',
+        source: 'synthetic'
+      }),
+      makeReceipt(REPO_A, 20, POLICY_SHA_A, {
+        evidenceClass: 'historical-github-proxy',
+        runnerEnvironment: 'github-hosted',
+        source: 'synthetic'
+      }),
+      makeReceipt(REPO_A, 21, POLICY_SHA_A, {
+        evidenceClass: 'historical-github-proxy',
+        runnerEnvironment: 'synthetic',
+        source: 'github-hosted'
+      })
+    ]
+  });
+  assert.equal(provenanceRun.valid, true);
+  assert.equal(provenanceRun.acceptedVerified.length, 1);
+  assert.equal(provenanceRun.quarantinedHistoricalProxy.length, 1);
+  assert.equal(provenanceRun.quarantinedSynthetic.length, 1);
+  assert.equal(provenanceRun.quarantinedRejected.length, 9);
+  assert.equal(
+    provenanceRun.quarantinedRejected.every(r => r.quarantineReason === 'SOURCE_PROVENANCE_MISMATCH'),
+    true
+  );
+
+  // 3. Both maxAgeMs and per-consumer consent.retentionDays expiry boundaries behave fail-closed
+  const maxAgeRun = verifyAndQuarantineConsumerReceipts({
+    nowMs: NOW,
+    maxAgeMs: 10_000,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [makeConsumer(REPO_A, 'example/repo-a', POLICY_SHA_A, 30)],
+    receipts: [
+      makeReceipt(REPO_A, 30, POLICY_SHA_A, {observedAtMs: NOW - 10_000}),
+      makeReceipt(REPO_A, 31, POLICY_SHA_A, {observedAtMs: NOW - 10_001})
+    ]
+  });
+  assert.equal(maxAgeRun.acceptedVerified.length, 1);
+  assert.equal(maxAgeRun.acceptedVerified[0].receiptId, `harden-${REPO_A}-30`);
+  assert.deepEqual(
+    maxAgeRun.quarantinedRejected.map(r => [r.receiptId, r.quarantineReason]),
+    [[`harden-${REPO_A}-31`, 'STALE_OR_FUTURE_RECEIPT']]
+  );
+
+  const retentionRun = verifyAndQuarantineConsumerReceipts({
+    nowMs: NOW,
+    maxAgeMs: 10 * DAY_MS,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [makeConsumer(REPO_A, 'example/repo-a', POLICY_SHA_A, 1)],
+    receipts: [
+      makeReceipt(REPO_A, 32, POLICY_SHA_A, {observedAtMs: NOW - DAY_MS}),
+      makeReceipt(REPO_A, 33, POLICY_SHA_A, {observedAtMs: NOW - DAY_MS - 1})
+    ]
+  });
+  assert.equal(retentionRun.acceptedVerified.length, 1);
+  assert.equal(retentionRun.acceptedVerified[0].receiptId, `harden-${REPO_A}-32`);
+  assert.deepEqual(
+    retentionRun.quarantinedRejected.map(r => [r.receiptId, r.quarantineReason]),
+    [[`harden-${REPO_A}-33`, 'STALE_OR_FUTURE_RECEIPT']]
+  );
+
+  // 4. Non-'NONE' acceptance reasons are excluded from acceptedOutcomeCount
+  // 5. Repository-attributed AI-credit totals preserve exact MAX_SAFE_INTEGER and fail closed to null on overflow
+  const factoryLanes = [
+    {
+      laneId: 'sf-velocity-ci',
+      repositoryId: SF_REPO_ID,
+      scope: 'factory-velocity',
+      ownedPaths: ['tools/engineering-factory/stage-latency.mjs']
+    }
+  ];
+  const summaryHardening = aggregateCrossConsumerFactoryLearning({
+    ingestionInput: {
+      nowMs: NOW,
+      maxAgeMs: 60_000,
+      trustedWorkflowShas: [WORKFLOW_SHA],
+      consumers: [
+        makeConsumer(REPO_A, 'example/repo-a', POLICY_SHA_A),
+        makeConsumer(REPO_B, 'example/repo-b', POLICY_SHA_B)
+      ],
+      receipts: [
+        // Repo A: non-'NONE' acceptance reasons must NOT increment acceptedOutcomeCount; exact MAX_SAFE_INTEGER total stays numeric
+        makeReceipt(REPO_A, 40, POLICY_SHA_A, {
+          reason: 'CHECKS',
+          aiCredits: {
+            attributionScope: 'repository',
+            aiCreditsUsed: Number.MAX_SAFE_INTEGER - 5,
+            incrementalBilledUsdCents: 0
+          }
+        }),
+        makeReceipt(REPO_A, 41, POLICY_SHA_A, {
+          reason: 'REVIEW',
+          aiCredits: {
+            attributionScope: 'repository',
+            aiCreditsUsed: 5,
+            incrementalBilledUsdCents: 0
+          }
+        }),
+        // Repo B: valid 'NONE' acceptance reasons count toward acceptedOutcomeCount; AI-credit sum > MAX_SAFE_INTEGER fails closed to null
+        makeReceipt(REPO_B, 42, POLICY_SHA_B, {
+          reason: 'NONE',
+          aiCredits: {
+            attributionScope: 'repository',
+            aiCreditsUsed: Number.MAX_SAFE_INTEGER,
+            incrementalBilledUsdCents: 0
+          }
+        }),
+        makeReceipt(REPO_B, 43, POLICY_SHA_B, {
+          reason: 'NONE',
+          aiCredits: {
+            attributionScope: 'repository',
+            aiCreditsUsed: 1,
+            incrementalBilledUsdCents: 0
+          }
+        })
+      ]
+    },
+    factoryKnowledgeLanes: factoryLanes
+  });
+  assert.equal(summaryHardening.valid, true);
+  assert.equal(summaryHardening.status, 'INSUFFICIENT_CROSS_CONSUMER_COHORT');
+  assert.equal(summaryHardening.observedAcceptedOutcomes, 2);
+  const summaryA = summaryHardening.perRepository.find(r => r.repositoryId === REPO_A);
+  const summaryB = summaryHardening.perRepository.find(r => r.repositoryId === REPO_B);
+  assert.equal(summaryA.verifiedReceiptCount, 2);
+  assert.equal(summaryA.acceptedOutcomeCount, 0);
+  assert.deepEqual(summaryA.billingIsolation, {
+    repoAttributedAiCreditsTotal: Number.MAX_SAFE_INTEGER,
+    repoAttributedSpendUsdCents: 0,
+    accountOrUnattributedReceiptCount: 0
+  });
+  assert.equal(summaryB.verifiedReceiptCount, 2);
+  assert.equal(summaryB.acceptedOutcomeCount, 2);
+  assert.deepEqual(summaryB.billingIsolation, {
+    repoAttributedAiCreditsTotal: null,
+    repoAttributedSpendUsdCents: 0,
+    accountOrUnattributedReceiptCount: 0
+  });
+});
