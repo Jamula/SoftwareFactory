@@ -175,7 +175,8 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
 - **Default-off, 1-commit-revocable consent (`verifyConsumerTelemetryConsent`):** Validates
   each repository's optional `telemetryLearning` declaration (`CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION = 1`)
   from `policySource === "trusted-default-branch"` (rejecting PR-head or fork refs with
-  `UNTRUSTED_CONSENT_SOURCE`). Omitted or disabled consent evaluates as default-off
+  `UNTRUSTED_CONSENT_SOURCE` and rejecting all-zero 40-hex `policyCommitSha` placeholders as
+  `INVALID_CONSENT_CONTEXT`). Omitted or disabled consent evaluates as default-off
   (`CONSENT_DEFAULT_OFF`, or `SEPARATE_TELEMETRY_CONSENT_REQUIRED` when autonomous delivery
   is authorized separately); flipping `enabled: false` or `revoked: true` on `defaultBranch`
   revokes ingestion in one commit (`CONSENT_REVOKED`) without affecting local workflows.
@@ -183,8 +184,13 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   Validates `CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1` envelopes against registered
   consumer identity, trusted per-consumer `requiredCoverage` floors (`CONSUMER_COVERAGE_GATE_WEAKENED`
   if a receipt attempts to lower the consumer's policy coverage gate), `consentBinding.policyCommitSha`,
-  freshness/retention (`1..90` days), allowlisted 40-hex `pinnedWorkflowSha`, exact-head W3C
-  `traceparent`, `telemetry.mjs` `receiptStageRows`,   dual deduplication across both outer `receiptId` (`DUPLICATE_RECEIPT_ID`) and inner
+  freshness/retention (`maxAgeMs` and per-consumer `consent.retentionDays` `1..90` days),
+  non-zero 40-hex `trustedWorkflowShas`, `pinnedWorkflowSha`, and `headCommitSha` (rejecting
+  all-zero `0{40}` placeholders fail-closed), strict `provenance.runnerEnvironment === executionReceipt.source`
+  and `evidenceClass` alignment (`github-hosted` for `verified-autonomous-outcome` and
+  `historical-github-proxy`; `synthetic` for `synthetic-fixture`, rejecting any mismatch as
+  `SOURCE_PROVENANCE_MISMATCH`), exact-head W3C `traceparent`, `telemetry.mjs` `receiptStageRows`,
+  dual deduplication across both outer `receiptId` (`DUPLICATE_RECEIPT_ID`) and inner
   `executionReceipt.receiptId` / `(traceId, spanId)` (`DUPLICATE_EXECUTION_RECEIPT`),
   per-category `allowedCategories` enforcement across all populated fields (including raw
   `executionReceipt.durationMs` and `stages` timings on unprojected `queue`, `normalize`, and
@@ -214,11 +220,14 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   account/org-pooled unless backed by an explicit per-task meter receipt. Whenever
   `cloudSandbox.attributionScope` or `aiCredits.attributionScope` is `"account"` or
   `"unverified"`, numeric per-repository usage/spend fields must remain `null`
-  (`UNVERIFIED_ZERO_OR_ATTRIBUTION_FORBIDDEN` on fabricated zeros), and `perRepository`
+  (`UNVERIFIED_ZERO_OR_ATTRIBUTION_FORBIDDEN` on fabricated zeros), repository-attributed AI-credit
+  totals fail closed to `null` if accumulation exceeds `Number.MAX_SAFE_INTEGER` (never coercing
+  overflow or pooled/unknown billing into a fabricated number or `0`), and `perRepository`
   billing summaries are never summed across independent repositories or accounts.
 - **Cumulative advisory factory learning (`aggregateCrossConsumerFactoryLearning`):**
   Summarizes each consented repository independently before checking recurring bottlenecks across
-  peers, counts only explicit `stage === "acceptance"` outcomes toward `acceptedOutcomeCount`,
+  peers, counts only explicit `stage === "acceptance"`, `outcome === "eligible"`, and
+  `reason === "NONE"` verified-gate outcomes toward `acceptedOutcomeCount`,
   withholds proposals (`INSUFFICIENT_CROSS_CONSUMER_COHORT`) until `>= 2` active consented
   repositories (`MIN_CROSS_CONSUMER_REPOSITORIES`) and `>= 5` verified accepted outcomes
   (`MIN_COHORT_ACCEPTED_OUTCOMES`) are present, requires bottlenecks to recur across `>= 2`
@@ -231,10 +240,62 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   `Jamula/SoftwareFactory` (`1471342715`) `"factory-velocity"` and `"knowledge-map"` advisory
   PR proposals (`advisoryOnly: true`, `directMainMutation: false`, `autoPolicyMutation: false`,
   `consumerPolicyMutation: false`, `requiresHumanApproval: true` on governed paths).
-- **Offline scope vs. blocked live cross-repository transport:** Only offline in-memory
-  evaluators and synthetic fixtures are active. Live cross-repository artifact pull requires
-  separate owner approval for a least-privilege read-only GitHub App (`contents: read`,
-  `actions: read`, `metadata: read`, `sharedAdminToken: false` re-verifying live consumer
-  `defaultBranch` consent prior to artifact download), separate owner approval for any
-  protected `.github/workflows/` ingestion workflow, and landed `#193`/`#195` producer lanes.
+
+### 5.1 Pull-Only Transport, Least-Privilege Permissions, Retention, & Operational Ownership (`liveExport: false`)
+
+Only offline in-memory evaluators and synthetic fixtures are currently active
+(`transportStatus: "OFFLINE_SYNTHETIC_ONLY"`, `liveExport: false`). Any future live
+cross-repository ingestion must satisfy the following contract before enablement:
+
+- **Pull-only GitHub-hosted Actions artifact transport:** Consumer repositories never push
+  telemetry to `Jamula/SoftwareFactory` and never hold cross-repository write tokens or shared
+  secrets. Consumer-owned workflows invoke SHA-pinned `reusable-kpi-telemetry.yml@<40-hex-sha>`
+  (`permissions: contents: read`, `persist-credentials: false`) in the caller repository's own
+  GitHub-hosted runner context and emit sanitized `<= 64 KiB` JSON receipt artifacts strictly to
+  the consumer's own Actions storage. `Jamula/SoftwareFactory` runs on supported GitHub-hosted
+  Actions runners (never a personal laptop, open chat, or always-on local process) to pull
+  consumer artifacts only after re-verifying live default-branch consent.
+- **Least-privilege GitHub App permissions (`sharedAdminToken: false`):** Live cross-repository
+  pulls require a dedicated, owner-approved, read-only GitHub App installed per opted-in consumer
+  repository with `sharedAdminToken: false` and minimal permissions: `contents: read` (to verify
+  `.github/softwarefactory-policy.json` on the consumer's default branch), `actions: read` (to
+  download consumer workflow artifacts), and `metadata: read` (with optional `attestations: read`
+  if artifact provenance attestations are enabled). No personal access tokens, shared admin
+  tokens, or consumer `write` scopes are permitted.
+- **Retention (`maxAgeMs` & `consent.retentionDays`) and 1-commit revocation semantics:**
+  Consumer workflows cap Actions artifact retention at `retention-days <= consent.retentionDays`
+  (`1..90` days), and `verifyAndQuarantineConsumerReceipts` enforces both caller `maxAgeMs` and
+  per-consumer `consent.retentionDays` (`nowMs - observedAtMs <= Math.min(maxAgeMs,
+  retentionDays * 86_400_000)` and `observedAtMs <= nowMs`), quarantining expired or future-dated
+  receipts as `STALE_OR_FUTURE_RECEIPT`. Consent is revocable in one default-branch commit
+  (`enabled: false`, `revoked: true`, or removing `telemetryLearning`) or by uninstalling the
+  read-only GitHub App; because every pull re-verifies default-branch consent before downloading
+  artifacts, revocation halts ingestion immediately without disrupting local consumer workflows
+  and excludes revoked repository cohorts from aggregation.
+- **Consumer vs. SoftwareFactory operational ownership:**
+  - *Consumer repository owner:* Owns default-branch `.github/softwarefactory-policy.json`
+    (opt-in/revocation, `allowedCategories`, `retentionDays`, and local coverage/security/review
+    floors), caller workflow pins, GitHub App installation/uninstall, and consumer Actions runner
+    and artifact storage billing/custody.
+  - *SoftwareFactory maintainer (`Jamula/SoftwareFactory`):* Owns the reusable telemetry workflow
+    definition, the read-only GitHub App registration and pull-only ingestion workflow (once
+    separately owner-approved), fail-closed receipt verification and quarantine, cross-consumer
+    cohort aggregation, and advisory PR proposals strictly scoped to `Jamula/SoftwareFactory`
+    (`1471342715`, `directMainMutation: false`, `autoPolicyMutation: false`,
+    `consumerPolicyMutation: false`).
+- **Explicit unmet blockers (`#205` stays open; `liveExport: false`):**
+  1. **Owner approval & credential provisioning:** Separate owner approval and provisioning for
+     the least-privilege read-only cross-repository GitHub App (`sharedAdminToken: false`;
+     `repoScopedLiveAuthVerified` remains `false`).
+  2. **Protected workflow approval:** Separate owner approval before adding or enabling any live
+     scheduled or `workflow_dispatch` cross-repository ingestion workflow under protected
+     `.github/workflows/`.
+  3. **Billing hold (`#105`) & GitHub Billing platform limits:** Active `$0.00` overage hold
+     ([#105](https://github.com/Jamula/SoftwareFactory/issues/105)) and GitHub Billing's lack of
+     native per-repository AI-credit / multi-repo Cloud Sandbox columns (per-repository AI-credit
+     totals remain `null` unless backed by authoritative per-task meter receipts).
+  4. **Supported hosting & live consumer cohort:** Supported GitHub-hosted execution and live
+     default-branch `telemetryLearning.enabled: true` enrollment across `>= 2` consumer
+     repositories producing `>= 5` verified autonomous outcomes (no personal laptop or unapproved
+     paid collector hosting).
 

@@ -2091,7 +2091,7 @@ export function verifyConsumerTelemetryConsent(consent, context) {
       !positiveInt(context.repositoryId) ||
       !validRepoSlug(context.repositorySlug) ||
       !validBranchToken(context.defaultBranch) ||
-      !hex40(context.policyCommitSha) ||
+      !hex40NonZero(context.policyCommitSha) ||
       typeof context.policySource !== 'string' ||
       (hasOwnEnumerableData(context, 'autonomousDeliveryAuthorized') &&
         typeof context.autonomousDeliveryAuthorized !== 'boolean')) {
@@ -2394,7 +2394,7 @@ export function verifyAndQuarantineConsumerReceipts(input) {
       !positiveInt(input.maxAgeMs) ||
       !denseDataArray(input.trustedWorkflowShas, 64) ||
       input.trustedWorkflowShas.length === 0 ||
-      !input.trustedWorkflowShas.every(hex40) ||
+      !input.trustedWorkflowShas.every(hex40NonZero) ||
       new Set(input.trustedWorkflowShas).size !== input.trustedWorkflowShas.length ||
       !denseDataArray(input.consumers, 64) ||
       input.consumers.length === 0 ||
@@ -2537,8 +2537,8 @@ export function verifyAndQuarantineConsumerReceipts(input) {
         !positiveInt(prov.callerRepositoryId) ||
         !positiveInt(prov.calledWorkflowRepoId) ||
         !allowedCalledWorkflowIds.has(prov.calledWorkflowId) ||
-        !hex40(prov.pinnedWorkflowSha) ||
-        !hex40(prov.headCommitSha) ||
+        !hex40NonZero(prov.pinnedWorkflowSha) ||
+        !hex40NonZero(prov.headCommitSha) ||
         typeof prov.exactHeadVerified !== 'boolean') {
       rejectReceipt(raw, 'INVALID_RECEIPT_SCHEMA');
       continue;
@@ -2574,12 +2574,13 @@ export function verifyAndQuarantineConsumerReceipts(input) {
       continue;
     }
 
-    if ((raw.evidenceClass === 'verified-autonomous-outcome' &&
-          (prov.runnerEnvironment !== 'github-hosted' ||
-            raw.executionReceipt.source !== 'github-hosted' ||
-            prov.exactHeadVerified !== true)) ||
-        (raw.evidenceClass === 'synthetic-fixture' &&
-          raw.executionReceipt.source !== 'synthetic')) {
+    const expectedSource = raw.evidenceClass === 'synthetic-fixture'
+      ? 'synthetic'
+      : 'github-hosted';
+    if (prov.runnerEnvironment !== raw.executionReceipt.source ||
+        prov.runnerEnvironment !== expectedSource ||
+        (raw.evidenceClass === 'verified-autonomous-outcome' &&
+          prov.exactHeadVerified !== true)) {
       rejectReceipt(raw, 'SOURCE_PROVENANCE_MISMATCH');
       continue;
     }
@@ -2724,7 +2725,7 @@ function summarizeConsentedRepository(repositoryId, records) {
   let coverageKnownCount = 0;
   let coverageFailCount = 0;
   let allAiCreditsRepoAttributed = records.length > 0;
-  let repoAttributedAiCreditsTotal = 0;
+  let repoAttributedAiCreditsTotal = 0n;
   let repoAttributedSpendUsdCents = 0;
   let accountOrUnattributedReceiptCount = 0;
 
@@ -2784,6 +2785,7 @@ function summarizeConsentedRepository(repositoryId, records) {
 
     if (rec.outcome === 'eligible' &&
         rec.stage === 'acceptance' &&
+        rec.reason === 'NONE' &&
         gatesVerifiedPass) {
       acceptedOutcomeCount += 1;
     }
@@ -2792,7 +2794,7 @@ function summarizeConsentedRepository(repositoryId, records) {
     if (ai.attributionScope === 'repository' &&
         ai.aiCreditsUsed !== null &&
         ai.incrementalBilledUsdCents !== null) {
-      repoAttributedAiCreditsTotal += ai.aiCreditsUsed;
+      repoAttributedAiCreditsTotal += BigInt(ai.aiCreditsUsed);
       repoAttributedSpendUsdCents += ai.incrementalBilledUsdCents;
     } else {
       allAiCreditsRepoAttributed = false;
@@ -2818,6 +2820,11 @@ function summarizeConsentedRepository(repositoryId, records) {
     : comparableDriftCount < MIN_COHORT_ACCEPTED_OUTCOMES
       ? 'insufficient-sample-uncalibrated'
       : 'exploratory-sample-uncalibrated';
+
+  const safeRepoAiCreditsTotal = allAiCreditsRepoAttributed &&
+    repoAttributedAiCreditsTotal <= BigInt(Number.MAX_SAFE_INTEGER)
+    ? Number(repoAttributedAiCreditsTotal)
+    : null;
 
   return Object.freeze({
     repositoryId,
@@ -2845,7 +2852,7 @@ function summarizeConsentedRepository(repositoryId, records) {
     coverageStatus,
     sloEvidenceComplete,
     billingIsolation: Object.freeze({
-      repoAttributedAiCreditsTotal: allAiCreditsRepoAttributed ? repoAttributedAiCreditsTotal : null,
+      repoAttributedAiCreditsTotal: safeRepoAiCreditsTotal,
       repoAttributedSpendUsdCents: allAiCreditsRepoAttributed ? repoAttributedSpendUsdCents : null,
       accountOrUnattributedReceiptCount
     })
