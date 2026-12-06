@@ -257,6 +257,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({ state: "SUCCESS", contexts: [] }), {
     state: "PASS",
@@ -265,6 +266,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({ state: "FAILURE" }), {
     state: "FAIL",
@@ -273,6 +275,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({ state: "ERROR" }), {
     state: "FAIL",
@@ -281,6 +284,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({ state: "PENDING" }), {
     state: "PENDING",
@@ -289,6 +293,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({ state: "EXPECTED" }), {
     state: "PENDING",
@@ -297,6 +302,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({ state: "UNRECOGNIZED" }), {
     state: "UNKNOWN",
@@ -305,6 +311,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({}), {
     state: "UNKNOWN",
@@ -313,18 +320,21 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({ contexts: [null, { unknownField: 1 }] }), {
     state: "UNKNOWN",
-    total: 0,
+    total: 2,
     passed: 0,
     failed: 0,
     pending: 0,
     truncated: false,
+    inventoryIncomplete: true,
   });
 
   assert.deepEqual(
     normalizeCheckRollup({
+      totalCount: 4,
       contexts: [
         { status: "COMPLETED", conclusion: "SUCCESS" },
         { status: "COMPLETED", conclusion: "NEUTRAL" },
@@ -332,7 +342,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
         { state: "SUCCESS" },
       ],
     }),
-    { state: "PASS", total: 4, passed: 4, failed: 0, pending: 0, truncated: false },
+    { state: "PASS", total: 4, passed: 4, failed: 0, pending: 0, truncated: false, inventoryIncomplete: false },
   );
 
   // Aggregate FAILURE / PENDING overrides passing bounded context slice
@@ -343,7 +353,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
       truncated: true,
       contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
     }),
-    { state: "FAIL", total: 60, passed: 1, failed: 0, pending: 0, truncated: true },
+    { state: "FAIL", total: 60, passed: 1, failed: 0, pending: 0, truncated: true, inventoryIncomplete: true },
   );
   assert.deepEqual(
     normalizeCheckRollup({
@@ -351,7 +361,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
       totalCount: 60,
       contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
     }),
-    { state: "PENDING", total: 60, passed: 1, failed: 0, pending: 0, truncated: true },
+    { state: "PENDING", total: 60, passed: 1, failed: 0, pending: 0, truncated: true, inventoryIncomplete: true },
   );
   // Truncated or unrecognized contexts without authoritative aggregate state fail closed to UNKNOWN
   assert.deepEqual(
@@ -360,7 +370,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
       totalCount: 120,
       contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
     }),
-    { state: "UNKNOWN", total: 120, passed: 1, failed: 0, pending: 0, truncated: true },
+    { state: "UNKNOWN", total: 120, passed: 1, failed: 0, pending: 0, truncated: true, inventoryIncomplete: true },
   );
   assert.deepEqual(
     normalizeCheckRollup({
@@ -368,14 +378,14 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
       totalCount: 2,
       contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }, null],
     }),
-    { state: "UNKNOWN", total: 2, passed: 1, failed: 0, pending: 0, truncated: false },
+    { state: "UNKNOWN", total: 2, passed: 1, failed: 0, pending: 0, truncated: false, inventoryIncomplete: true },
   );
   assert.deepEqual(
     normalizeCheckRollup({
       state: null,
       contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }, { unrecognizedShape: true }],
     }),
-    { state: "UNKNOWN", total: 1, passed: 1, failed: 0, pending: 0, truncated: false },
+    { state: "UNKNOWN", total: 2, passed: 1, failed: 0, pending: 0, truncated: false, inventoryIncomplete: true },
   );
   // Truncated contexts with authoritative aggregate SUCCESS preserve PASS
   assert.deepEqual(
@@ -385,11 +395,12 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
       truncated: true,
       contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
     }),
-    { state: "PASS", total: 120, passed: 1, failed: 0, pending: 0, truncated: true },
+    { state: "PASS", total: 120, passed: 1, failed: 0, pending: 0, truncated: true, inventoryIncomplete: true },
   );
 
   assert.deepEqual(
     normalizeCheckRollup({
+      totalCount: 4,
       contexts: [
         { status: "COMPLETED", conclusion: "SUCCESS" },
         { status: "IN_PROGRESS", conclusion: "" },
@@ -397,11 +408,12 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
         { state: "EXPECTED" },
       ],
     }),
-    { state: "PENDING", total: 4, passed: 1, failed: 0, pending: 3, truncated: false },
+    { state: "PENDING", total: 4, passed: 1, failed: 0, pending: 3, truncated: false, inventoryIncomplete: false },
   );
 
   assert.deepEqual(
     normalizeCheckRollup({
+      totalCount: 4,
       contexts: [
         { status: "IN_PROGRESS", conclusion: "" },
         { status: "COMPLETED", conclusion: "FAILURE" },
@@ -409,7 +421,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
         { state: "FAILURE" },
       ],
     }),
-    { state: "FAIL", total: 4, passed: 0, failed: 3, pending: 1, truncated: false },
+    { state: "FAIL", total: 4, passed: 0, failed: 3, pending: 1, truncated: false, inventoryIncomplete: false },
   );
 
   // combineRestChecksAndStatus: requires both endpoints complete unless failure is established
@@ -604,7 +616,7 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
           { number: 18, repo: "Jamula/FamilyTree" },
           { number: 0, repo: "Jamula/SoftwareFactory" },
         ],
-        checkRollup: { contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+        checkRollup: { totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
       },
       {
         number: 128,
@@ -615,7 +627,7 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
         autoMerge: false,
         mergeQueueEntry: null,
         closingIssuesReferences: null,
-        checkRollup: { contexts: [{ status: "IN_PROGRESS", conclusion: "" }] },
+        checkRollup: { totalCount: 1, contexts: [{ status: "IN_PROGRESS", conclusion: "" }] },
       },
       {
         number: 140,
@@ -625,7 +637,7 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
         reviewDecision: undefined,
         reviews: undefined,
         mergeQueueEntry: null,
-        checkRollup: { contexts: [{ status: "COMPLETED", conclusion: "FAILURE" }] },
+        checkRollup: { totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "FAILURE" }] },
       },
       {
         number: 141,
@@ -1346,6 +1358,15 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(ghSnap.ok, true);
   assert.equal(ghSnap.source, "gh-graphql");
   assert.equal(ghSnap.totals.openPulls, 2);
+  assert.equal(ghSnap.milestones.flatMap((m) => m.issues).find((i) => i.number === 4).labelsIncomplete, true);
+  const missingLabelsPayload = structuredClone(graphqlPayload);
+  missingLabelsPayload.data.repository.openIssues.nodes[1].labels = null;
+  const missingLabelsSnap = await fetchFactoryBoardSnapshot({
+    repo: DEFAULT_REPO,
+    clock: () => "2026-11-27T01:00:00Z",
+    execGh: async () => JSON.stringify(missingLabelsPayload),
+  });
+  assert.equal(missingLabelsSnap.milestones.flatMap((m) => m.issues).find((i) => i.number === 4).labelsIncomplete, true);
   assert.deepEqual(observedSummaries.at(-1), {
     stage: "reconcile",
     outcome: "eligible",
@@ -1754,6 +1775,8 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   });
   assert.equal(fallbackSnap.ok, true);
   assert.equal(fallbackSnap.source, "github-rest");
+  assert.equal(fallbackSnap.milestones.flatMap((m) => m.issues).find((i) => i.number === 18).labelsIncomplete, true);
+  assert.equal(fallbackSnap.unassignedIssues.find((i) => i.number === 19).labelsIncomplete, true);
   assert.equal(fallbackSnap.openPulls[0].ci.state, "PASS");
   // Page 2 CHANGES_REQUESTED overrides Page 1 APPROVED!
   assert.equal(fallbackSnap.openPulls[0].reviewStatus, "CHANGES_REQUESTED");
@@ -2340,7 +2363,7 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
             headRefName: "u/dev/test",
             reviewDecision: "APPROVED",
             mergeStateStatus: "CLEAN",
-            checkRollup: { contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+            checkRollup: { totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
           },
         ],
         mergedPulls: [],
@@ -2772,11 +2795,11 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
     "event: state\ndata: {\"v\":3}\n\n",
   ]);
   // Oversized state snapshot (> maxBufferBytes) sends compact state_notify WITHOUT disconnecting healthy viewer
-  const largeFrame = `event: state\ndata: ${JSON.stringify({ huge: "x".repeat(256) })}\n\n`;
-  reg.broadcastState(largeFrame);
+  const largeFrame = `event: state\ndata: ${JSON.stringify({ seq: 4, huge: "x".repeat(256) })}\n\n`;
+  reg.broadcastState(largeFrame, 4);
   assert.equal(destroyedCount, 0);
   assert.equal(reg.size(), 1);
-  assert.equal(writtenFrames.at(-1), 'event: state_notify\ndata: {"pull":true}\n\n');
+  assert.equal(writtenFrames.at(-1), 'event: state_notify\ndata: {"pull":true,"seq":4}\n\n');
   // Drain with no pending frame is a clean no-op
   flushNext = false;
   reg.write(slowRes, ": keepalive\n\n");
@@ -2991,6 +3014,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
       posted.push({ path, headers: opts.headers, body: JSON.parse(opts.body) });
       return new Response(
         JSON.stringify({
+          seq: fakeAutoSeq + 1,
           config: { repo: DEFAULT_REPO, intervalSeconds: 60, paused: true, status: "Paused" },
           snapshot: buildUnavailableSnapshot({
             repo: DEFAULT_REPO,
@@ -3051,7 +3075,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
 
   // SSE open / error / bad JSON / rich verified snapshot
   sseHandlers.get("open")();
-  assert.equal(elements.get("sse-text").textContent, "Live SSE");
+  assert.equal(elements.get("sse-text").textContent, "Awaiting snapshot");
   sseHandlers.get("error")();
   assert.equal(elements.get("sse-text").textContent, "Reconnecting…");
   sseHandlers.get("state")({ data: "{invalid" });
@@ -3075,7 +3099,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
           reviewDecision: "APPROVED",
           mergeStateStatus: "CLEAN",
           mergeQueueEntry: { state: "QUEUED", position: 1 },
-          checkRollup: { contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+          checkRollup: { totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
         },
         {
           number: 131,
@@ -3291,8 +3315,9 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
 
   assert.equal(posted.length, 3);
   assert.equal(posted[0].headers["X-Factory-Board-Token"], "tok-123");
-  // Out-of-order HTTP POST responses must NOT overwrite SSE state before ordered SSE delivery
-  assert.equal(elements.get("toggle-pause").textContent, "Pause auto-refresh");
+  // The control response updates its state but withholds old evidence until ordered SSE delivery.
+  assert.equal(elements.get("toggle-pause").textContent, "Resume auto-refresh");
+  assert.equal(elements.get("attention-badge").textContent, "UNAVAILABLE");
 
   // Ordered SSE delivery of cold-start unavailable state renders unknown placeholders ("—")
   sseHandlers.get("state")({
@@ -3699,6 +3724,16 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           );
         }
         if (String(url).includes("/issues")) {
+          if (fetchMode === "rest-labels-invalid") {
+            return new Response(
+              JSON.stringify([
+                { number: 88, title: "Blocked item", state: "open", labels: [{ name: "blocked" }, null] },
+                { number: 89, title: "Missing labels", state: "open", labels: null },
+                { number: 90, title: "Capped labels", state: "open", labels: Array.from({ length: 100 }, (_, i) => `label-${i}`) },
+              ]),
+              { status: 200 },
+            );
+          }
           if (String(url).includes("page=2")) {
             return new Response(
               JSON.stringify([
@@ -3805,6 +3840,22 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(pagedJson.snapshot.partial, true);
     assert.equal(pagedJson.snapshot.totals.issuesTotal, 5);
     assert.equal(pagedJson.snapshot.totals.completionPercent, null);
+
+    fetchMode = "rest-labels-invalid";
+    const invalidLabels = (await (await host.fetch("/api/refresh")).json()).snapshot;
+    const blockedIssue = invalidLabels.unassignedIssues.find((issue) => issue.number === 88);
+    const missingLabelsIssue = invalidLabels.unassignedIssues.find((issue) => issue.number === 89);
+    const cappedLabelsIssue = invalidLabels.unassignedIssues.find((issue) => issue.number === 90);
+    assert.deepEqual(blockedIssue.labels, ["blocked"]);
+    assert.equal(blockedIssue.labelsIncomplete, true);
+    assert.equal(missingLabelsIssue.labelsIncomplete, true);
+    assert.equal(cappedLabelsIssue.labelsTruncated, true);
+    const invalidLabelsAttention = computeBoardAttentionSummary(invalidLabels, { evalNowMs: nowValue });
+    assert.equal(invalidLabelsAttention.items.some((item) => item.category === "issue-label-attention" && item.title.includes("Blocked item")), true);
+    assert.match(invalidLabelsAttention.missingSignals.join(" | "), /missing or invalid label lists/);
+    assert.match(invalidLabelsAttention.missingSignals.join(" | "), /inventory is partial\/truncated/);
+    fetchMode = "rest-ok";
+    await host.fetch("/api/refresh");
 
     // Regression (#222 reviews r4735906459, r4736006968): Pages REST combines /check-runs and legacy /status, preserving truncation and legacy failures
     let legacyStatusMode = "capped";
@@ -3953,6 +4004,7 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     }
 
     await scheduledCb();
+    await host.fetch("/api/refresh");
     await host.fetch("/api/control", { body: JSON.stringify({ intervalSeconds: 45, paused: true }) });
     assert.equal(clearedCount > 0, true);
 
@@ -4647,7 +4699,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
           reviewDecision: "APPROVED",
           mergeStateStatus: "CLEAN",
           mergeQueueEntry: { state: "QUEUED", position: 1 },
-          checkRollup: { contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+          checkRollup: { totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
         },
       ],
       mergedPulls: [
@@ -4715,7 +4767,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       defaultBranch: {
         name: "main",
         headSha,
-        checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+        checkRollup: { state: "SUCCESS", totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
       },
       milestones: [{ number: 2, title: "M01 - Autonomous SoftwareFactory", state: "OPEN" }],
       issues: thousandIssues,
@@ -4999,7 +5051,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       defaultBranch: {
         name: "main",
         headSha,
-        checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+        checkRollup: { state: "SUCCESS", totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
       },
       milestones: [],
       issues: [],
@@ -5094,7 +5146,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       defaultBranch: {
         name: "main",
         headSha,
-        checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+        checkRollup: { state: "SUCCESS", totalCount: 1, contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
       },
       milestones: [],
       issues: [],
@@ -5104,7 +5156,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
           title: "Pending PR",
           reviewDecision: "APPROVED",
           mergeQueueEntry: null,
-          checkRollup: { contexts: [{ status: "IN_PROGRESS", conclusion: null }] },
+          checkRollup: { totalCount: 1, contexts: [{ status: "IN_PROGRESS", conclusion: null }] },
         },
       ],
       mergedPulls: [{ number: 3, title: "Merged", createdAt: "2026-11-29T11:00:00Z", mergedAt: "2026-11-29T11:05:00Z" }],
@@ -7138,6 +7190,78 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     }
   });
 
+  await t.test("rejects unknown contexts and missing or inconsistent rollup totals", () => {
+    const success = { status: "COMPLETED", conclusion: "SUCCESS" };
+    const failure = { status: "COMPLETED", conclusion: "FAILURE" };
+    const variants = [
+      { state: "SUCCESS", contexts: [success, {}] },
+      { state: "SUCCESS", contexts: [success] },
+      { state: "SUCCESS", totalCount: 0, contexts: [success] },
+      { state: "FAILURE", contexts: [failure, {}] },
+    ];
+    for (const checkRollup of variants) {
+      for (const isPr of [false, true]) {
+        const snapshot = isPr
+          ? makeHealthySnap({
+              openPulls: [{
+                number: 304,
+                title: "Rollup evidence",
+                headRefName: "fix/304",
+                headSha: "c".repeat(40),
+                reviewDecision: "APPROVED",
+                mergeStateStatus: "CLEAN",
+                mergeQueueEntry: null,
+                checkRollup,
+              }],
+            })
+          : makeHealthySnap({ defaultBranch: { name: "main", headSha, checkRollup } });
+        const result = computeBoardAttentionSummary(snapshot, { evalNowMs: refMs });
+        assert.equal(result.complete, false);
+        assert.equal(result.verifiedClear, false);
+        assert.match(result.missingSignals.join(" | "), /rollup.*incomplete|incomplete rollup/i);
+        if (checkRollup.state === "FAILURE") {
+          assert.equal(result.items[0].category, isPr ? "pr-ci-fail" : "main-ci-fail");
+        }
+      }
+    }
+  });
+
+  await t.test("reports pending contexts independently of a failing aggregate", () => {
+    const checkRollup = {
+      state: "FAILURE",
+      totalCount: 2,
+      contexts: [
+        { status: "COMPLETED", conclusion: "FAILURE" },
+        { status: "IN_PROGRESS", conclusion: null },
+      ],
+    };
+    const main = computeBoardAttentionSummary(
+      makeHealthySnap({ defaultBranch: { name: "main", headSha, checkRollup } }),
+      { evalNowMs: refMs },
+    );
+    assert.equal(main.items[0].category, "main-ci-fail");
+    assert.equal(main.complete, false);
+    assert.match(main.missingSignals.join(" | "), /Default-branch.*pending/i);
+    const pr = computeBoardAttentionSummary(
+      makeHealthySnap({
+        openPulls: [{
+          number: 305,
+          title: "Mixed CI",
+          headRefName: "fix/305",
+          headSha: "c".repeat(40),
+          reviewDecision: "APPROVED",
+          mergeStateStatus: "CLEAN",
+          mergeQueueEntry: null,
+          checkRollup,
+        }],
+      }),
+      { evalNowMs: refMs },
+    );
+    assert.equal(pr.items[0].category, "pr-ci-fail");
+    assert.equal(pr.complete, false);
+    assert.match(pr.missingSignals.join(" | "), /1 open PR.*pending CI/i);
+  });
+
   // (1) PENDING CI rollups (default branch & open PR) and BLOCKED / BEHIND merge states never yield VERIFIED CLEAR
   const mainPendingSnap = makeHealthySnap({
     defaultBranch: { name: "main", headSha, checkRollup: pendingRollup },
@@ -7331,6 +7455,27 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   });
   assert.equal(computeBoardAttentionSummary(healthyBase, { evalNowMs: refMs }).statusLabel, "VERIFIED CLEAR");
 
+  await t.test("preserves missing and malformed labels through snapshot normalization", () => {
+    for (const labels of [null, undefined, [null], ["M02", null]]) {
+      const snap = makeHealthySnap({
+        issues: [{ number: 401, title: "Clean open issue", state: "OPEN", labels }],
+      });
+      const issue = [...snap.unassignedIssues, ...snap.milestones.flatMap((m) => m.issues)]
+        .find((item) => item.number === 401);
+      assert.equal(issue.labelsIncomplete, true);
+      const result = computeBoardAttentionSummary(snap, { evalNowMs: refMs });
+      assert.equal(result.verifiedClear, false);
+      assert.equal(result.complete, false);
+      assert.match(result.missingSignals.join(" | "), /missing or invalid label lists/);
+    }
+    const snap = makeHealthySnap({
+      issues: [{ number: 401, title: "Blocked issue", state: "OPEN", labels: ["blocked", null] }],
+    });
+    const result = computeBoardAttentionSummary(snap, { evalNowMs: refMs });
+    assert.equal(result.items[0].category, "issue-label-attention");
+    assert.equal(result.complete, false);
+  });
+
   const missingMilestones = { ...healthyBase, milestones: null };
   assert.equal(computeBoardAttentionSummary(missingMilestones, { evalNowMs: refMs }).statusLabel, "PARTIAL EVIDENCE");
   assert.match(
@@ -7485,6 +7630,151 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
       "pr-filters",
     ].map((id) => [id, makeStubEl()]),
   );
+  const makeAttentionClient = (fetch) => {
+    const handlers = new Map();
+    const listeners = new Map();
+    const els = new Map([...pausedNoReceiptEls.keys()].map((id) => {
+      const element = makeStubEl();
+      element.addEventListener = (event, fn) => listeners.set(`${id}:${event}`, fn);
+      return [id, element];
+    }));
+    initFactoryBoardClient({
+      Date: { now: () => refMs },
+      setTimeout: () => ({ unref() {} }),
+      clearTimeout: () => {},
+      document: {
+        body: { getAttribute: () => "" },
+        activeElement: null,
+        getElementById: (id) => els.get(id),
+        createElement: () => makeStubEl(),
+      },
+      EventSource: class {
+        addEventListener(event, fn) { handlers.set(event, fn); }
+      },
+      fetch,
+    });
+    return { els, handlers, listeners };
+  };
+  const attentionEnvelope = (seq, paused = false, snapshot = healthyBase) => ({
+    seq,
+    config: {
+      repo: DEFAULT_REPO,
+      intervalSeconds: 20,
+      paused,
+      status: paused ? "Paused" : "Auto-refreshing (20s)",
+    },
+    snapshot,
+  });
+
+  await t.test("unsequenced notifications withhold old evidence while pulling", async () => {
+    const pending = [];
+    const { els, handlers } = makeAttentionClient(() => new Promise((resolve) => pending.push(resolve)));
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1)) });
+    assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.match(els.get("sse-text").textContent, /Awaiting board update/);
+    pending[1](new Response(JSON.stringify(attentionEnvelope(2)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
+  });
+
+  await t.test("older unsequenced pulls cannot satisfy a newer pending notification", async () => {
+    const pending = [];
+    const { els, handlers } = makeAttentionClient(() => new Promise((resolve) => pending.push(resolve)));
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1)) });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    pending[1](new Response(JSON.stringify(attentionEnvelope(3)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    pending[2](new Response(JSON.stringify(attentionEnvelope(2)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3)) });
+    assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
+  });
+
+  await t.test("HTTP recovery and reconnect respect stream state and stale evidence", async () => {
+    const pending = [];
+    const { els, handlers } = makeAttentionClient(() => new Promise((resolve) => pending.push(resolve)));
+    handlers.get("open")();
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1)) });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true, seq: 2 }) });
+    handlers.get("error")();
+    pending[1](new Response(JSON.stringify(attentionEnvelope(2)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(els.get("sse-text").textContent, "Reconnecting…");
+
+    handlers.get("state")({
+      data: JSON.stringify(attentionEnvelope(3, false, { ...healthyBase, stale: true })),
+    });
+    assert.equal(els.get("sse-text").textContent, "Stale snapshot (SSE)");
+    handlers.get("error")();
+    handlers.get("open")();
+    assert.equal(els.get("sse-text").textContent, "Stale snapshot (SSE)");
+  });
+
+  await t.test("applies validated pause responses without restoring invalid evidence", async () => {
+    const posted = [];
+    let responseSeq = 1;
+    let fail = false;
+    const { els, handlers, listeners } = makeAttentionClient(async (path, opts) => {
+      if (path === "/api/state") return new Promise(() => {});
+      const body = JSON.parse(opts.body);
+      posted.push(body);
+      if (fail) return new Response("unavailable", { status: 503 });
+      return new Response(JSON.stringify(attentionEnvelope(++responseSeq, body.paused)), { status: 200 });
+    });
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, true)) });
+    handlers.get("state")({ data: "{bad" });
+    await listeners.get("toggle-pause:click")();
+    assert.deepEqual(posted.at(-1), { paused: false });
+    assert.equal(els.get("toggle-pause").textContent, "Pause auto-refresh");
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    await listeners.get("toggle-pause:click")();
+    assert.deepEqual(posted.at(-1), { paused: true });
+    assert.equal(els.get("toggle-pause").textContent, "Resume auto-refresh");
+    fail = true;
+    await listeners.get("toggle-pause:click")();
+    assert.equal(els.get("toggle-pause").disabled, true);
+    assert.match(els.get("error-banner").textContent, /control.*failed/i);
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+  });
+
+  await t.test("does not let delayed pause responses supersede newer state", async () => {
+    const requests = [];
+    const { els, handlers, listeners } = makeAttentionClient((path, opts) => {
+      if (path === "/api/state") return new Promise(() => {});
+      return new Promise((resolve) => requests.push({ body: JSON.parse(opts.body), resolve }));
+    });
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, true)) });
+    const first = listeners.get("toggle-pause:click")();
+    assert.equal(els.get("toggle-pause").disabled, true);
+    await listeners.get("toggle-pause:click")();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].body, { paused: false });
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3, true)) });
+    requests[0].resolve(new Response(JSON.stringify(attentionEnvelope(2, false)), { status: 200 }));
+    await first;
+    assert.equal(els.get("toggle-pause").disabled, false);
+    assert.equal(els.get("toggle-pause").textContent, "Resume auto-refresh");
+    assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
+
+    const second = listeners.get("toggle-pause:click")();
+    requests[1].resolve(new Response(JSON.stringify(attentionEnvelope(5, false)), { status: 200 }));
+    await second;
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(els.get("toggle-pause").textContent, "Pause auto-refresh");
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(4, true)) });
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(els.get("toggle-pause").textContent, "Pause auto-refresh");
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(5, false)) });
+    assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(els.get("toggle-pause").textContent, "Pause auto-refresh");
+  });
+
   const receiptFreeSnap = buildFactoryBoardSnapshot(
     {
       defaultBranch: { name: "main", headSha, checkRollup: passRollup },
@@ -8326,9 +8616,9 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
 
     // Step 16: Controlled pull request-order races (both resolution orders):
     // 16a) Pull #1 starts at seq:5 -> Pull #2 starts -> Pull #2 succeeds at SAME seq:5 -> older Pull #1 resolves with 503 -> MUST NOT invalidate!
-    onNotifyEvent();
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 5 }) });
     const pullOldSameSeq503 = notifyFailFetches.at(-1);
-    onNotifyEvent();
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 5 }) });
     const pullNewSameSeqOk = notifyFailFetches.at(-1);
     pullNewSameSeqOk.resolve(new Response(JSON.stringify(notifyValidEnv(5)), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
@@ -8340,9 +8630,9 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.match(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
 
     // 16b) Pull #1 starts -> Pull #2 starts -> Pull #2 succeeds at seq:6 -> older Pull #1 resolves with null / malformed envelope -> MUST NOT invalidate!
-    onNotifyEvent();
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 5 }) });
     const pullOldMalformed = notifyFailFetches.at(-1);
-    onNotifyEvent();
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 5 }) });
     const pullNewSeq6 = notifyFailFetches.at(-1);
     pullNewSeq6.resolve(new Response(JSON.stringify(notifyValidEnv(6)), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
@@ -8353,14 +8643,14 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(notifyEls.get("error-banner").hidden, true);
     assert.match(notifyEls.get("open-prs-wrap").innerHTML, /#801/);
 
-    // 16c) Reverse order: Pull #1 starts -> Pull #2 starts -> Pull #1 resolves first with malformed JSON -> Pull #1 is obsolete so board stays VERIFIED CLEAR until Pull #2 settles; then Pull #2 resolves with 503 (latest) -> invalidates; then Pull #3 at seq:7 recovers
+    // 16c) Unsequenced notifications withhold the board until the latest pull settles.
     onNotifyEvent();
     const pullFirstObsolete = notifyFailFetches.at(-1);
     onNotifyEvent();
     const pullLatestFails = notifyFailFetches.at(-1);
     pullFirstObsolete.resolve(new Response("{bad-json", { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
     pullLatestFails.resolve(new Response("Service Unavailable", { status: 503 }));
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
@@ -8406,22 +8696,26 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.match(notifyEls.get("attention-wrap").innerHTML, /PR #950/);
     assert.match(notifyEls.get("open-prs-wrap").innerHTML, /#950/);
 
-    // Order B: Earlier Pull #1 (seq:11 FAIL) settles first, then newer Pull #2 (seq:10 VERIFIED CLEAR) settles second -> stays at seq:11 FAIL!
+    // Order B: an older unsequenced pull cannot restore evidence while a newer pull is pending.
     onNotifyEvent();
     const orderBPull1 = notifyFailFetches.at(-1);
     onNotifyEvent();
     const orderBPull2 = notifyFailFetches.at(-1);
     orderBPull1.resolve(new Response(JSON.stringify(notifyFailingEnv(11)), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(notifyEls.get("attention-badge").textContent, "NEEDS ATTENTION");
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
     orderBPull2.resolve(new Response(JSON.stringify(notifyValidEnv(10)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 11 }) });
+    notifyFailFetches.at(-1).resolve(new Response(JSON.stringify(notifyFailingEnv(11)), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(notifyEls.get("attention-badge").textContent, "NEEDS ATTENTION");
     assert.match(notifyEls.get("attention-wrap").innerHTML, /PR #950/);
     // Also verify same-seq older pull (seq:11 VERIFIED CLEAR) is rejected when reqGen !== pullGeneration
-    onNotifyEvent();
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 11 }) });
     const orderBSameSeqOld = notifyFailFetches.at(-1);
-    onNotifyEvent();
+    onNotifyEvent({ data: JSON.stringify({ pull: true, seq: 11 }) });
     const orderBNewer = notifyFailFetches.at(-1);
     orderBNewer.resolve(new Response(JSON.stringify(notifyFailingEnv(11)), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
@@ -8505,14 +8799,14 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(initMalformedEls.get("attention-badge").textContent, "VERIFIED CLEAR");
 
-    // 16f) Overlapping pull failure regression: Pull #1 (older) resolves seq:12 (VERIFIED CLEAR) advancing lastSeq, then Pull #2 (latest required refresh) returns 503 -> MUST fail closed to UNAVAILABLE (older pull did NOT satisfy latest notification!), then seq:13 recovers cleanly.
+    // 16f) An older pull cannot satisfy a later unsequenced notification; seq:13 recovers.
     onNotifyEvent();
     const overlapOlderPull = notifyFailFetches.at(-1);
     onNotifyEvent();
     const overlapLatestPull = notifyFailFetches.at(-1);
     overlapOlderPull.resolve(new Response(JSON.stringify(notifyValidEnv(12)), { status: 200 }));
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(notifyEls.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");
     overlapLatestPull.resolve(new Response("Service Unavailable", { status: 503 }));
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(notifyEls.get("attention-badge").textContent, "UNAVAILABLE");

@@ -419,6 +419,7 @@ function isValidNormalizedCi(ci) {
     !nonNegInt(ci.failed) ||
     !nonNegInt(ci.pending) ||
     typeof ci.truncated !== "boolean" ||
+    (ci.inventoryIncomplete !== undefined && typeof ci.inventoryIncomplete !== "boolean") ||
     ci.passed + ci.failed + ci.pending > ci.total
   ) {
     return false;
@@ -436,6 +437,7 @@ function isRollupInventoryComplete(ci) {
   return (
     Boolean(ci) &&
     ci.truncated === false &&
+    ci.inventoryIncomplete !== true &&
     ci.total > 0 &&
     ci.passed + ci.failed + ci.pending === ci.total
   );
@@ -1694,7 +1696,7 @@ function parseAggregateCheckState(raw) {
 
 export function normalizeCheckRollup(rollup) {
   if (!rollup || typeof rollup !== "object") {
-    return { state: "UNKNOWN", total: 0, passed: 0, failed: 0, pending: 0, truncated: false };
+    return { state: "UNKNOWN", total: 0, passed: 0, failed: 0, pending: 0, truncated: false, inventoryIncomplete: true };
   }
   const aggregateState = parseAggregateCheckState(rollup.state);
   const contexts = Array.isArray(rollup.contexts) ? rollup.contexts : null;
@@ -1712,6 +1714,7 @@ export function normalizeCheckRollup(rollup) {
       failed: 0,
       pending: 0,
       truncated,
+      inventoryIncomplete: contexts === null || reportedTotal === null || reportedTotal !== contexts.length,
     };
   }
 
@@ -1751,7 +1754,9 @@ export function normalizeCheckRollup(rollup) {
   }
 
   const counted = passed + failed + pending;
-  const total = reportedTotal !== null && reportedTotal > counted ? reportedTotal : counted;
+  const total = Math.max(reportedTotal ?? 0, contexts.length);
+  const inventoryIncomplete =
+    reportedTotal === null || reportedTotal !== contexts.length || unrecognized > 0;
   if (counted === 0) {
     return {
       state: aggregateState ?? "UNKNOWN",
@@ -1760,10 +1765,11 @@ export function normalizeCheckRollup(rollup) {
       failed: 0,
       pending: 0,
       truncated,
+      inventoryIncomplete,
     };
   }
 
-  const incomplete = truncated || unrecognized > 0 || counted < total;
+  const incomplete = truncated || inventoryIncomplete || counted < total;
   let state;
   if (failed > 0 || aggregateState === "FAIL") {
     state = "FAIL";
@@ -1774,7 +1780,7 @@ export function normalizeCheckRollup(rollup) {
   } else {
     state = "PASS";
   }
-  return { state, total, passed, failed, pending, truncated };
+  return { state, total, passed, failed, pending, truncated, inventoryIncomplete };
 }
 
 export function normalizeReviewStatus(reviewDecision, reviews) {
@@ -2072,6 +2078,10 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
     const labels = Array.isArray(item.labels)
       ? item.labels.filter((name) => typeof name === "string")
       : [];
+    const labelsIncomplete =
+      (item.labelsIncomplete !== undefined && item.labelsIncomplete !== false) ||
+      !Array.isArray(item.labels) ||
+      labels.length !== item.labels.length;
     const assignees = Array.isArray(item.assignees)
       ? item.assignees.filter((login) => typeof login === "string" && login.length > 0)
       : [];
@@ -2091,6 +2101,7 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
       assignees,
       labels,
       labelsTruncated,
+      labelsIncomplete,
       milestoneTitle,
       milestoneNumber,
       stepId: extractMilestoneStep(item.title).stepId,
@@ -2683,9 +2694,7 @@ function addGraphqlIssueNodes(issueMap, bucket) {
               .map((a) => a?.login)
               .filter((login) => typeof login === "string" && login.length > 0)
           : [],
-        labels: Array.isArray(node.labels?.nodes)
-          ? node.labels.nodes.map((l) => l?.name).filter((n) => typeof n === "string")
-          : [],
+        labels: Array.isArray(node.labels?.nodes) ? node.labels.nodes.map((l) => l?.name) : null,
         labelsTruncated: node.labels?.pageInfo?.hasNextPage === true,
         milestoneNumber: node.milestone?.number ?? null,
         milestoneTitle: node.milestone?.title ?? null,
@@ -2821,7 +2830,7 @@ function mapGraphqlClosingRefs(nodes) {
       ? {
           state: commitRollup.state,
           totalCount: commitRollup.contexts?.totalCount,
-          truncated: commitRollup.contexts?.pageInfo?.hasNextPage === true,
+          truncated: commitRollup.contexts?.pageInfo?.hasNextPage !== false,
           contexts: Array.isArray(commitRollup.contexts?.nodes) ? commitRollup.contexts.nodes : [],
         }
       : null;
@@ -2897,7 +2906,7 @@ function mapGraphqlClosingRefs(nodes) {
             ? {
                 state: defaultBranchRollup.state,
                 totalCount: defaultBranchRollup.contexts?.totalCount,
-                truncated: defaultBranchRollup.contexts?.pageInfo?.hasNextPage === true,
+                truncated: defaultBranchRollup.contexts?.pageInfo?.hasNextPage !== false,
                 contexts: Array.isArray(defaultBranchRollup.contexts?.nodes)
                   ? defaultBranchRollup.contexts.nodes
                   : [],
@@ -2929,11 +2938,11 @@ export function combineRestChecksAndStatus(checksPayload, statusPayload) {
   const checksComplete =
     checksValid &&
     Number.isSafeInteger(checksPayload.total_count) &&
-    checksPayload.total_count <= checkRuns.length;
+    checksPayload.total_count === checkRuns.length;
   const statusComplete =
     statusValid &&
     Number.isSafeInteger(statusPayload.total_count) &&
-    statusPayload.total_count <= statuses.length;
+    statusPayload.total_count === statuses.length;
   const legacyAggregate =
     statusValid &&
     Number.isSafeInteger(statusPayload.total_count) &&
@@ -3197,8 +3206,8 @@ export async function fetchViaPublicRest({
             .filter((login) => typeof login === "string" && login.length > 0)
         : [],
       labels: Array.isArray(item.labels)
-        ? item.labels.map((l) => l?.name).filter((n) => typeof n === "string")
-        : [],
+        ? item.labels.map((l) => (typeof l === "string" ? l : l?.name))
+        : null,
       labelsTruncated: Array.isArray(item.labels) && item.labels.length >= 100,
       milestoneNumber: item.milestone?.number ?? null,
       milestoneTitle: item.milestone?.title ?? null,
@@ -4870,6 +4879,10 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
       if (readOwnPlainProp(iss, "labelsTruncated") === true) {
         anyOpenIssueLabelsTruncated = true;
       }
+      const labelsIncomplete = readOwnPlainProp(iss, "labelsIncomplete");
+      if (labelsIncomplete !== undefined && labelsIncomplete !== false) {
+        issueLabelsIncomplete = true;
+      }
       const labels = readOwnPlainProp(iss, "labels");
       if (!Array.isArray(labels) || isNodeProxy(labels)) {
         issueLabelsIncomplete = true;
@@ -4995,7 +5008,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     );
   } else {
     const staleSigPrefix = isStale ? "In stale snapshot: " : "";
-    if (mainBranch !== null && mainBranch.ci.state === "PENDING") {
+    if (mainBranch !== null && (mainBranch.ci.state === "PENDING" || mainBranch.ci.pending > 0)) {
       missingSignals.push(
         `${staleSigPrefix}Default-branch (${mainName}) CI checks are pending (${mainBranch.ci.pending} pending; outcome unverified${isRollupInventoryComplete(mainBranch.ci) ? "" : ", rollup incomplete"}).`,
       );
@@ -5007,7 +5020,9 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
         `${staleSigPrefix}Default-branch (${mainName}) CI check rollup unknown, truncated, or incomplete.`,
       );
     }
-    const pendingPrCiCount = snapshot.openPulls.filter((pr) => pr.ci.state === "PENDING").length;
+    const pendingPrCiCount = snapshot.openPulls.filter(
+      (pr) => pr.ci.state === "PENDING" || pr.ci.pending > 0,
+    ).length;
     if (pendingPrCiCount > 0) {
       missingSignals.push(
         `${staleSigPrefix}${pendingPrCiCount} open PR${pendingPrCiCount === 1 ? "" : "s"} with pending CI checks (outcome unverified).`,
@@ -5311,6 +5326,10 @@ export function initFactoryBoardClient(win) {
   let pendingNotifyBaselineSeq = -1;
   let announcedSeqFloor = -1;
   let lastKnownConfig = null;
+  let lastKnownConfigSeq = -1;
+  let controlPending = false;
+  let streamConnected = false;
+  let streamStatus = "Connecting…";
 
   const el = (id) => doc.getElementById(id);
 
@@ -5318,7 +5337,7 @@ export function initFactoryBoardClient(win) {
     const paused = config?.paused;
     const known = typeof paused === "boolean";
     const button = el("toggle-pause");
-    button.disabled = !known;
+    button.disabled = !known || controlPending;
     button.setAttribute("aria-pressed", paused === true ? "true" : "false");
     button.textContent = known
       ? paused ? "Resume auto-refresh" : "Pause auto-refresh"
@@ -5438,13 +5457,14 @@ export function initFactoryBoardClient(win) {
       );
       return false;
     }
-    if (fromStream && next.snapshot && !isStaticPages) {
-      setSseState("live", "Live SSE");
+    if (fromStream) {
+      streamConnected = true;
     }
     state.envelope = next;
     try {
       render();
       lastKnownConfig = next.config;
+      lastKnownConfigSeq = next.seq;
       if (next.snapshot) {
         hasRenderedSnapshot = true;
         invalidated = false;
@@ -5660,6 +5680,10 @@ export function initFactoryBoardClient(win) {
       setSseState("error", "Stale snapshot (SSE)");
     } else if (freshnessUnverified) {
       setSseState("error", "Freshness unverified (SSE)");
+    } else if (streamConnected) {
+      setSseState("live", "Live SSE");
+    } else {
+      setSseState(streamStatus === "Reconnecting…" ? "error" : "", streamStatus);
     }
 
     const isRenderableIssue = (iss) =>
@@ -6244,7 +6268,7 @@ export function initFactoryBoardClient(win) {
   }
 
   async function postJson(path, body) {
-    await fetchImpl(path, {
+    return fetchImpl(path, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -6270,12 +6294,48 @@ export function initFactoryBoardClient(win) {
   });
 
   el("toggle-pause").addEventListener("click", async () => {
-    const config = state.envelope ? state.envelope.config : lastKnownConfig;
+    if (controlPending) return;
+    const config = lastKnownConfig;
     if (typeof config?.paused !== "boolean") {
       updatePauseControl(null);
       return;
     }
-    await postJson("/api/control", { paused: !config.paused });
+    const requestSeq = lastKnownConfigSeq;
+    controlPending = true;
+    updatePauseControl(config);
+    try {
+      const response = await postJson("/api/control", { paused: !config.paused });
+      if (!response?.ok) throw new Error("CONTROL_REQUEST_FAILED");
+      const next = await response.json();
+      if (!isValidEnvelopeShape(next) || next.seq <= requestSeq) {
+        throw new Error("CONTROL_RESPONSE_INVALID");
+      }
+      if (next.seq <= lastKnownConfigSeq || next.seq < state.lastSeq) return;
+      lastKnownConfig = next.config;
+      lastKnownConfigSeq = next.seq;
+      announcedSeqFloor = Math.max(announcedSeqFloor, next.seq);
+      if (!invalidated && state.envelope?.snapshot) {
+        setSseState("error", "Awaiting board update");
+        invalidateBoardUi(
+          "Auto-refresh control changed — displayed state is unverified.",
+          "Awaiting board update after control change.",
+          "Awaiting board update after control change — inventory unverified.",
+        );
+      }
+    } catch {
+      if (lastKnownConfigSeq <= requestSeq) {
+        lastKnownConfig = null;
+        setSseState("error", "Control update failed");
+        invalidateBoardUi(
+          "Auto-refresh control failed — its state and displayed evidence are unverified.",
+          "Auto-refresh control failed — awaiting valid state.",
+          "Auto-refresh control failed — inventory unverified.",
+        );
+      }
+    } finally {
+      controlPending = false;
+      updatePauseControl(lastKnownConfig);
+    }
   });
 
   el("interval-select").addEventListener("change", async (ev) => {
@@ -6322,15 +6382,19 @@ export function initFactoryBoardClient(win) {
     pendingNotifyBaselineSeq = state.lastSeq;
     if (targetSeq !== null) {
       announcedSeqFloor = Math.max(announcedSeqFloor, targetSeq);
-      if (!invalidated && state.envelope?.snapshot && targetSeq > state.lastSeq) {
-        setSseState("error", "Awaiting board update");
-        invalidateBoardUi(
-          "A newer board update was announced — displayed state is unverified.",
-          "Awaiting announced board update.",
-          "Awaiting announced board update — inventory unverified.",
-          false,
-        );
-      }
+    }
+    if (
+      !invalidated &&
+      state.envelope?.snapshot &&
+      (targetSeq === null || targetSeq > state.lastSeq)
+    ) {
+      setSseState("error", "Awaiting board update");
+      invalidateBoardUi(
+        "A board update was announced — displayed state is unverified.",
+        "Awaiting announced board update.",
+        "Awaiting announced board update — inventory unverified.",
+        false,
+      );
     }
     const isFailureObsolete = () =>
       reqGen !== pullGeneration ||
@@ -6379,6 +6443,10 @@ export function initFactoryBoardClient(win) {
           }
           return;
         }
+        if (invalidated && reqGen !== pullGeneration && pendingNotifyTargetSeq === null) {
+          announcedSeqFloor = Math.max(announcedSeqFloor, data.seq);
+          return;
+        }
         if (data.seq < announcedSeqFloor) {
           failPull();
           return;
@@ -6386,7 +6454,7 @@ export function initFactoryBoardClient(win) {
         if (reqGen !== pullGeneration && data.seq <= state.lastSeq) {
           return;
         }
-        const accepted = applyEnvelope(data, true);
+        const accepted = applyEnvelope(data);
         if (
           accepted &&
           reqEpoch === invalidationEpoch &&
@@ -6403,13 +6471,20 @@ export function initFactoryBoardClient(win) {
 
   const source = new EventSourceImpl("/events");
   source.addEventListener("open", () => {
+    streamConnected = true;
     if (!invalidated) {
-      setSseState(isStaticPages ? "" : "live", isStaticPages ? "Static Pages polling" : "Live SSE");
+      if (state.envelope?.snapshot) {
+        render();
+      } else {
+        setSseState("", isStaticPages ? "Static Pages polling" : "Awaiting snapshot");
+      }
     }
   });
-  source.addEventListener("error", () =>
-    setSseState("error", isStaticPages ? "REST refresh degraded" : "Reconnecting…"),
-  );
+  source.addEventListener("error", () => {
+    streamConnected = false;
+    streamStatus = "Reconnecting…";
+    setSseState("error", isStaticPages ? "REST refresh degraded" : streamStatus);
+  });
   source.addEventListener("state", (ev) => {
     let parsed;
     try {
@@ -6848,7 +6923,10 @@ export function createStaticPagesHost(
           closedAt: it.closed_at || null,
           updatedAt: it.updated_at || null,
           assignees: (it.assignees || []).map((a) => (typeof a === "string" ? a : a.login)),
-          labels: (it.labels || []).map((l) => (typeof l === "string" ? l : l.name)),
+          labels: Array.isArray(it.labels)
+            ? it.labels.map((l) => (typeof l === "string" ? l : l?.name))
+            : null,
+          labelsTruncated: Array.isArray(it.labels) && it.labels.length >= 100,
           milestoneNumber: it.milestone ? it.milestone.number : null,
           milestoneTitle: it.milestone ? it.milestone.title : null,
         })),
@@ -7351,7 +7429,7 @@ export function createSseClientRegistry({
     clients.delete(res);
   }
 
-  function write(res, frame, { isState = false } = {}) {
+  function write(res, frame, { isState = false, seq = null } = {}) {
     const client = clients.get(res);
     if (!client || res.destroyed || res.writableEnded) {
       remove(res);
@@ -7364,11 +7442,13 @@ export function createSseClientRegistry({
     }
     const wireFrame =
       isState && Buffer.byteLength(frame) > maxBufferBytes
-        ? 'event: state_notify\ndata: {"pull":true}\n\n'
+        ? `event: state_notify\ndata: ${JSON.stringify(
+            Number.isSafeInteger(seq) && seq >= 0 ? { pull: true, seq } : { pull: true },
+          )}\n\n`
         : frame;
     if (client.waitingDrain) {
       if (isState) {
-        client.pendingStateFrame = wireFrame;
+        client.pendingStateFrame = { frame: wireFrame, seq };
       }
       return;
     }
@@ -7385,7 +7465,7 @@ export function createSseClientRegistry({
         const nextFrame = client.pendingStateFrame;
         client.pendingStateFrame = null;
         if (nextFrame !== null) {
-          write(res, nextFrame, { isState: true });
+          write(res, nextFrame.frame, { isState: true, seq: nextFrame.seq });
         }
       });
     }
@@ -7395,9 +7475,9 @@ export function createSseClientRegistry({
     clients.set(res, { keepAlive, waitingDrain: false, pendingStateFrame: null });
   }
 
-  function broadcastState(frame) {
+  function broadcastState(frame, seq) {
     for (const res of [...clients.keys()]) {
-      write(res, frame, { isState: true });
+      write(res, frame, { isState: true, seq });
     }
   }
 
@@ -7457,7 +7537,7 @@ export async function startLoopbackBoardServer({
   let expectedOrigin = "";
 
   const unsubscribe = poller.subscribe((envelope) => {
-    sseRegistry.broadcastState(`event: state\ndata: ${JSON.stringify(envelope)}\n\n`);
+    sseRegistry.broadcastState(`event: state\ndata: ${JSON.stringify(envelope)}\n\n`, envelope.seq);
   });
 
   const server = createServer(async (req, res) => {
@@ -7592,10 +7672,12 @@ export async function startLoopbackBoardServer({
         keepAlive.unref?.();
 
         sseRegistry.add(res, keepAlive);
-        sseRegistry.write(res, `event: state\ndata: ${JSON.stringify(poller.getState())}\n\n`, {
+        const current = poller.getState();
+        sseRegistry.write(res, `event: state\ndata: ${JSON.stringify(current)}\n\n`, {
           isState: true,
+          seq: current.seq,
         });
-        if (!poller.getState().snapshot) {
+        if (!current.snapshot) {
           void poller.refresh();
         }
 
