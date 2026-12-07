@@ -6,8 +6,13 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {
   ACTIVE_ISSUE_CLAIM_LABELS,
+  ISSUE_READINESS_MAX_BATCH_SIZE,
+  ISSUE_READINESS_MAX_BODY_BYTES,
+  ISSUE_READINESS_REASON_CODES,
   PRIMARY_ISSUE_CLAIM_LABEL,
+  auditRepositoryIssueReadiness,
   buildIssueClaimStampPayload,
+  evaluateIssueReadiness,
   evaluateUniversalIssueClaim,
   readAutonomousIssueIdentity,
   readIssueIdentity,
@@ -532,4 +537,516 @@ test('universal GitHub-native issue claim lock, expired bot lease reclamation, a
   onboardingConsent: validSpellbookConsent,
   openLinkedPullRequests: []
  }), 'ACTIVE_LEASES_REQUIRED');
+});
+
+test('deterministic issue readiness gate validates milestone, entry/exit criteria, success metrics, and batch audits (#227)', () => {
+ assert.equal(ISSUE_READINESS_MAX_BODY_BYTES, 262_144);
+ assert.equal(ISSUE_READINESS_MAX_BATCH_SIZE, 1000);
+ assert.deepEqual(ISSUE_READINESS_REASON_CODES, [
+  'ISSUE_READY',
+  'INVALID_ISSUE_READINESS_INPUT',
+  'ISSUE_NOT_OPEN',
+  'MISSING_MILESTONE',
+  'MILESTONE_NOT_OPEN',
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ const validBody = [
+  '## Problem Statement',
+  'Untrusted prose with $(whoami) and `echo secret-prose` must never execute or leak.',
+  '',
+  '## Entry Criteria',
+  '- [x] Claim lock #194 merged on main.',
+  '',
+  '## Exit Criteria',
+  '### Functional',
+  '- [ ] Deterministic readiness evaluator enforced.',
+  '```bash',
+  'npm run test:coverage',
+  '```',
+  '',
+  '## What Success Looks Like',
+  '- **100% of admitted autonomous issues** pass readiness verification.'
+ ].join('\r\n');
+
+ const validIssue = {
+  number: 227,
+  state: 'open',
+  title: '[M01.14 P0] Enforce deterministic issue readiness gate',
+  milestone: {number: 1, title: 'M01 - Autonomous SoftwareFactory', state: 'open'},
+  body: validBody
+ };
+
+ const readyRes = evaluateIssueReadiness(validIssue);
+ assert.deepEqual(readyRes, {
+  shadow: true,
+  mutatesGitHub: false,
+  ready: true,
+  reason: 'ISSUE_READY',
+  reasons: [],
+  number: 227,
+  milestoneNumber: 1,
+  checks: {
+   milestone: true,
+   entryCriteria: true,
+   exitCriteria: true,
+   successMetrics: true
+  }
+ });
+ assert.equal(Object.isFrozen(readyRes), true);
+ assert.equal(Object.isFrozen(readyRes.reasons), true);
+ assert.equal(Object.isFrozen(readyRes.checks), true);
+ assert.equal(JSON.stringify(readyRes).includes('secret-prose'), false);
+ assert.equal(JSON.stringify(readyRes).includes('Autonomous SoftwareFactory'), false);
+
+ // Alternate canonical headings, GraphQL uppercase OPEN states, omitted optional fields, and null-prototype input
+ const altIssue = Object.assign(Object.create(null), {
+  number: 228,
+  state: 'OPEN',
+  milestone: Object.assign(Object.create(null), {title: 'M02', state: 'OPEN'}),
+  body: [
+   '### Entry Criteria:',
+   '1. Prerequisite lane green.',
+   '### Acceptance Criteria ###',
+   '* [ ] Coverage >= 98% lines / 95% branches.',
+   '#### Success Metrics:',
+   '> Zero regressions on main.',
+   '## Notes',
+   'Additional non-required notes.'
+  ].join('\n')
+ });
+ const altRes = evaluateIssueReadiness(altIssue, {maxBodyBytes: 4096});
+ assert.equal(altRes.ready, true);
+ assert.equal(altRes.milestoneNumber, null);
+ assert.deepEqual(altRes.checks, {
+  milestone: true,
+  entryCriteria: true,
+  exitCriteria: true,
+  successMetrics: true
+ });
+
+ // Omitted state fails closed; closed issue fails with ISSUE_NOT_OPEN
+ const noStateReady = evaluateIssueReadiness({
+  number: 229,
+  milestone: {number: 2, title: 'M02', state: 'open'},
+  body: validBody
+ });
+ assert.equal(noStateReady.reason, 'INVALID_ISSUE_READINESS_INPUT');
+ assert.equal(auditRepositoryIssueReadiness([{
+  number: 229, milestone: {title: 'M02', state: 'open'}, body: validBody
+ }]).valid, false);
+
+ for (const closedState of ['closed', 'CLOSED']) {
+  const closedRes = evaluateIssueReadiness({...validIssue, state: closedState});
+  assert.equal(closedRes.ready, false);
+  assert.equal(closedRes.reason, 'ISSUE_NOT_OPEN');
+  assert.deepEqual(closedRes.reasons, ['ISSUE_NOT_OPEN']);
+ }
+
+ // Missing and closed milestones
+ for (const missingMilestoneIssue of [
+  {number: 10, state: 'open', milestone: null, body: validBody},
+  {number: 10, state: 'open', body: validBody},
+  {number: 10, state: 'open', milestone: undefined, body: validBody}
+ ]) {
+  const res = evaluateIssueReadiness(missingMilestoneIssue);
+  assert.equal(res.ready, false);
+  assert.equal(res.reason, 'MISSING_MILESTONE');
+  assert.deepEqual(res.reasons, ['MISSING_MILESTONE']);
+  assert.equal(res.checks.milestone, false);
+ }
+
+ const closedMilestone = evaluateIssueReadiness({
+  ...validIssue,
+  milestone: {number: 1, title: 'M00', state: 'CLOSED'}
+ });
+ assert.equal(closedMilestone.ready, false);
+ assert.equal(closedMilestone.reason, 'MILESTONE_NOT_OPEN');
+ assert.deepEqual(closedMilestone.reasons, ['MILESTONE_NOT_OPEN']);
+
+ // Null/empty body reports all three missing section codes in canonical order
+ const emptyBodyRes = evaluateIssueReadiness({number: 11, state: 'open', milestone: null, body: null});
+ assert.equal(emptyBodyRes.ready, false);
+ assert.equal(emptyBodyRes.reason, 'MISSING_MILESTONE');
+ assert.deepEqual(emptyBodyRes.reasons, [
+  'MISSING_MILESTONE',
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ // Empty sections, HTML comments (closed & unclosed), placeholders, empty code fences, and headings inside code fences fail closed
+ const fencedSpoofBody = [
+  '## Problem Statement',
+  '```markdown',
+  '## Entry Criteria',
+  '- fake entry inside backtick fence',
+  '## Exit Criteria',
+  '- fake exit inside backtick fence',
+  '```',
+  '~~~markdown',
+  '## What Success Looks Like',
+  '- fake metrics inside tilde fence',
+  '~~~'
+ ].join('\n');
+ const spoofRes = evaluateIssueReadiness({...validIssue, body: fencedSpoofBody});
+ assert.equal(spoofRes.ready, false);
+ assert.deepEqual(spoofRes.reasons, [
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ const placeholderBody = [
+  '## Entry Criteria',
+  '<!--',
+  'hidden comment should not count',
+  '-->',
+  '- [ ]',
+  '---',
+  '```bash',
+  '```',
+  '## Exit Criteria',
+  '> _No response_',
+  '### Subheading Only',
+  '## What Success Looks Like',
+  '<!-- unclosed comment should not count',
+  '- real looking text inside unclosed comment'
+ ].join('\n');
+ const placeholderRes = evaluateIssueReadiness({...validIssue, body: placeholderBody});
+ assert.equal(placeholderRes.ready, false);
+ assert.deepEqual(placeholderRes.reasons, [
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ // HTML comment spanning multiple headings (even containing a code fence) fails closed
+ const spanningCommentRes = evaluateIssueReadiness({
+  ...validIssue,
+  body: [
+   '<!--',
+   '```markdown',
+   '## Entry Criteria',
+   'Hidden entry',
+   '## Exit Criteria',
+   'Hidden exit',
+   '## Success Metrics',
+   'Hidden metric',
+   '-->'
+  ].join('\n')
+ });
+ assert.equal(spanningCommentRes.ready, false);
+ assert.deepEqual(spanningCommentRes.reasons, [
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ // Unclosed HTML comment before headings hides subsequent sections until EOF
+ const unclosedBeforeHeadingsRes = evaluateIssueReadiness({
+  ...validIssue,
+  body: [
+   '## Entry Criteria',
+   '- Visible entry',
+   '<!-- unclosed comment before remaining headings',
+   '## Exit Criteria',
+   '- Hidden exit',
+   '## Success Metrics',
+   '- Hidden metric'
+  ].join('\n')
+ });
+ assert.equal(unclosedBeforeHeadingsRes.ready, false);
+ assert.deepEqual(unclosedBeforeHeadingsRes.reasons, [
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ // Inline HTML comments on headings/content, code fence inside comment, fence right after comment close, and literal <!-- inside fenced code block
+ const fenceAfterCommentRes = evaluateIssueReadiness({
+  ...validIssue,
+  body: [
+   '<!--',
+   '-->```markdown',
+   '## Entry Criteria',
+   '- Fake entry inside fence opened immediately after comment close',
+   '```'
+  ].join('\n')
+ });
+ assert.equal(fenceAfterCommentRes.ready, false);
+ assert.deepEqual(fenceAfterCommentRes.reasons, [
+  'MISSING_ENTRY_CRITERIA',
+  'MISSING_EXIT_CRITERIA',
+  'MISSING_SUCCESS_METRICS'
+ ]);
+
+ const inlineAndFencedCommentRes = evaluateIssueReadiness({
+  ...validIssue,
+  body: [
+   '<!--',
+   '```markdown',
+   '-->',
+   '<!-- note -->## Entry Criteria',
+   '<!-- hidden -->',
+   '<!-- prefix -->- Visible entry item',
+   '## Exit Criteria <!-- trailing note -->',
+   '```html',
+   '<!-- literal html comment opener inside code fence',
+   '## Fake Heading Inside Fence',
+   '<div>ok</div>',
+   '```',
+   '## Success Metrics',
+   '- Verified after fenced html snippet'
+  ].join('\n')
+ });
+ assert.equal(inlineAndFencedCommentRes.ready, true);
+ assert.equal(inlineAndFencedCommentRes.reason, 'ISSUE_READY');
+ assert.deepEqual(inlineAndFencedCommentRes.checks, {
+  milestone: true,
+  entryCriteria: true,
+  exitCriteria: true,
+  successMetrics: true
+ });
+
+ for (const empty of ['\u200b\u200d', '...', '<br>', '&nbsp;', '&nbsp', '&#160;', '&#00000000160;', '&#x200b;', '- [ ] **', 'T\u200bBD']) {
+  const res = evaluateIssueReadiness({
+   ...validIssue,
+   body: `## Entry Criteria\n${empty}\n## Exit Criteria\n${empty}\n## Success Metrics\n${empty}`
+  });
+  assert.deepEqual(res.reasons, ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']);
+ }
+ assert.equal(evaluateIssueReadiness({
+  ...validIssue,
+  body: '## Entry Criteria\n準備\n## Exit Criteria\n١\n## Success Metrics\n成功'
+ }).ready, true);
+ assert.equal(evaluateIssueReadiness({
+  ...validIssue,
+  body: '## Entry Criteria\n<https://example.invalid/entry>\n## Exit Criteria\n<mailto:example@example.invalid>\n## Success Metrics\n<example@example.invalid>'
+ }).ready, true);
+ assert.deepEqual(evaluateIssueReadiness({
+  ...validIssue,
+  body: '\t## Entry Criteria\nready\n\t## Exit Criteria\nready\n\t## Success Metrics\nready'
+ }).reasons, ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']);
+ const longMarkers = `a${'*'.repeat(100_000)}b`;
+ const longHeading = `# a${' '.repeat(100_000)}b`;
+ assert.equal(evaluateIssueReadiness({
+  ...validIssue,
+  body: `## Entry Criteria\n${longMarkers}\n${longHeading}\n## Exit Criteria\nok\n## Success Metrics\nok`
+ }).ready, true);
+ for (const separator of ['\r', '\u2028', '\u2029']) {
+  const res = evaluateIssueReadiness({
+   ...validIssue,
+   body: `# a${' '.repeat(100_000)}${separator}b\n${validBody}`
+  });
+  assert.equal(res.ready, true);
+ }
+
+ // Missing single sections individually
+ const missingEntry = evaluateIssueReadiness({
+  ...validIssue,
+  body: '## Entry Criteria\nTBD\n## Exit Criteria\n- Tests pass\n## What Success Looks Like\n- 0 regressions'
+ });
+ assert.deepEqual(missingEntry.reasons, ['MISSING_ENTRY_CRITERIA']);
+
+ const missingExit = evaluateIssueReadiness({
+  ...validIssue,
+  body: '## Entry Criteria\n- Ready\n## Exit Criteria\nN/A\n## What Success Looks Like\n- 0 regressions'
+ });
+ assert.deepEqual(missingExit.reasons, ['MISSING_EXIT_CRITERIA']);
+
+ const missingSuccess = evaluateIssueReadiness({
+  ...validIssue,
+  body: '## Entry Criteria\n- Ready\n## Exit Criteria\n- Tests pass\n## What Success Looks Like\n...'
+ });
+ assert.deepEqual(missingSuccess.reasons, ['MISSING_SUCCESS_METRICS']);
+
+ // Proxies (active & revoked), getters, symbols, non-enumerable props, custom prototypes, PRs, plural milestones, control chars, and invalid options fail closed without running traps
+ let trapCalls = 0;
+ const trap = () => {
+  trapCalls++;
+  throw new Error('trap must never execute');
+ };
+ const revokedIssue = Proxy.revocable(validIssue, {get: trap, ownKeys: trap});
+ revokedIssue.revoke();
+ const getterIssue = {...validIssue};
+ Object.defineProperty(getterIssue, 'extraTrap', {enumerable: true, get: trap});
+ const nonEnumIssue = {...validIssue};
+ Object.defineProperty(nonEnumIssue, 'hidden', {enumerable: false, value: 1});
+ const symbolIssue = {...validIssue, [Symbol('k')]: 1};
+ const getterMilestone = {number: 1, title: 'M01', state: 'open'};
+ Object.defineProperty(getterMilestone, 'trap', {enumerable: true, get: trap});
+ const getterOpts = {};
+ Object.defineProperty(getterOpts, 'maxBodyBytes', {enumerable: true, get: trap});
+ const tooManyKeys = Object.fromEntries(Array.from({length: 65}, (_, i) => [`k${i}`, i]));
+
+ for (const badIssue of [
+  null,
+  undefined,
+  [],
+  'issue',
+  Object.create(validIssue),
+  new Proxy(validIssue, {get: trap, ownKeys: trap}),
+  revokedIssue.proxy,
+  getterIssue,
+  nonEnumIssue,
+  symbolIssue,
+  tooManyKeys,
+  {...validIssue, pull_request: {}},
+  {...validIssue, milestones: [validIssue.milestone]},
+  {...validIssue, number: 0},
+  {...validIssue, number: '227'},
+  {...validIssue, state: 123},
+  {...validIssue, state: 'draft'},
+  {...validIssue, title: ''},
+  {...validIssue, title: 42},
+  {...validIssue, title: 'x'.repeat(513)},
+  {...validIssue, title: 'bad\u001btitle'},
+  {...validIssue, title: 'bad\ntitle'},
+  {...validIssue, title: 'bad\u202etitle'},
+  {number: 1, state: 'open', milestone: validIssue.milestone},
+  {...validIssue, body: 123},
+  {...validIssue, body: `${validBody}\u0000`},
+  {...validIssue, body: `${validBody}\u001b[31m`},
+  {...validIssue, body: `${validBody}\u202e`},
+  {...validIssue, milestone: [validIssue.milestone]},
+  {...validIssue, milestone: 'M01'},
+  {...validIssue, milestone: new Proxy(validIssue.milestone, {get: trap})},
+  {...validIssue, milestone: getterMilestone},
+  {...validIssue, milestone: {title: '', state: 'open'}},
+  {...validIssue, milestone: {title: 'x'.repeat(257), state: 'open'}},
+  {...validIssue, milestone: {title: 'M\u001b01', state: 'open'}},
+  {...validIssue, milestone: {title: 'M01', state: 1}},
+  {...validIssue, milestone: {title: 'M01', state: 'archived'}},
+  {...validIssue, milestone: {number: 0, title: 'M01', state: 'open'}}
+ ]) {
+  const res = evaluateIssueReadiness(badIssue);
+  assert.equal(res.ready, false);
+  assert.equal(res.reason, 'INVALID_ISSUE_READINESS_INPUT');
+  assert.equal(res.number, null);
+ }
+
+ for (const badOpts of [
+  null,
+  'opts',
+  [],
+  new Proxy({}, {get: trap}),
+  getterOpts,
+  {unknown: true},
+  {maxBodyBytes: 0},
+  {maxBodyBytes: ISSUE_READINESS_MAX_BODY_BYTES + 1},
+  {maxIssues: 5}
+ ]) {
+  assert.equal(evaluateIssueReadiness(validIssue, badOpts).reason, 'INVALID_ISSUE_READINESS_INPUT');
+ }
+ assert.equal(evaluateIssueReadiness(validIssue, {maxBodyBytes: 10}).reason, 'INVALID_ISSUE_READINESS_INPUT');
+
+ // Batch auditRepositoryIssueReadiness
+ const emptyAudit = auditRepositoryIssueReadiness([]);
+ assert.deepEqual(emptyAudit, {
+  shadow: true,
+  mutatesGitHub: false,
+  valid: true,
+  ready: true,
+  reason: 'ALL_ISSUES_READY',
+  totalCount: 0,
+  readyCount: 0,
+  blockedCount: 0,
+  results: [],
+  reasonCounts: {}
+ });
+
+ const allReadyAudit = auditRepositoryIssueReadiness([
+  validIssue,
+  {...validIssue, number: 230}
+ ], {maxIssues: 10, maxBodyBytes: 10_000});
+ assert.equal(allReadyAudit.valid, true);
+ assert.equal(allReadyAudit.ready, true);
+ assert.equal(allReadyAudit.reason, 'ALL_ISSUES_READY');
+ assert.equal(allReadyAudit.totalCount, 2);
+ assert.equal(allReadyAudit.readyCount, 2);
+ assert.equal(allReadyAudit.blockedCount, 0);
+ assert.equal(Object.isFrozen(allReadyAudit.results), true);
+
+ const mixedAudit = auditRepositoryIssueReadiness([
+  validIssue,
+  {number: 10, state: 'open', milestone: null, body: '## Entry Criteria\n- Ok\n## Exit Criteria\n- Ok'},
+  {number: 11, state: 'open', milestone: {number: 1, title: 'M00', state: 'closed'}, body: ''}
+ ]);
+ assert.equal(mixedAudit.valid, true);
+ assert.equal(mixedAudit.ready, false);
+ assert.equal(mixedAudit.reason, 'ISSUE_READINESS_GAPS_FOUND');
+ assert.equal(mixedAudit.totalCount, 3);
+ assert.equal(mixedAudit.readyCount, 1);
+ assert.equal(mixedAudit.blockedCount, 2);
+ assert.deepEqual(mixedAudit.reasonCounts, {
+  MILESTONE_NOT_OPEN: 1,
+  MISSING_ENTRY_CRITERIA: 1,
+  MISSING_EXIT_CRITERIA: 1,
+  MISSING_MILESTONE: 1,
+  MISSING_SUCCESS_METRICS: 2
+ });
+ assert.equal(JSON.stringify(mixedAudit).includes('secret-prose'), false);
+
+ const sparseIssues = [];
+ sparseIssues[1] = validIssue;
+ for (const [badBatch, opts] of [
+  [null, undefined],
+  ['not-array', undefined],
+  [new Proxy([validIssue], {get: trap}), undefined],
+  [sparseIssues, undefined],
+  [[validIssue, validIssue], undefined],
+  [[validIssue, {...validIssue, number: 230}], {maxIssues: 1}],
+  [[validIssue, {number: 0, body: ''}], undefined],
+  [[validIssue], {maxIssues: 0}],
+  [[validIssue], {maxIssues: ISSUE_READINESS_MAX_BATCH_SIZE + 1}],
+  [[validIssue], {extra: true}]
+ ]) {
+  const res = auditRepositoryIssueReadiness(badBatch, opts);
+  assert.equal(res.valid, false);
+  assert.equal(res.ready, false);
+  assert.equal(res.reason, 'INVALID_ISSUE_READINESS_INPUT');
+  assert.equal(res.totalCount, 0);
+ }
+ assert.equal(trapCalls, 0);
+
+ // Verify .github/ISSUE_TEMPLATE/factory-task.yml captures required readiness fields & renders compatibly
+ const templateRaw = readFileSync(
+  new URL('../../.github/ISSUE_TEMPLATE/factory-task.yml', import.meta.url),
+  'utf8'
+ );
+ for (const expectedToken of [
+  'name: SoftwareFactory Task',
+  'label: Entry Criteria',
+  'label: Exit Criteria',
+  'label: What Success Looks Like',
+  'open GitHub Milestone'
+ ]) {
+  assert.equal(templateRaw.includes(expectedToken), true, `template missing ${expectedToken}`);
+ }
+ const renderedFormReady = evaluateIssueReadiness({
+  number: 300,
+  state: 'open',
+  milestone: {number: 1, title: 'M01', state: 'open'},
+  body: [
+   '### Problem Statement\nNeed deterministic readiness checks.',
+   '### Scope\nEvaluate issues offline.',
+   '### Entry Criteria\n- [x] Prior milestone ready',
+   '### Exit Criteria\n- [ ] Tests pass at >=98%/95%',
+   '### What Success Looks Like\n- 100% of autonomous issues verified'
+  ].join('\n\n')
+ });
+ assert.equal(renderedFormReady.ready, true);
+ const renderedFormBlankMetrics = evaluateIssueReadiness({
+  number: 301,
+  state: 'open',
+  milestone: {number: 1, title: 'M01', state: 'open'},
+  body: [
+   '### Entry Criteria\n- [x] Prior milestone ready',
+   '### Exit Criteria\n- [ ] Tests pass at >=98%/95%',
+   '### What Success Looks Like\n_No response_'
+  ].join('\n\n')
+ });
+ assert.deepEqual(renderedFormBlankMetrics.reasons, ['MISSING_SUCCESS_METRICS']);
 });

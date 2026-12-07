@@ -60,6 +60,30 @@ SoftwareFactory enforces a symmetric, fail-closed ownership lock across humans, 
 3. **Symmetric claim-stamping protocol (`buildIssueClaimStampPayload`):**
    - Before branch creation or code edits begin, both local sub-agent coordinators (`actorKind: 'local-session'` or `'human'`, non-bot GitHub login) and cloud dispatchers (`actorKind: 'cloud-agent'`, `assignee: 'copilot-swe-agent[bot]'` + verified `harness`) call `buildIssueClaimStampPayload(request)` with verified `onboardingConsent`, `githubIssue` (`openLinkedPullRequests`), `activeLeases`, and `nowMs` (`'ACTIVE_LEASES_REQUIRED'` when omitted) to build a deterministic claim plan (`mutatesGitHub: false`, `claimLabel: 'in-progress'`, REST `PATCH /repos/<owner>/<repo>/issues/<n>` + `gh issue edit --add-assignee <login> --add-label in-progress`) so active ownership is immediately visible across GitHub Issues, the repository's Live Board, and autonomous pollers; in the claim-then-stamp lifecycle, CAS issue leases persist validated `predecessorOwnership` during acquisition and require complete `(harness, agentLogin)` ownership across both `expiredBotLease` and post-claim stamp branches.
 
+## Deterministic issue readiness gate (`M01.14` `#227`)
+
+SoftwareFactory enforces deterministic, metadata-only, read-only, fail-closed issue readiness evaluation across both newly authored/edited issues and existing repository backlogs (`evaluateIssueReadiness` and `auditRepositoryIssueReadiness` in `tools/engineering-factory/issue-event.mjs`, re-exported and enforced in `tools/engineering-factory/cloud-agent-admission.mjs`):
+
+### Required specification invariants and reason codes
+
+| Invariant | Required contract | Fail-closed denial |
+| --- | --- | --- |
+| Input integrity | Strict plain object (no ES Proxies, getters, symbols, non-enumerable properties, PR objects, or plural `milestones`), positive `number`, bounded UTF-8 `body` (`<= 262,144` bytes), zero forbidden C0/C1/bidi control characters; all issue prose is treated strictly as untrusted data and never echoed or executed | `'INVALID_ISSUE_READINESS_INPUT'` |
+| Open issue state | Explicit `state` must be `'open'` / `'OPEN'`; missing or malformed state is invalid | `'ISSUE_NOT_OPEN'`, `'INVALID_ISSUE_READINESS_INPUT'` |
+| Single valid open milestone | `milestone` present with valid non-empty single-line `title`, optional positive `number`, and `state` equal to `'open'` / `'OPEN'` | `'MISSING_MILESTONE'`, `'MILESTONE_NOT_OPEN'` |
+| Entry Criteria | Non-empty Markdown section headed `Entry Criteria` (ATX levels `#`–`####`, ignoring code fences, HTML comments, empty checkboxes, and placeholders such as `_No response_` or `TBD`) | `'MISSING_ENTRY_CRITERIA'` |
+| Exit Criteria | Non-empty Markdown section headed `Exit Criteria` or `Acceptance Criteria` | `'MISSING_EXIT_CRITERIA'` |
+| Success Metrics | Non-empty Markdown section headed `What Success Looks Like` or `Success Metrics` | `'MISSING_SUCCESS_METRICS'` |
+
+- **Batch backlog auditing (`auditRepositoryIssueReadiness(issues, options)`):** Evaluates up to `1,000` open issues offline/metadata-only (`mutatesGitHub: false`), rejects duplicate issue numbers or malformed items fail-closed (`valid: false`, `reason: 'INVALID_ISSUE_READINESS_INPUT'`), and returns frozen per-issue readiness decisions plus sorted `reasonCounts` (`'ALL_ISSUES_READY'` or `'ISSUE_READINESS_GAPS_FOUND'`) without echoing untrusted issue text.
+- **Autonomous admission enforcement (`evaluateAutonomousCloudAgentAdmission` / `evaluateCloudAgentAdmission`):**
+  - `evaluateAutonomousCloudAgentAdmission(input)` always enforces `candidate.issueReadiness` before autonomous claim or dispatch (rejecting omitted readiness snapshots with `reason: 'INVALID_CANDIDATE'`, `admissionCode: 'ISSUE_READINESS_SNAPSHOT_REQUIRED'`, and rejecting `enforceIssueReadiness: false` with `ADMISSION_INPUT_INVALID`).
+  - `evaluateCloudAgentAdmission(input)` preserves historical capability-only replay fixtures when neither `enforceIssueReadiness: true` nor `candidate.issueReadiness` is provided, and enforces readiness fail-closed whenever either is supplied.
+  - When a readiness snapshot is supplied, the trusted caller must provide `input.repository` (`owner/repo`) alongside `input.repositoryId`. The snapshot must include the same `repositoryId`, the corresponding GitHub API `repository_url`, and the candidate issue number; when onboarding consent is present its repository must also match. These bindings are caller-asserted metadata, not proof of provenance.
+  - Readiness denials map deterministically to telemetry-allowlisted reasons (`'INVALID_CANDIDATE'` -> `INVALID_EVIDENCE` for missing/malformed/closed snapshots; `'POLICY_UNKNOWN'` -> `POLICY` with fine-grained `admissionCode` and comma-separated `detail` for missing milestone or missing sections) so `telemetrySummary` and `createExecutionReceipt` never collapse to `'OTHER'`.
+- **Structured authoring template:** `.github/ISSUE_TEMPLATE/factory-task.yml` provides a GitHub YAML issue form prompting authors for **Problem Statement**, **Scope**, **Entry Criteria**, **Exit Criteria**, **What Success Looks Like**, and an explicit open-milestone assignment checklist so new issues match the deterministic headings out of the box.
+- **Default-off `github/gh-aw` issue-triage evaluation contract:** Live GitHub issue-triage workflows (`issues: [opened, edited, milestoned, demilestoned]` plus `schedule` / `workflow_dispatch` backlog audits calling `auditRepositoryIssueReadiness`) must remain default-off and use `safe-outputs` with `staged: true` by default, `$0` spend hard-stops (`#105`), read-only metadata fetching, and zero privileged checkout or shell interpolation of untrusted issue titles, bodies, or milestone text.
+
 ## Unified `tools/engineering-factory/run.mjs` CLI
 
 `tools/engineering-factory/run.mjs` exposes all read-only shadow evaluators behind a single entrypoint while preserving existing `--smoke`, `--inventory`, `--reconcile-pull`, `--reconcile-issue`, and `--receipt` behavior:
