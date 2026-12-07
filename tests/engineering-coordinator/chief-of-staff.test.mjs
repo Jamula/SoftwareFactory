@@ -11,11 +11,16 @@ import {
   coordinateChiefOfStaff,
   evaluateChiefOfStaffMilestones
 } from '../../tools/engineering-coordinator/chief-of-staff.mjs';
+import {
+  claimWorkQueueLease,
+  createInMemoryWorkQueueRefStore
+} from '../../tools/engineering-coordinator/work-queue-cas.mjs';
 
 const head = 'a'.repeat(40);
 const altHead = 'c'.repeat(40);
 const prHeadA = 'd'.repeat(40);
 const prHeadB = 'e'.repeat(40);
+const queueHead = 'f'.repeat(40);
 const digest = 'b'.repeat(64);
 const kinds = ['priority', 'milestone', 'ownership', 'dependency', 'blocker',
   'decision', 'evidence', 'approval'];
@@ -90,6 +95,64 @@ const validBudget = () => ({
   observedAtMs: 980
 });
 
+const issueClaimObservation = (number, issuePatch = {}, observationPatch = {}) => ({
+  repositoryId: 7,
+  observedAtMs: 990,
+  complete: true,
+  issue: {number, state: 'open', assignees: [], labels: [], openLinkedPullRequests: [], ...issuePatch},
+  ...observationPatch
+});
+
+const issueLease = (issueNumber, patch = {}) => ({
+  workId: `${patch.repositoryId ?? 7}:issue:${issueNumber}`,
+  targetType: 'issue',
+  repository: 'example-org/sample-repo',
+  repositoryId: 7,
+  issueNumber,
+  pullNumber: null,
+  headSha: null,
+  lane: 'api',
+  ownedPaths: ['src/api'],
+  status: 'leased',
+  generation: 2,
+  attempts: 1,
+  maxAttempts: 2,
+  workerId: 'worker-1',
+  runId: 5001,
+  runAttempt: 1,
+  claimedAtMs: 0,
+  leaseTtlMs: 2000,
+  leaseExpiresAtMs: 1200,
+  maxExecutionMs: 2000,
+  executionDeadlineMs: 2000,
+  ...patch
+});
+
+const pullLease = (pullNumber, patch = {}) => ({
+  ...issueLease(101),
+  workId: `7:pr:${pullNumber}:${head}`,
+  targetType: 'pull_request',
+  issueNumber: null,
+  pullNumber,
+  headSha: head,
+  ...patch
+});
+
+const queueState = (entries = [], patch = {}) => ({
+  schemaVersion: 1,
+  protocol: 'v3',
+  sequence: 1,
+  nextGeneration: 10,
+  entries,
+  recoveryReceipts: [],
+  ...patch
+});
+
+const claimSnapshot = (base, entries, patch = {}) => ({
+  ...base.claimInventory,
+  state: queueState(entries, patch)
+});
+
 const coordinateFixture = () => ({
   repositoryId: 7,
   repository: 'example-org/sample-repo',
@@ -113,7 +176,11 @@ const coordinateFixture = () => ({
   seenDeliveries: [
     {deliveryId: 'del-1', repositoryId: 7, kind: 'issue', subjectId: 101, headSha: head}
   ],
-  claims: [],
+  claimInventory: {
+    repositoryId: 7, ref: 'refs/heads/work-queue', refOid: queueHead, observedAtMs: 990, complete: true,
+    state: queueState()
+  },
+  issueClaimObservations: [101, 102, 105, 304, 305].map(number => issueClaimObservation(number)),
   approvals: [],
   workItems: [
     {
@@ -403,8 +470,12 @@ test('coordinateChiefOfStaff plans bounded non-overlapping work with deduplicate
   assert.equal(result.shadow, true);
   assert.equal(result.liveDispatch, false);
   assert.equal(result.liveMerge, false);
+  assert.equal(result.workQueueRefOid, queueHead);
+  assert.equal(result.workQueueNextGeneration, 10);
   assert.equal(result.availableCapacity, 2);
   assert.deepEqual(result.scheduled.map(item => item.issueNumber), [101, 102]);
+  assert.deepEqual(result.scheduled.map(item => item.issueClaimObservedAtMs), [990, 990]);
+  assert.deepEqual(result.scheduled.map(item => item.minimumNextGeneration), [10, 10]);
   assert.deepEqual(result.deduplicatedDeliveryIds, ['del-1']);
   assert.deepEqual(result.blockedItems, []);
   assert.deepEqual(result.ownerDecisionRequests, []);
@@ -418,6 +489,9 @@ test('coordinateChiefOfStaff enforces repository isolation, policy kill switch, 
   }).reason, 'UNAUTHORIZED_REPOSITORY');
 
   assert.equal(coordinateChiefOfStaff({...base, policy: null}).reason, 'INVALID_POLICY');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, policy: {...base.policy, requireIndependentReview: false}
+  }).reason, 'INVALID_POLICY');
   assert.equal(coordinateChiefOfStaff({
     ...base, policy: {...base.policy, allowedApprovers: ['Owner', 'owner']}
   }).reason, 'INVALID_POLICY');
@@ -464,6 +538,325 @@ test('coordinateChiefOfStaff enforces repository isolation, policy kill switch, 
   assert.ok(bounded.blockedItems.every(item => item.reason === 'CAPACITY_BOUNDED'));
 });
 
+test('coordinateChiefOfStaff requires complete, fresh repository-scoped claim inventories', () => {
+  const base = coordinateFixture();
+  for (const inventory of [
+    null,
+    {...base.claimInventory, complete: false},
+    {...base.claimInventory, ref: 'refs/heads/main'},
+    {...base.claimInventory, refOid: '0'.repeat(40)},
+    {...base.claimInventory, state: null},
+    {...base.claimInventory, state: {}}
+  ]) {
+    assert.equal(coordinateChiefOfStaff({...base, claimInventory: inventory}).reason,
+      'CLAIM_INVENTORY_UNVERIFIED');
+  }
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: {...base.claimInventory, repositoryId: 8}
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: {...base.claimInventory, observedAtMs: 899}
+  }).reason, 'STALE_CLAIM_INVENTORY');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: {...base.claimInventory, observedAtMs: 1001}
+  }).reason, 'STALE_CLAIM_INVENTORY');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [], {nextGeneration: Number.MAX_SAFE_INTEGER})
+  }).reason, 'CLAIM_GENERATION_EXHAUSTED');
+
+  const queue = createInMemoryWorkQueueRefStore(base.claimInventory.state).readRef();
+  const fromQueue = coordinateChiefOfStaff({
+    ...base, claimInventory: {...base.claimInventory, refOid: queue.oid, state: queue.state}
+  });
+  assert.equal(fromQueue.accepted, true);
+  assert.equal(fromQueue.workQueueRefOid, queue.oid);
+  assert.equal(fromQueue.workQueueNextGeneration, queue.state.nextGeneration);
+
+  const boundary = {
+    ...base,
+    nowMs: 120000,
+    maxAgeMs: 120000,
+    policy: {...base.policy, budget: {...base.policy.budget, observedAtMs: 120000}},
+    claimInventory: {...base.claimInventory, observedAtMs: 60000},
+    issueClaimObservations: base.issueClaimObservations.map(item => ({...item, observedAtMs: 60000}))
+  };
+  assert.deepEqual(coordinateChiefOfStaff(boundary).scheduled.map(item => item.issueNumber), [101, 102]);
+  assert.equal(coordinateChiefOfStaff({
+    ...boundary, claimInventory: {...boundary.claimInventory, observedAtMs: 59999}
+  }).reason, 'STALE_CLAIM_INVENTORY');
+  assert.equal(coordinateChiefOfStaff({
+    ...boundary, issueClaimObservations: [issueClaimObservation(101, {}, {observedAtMs: 59999})]
+  }).reason, 'STALE_ISSUE_CLAIM_EVIDENCE');
+});
+
+test('coordinateChiefOfStaff blocks native claims without delaying independent eligible work', () => {
+  const base = coordinateFixture();
+  for (const [issuePatch, expected] of [
+    [{assignees: ['developer']}, 'ISSUE_ALREADY_ASSIGNED'],
+    [{labels: ['In-Progress']}, 'ISSUE_CLAIM_LABEL_ACTIVE'],
+    [{openLinkedPullRequests: [{number: 201, isDraft: true}]}, 'ACTIVE_LINKED_PR_EXISTS'],
+    [{openLinkedPullRequests: [{number: 202, isDraft: false}]}, 'ACTIVE_LINKED_PR_EXISTS'],
+    [{state: 'closed'}, 'ISSUE_NOT_OPEN']
+  ]) {
+    const result = coordinateChiefOfStaff({
+      ...base,
+      issueClaimObservations: [issueClaimObservation(101, issuePatch), issueClaimObservation(102)]
+    });
+    assert.deepEqual(result.scheduled.map(item => item.issueNumber), [102]);
+    assert.deepEqual(result.blockedItems, [{id: 2, issueNumber: 101, reason: expected}]);
+    assert.deepEqual(result.ownerDecisionRequests, []);
+  }
+  const missing = coordinateChiefOfStaff({
+    ...base, issueClaimObservations: [issueClaimObservation(102)]
+  });
+  assert.deepEqual(missing.scheduled.map(item => item.issueNumber), [102]);
+  assert.deepEqual(missing.blockedItems, [
+    {id: 2, issueNumber: 101, reason: 'ISSUE_CLAIM_EVIDENCE_MISSING'}
+  ]);
+});
+
+test('coordinateChiefOfStaff reserves native and uncertain ownership before prioritizing other issues', () => {
+  const base = coordinateFixture();
+  const higherPriority = {
+    ...base.workItems[2], lane: 'api', ownedPaths: ['src/api/other'], priority: 0
+  };
+  for (const [observations, expected] of [
+    [[issueClaimObservation(101, {assignees: ['developer']}), issueClaimObservation(102)],
+      'ISSUE_ALREADY_ASSIGNED'],
+    [[issueClaimObservation(102)], 'ISSUE_CLAIM_EVIDENCE_MISSING']
+  ]) {
+    const result = coordinateChiefOfStaff({
+      ...base, workItems: [base.workItems[0], base.workItems[1], higherPriority],
+      issueClaimObservations: observations
+    });
+    assert.deepEqual(result.scheduled, []);
+    assert.equal(result.blockedItems.find(item => item.issueNumber === 102).reason, 'LANE_OCCUPIED');
+    assert.equal(result.blockedItems.find(item => item.issueNumber === 101).reason, expected);
+  }
+  const overlapping = coordinateChiefOfStaff({
+    ...base,
+    workItems: [
+      base.workItems[0], base.workItems[1],
+      {...higherPriority, lane: 'ui', ownedPaths: ['src/api/nested']}
+    ],
+    issueClaimObservations: [
+      issueClaimObservation(101, {labels: ['claimed']}), issueClaimObservation(102)
+    ]
+  });
+  assert.deepEqual(overlapping.scheduled, []);
+  assert.equal(overlapping.blockedItems.find(item => item.issueNumber === 102).reason, 'OWNERSHIP_OVERLAP');
+});
+
+test('coordinateChiefOfStaff rejects unverified, conflicting, stale, and unsafe issue observations', () => {
+  const base = coordinateFixture();
+  const snapshot = issueClaimObservation(101);
+  assert.equal(coordinateChiefOfStaff({
+    ...base, issueClaimObservations: [{...snapshot, complete: false}]
+  }).reason, 'ISSUE_CLAIM_EVIDENCE_UNVERIFIED');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, issueClaimObservations: [{...snapshot, repositoryId: 8}]
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, issueClaimObservations: [{...snapshot, observedAtMs: 1001}]
+  }).reason, 'STALE_ISSUE_CLAIM_EVIDENCE');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, issueClaimObservations: [{...snapshot, observedAtMs: 989}]
+  }).reason, 'STALE_ISSUE_CLAIM_EVIDENCE');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, issueClaimObservations: [snapshot, snapshot]
+  }).reason, 'DUPLICATE_ISSUE_CLAIM_EVIDENCE');
+  let getterCalled = false;
+  const unsafeIssue = {...snapshot.issue};
+  Object.defineProperty(unsafeIssue, 'assignees', {
+    enumerable: true, get() { getterCalled = true; return []; }
+  });
+  assert.equal(coordinateChiefOfStaff({
+    ...base, issueClaimObservations: [{...snapshot, issue: unsafeIssue}]
+  }).reason, 'INVALID_ISSUE_CLAIM_STATE');
+  assert.equal(getterCalled, false);
+});
+
+test('coordinateChiefOfStaff includes active PR leases and archived terminal issues', () => {
+  const base = coordinateFixture();
+  const pr = pullLease(201, {lane: 'ui', ownedPaths: ['src/ui']});
+  const queue = createInMemoryWorkQueueRefStore(queueState([pr])).readRef();
+  const active = coordinateChiefOfStaff({
+    ...base, claimInventory: {...base.claimInventory, refOid: queue.oid, state: queue.state}
+  });
+  assert.equal(active.availableCapacity, 1);
+  assert.deepEqual(active.scheduled.map(item => item.issueNumber), [101]);
+  assert.deepEqual(active.blockedItems, [{id: 3, issueNumber: 102, reason: 'LANE_OCCUPIED'}]);
+
+  const overlap = coordinateChiefOfStaff({
+    ...base,
+    claimInventory: claimSnapshot(base, [pullLease(201, {
+      lane: 'review', ownedPaths: ['src/api/nested']
+    })])
+  });
+  assert.deepEqual(overlap.scheduled.map(item => item.issueNumber), [102]);
+  assert.deepEqual(overlap.blockedItems, [{id: 2, issueNumber: 101, reason: 'OWNERSHIP_OVERLAP'}]);
+
+  const expired = coordinateChiefOfStaff({
+    ...base,
+    claimInventory: claimSnapshot(base, [pullLease(201, {
+      lane: 'ui', ownedPaths: ['src/ui'], leaseExpiresAtMs: 900
+    })])
+  });
+  assert.deepEqual(expired.scheduled.map(item => item.issueNumber), [101, 102]);
+  assert.deepEqual(expired.expiredClaims, [{
+    workId: `7:pr:201:${head}`, targetType: 'pull_request', issueNumber: null, pullNumber: 201,
+    lane: 'ui', expiredGeneration: 2, minimumNextGeneration: 10
+  }]);
+
+  const archive = [
+    {workId: '7:issue:101', status: 'exhausted'},
+    {workId: `7:pr:201:${head}`, status: 'completed'}
+  ];
+  const archived = coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [], {archivedTerminal: archive})
+  });
+  assert.deepEqual(archived.scheduled.map(item => item.issueNumber), [102]);
+  assert.deepEqual(archived.blockedItems, [{id: 2, issueNumber: 101, reason: 'WORK_TERMINAL'}]);
+});
+
+test('coordinateChiefOfStaff reserves uncertain claim lanes without inventing active ownership', () => {
+  const base = coordinateFixture();
+  const expired = issueLease(103, {lane: 'ui', ownedPaths: ['src/ui'], leaseExpiresAtMs: 900});
+  const uncertain = {
+    ...base, claimInventory: claimSnapshot(base, [expired])
+  };
+  const held = coordinateChiefOfStaff(uncertain);
+  assert.equal(held.availableCapacity, 1);
+  assert.deepEqual(held.scheduled.map(item => item.issueNumber), [101]);
+  assert.deepEqual(held.blockedItems, [{id: 3, issueNumber: 102, reason: 'LANE_OCCUPIED'}]);
+
+  const active = {
+    ...base.workItems[2], id: 4, issueNumber: 103, state: 'active', expectedGeneration: 2
+  };
+  assert.equal(coordinateChiefOfStaff({
+    ...uncertain, workItems: [...base.workItems, active]
+  }).reason, 'ACTIVE_WORK_MISSING_CLAIM');
+  assert.equal(coordinateChiefOfStaff({
+    ...uncertain,
+    issueClaimObservations: [
+      ...base.issueClaimObservations, issueClaimObservation(103, {assignees: ['developer']})
+    ],
+    workItems: [...base.workItems, active]
+  }).reason, 'ACTIVE_WORK_MISSING_CLAIM');
+
+  const cleared = coordinateChiefOfStaff({
+    ...uncertain,
+    issueClaimObservations: [...base.issueClaimObservations, issueClaimObservation(103, {state: 'closed'})]
+  });
+  assert.deepEqual(cleared.scheduled.map(item => item.issueNumber), [101, 102]);
+
+  const closedAssigned = coordinateChiefOfStaff({
+    ...uncertain,
+    issueClaimObservations: [
+      ...base.issueClaimObservations, issueClaimObservation(103, {state: 'closed', assignees: ['developer']})
+    ]
+  });
+  assert.deepEqual(closedAssigned.scheduled.map(item => item.issueNumber), [101]);
+  assert.deepEqual(closedAssigned.blockedItems, [{id: 3, issueNumber: 102, reason: 'LANE_OCCUPIED'}]);
+});
+
+test('coordinateChiefOfStaff rejects malformed or cross-repository queue records', () => {
+  const base = coordinateFixture();
+  let getterCalled = false;
+  const unsafeState = queueState();
+  Object.defineProperty(unsafeState, 'entries', {
+    enumerable: true, get() { getterCalled = true; return []; }
+  });
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: {...base.claimInventory, state: unsafeState}
+  }).reason, 'CLAIM_INVENTORY_UNVERIFIED');
+  assert.equal(getterCalled, false);
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [issueLease(103, {repository: 'other/repo'})])
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [issueLease(103, {
+      claimedAtMs: 995, leaseTtlMs: 1000, leaseExpiresAtMs: 1500,
+      maxExecutionMs: 1000, executionDeadlineMs: 1995
+    })])
+  }).reason, 'INVALID_CLAIM_INVENTORY');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [issueLease(103, {
+      claimedAtMs: 500, leaseExpiresAtMs: 499, executionDeadlineMs: 2500
+    })])
+  }).reason, 'INVALID_CLAIM_INVENTORY');
+  for (const [workId, expected] of [
+    ['8:issue:101', 'REPOSITORY_MISMATCH'],
+    ['7:issue:001', 'INVALID_CLAIM_INVENTORY'],
+    ['7:pr:201:not-a-sha', 'INVALID_CLAIM_INVENTORY']
+  ]) {
+    assert.equal(coordinateChiefOfStaff({
+      ...base, claimInventory: claimSnapshot(base, [], {archivedTerminal: [{workId, status: 'completed'}]})
+    }).reason, expected);
+  }
+  const receipt = {
+    workId: '7:issue:103', repositoryId: 7, targetType: 'issue', runState: 'lease_expired',
+    conclusion: null, previousRunId: 5001, previousRunAttempt: 1, previousGeneration: 1,
+    reclaimedGeneration: 2, attempts: 1, maxAttempts: 2, outcome: 'requeued', reclaimedAtMs: 900
+  };
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [], {recoveryReceipts: [receipt]})
+  }).accepted, true);
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [], {
+      recoveryReceipts: [{...receipt, repositoryId: 8, workId: '8:issue:103'}]
+    })
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [], {
+      recoveryReceipts: [{...receipt, workId: `7:pr:201:${head}`}]
+    })
+  }).reason, 'INVALID_CLAIM_INVENTORY');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [], {
+      recoveryReceipts: [{...receipt, reclaimedAtMs: 991}]
+    })
+  }).reason, 'INVALID_CLAIM_INVENTORY');
+});
+
+test('coordinateChiefOfStaff reports a lower bound rather than predicting CAS generations', async () => {
+  const base = coordinateFixture();
+  const expired = issueLease(103, {lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 900});
+  const refStore = createInMemoryWorkQueueRefStore(queueState([expired]));
+  const queue = refStore.readRef();
+  const plan = coordinateChiefOfStaff({
+    ...base,
+    claimInventory: {...base.claimInventory, refOid: queue.oid, state: queue.state},
+    issueClaimObservations: [...base.issueClaimObservations, issueClaimObservation(103)]
+  });
+  assert.deepEqual(plan.scheduled.map(item => item.minimumNextGeneration), [10, 10]);
+
+  const config = {
+    schemaVersion: 1,
+    project: {key: 'sample', repository: base.repository, defaultBranch: 'main'},
+    execution: {enabled: true, mode: 'shadow', stop: false},
+    limits: {maxConcurrentLanes: 2, leaseMs: 1000, maxAttempts: 2, baseDelayMs: 100, maxDelayMs: 1000},
+    adapters: {workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite'},
+    lanes: [
+      {id: 'api', owners: ['src/api'], prompt: 'docs/api.md'},
+      {id: 'ui', owners: ['src/ui'], prompt: 'docs/ui.md'}
+    ]
+  };
+  const claimed = await claimWorkQueueLease({
+    refStore, config, nowMs: 1000,
+    githubIssue: issueClaimObservation(101).issue,
+    candidate: {
+      targetType: 'issue', repository: base.repository, repositoryId: 7, issueNumber: 101,
+      lane: 'api', ownedPaths: ['src/api'], workerId: 'worker-new', runId: 9001, leaseTtlMs: 1000
+    }
+  });
+  assert.equal(claimed.ok, true);
+  assert.equal(claimed.liveDispatch, false);
+  assert.equal(claimed.lease.generation, 11);
+  assert.ok(claimed.lease.generation > plan.scheduled[0].minimumNextGeneration);
+  assert.notEqual(refStore.readRef().oid, plan.workQueueRefOid);
+});
+
 test('coordinateChiefOfStaff handles duplicate, conflicting, stale, and cross-repository deliveries', () => {
   const base = coordinateFixture();
   assert.equal(coordinateChiefOfStaff({...base, seenDeliveries: [null]}).reason, 'INVALID_DELIVERY');
@@ -490,26 +883,27 @@ test('coordinateChiefOfStaff handles duplicate, conflicting, stale, and cross-re
 
 test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expiry, and non-overlapping ownership', () => {
   const base = coordinateFixture();
-  const makeClaim = patch => ({
-    workId: 'w-1', repositoryId: 7, issueNumber: 101, lane: 'api', ownedPaths: ['src/api'],
-    workerId: 'worker-1', generation: 2, leaseExpiresAtMs: 1200, status: 'leased',
-    githubAssigned: false, hasClaimLabel: false, activeLinkedPr: false, ...patch
-  });
+  const makeClaim = patch => issueLease(patch.issueNumber ?? 101, patch);
 
-  assert.equal(coordinateChiefOfStaff({...base, claims: [null]}).reason, 'INVALID_CLAIM');
-  assert.equal(coordinateChiefOfStaff({...base, claims: [makeClaim({repositoryId: 8})]}).reason, 'REPOSITORY_MISMATCH');
   assert.equal(coordinateChiefOfStaff({
-    ...base, claims: [
-      makeClaim({workId: 'w-1', issueNumber: 101, lane: 'a', ownedPaths: ['src/a']}),
-      makeClaim({workId: 'w-2', issueNumber: 101, lane: 'b', ownedPaths: ['src/b']})
-    ]
-  }).reason, 'DUPLICATE_ACTIVE_ISSUE_CLAIM');
+    ...base, claimInventory: claimSnapshot(base, [null])
+  }).reason, 'CLAIM_INVENTORY_UNVERIFIED');
   assert.equal(coordinateChiefOfStaff({
-    ...base, claims: [makeClaim({workId: 'w-1'}), makeClaim({workId: 'w-2', issueNumber: 103, ownedPaths: ['src/other']})]
+    ...base, claimInventory: claimSnapshot(base, [makeClaim({repositoryId: 8})])
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [makeClaim({status: 'requeued'}), makeClaim({status: 'requeued'})])
+  }).reason, 'CLAIM_INVENTORY_UNVERIFIED');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, claimInventory: claimSnapshot(base, [
+      makeClaim({}), makeClaim({issueNumber: 103, ownedPaths: ['src/other']})
+    ])
   }).reason, 'DUPLICATE_ACTIVE_LANE_CLAIM');
   assert.equal(coordinateChiefOfStaff({
-    ...base, claims: [makeClaim({workId: 'w-1', lane: 'a', ownedPaths: ['src/api']}),
-      makeClaim({workId: 'w-2', issueNumber: 103, lane: 'b', ownedPaths: ['src/api/sub']})]
+    ...base, claimInventory: claimSnapshot(base, [
+      makeClaim({lane: 'a', ownedPaths: ['src/api']}),
+      makeClaim({issueNumber: 103, lane: 'b', ownedPaths: ['src/api/sub']})
+    ])
   }).reason, 'ACTIVE_OWNERSHIP_OVERLAP');
 
   // Exercise terminal claim (including cancelled claim that still has an active linked PR),
@@ -518,14 +912,20 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   const scenario = {
     ...base,
     policy: {...base.policy, maxConcurrentItems: 6},
-    claims: [
-      makeClaim({workId: 'w-term', issueNumber: 103, lane: 'docs', ownedPaths: ['docs'], status: 'completed'}),
-      makeClaim({workId: 'w-term-pr', issueNumber: 109, lane: 'cancelled-pr', ownedPaths: ['src/cancelled'], status: 'cancelled', activeLinkedPr: true}),
-      makeClaim({workId: 'w-active', issueNumber: 104, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500}),
-      makeClaim({workId: 'w-native', issueNumber: 105, lane: 'sec', ownedPaths: ['sec'], status: 'requeued', githubAssigned: true}),
-      makeClaim({workId: 'w-exp', issueNumber: 101, lane: 'api', ownedPaths: ['src/api'], generation: 3, leaseExpiresAtMs: 900}),
-      makeClaim({workId: 'w-stale', issueNumber: 106, lane: 'data', ownedPaths: ['data'], status: 'requeued', generation: 4}),
-      makeClaim({workId: 'w-ahead', issueNumber: 110, lane: 'ahead', ownedPaths: ['src/ahead'], status: 'requeued', generation: 3})
+    claimInventory: claimSnapshot(base, [
+      makeClaim({issueNumber: 103, lane: 'docs', ownedPaths: ['docs'], status: 'completed'}),
+      makeClaim({issueNumber: 109, lane: 'cancelled-pr', ownedPaths: ['src/cancelled'], status: 'cancelled'}),
+      makeClaim({issueNumber: 104, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500}),
+      makeClaim({issueNumber: 105, lane: 'sec', ownedPaths: ['sec'], status: 'requeued'}),
+      makeClaim({issueNumber: 101, lane: 'api', ownedPaths: ['src/api'], generation: 3, leaseExpiresAtMs: 900}),
+      makeClaim({issueNumber: 106, lane: 'data', ownedPaths: ['data'], status: 'requeued', generation: 4}),
+      makeClaim({issueNumber: 110, lane: 'ahead', ownedPaths: ['src/ahead'], status: 'requeued', generation: 3})
+    ]),
+    issueClaimObservations: [
+      ...[100, 101, 102, 103, 104, 106, 107, 108, 110, 111]
+        .map(number => issueClaimObservation(number)),
+      issueClaimObservation(105, {assignees: ['developer']}),
+      issueClaimObservation(109, {openLinkedPullRequests: [{number: 201, isDraft: false}]})
     ],
     workItems: [
       {
@@ -587,10 +987,10 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   };
   const out = coordinateChiefOfStaff(scenario);
   assert.equal(out.accepted, true);
-  assert.deepEqual(out.scheduled.map(i => ({issueNumber: i.issueNumber, nextGeneration: i.nextGeneration})),
-    [{issueNumber: 101, nextGeneration: 4}]);
+  assert.deepEqual(out.scheduled.map(i => ({issueNumber: i.issueNumber, minimumNextGeneration: i.minimumNextGeneration})),
+    [{issueNumber: 101, minimumNextGeneration: 10}]);
   assert.equal(out.expiredClaims.length, 1);
-  assert.equal(out.expiredClaims[0].nextGeneration, 4);
+  assert.equal(out.expiredClaims[0].minimumNextGeneration, 10);
   const blockedByIssue = Object.fromEntries(out.blockedItems.map(item => [item.issueNumber, item.reason]));
   assert.equal(blockedByIssue[100], 'CLOSED_NOT_VERIFIED_ACCEPTED');
   assert.equal(blockedByIssue[102], 'LANE_OCCUPIED');
@@ -607,7 +1007,9 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   const deducted = coordinateChiefOfStaff({
     ...base,
     policy: {...base.policy, maxConcurrentItems: 2},
-    claims: [makeClaim({workId: 'w-disjoint', issueNumber: 200, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})]
+    claimInventory: claimSnapshot(base, [
+      makeClaim({issueNumber: 200, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})
+    ])
   });
   assert.equal(deducted.accepted, true);
   assert.equal(deducted.availableCapacity, 1);
@@ -618,7 +1020,7 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   const activeWorkItem = {
     id: 4, issueNumber: 201, lane: 'infra', ownedPaths: ['infra'], priority: 0,
     state: 'active', dependencies: [], requiresOwnerApproval: false,
-    reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-c', expectedGeneration: 0
+    reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-c', expectedGeneration: 2
   };
   assert.equal(coordinateChiefOfStaff({
     ...base,
@@ -626,36 +1028,53 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   }).reason, 'ACTIVE_WORK_MISSING_CLAIM');
   assert.equal(coordinateChiefOfStaff({
     ...base,
-    claims: [makeClaim({workId: 'w-mismatch', issueNumber: 201, lane: 'ops', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})],
+    claimInventory: claimSnapshot(base, [
+      makeClaim({issueNumber: 201, lane: 'ops', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})
+    ]),
     workItems: [...base.workItems, activeWorkItem]
   }).reason, 'ACTIVE_WORK_CLAIM_MISMATCH');
   assert.equal(coordinateChiefOfStaff({
     ...base,
-    claims: [makeClaim({workId: 'w-mismatch-path', issueNumber: 201, lane: 'infra', ownedPaths: ['infra/other'], leaseExpiresAtMs: 1500})],
+    claimInventory: claimSnapshot(base, [
+      makeClaim({issueNumber: 201, lane: 'infra', ownedPaths: ['infra/other'], leaseExpiresAtMs: 1500})
+    ]),
     workItems: [...base.workItems, activeWorkItem]
   }).reason, 'ACTIVE_WORK_CLAIM_MISMATCH');
   const activeMatched = coordinateChiefOfStaff({
     ...base,
     policy: {...base.policy, maxConcurrentItems: 2},
-    claims: [makeClaim({workId: 'w-match', issueNumber: 201, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})],
+    claimInventory: claimSnapshot(base, [
+      makeClaim({issueNumber: 201, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})
+    ]),
     workItems: [...base.workItems, activeWorkItem]
   });
   assert.equal(activeMatched.accepted, true);
   assert.equal(activeMatched.availableCapacity, 1);
   assert.deepEqual(activeMatched.scheduled.map(i => i.issueNumber), [101]);
+  assert.equal(coordinateChiefOfStaff({
+    ...base,
+    claimInventory: claimSnapshot(base, [
+      makeClaim({issueNumber: 201, lane: 'infra', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})
+    ]),
+    workItems: [...base.workItems, {...activeWorkItem, expectedGeneration: 1}]
+  }).reason, 'ACTIVE_WORK_STALE_GENERATION');
 
   // Active claim path matching compares set membership regardless of array order, while rejecting size mismatches.
   const activeReordered = coordinateChiefOfStaff({
     ...base,
     policy: {...base.policy, maxConcurrentItems: 2},
-    claims: [makeClaim({workId: 'w-reorder', issueNumber: 201, lane: 'infra', ownedPaths: ['ops', 'infra'], leaseExpiresAtMs: 1500})],
+    claimInventory: claimSnapshot(base, [
+      makeClaim({issueNumber: 201, lane: 'infra', ownedPaths: ['ops', 'infra'], leaseExpiresAtMs: 1500})
+    ]),
     workItems: [...base.workItems, {...activeWorkItem, ownedPaths: ['infra', 'ops']}]
   });
   assert.equal(activeReordered.accepted, true);
   assert.equal(activeReordered.availableCapacity, 1);
   assert.equal(coordinateChiefOfStaff({
     ...base,
-    claims: [makeClaim({workId: 'w-size', issueNumber: 201, lane: 'infra', ownedPaths: ['infra', 'ops'], leaseExpiresAtMs: 1500})],
+    claimInventory: claimSnapshot(base, [
+      makeClaim({issueNumber: 201, lane: 'infra', ownedPaths: ['infra', 'ops'], leaseExpiresAtMs: 1500})
+    ]),
     workItems: [...base.workItems, activeWorkItem]
   }).reason, 'ACTIVE_WORK_CLAIM_MISMATCH');
 });

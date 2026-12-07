@@ -75,12 +75,40 @@ enforcing:
   fails closed (`DELIVERY_CONFLICT`) when a duplicate ID has a conflicting
   kind, subject, or head.
 - **Non-overlapping ownership and durable claim fencing:** Tracks unexpired
-  durable leases, GitHub-native universal claim signals (`githubAssigned`,
-  `hasClaimLabel`, `activeLinkedPr` per `#194`), terminal claim receipts
-  (`WORK_TERMINAL`), expired lease generation advancement (`expiredClaims` with
-  `nextGeneration = expiredGeneration + 1`), stale worker fencing
-  (`STALE_GENERATION_FENCE`), and disjoint lanes and normalized path prefixes
-  (`LANE_OCCUPIED`, `OWNERSHIP_OVERLAP`, `ACTIVE_OWNERSHIP_OVERLAP`).
+  issue and PR leases, GitHub-native claim signals (assignees, claim labels,
+  and open linked PRs per `#194`), archived terminal issue claims
+  (`WORK_TERMINAL`), stale worker fencing (`STALE_GENERATION_FENCE`), and
+  disjoint lanes and normalized path prefixes (`LANE_OCCUPIED`,
+  `OWNERSHIP_OVERLAP`, `ACTIVE_OWNERSHIP_OVERLAP`). The queue's
+  `nextGeneration` is repository-wide. The plan reports it as
+  `workQueueNextGeneration` and as the `minimumNextGeneration` for each
+  scheduled item or expired claim; these are lower bounds, not allocated lease
+  generations. CAS may advance the counter while fencing other expired leases.
+  An item marked active requires a matching unexpired durable lease and exact
+  generation (`ACTIVE_WORK_STALE_GENERATION`); a native GitHub claim alone does
+  not establish that ownership.
+- **Fresh claim inventories before scheduling:** Requires a complete
+  `claimInventory` containing `repositoryId`, `ref`, `refOid`, `observedAtMs`,
+  `complete: true`, and the full `work-queue-cas.mjs` queue `state`, including
+  its entries, recovery receipts, and any `archivedTerminal` entries. The ref
+  must be `refs/heads/work-queue` with a nonzero commit OID. Each
+  `issueClaimObservations` entry contains `repositoryId`, `observedAtMs`,
+  `complete: true`, and an `issue` with `number`, `state`, `assignees`,
+  `labels`, and `openLinkedPullRequests` (`number`, `isDraft`, and optional
+  `state`). Observations must be no older than the lesser of `maxAgeMs` and
+  60 seconds; each issue observation must be at least as recent as the queue
+  observation. Missing evidence for a candidate blocks that item. A native
+  claim, or missing evidence for a queue issue or non-accepted work item,
+  conservatively reserves its lane, paths, and capacity before prioritization;
+  missing evidence does not prove active ownership. A missing, incomplete,
+  stale, malformed, or cross-repository queue inventory fails the plan closed. A
+  current issue assignment, active claim label, open linked draft or ready PR,
+  or closed issue cannot be scheduled, even if the queue is empty. Duplicate
+  work IDs and an exhausted queue generation fail closed. A stamped
+  expired bot claim is not reclaimed by this coordinator; it remains blocked
+  until the separate fenced reclamation protocol verifies the same harness.
+  The resulting `workQueueRefOid` and `issueClaimObservedAtMs` identify the
+  snapshots used for the shadow plan, not permission to dispatch.
 - **Approval and independent review boundaries:** Rejects non-human approvals
   (`NON_HUMAN_APPROVAL_FORBIDDEN`), unauthorized approvers
   (`UNAUTHORIZED_APPROVER`), self-approvals (`SELF_APPROVAL_FORBIDDEN`),
@@ -94,7 +122,16 @@ enforcing:
   an unrevoked exact-head human approval (`APPROVAL_REQUIRED` /
   `APPROVAL_REVOKED`). Closed issues without verified acceptance
   (`closed-unverified`) never satisfy dependencies and emit
-  `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests.
+  `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests. A policy disabling
+  independent review is invalid.
+
+The inventory fields are caller assertions, not authenticated GitHub reads or
+proof that the queue state matches its ref OID or that issue and work-item
+inventories were complete. A future hosted adapter must independently verify
+repository identity, ref provenance, trusted time, and pagination, then
+re-read issue state and fence the queue ref immediately before any separately
+authorized dispatch. An empty list after a failed read is never evidence of an
+empty inventory.
 
 ### 4. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
 

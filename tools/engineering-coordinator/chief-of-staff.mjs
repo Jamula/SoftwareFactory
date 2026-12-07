@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 import {PROTECTED_CONTROL_PLANE_PREFIXES} from '../engineering-factory/automode-enqueuer.mjs';
+import {evaluateGitHubIssueSignals, snapshotWorkQueueState} from './work-queue-cas.mjs';
 
 export const CHIEF_OF_STAFF_CONTRACT_VERSION = 1;
 export const EXPLORATORY_FORECAST_MIN_SAMPLES = 5;
@@ -14,6 +15,8 @@ export const CHIEF_OF_STAFF_HOSTED_BLOCKERS = Object.freeze([
 
 const MAX_AGE_MS = 86400000;
 const MAX_EXECUTION_MS = 10800000;
+const MAX_CLAIM_EVIDENCE_AGE_MS = 60000;
+const MAX_ISSUE_CLAIM_OBSERVATIONS = 250 + 128;
 const kinds = new Set(['priority', 'milestone', 'ownership', 'dependency', 'blocker',
   'decision', 'evidence', 'approval']);
 const sources = new Set(['issue', 'pull', 'milestone', 'repository']);
@@ -21,7 +24,6 @@ const trustedWriterSources = new Set(['trusted-default-branch-workflow']);
 const trustedActorTypes = new Set(['github-actions', 'owner-approved-bot']);
 const hintSources = new Set(['session-summary', 'copilot-memory']);
 const deliveryKinds = new Set(['issue', 'pull', 'review', 'check', 'main', 'manual']);
-const claimStatuses = new Set(['leased', 'requeued', 'completed', 'cancelled', 'exhausted']);
 const terminalClaimStatuses = new Set(['completed', 'cancelled', 'exhausted']);
 const workStates = new Set(['ready', 'active', 'blocked', 'accepted', 'closed-unverified']);
 const reviewStates = new Set([
@@ -48,10 +50,8 @@ const policyKeys = [
 const policyWithProtectedKeys = [...policyKeys, 'protectedPaths'];
 const deliveryKeys = ['deliveryId', 'repositoryId', 'kind', 'subjectId', 'headSha', 'receivedAtMs'];
 const seenDeliveryKeys = ['deliveryId', 'repositoryId', 'kind', 'subjectId', 'headSha'];
-const claimKeys = [
-  'workId', 'repositoryId', 'issueNumber', 'lane', 'ownedPaths', 'workerId',
-  'generation', 'leaseExpiresAtMs', 'status', 'githubAssigned', 'hasClaimLabel', 'activeLinkedPr'
-];
+const claimInventoryKeys = ['repositoryId', 'ref', 'refOid', 'observedAtMs', 'complete', 'state'];
+const issueClaimObservationKeys = ['repositoryId', 'observedAtMs', 'complete', 'issue'];
 const approvalKeys = [
   'approvalId', 'repositoryId', 'action', 'subjectId', 'headSha',
   'approver', 'actorType', 'authorLogin', 'state', 'approvedAtMs'
@@ -128,6 +128,17 @@ const denied = reason => Object.freeze({shadow: true, accepted: false, reason,
 const decisionRequest = (code, repositoryId, subjectId, headSha, actionRequired) => Object.freeze({
   code, repositoryId, subjectId, headSha, actionRequired
 });
+
+function parseQueueWorkId(workId, repositoryId) {
+  const parts = workId.split(':');
+  if (parts[0] !== String(repositoryId)) return null;
+  const number = Number(parts[2]);
+  if (!positive(number) || String(number) !== parts[2]) return null;
+  if (parts[1] === 'issue' && parts.length === 3) return {targetType: 'issue', number};
+  if (parts[1] === 'pr' && parts.length === 4 && sha(parts[3], 40))
+    return {targetType: 'pull_request', number};
+  return null;
+}
 
 function computeHandoffDigest(payload) {
   return createHash('sha256').update(JSON.stringify({
@@ -432,11 +443,13 @@ export function coordinateChiefOfStaff(input) {
   });
 
   if (!shape(input, ['repositoryId', 'repository', 'authorizedRepositoryIds', 'headSha', 'nowMs',
-    'maxAgeMs', 'policy', 'deliveries', 'seenDeliveries', 'claims', 'approvals', 'workItems']) ||
+    'maxAgeMs', 'policy', 'deliveries', 'seenDeliveries', 'claimInventory',
+    'issueClaimObservations', 'approvals', 'workItems']) ||
       !positive(input.repositoryId) || !repoName(input.repository) || !sha(input.headSha, 40) ||
       !time(input.nowMs) || !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS ||
       !dense(input.deliveries, 128) || !dense(input.seenDeliveries, 250) ||
-      !dense(input.claims, 128) || !dense(input.approvals, 128) || !dense(input.workItems, 128))
+      !dense(input.issueClaimObservations, MAX_ISSUE_CLAIM_OBSERVATIONS) ||
+      !dense(input.approvals, 128) || !dense(input.workItems, 128))
     return fail('INVALID_CONTEXT');
 
   const authError = validateRepositoryAuth(input.repositoryId, input.authorizedRepositoryIds);
@@ -447,7 +460,7 @@ export function coordinateChiefOfStaff(input) {
   if ((!hasProtectedPaths && !shape(policy, policyKeys)) || typeof policy.enabled !== 'boolean' ||
       typeof policy.stop !== 'boolean' || !positive(policy.maxConcurrentItems) ||
       policy.maxConcurrentItems > 16 || !positive(policy.maxExecutionMs) ||
-      policy.maxExecutionMs > MAX_EXECUTION_MS || typeof policy.requireIndependentReview !== 'boolean' ||
+      policy.maxExecutionMs > MAX_EXECUTION_MS || policy.requireIndependentReview !== true ||
       !dense(policy.allowedApprovers, 32) || policy.allowedApprovers.length === 0 ||
       !policy.allowedApprovers.every(login) ||
       new Set(policy.allowedApprovers.map(user => user.toLowerCase())).size !== policy.allowedApprovers.length ||
@@ -468,6 +481,40 @@ export function coordinateChiefOfStaff(input) {
       decisionRequest(budgetCheck.reason, repositoryId, 0, headSha,
         'Verify included-only $0 overage budget hard-stop before coordinating work')
     ]);
+
+  const {claimInventory} = input;
+  if (!shape(claimInventory, claimInventoryKeys) || !positive(claimInventory.repositoryId) ||
+      claimInventory.ref !== 'refs/heads/work-queue' || !sha(claimInventory.refOid, 40) ||
+      claimInventory.refOid === '0'.repeat(40) || !time(claimInventory.observedAtMs) ||
+      claimInventory.complete !== true)
+    return fail('CLAIM_INVENTORY_UNVERIFIED');
+  if (claimInventory.repositoryId !== repositoryId) return fail('REPOSITORY_MISMATCH');
+  const claimMaxAge = Math.min(maxAgeMs, MAX_CLAIM_EVIDENCE_AGE_MS);
+  if (!fresh(claimInventory.observedAtMs, nowMs, claimMaxAge))
+    return fail('STALE_CLAIM_INVENTORY');
+  const queueState = snapshotWorkQueueState(claimInventory.state);
+  if (queueState === null) return fail('CLAIM_INVENTORY_UNVERIFIED');
+  if (queueState.nextGeneration === Number.MAX_SAFE_INTEGER)
+    return fail('CLAIM_GENERATION_EXHAUSTED');
+
+  const issueClaimChecks = new Map();
+  for (const observation of input.issueClaimObservations) {
+    if (!shape(observation, issueClaimObservationKeys) || !positive(observation.repositoryId) ||
+        !time(observation.observedAtMs) || observation.complete !== true)
+      return fail('ISSUE_CLAIM_EVIDENCE_UNVERIFIED');
+    if (observation.repositoryId !== repositoryId) return fail('REPOSITORY_MISMATCH');
+    if (!fresh(observation.observedAtMs, nowMs, claimMaxAge) ||
+        observation.observedAtMs < claimInventory.observedAtMs)
+      return fail('STALE_ISSUE_CLAIM_EVIDENCE');
+    const check = evaluateGitHubIssueSignals(observation.issue);
+    if (check.reason === 'INVALID_ISSUE_CLAIM_STATE') return fail(check.reason);
+    const issueNumber = observation.issue.number;
+    if (issueClaimChecks.has(issueNumber)) return fail('DUPLICATE_ISSUE_CLAIM_EVIDENCE');
+    const nativeCheck = observation.issue.state === 'closed'
+      ? evaluateGitHubIssueSignals({...observation.issue, state: 'open'})
+      : check;
+    issueClaimChecks.set(issueNumber, {check, nativeCheck, observedAtMs: observation.observedAtMs});
+  }
 
   const seenDeliveries = new Map();
   for (const prior of input.seenDeliveries) {
@@ -510,37 +557,60 @@ export function coordinateChiefOfStaff(input) {
   const terminalIssues = new Set();
   const latestGenerationByIssue = new Map();
   const expiredClaims = [];
-  for (const claim of input.claims) {
-    if (!shape(claim, claimKeys) || !token(claim.workId) || !positive(claim.repositoryId) ||
-        !positive(claim.issueNumber) || !laneId(claim.lane) || !pathSet(claim.ownedPaths) ||
-        !token(claim.workerId) || !positive(claim.generation) || !time(claim.leaseExpiresAtMs) ||
-        !claimStatuses.has(claim.status) || typeof claim.githubAssigned !== 'boolean' ||
-        typeof claim.hasClaimLabel !== 'boolean' || typeof claim.activeLinkedPr !== 'boolean')
-      return fail('INVALID_CLAIM');
-    if (claim.repositoryId !== repositoryId) return fail('REPOSITORY_MISMATCH');
-    const prevGen = latestGenerationByIssue.get(claim.issueNumber) ?? 0;
-    if (claim.generation > prevGen) latestGenerationByIssue.set(claim.issueNumber, claim.generation);
-    if (terminalClaimStatuses.has(claim.status)) terminalIssues.add(claim.issueNumber);
-    const nativeClaim = claim.githubAssigned || claim.hasClaimLabel || claim.activeLinkedPr;
+  let activeReservationCount = 0;
+  for (const archived of queueState.archivedTerminal ?? []) {
+    if (!archived.workId.startsWith(`${repositoryId}:`)) return fail('REPOSITORY_MISMATCH');
+    const parsed = parseQueueWorkId(archived.workId, repositoryId);
+    if (!parsed) return fail('INVALID_CLAIM_INVENTORY');
+    if (parsed.targetType === 'issue') terminalIssues.add(parsed.number);
+  }
+  for (const receipt of queueState.recoveryReceipts) {
+    if (receipt.repositoryId !== repositoryId ||
+        !receipt.workId.startsWith(`${repositoryId}:`)) return fail('REPOSITORY_MISMATCH');
+    const parsed = parseQueueWorkId(receipt.workId, repositoryId);
+    if (!parsed || parsed.targetType !== receipt.targetType ||
+        receipt.reclaimedAtMs > claimInventory.observedAtMs) return fail('INVALID_CLAIM_INVENTORY');
+  }
+  for (const claim of queueState.entries) {
+    if (claim.repositoryId !== repositoryId ||
+        claim.repository.toLowerCase() !== repository.toLowerCase()) return fail('REPOSITORY_MISMATCH');
+    if (claim.claimedAtMs > claimInventory.observedAtMs ||
+        claim.leaseExpiresAtMs < claim.claimedAtMs) return fail('INVALID_CLAIM_INVENTORY');
+    const isIssue = claim.targetType === 'issue';
+    const observation = isIssue ? issueClaimChecks.get(claim.issueNumber) : undefined;
+    if (isIssue) {
+      latestGenerationByIssue.set(claim.issueNumber, claim.generation);
+      if (terminalClaimStatuses.has(claim.status)) terminalIssues.add(claim.issueNumber);
+    }
+    const nativeClaim = observation !== undefined && !observation.nativeCheck.ok;
+    const missingNativeEvidence = isIssue && observation === undefined;
     const leaseActive = claim.status === 'leased' && claim.leaseExpiresAtMs > nowMs;
     if (claim.status === 'leased' && claim.leaseExpiresAtMs <= nowMs) {
       expiredClaims.push(Object.freeze({
         workId: claim.workId,
+        targetType: claim.targetType,
         issueNumber: claim.issueNumber,
+        pullNumber: claim.pullNumber,
         lane: claim.lane,
         expiredGeneration: claim.generation,
-        nextGeneration: claim.generation + 1
+        minimumNextGeneration: queueState.nextGeneration
       }));
     }
-    if (leaseActive || nativeClaim) {
-      if (activeIssueClaims.has(claim.issueNumber)) return fail('DUPLICATE_ACTIVE_ISSUE_CLAIM');
+    if (leaseActive || nativeClaim || missingNativeEvidence) {
       if (activeLanes.has(claim.lane)) return fail('DUPLICATE_ACTIVE_LANE_CLAIM');
       if (claim.ownedPaths.some(p => activeOwnedPaths.some(existing => overlaps(p, existing))))
         return fail('ACTIVE_OWNERSHIP_OVERLAP');
       activeLanes.add(claim.lane);
       activeOwnedPaths.push(...claim.ownedPaths);
-      activeIssueClaims.set(claim.issueNumber, leaseActive ? 'CLAIM_HELD' : 'NATIVE_CLAIM_ACTIVE');
-      activeClaimByIssue.set(claim.issueNumber, {lane: claim.lane, ownedPaths: claim.ownedPaths});
+      activeReservationCount++;
+      if (isIssue) {
+        activeIssueClaims.set(claim.issueNumber, leaseActive ? 'CLAIM_HELD' :
+          missingNativeEvidence ? 'ISSUE_CLAIM_EVIDENCE_MISSING' : 'NATIVE_CLAIM_ACTIVE');
+        if (leaseActive)
+          activeClaimByIssue.set(claim.issueNumber, {
+            lane: claim.lane, ownedPaths: claim.ownedPaths, generation: claim.generation
+          });
+      }
     }
   }
 
@@ -648,6 +718,17 @@ export function coordinateChiefOfStaff(input) {
     if (claim.lane !== item.lane || claimPaths.size !== item.ownedPaths.length ||
         !item.ownedPaths.every(p => claimPaths.has(p)))
       return fail('ACTIVE_WORK_CLAIM_MISMATCH');
+    if (item.expectedGeneration !== claim.generation) return fail('ACTIVE_WORK_STALE_GENERATION');
+  }
+
+  for (const item of input.workItems) {
+    if (activeIssueClaims.has(item.issueNumber)) continue;
+    const observation = issueClaimChecks.get(item.issueNumber);
+    if ((!observation && item.state === 'accepted') || (observation && observation.nativeCheck.ok))
+      continue;
+    activeLanes.add(item.lane);
+    activeOwnedPaths.push(...item.ownedPaths);
+    activeReservationCount++;
   }
 
   const acceptedIds = new Set(input.workItems.filter(i => i.state === 'accepted').map(i => i.id));
@@ -655,7 +736,7 @@ export function coordinateChiefOfStaff(input) {
     .filter(item => item.state === 'ready')
     .sort((left, right) => left.priority - right.priority || left.issueNumber - right.issueNumber);
 
-  const remainingPolicySlots = Math.max(0, policy.maxConcurrentItems - activeIssueClaims.size);
+  const remainingPolicySlots = Math.max(0, policy.maxConcurrentItems - activeReservationCount);
   const capacity = Math.min(remainingPolicySlots, budgetCheck.available);
   const scheduled = [];
   const blockedItems = [];
@@ -719,6 +800,15 @@ export function coordinateChiefOfStaff(input) {
         item.prHeadSha ?? headSha);
       continue;
     }
+    const issueClaim = issueClaimChecks.get(item.issueNumber);
+    if (!issueClaim) {
+      block('ISSUE_CLAIM_EVIDENCE_MISSING');
+      continue;
+    }
+    if (!issueClaim.check.ok) {
+      block(issueClaim.check.reason);
+      continue;
+    }
     if (activeLanes.has(item.lane)) {
       block('LANE_OCCUPIED');
       continue;
@@ -739,7 +829,8 @@ export function coordinateChiefOfStaff(input) {
       lane: item.lane,
       priority: item.priority,
       ownedPaths: Object.freeze([...item.ownedPaths]),
-      nextGeneration: latestGen + 1
+      issueClaimObservedAtMs: issueClaim.observedAtMs,
+      minimumNextGeneration: queueState.nextGeneration
     }));
   }
 
@@ -754,6 +845,8 @@ export function coordinateChiefOfStaff(input) {
     repositoryId,
     repository,
     headSha,
+    workQueueRefOid: claimInventory.refOid,
+    workQueueNextGeneration: queueState.nextGeneration,
     availableCapacity: capacity,
     scheduled: Object.freeze(scheduled),
     blockedItems: Object.freeze(blockedItems),

@@ -348,6 +348,10 @@ function freezeValidatedState(state) {
   return Object.freeze(frozen);
 }
 
+export function snapshotWorkQueueState(state) {
+  return freezeValidatedState(state);
+}
+
 function computeStateOid(previousOid, state) {
   return createHash('sha256')
     .update(`${previousOid}:${JSON.stringify(state)}`, 'utf8')
