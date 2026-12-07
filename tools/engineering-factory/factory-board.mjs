@@ -50,6 +50,19 @@ export const CANONICAL_MILESTONES = Object.freeze([
 export const PR_TIMEFRAMES = Object.freeze(["7d", "30d", "90d", "all"]);
 export const DEFAULT_PR_TIMEFRAME = "7d";
 export const MIN_FORECAST_VELOCITY_SAMPLES = 5;
+export const DEFAULT_MAX_ATTENTION_ITEMS = 8;
+export const ATTENTION_PRIORITY_ORDER = Object.freeze([
+  "spend-violation",
+  "gate-violation",
+  "main-ci-fail",
+  "pr-ci-fail",
+  "pr-merge-conflict",
+  "pr-changes-requested",
+  "pr-review-required",
+  "issue-label-attention",
+]);
+export const ATTENTION_ISSUE_LABEL_PATTERN =
+  /^(?:blocked|blocker|needs[-_ ]?(?:attention|decision|human|input|owner|approval|triage)|decision[-_ ]?(?:needed|required)|action[-_ ]?required|awaiting[-_ ]?(?:decision|human|input|owner|approval)|owner[-_ ]?(?:action|decision|approval)|escalat(?:ed|ion)|status\s*[:/-]\s*(?:blocked|needs[-_ ]?(?:attention|decision|human|input|owner|approval|triage)))$/i;
 export const BOARD_KPI_SLOS = Object.freeze({
   defaultRepo: DEFAULT_REPO,
   defaultRepoId: FACTORY_REPOSITORY_ID,
@@ -406,6 +419,7 @@ function isValidNormalizedCi(ci) {
     !nonNegInt(ci.failed) ||
     !nonNegInt(ci.pending) ||
     typeof ci.truncated !== "boolean" ||
+    (ci.inventoryIncomplete !== undefined && typeof ci.inventoryIncomplete !== "boolean") ||
     ci.passed + ci.failed + ci.pending > ci.total
   ) {
     return false;
@@ -423,6 +437,7 @@ function isRollupInventoryComplete(ci) {
   return (
     Boolean(ci) &&
     ci.truncated === false &&
+    ci.inventoryIncomplete === false &&
     ci.total > 0 &&
     ci.passed + ci.failed + ci.pending === ci.total
   );
@@ -1681,7 +1696,7 @@ function parseAggregateCheckState(raw) {
 
 export function normalizeCheckRollup(rollup) {
   if (!rollup || typeof rollup !== "object") {
-    return { state: "UNKNOWN", total: 0, passed: 0, failed: 0, pending: 0, truncated: false };
+    return { state: "UNKNOWN", total: 0, passed: 0, failed: 0, pending: 0, truncated: false, inventoryIncomplete: true };
   }
   const aggregateState = parseAggregateCheckState(rollup.state);
   const contexts = Array.isArray(rollup.contexts) ? rollup.contexts : null;
@@ -1699,6 +1714,7 @@ export function normalizeCheckRollup(rollup) {
       failed: 0,
       pending: 0,
       truncated,
+      inventoryIncomplete: contexts === null || reportedTotal === null || reportedTotal !== contexts.length,
     };
   }
 
@@ -1738,7 +1754,9 @@ export function normalizeCheckRollup(rollup) {
   }
 
   const counted = passed + failed + pending;
-  const total = reportedTotal !== null && reportedTotal > counted ? reportedTotal : counted;
+  const total = Math.max(reportedTotal ?? 0, contexts.length);
+  const inventoryIncomplete =
+    reportedTotal === null || reportedTotal !== contexts.length || unrecognized > 0;
   if (counted === 0) {
     return {
       state: aggregateState ?? "UNKNOWN",
@@ -1747,10 +1765,11 @@ export function normalizeCheckRollup(rollup) {
       failed: 0,
       pending: 0,
       truncated,
+      inventoryIncomplete,
     };
   }
 
-  const incomplete = truncated || unrecognized > 0 || counted < total;
+  const incomplete = truncated || inventoryIncomplete || counted < total;
   let state;
   if (failed > 0 || aggregateState === "FAIL") {
     state = "FAIL";
@@ -1761,7 +1780,7 @@ export function normalizeCheckRollup(rollup) {
   } else {
     state = "PASS";
   }
-  return { state, total, passed, failed, pending, truncated };
+  return { state, total, passed, failed, pending, truncated, inventoryIncomplete };
 }
 
 export function normalizeReviewStatus(reviewDecision, reviews) {
@@ -2059,6 +2078,10 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
     const labels = Array.isArray(item.labels)
       ? item.labels.filter((name) => typeof name === "string")
       : [];
+    const labelsIncomplete =
+      (item.labelsIncomplete !== undefined && item.labelsIncomplete !== false) ||
+      !Array.isArray(item.labels) ||
+      labels.length !== item.labels.length;
     const assignees = Array.isArray(item.assignees)
       ? item.assignees.filter((login) => typeof login === "string" && login.length > 0)
       : [];
@@ -2078,6 +2101,7 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
       assignees,
       labels,
       labelsTruncated,
+      labelsIncomplete,
       milestoneTitle,
       milestoneNumber,
       stepId: extractMilestoneStep(item.title).stepId,
@@ -2670,9 +2694,7 @@ function addGraphqlIssueNodes(issueMap, bucket) {
               .map((a) => a?.login)
               .filter((login) => typeof login === "string" && login.length > 0)
           : [],
-        labels: Array.isArray(node.labels?.nodes)
-          ? node.labels.nodes.map((l) => l?.name).filter((n) => typeof n === "string")
-          : [],
+        labels: Array.isArray(node.labels?.nodes) ? node.labels.nodes.map((l) => l?.name) : null,
         labelsTruncated: node.labels?.pageInfo?.hasNextPage === true,
         milestoneNumber: node.milestone?.number ?? null,
         milestoneTitle: node.milestone?.title ?? null,
@@ -2808,7 +2830,7 @@ function mapGraphqlClosingRefs(nodes) {
       ? {
           state: commitRollup.state,
           totalCount: commitRollup.contexts?.totalCount,
-          truncated: commitRollup.contexts?.pageInfo?.hasNextPage === true,
+          truncated: commitRollup.contexts?.pageInfo?.hasNextPage !== false,
           contexts: Array.isArray(commitRollup.contexts?.nodes) ? commitRollup.contexts.nodes : [],
         }
       : null;
@@ -2884,7 +2906,7 @@ function mapGraphqlClosingRefs(nodes) {
             ? {
                 state: defaultBranchRollup.state,
                 totalCount: defaultBranchRollup.contexts?.totalCount,
-                truncated: defaultBranchRollup.contexts?.pageInfo?.hasNextPage === true,
+                truncated: defaultBranchRollup.contexts?.pageInfo?.hasNextPage !== false,
                 contexts: Array.isArray(defaultBranchRollup.contexts?.nodes)
                   ? defaultBranchRollup.contexts.nodes
                   : [],
@@ -2916,11 +2938,11 @@ export function combineRestChecksAndStatus(checksPayload, statusPayload) {
   const checksComplete =
     checksValid &&
     Number.isSafeInteger(checksPayload.total_count) &&
-    checksPayload.total_count <= checkRuns.length;
+    checksPayload.total_count === checkRuns.length;
   const statusComplete =
     statusValid &&
     Number.isSafeInteger(statusPayload.total_count) &&
-    statusPayload.total_count <= statuses.length;
+    statusPayload.total_count === statuses.length;
   const legacyAggregate =
     statusValid &&
     Number.isSafeInteger(statusPayload.total_count) &&
@@ -3184,8 +3206,8 @@ export async function fetchViaPublicRest({
             .filter((login) => typeof login === "string" && login.length > 0)
         : [],
       labels: Array.isArray(item.labels)
-        ? item.labels.map((l) => l?.name).filter((n) => typeof n === "string")
-        : [],
+        ? item.labels.map((l) => (typeof l === "string" ? l : l?.name))
+        : null,
       labelsTruncated: Array.isArray(item.labels) && item.labels.length >= 100,
       milestoneNumber: item.milestone?.number ?? null,
       milestoneTitle: item.milestone?.title ?? null,
@@ -3656,6 +3678,15 @@ export function computeBoardKpiCards(
     tf === "30d" ? "Last 30d" : tf === "90d" ? "Last 90d" : tf === "all" ? "All" : "This week (7d)";
   const parsedRef = parseStrictIsoMs(snapshot.generatedAt);
   const refTimeValid = !Number.isNaN(parsedRef);
+  const hasEvalNow = evalNowMs !== null && evalNowMs !== undefined;
+  const evalClockValid = hasEvalNow && Number.isSafeInteger(evalNowMs) && evalNowMs >= 0;
+  const kpiClockUnverified =
+    !hasEvalNow || !evalClockValid || !refTimeValid || evalNowMs < parsedRef;
+  const kpiClockReason = !hasEvalNow
+    ? "Evaluation clock omitted"
+    : !refTimeValid
+      ? "Reference time unavailable"
+      : "Evaluation clock unverified";
   const windowDays = tf === "30d" ? 30 : tf === "90d" ? 90 : 7;
   const cutoffMs = refTimeValid ? parsedRef - windowDays * 86_400_000 : Number.NaN;
 
@@ -3708,7 +3739,7 @@ export function computeBoardKpiCards(
   const consumerPolicyVerified = !repoIdConflict && (isFactoryRepo || verifiedPolicy !== null);
 
   const receiptCheck =
-    policyCheck.status === "invalid" || repoIdConflict
+    policyCheck.status === "invalid" || repoIdConflict || kpiClockUnverified
       ? { status: "invalid", receipt: null }
       : validateBoardTelemetryReceipt(readOwnPlainProp(snapshot, "telemetryReceipt"), {
           repoSlug: snapshot.repo,
@@ -3726,14 +3757,15 @@ export function computeBoardKpiCards(
   const verifiedReceipt = receiptCheck.status === "verified" ? receiptCheck.receipt : null;
   const verifiedGateSummary = verifiedReceipt ? verifiedReceipt.gateSummary : null;
   const verifiedBilling = verifiedReceipt ? verifiedReceipt.billingAttribution : null;
-  const hardStopCheck = repoIdConflict
-    ? { status: "invalid", receipt: null }
-    : validateBoardHardStopReceipt(readOwnPlainProp(snapshot, "hardStopReceipt"), {
-        refTimeValid,
-        parsedRef,
-        evalNowMs,
-        slos,
-      });
+  const hardStopCheck =
+    repoIdConflict || kpiClockUnverified
+      ? { status: "invalid", receipt: null }
+      : validateBoardHardStopReceipt(readOwnPlainProp(snapshot, "hardStopReceipt"), {
+          refTimeValid,
+          parsedRef,
+          evalNowMs,
+          slos,
+        });
   const hardStopOk = !snapshot.stale && hardStopCheck.status === "verified";
   const hardStopViolation = !snapshot.stale && hardStopCheck.status === "violation";
   const hardStopStale = hardStopCheck.status === "stale";
@@ -3774,6 +3806,15 @@ export function computeBoardKpiCards(
           statusTone: "muted",
           sub: `${!refTimeValid ? "Reference time unavailable" : "Merge timestamps incomplete"} (${tfLabel}) · ${cycleSloText}`,
         };
+  } else if (!snapshot.stale && kpiClockUnverified) {
+    cycleCard = {
+      id: "cycle-time",
+      label: "PR Cycle Time (Proxy)",
+      value: "—",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${kpiClockReason} (${tfLabel}) · ${cycleSloText}`,
+    };
   } else if (mergedIncomplete || missingCycleCount > 0) {
     cycleCard = snapshot.stale
       ? {
@@ -3845,7 +3886,9 @@ export function computeBoardKpiCards(
           value: "Unavailable",
           statusLabel: "STALE",
           statusTone: "muted",
-          sub: `Stale (${tfLabel} PR proxy) · ${openPart}`,
+          sub: kpiClockUnverified
+            ? `Stale (${tfLabel} PR proxy · ${kpiClockReason})`
+            : `Stale (${tfLabel} PR proxy) · ${openPart}`,
         }
       : {
           id: "throughput",
@@ -3853,16 +3896,31 @@ export function computeBoardKpiCards(
           value: "Unavailable",
           statusLabel: "UNVERIFIED",
           statusTone: "muted",
-          sub: `${!refTimeValid ? "Reference time unavailable" : "Merge timestamps incomplete"} (${tfLabel}) · ${openPart}`,
+          sub: kpiClockUnverified
+            ? `${!refTimeValid ? "Reference time unavailable" : `${kpiClockReason}; merge timestamps incomplete`} (${tfLabel})`
+            : `${!refTimeValid ? "Reference time unavailable" : "Merge timestamps incomplete"} (${tfLabel}) · ${openPart}`,
         };
   } else if (snapshot.stale) {
     throughputCard = {
       id: "throughput",
       label: "Delivery Throughput (Proxy)",
-      value: `${mergedIncomplete ? "≥ " : ""}${scopedMerged.length} merged`,
+      value: kpiClockUnverified
+        ? "Unavailable"
+        : `${mergedIncomplete ? "≥ " : ""}${scopedMerged.length} merged`,
       statusLabel: "STALE",
       statusTone: "muted",
-      sub: `Stale (${tfLabel} PR proxy) · ${openPart}`,
+      sub: kpiClockUnverified
+        ? `Stale (${tfLabel} PR proxy · ${kpiClockReason})`
+        : `Stale (${tfLabel} PR proxy) · ${openPart}`,
+    };
+  } else if (kpiClockUnverified) {
+    throughputCard = {
+      id: "throughput",
+      label: "Delivery Throughput (Proxy)",
+      value: "Unavailable",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${kpiClockReason} (${tfLabel} PR proxy)`,
     };
   } else if (mergedIncomplete) {
     throughputCard = {
@@ -3950,6 +4008,15 @@ export function computeBoardKpiCards(
       statusTone: "muted",
       sub: `Snapshot stale · ${ciSloText}`,
     };
+  } else if (kpiClockUnverified) {
+    ciCard = {
+      id: "ci-health",
+      label: "CI & Default-Branch Health",
+      value: "Unverified",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${kpiClockReason} · ${ciSloText}`,
+    };
   } else if (mainState === "FAIL" || t.ciFailingPulls > 0) {
     const failVal =
       mainState === "FAIL" && t.ciFailingPulls > 0
@@ -4027,6 +4094,15 @@ export function computeBoardKpiCards(
       statusLabel: "STALE",
       statusTone: "muted",
       sub: `Snapshot stale · ${mergeSloText} eligible->merge`,
+    };
+  } else if (kpiClockUnverified) {
+    reviewQueueCard = {
+      id: "review-queue",
+      label: "Review & Merge Queue",
+      value: "Unverified",
+      statusLabel: "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${kpiClockReason} · ${mergeSloText} eligible->merge`,
     };
   } else if (changesReqCount > 0 || conflictCount > 0) {
     reviewQueueCard = {
@@ -4165,7 +4241,9 @@ export function computeBoardKpiCards(
       value: "Unavailable",
       statusLabel: "STALE",
       statusTone: "muted",
-      sub: "Repo spend & hard-stop receipt stale",
+      sub: hardStopStale
+        ? "Hard-stop stale (>60s) · repo spend & snapshot stale"
+        : "Repo spend & hard-stop receipt stale",
     };
   } else if (hardStopViolation && verifiedBilling === null) {
     spendCard = {
@@ -4283,9 +4361,874 @@ export function computeBoardKpiCards(
   return [cycleCard, throughputCard, ciCard, reviewQueueCard, complianceCard, spendCard];
 }
 
+export function safeGitHubRepoUrl(url, repo) {
+  if (typeof url !== "string" || typeof repo !== "string") {
+    return null;
+  }
+  const repoMatch = REPO_SLUG_PATTERN.exec(repo.trim());
+  if (!repoMatch) {
+    return null;
+  }
+  const trimmedUrl = url.trim();
+  if (trimmedUrl.length === 0 || /[\r\n\t\\]|%(?:2f|5c|2e)/i.test(trimmedUrl)) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmedUrl);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname !== "github.com" ||
+    parsed.port !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    return null;
+  }
+  const segments = parsed.pathname.split("/");
+  if (
+    segments.length < 4 ||
+    segments[1].toLowerCase() !== repoMatch[1].toLowerCase() ||
+    segments[2].toLowerCase() !== repoMatch[2].toLowerCase() ||
+    segments[3].length === 0
+  ) {
+    return null;
+  }
+  return parsed.href;
+}
+
+export function computeBoardAttentionSummary(snapshot, options = {}) {
+  const unavailable = (cap = DEFAULT_MAX_ATTENTION_ITEMS) => ({
+    status: "unavailable",
+    statusLabel: "UNAVAILABLE",
+    statusTone: "muted",
+    verifiedClear: false,
+    complete: false,
+    freshnessVerified: false,
+    stale: false,
+    partial: false,
+    maxItems: cap,
+    totalCount: null,
+    displayedCount: 0,
+    truncated: false,
+    omittedCount: 0,
+    truncationNotice: null,
+    items: [],
+    missingSignals: [
+      "Live GitHub repository metadata unavailable — unknown blockers, costs, and gates cannot be verified as clear.",
+    ],
+    summaryText: "Attention summary unavailable — awaiting verified repository snapshot.",
+  });
+
+  // Options must not inherit the snapshot-specific root-field exemptions.
+  if (
+    options === null ||
+    typeof options !== "object" ||
+    !isPlainSnapshotData(options, 1) ||
+    Array.isArray(options)
+  ) {
+    return unavailable();
+  }
+  const rawMaxItems = readOwnPlainProp(options, "maxItems");
+  const maxItems = rawMaxItems === undefined ? DEFAULT_MAX_ATTENTION_ITEMS : rawMaxItems;
+  const rawSlos = readOwnPlainProp(options, "slos");
+  const slos = rawSlos === undefined ? BOARD_KPI_SLOS : rawSlos;
+  const rawEvalNowMs = readOwnPlainProp(options, "evalNowMs");
+  const evalNowMs = rawEvalNowMs === undefined ? null : rawEvalNowMs;
+  const rawPaused = readOwnPlainProp(options, "paused");
+  const paused = rawPaused === undefined ? false : rawPaused;
+  const rawIntervalSeconds = readOwnPlainProp(options, "intervalSeconds");
+  const intervalSeconds = rawIntervalSeconds === undefined ? null : rawIntervalSeconds;
+  const rawMaxSnapshotAgeMs = readOwnPlainProp(options, "maxSnapshotAgeMs");
+  const maxSnapshotAgeMs = rawMaxSnapshotAgeMs === undefined ? null : rawMaxSnapshotAgeMs;
+
+  if (
+    !Number.isSafeInteger(maxItems) ||
+    maxItems < 1 ||
+    typeof paused !== "boolean" ||
+    (intervalSeconds !== null &&
+      (!Number.isSafeInteger(intervalSeconds) ||
+        intervalSeconds < MIN_INTERVAL_SECONDS ||
+        intervalSeconds > MAX_INTERVAL_SECONDS))
+  ) {
+    return unavailable();
+  }
+
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    !isPlainSnapshotData(snapshot) ||
+    Array.isArray(snapshot) ||
+    !slos ||
+    typeof slos !== "object" ||
+    !isPlainSnapshotData(slos) ||
+    Array.isArray(slos) ||
+    !isValidBoardKpiSlos(slos) ||
+    (maxSnapshotAgeMs !== null &&
+      (!Number.isSafeInteger(maxSnapshotAgeMs) ||
+        maxSnapshotAgeMs < 1 ||
+        maxSnapshotAgeMs > slos.maxReceiptAgeMs)) ||
+    snapshot.verified !== true ||
+    (snapshot.stale !== undefined && typeof snapshot.stale !== "boolean") ||
+    (snapshot.partial !== undefined && typeof snapshot.partial !== "boolean") ||
+    typeof snapshot.repo !== "string" ||
+    !REPO_SLUG_PATTERN.test(snapshot.repo.trim()) ||
+    !isValidBoardTotals(snapshot.totals, snapshot.openPulls, snapshot.mainBranch, snapshot.source) ||
+    snapshot.openPulls.some((pr) => !Number.isSafeInteger(pr.number) || pr.number < 1) ||
+    new Set(snapshot.openPulls.map((pr) => pr.number)).size !== snapshot.openPulls.length
+  ) {
+    return unavailable(maxItems);
+  }
+
+  const repo = snapshot.repo.trim();
+  const isPartial = snapshot.partial === true;
+  const parsedRef = parseStrictIsoMs(snapshot.generatedAt);
+  const refTimeValid = !Number.isNaN(parsedRef);
+  const hasEvalNow = evalNowMs !== null;
+  const evalClockValid = !hasEvalNow || (Number.isSafeInteger(evalNowMs) && evalNowMs >= 0);
+  const clockSkewed = hasEvalNow && evalClockValid && refTimeValid && evalNowMs < parsedRef;
+
+  let agedStaleReason = null;
+  let freshnessUnverifiedReason = null;
+  if (!refTimeValid) {
+    freshnessUnverifiedReason =
+      "Snapshot generatedAt timestamp missing or invalid — snapshot freshness cannot be verified.";
+  } else if (!evalClockValid) {
+    freshnessUnverifiedReason =
+      "Evaluation clock is invalid — snapshot freshness cannot be verified.";
+  } else if (clockSkewed) {
+    freshnessUnverifiedReason =
+      "Evaluation clock precedes snapshot generatedAt — snapshot freshness cannot be verified.";
+  } else if (hasEvalNow) {
+    const snapshotAgeMs = evalNowMs - parsedRef;
+    if (maxSnapshotAgeMs !== null) {
+      if (snapshotAgeMs > maxSnapshotAgeMs) {
+        agedStaleReason = `Snapshot age exceeded freshness limit (${Math.round(maxSnapshotAgeMs / 1000)}s) — current CI, review, policy gate, and spend status are unverified.`;
+      }
+    } else if (paused) {
+      if (intervalSeconds !== null) {
+        if (snapshotAgeMs > intervalSeconds * 1000) {
+          agedStaleReason = `Auto-refresh is paused and snapshot age exceeded configured ${intervalSeconds}s refresh interval (no authoritative longer paused-snapshot freshness window exists) — current CI, review, policy gate, and spend status are unverified.`;
+        }
+      } else if (snapshotAgeMs > 0) {
+        agedStaleReason =
+          "Auto-refresh is paused with no authoritative paused-snapshot freshness threshold — current CI, review, policy gate, and spend status are unverified.";
+      }
+    } else if (intervalSeconds !== null && snapshotAgeMs > MAX_INTERVAL_SECONDS * 1000) {
+      agedStaleReason = `Snapshot age exceeded maximum board refresh window (${MAX_INTERVAL_SECONDS}s) — current CI, review, policy gate, and spend status are unverified.`;
+    } else if (snapshotAgeMs > slos.maxReceiptAgeMs) {
+      agedStaleReason =
+        "Snapshot age exceeded repository 24h freshness ceiling — current CI, review, policy gate, and spend status are unverified.";
+    }
+  } else {
+    freshnessUnverifiedReason =
+      "Evaluation clock omitted — snapshot and receipt freshness cannot be verified.";
+  }
+  const isStale = snapshot.stale === true || agedStaleReason !== null;
+  const freshnessVerified = !isStale && freshnessUnverifiedReason === null;
+  const isFactoryRepo = repo.toLowerCase() === slos.defaultRepo.toLowerCase();
+  const expectedRepoId = resolveExpectedRepoId(isFactoryRepo, snapshot.repositoryId, slos);
+  const repoIdConflict =
+    snapshot.repositoryId !== undefined &&
+    snapshot.repositoryId !== null &&
+    expectedRepoId === null;
+  const mainBranch = snapshot.mainBranch ?? null;
+  const mainName = mainBranch ? mainBranch.name : "main";
+  const mainHeadSha = mainBranch && typeof mainBranch.headSha === "string" ? mainBranch.headSha : "";
+  const baseFloor = resolveMinimumCoverageFloor(repo, isFactoryRepo, slos);
+  const policyCheck = validateBoardRepoPolicy(readOwnPlainProp(snapshot, "repoPolicy"), {
+    expectedRepoId,
+    mainBranchName: mainBranch ? mainBranch.name : "",
+    minFloorL: baseFloor.minLinePct,
+    minFloorB: baseFloor.minBranchPct,
+  });
+  const verifiedPolicy = policyCheck.status === "verified" ? policyCheck.policy : null;
+  const consumerPolicyVerified = !repoIdConflict && (isFactoryRepo || verifiedPolicy !== null);
+
+  const rawTelemetryReceipt = readOwnPlainProp(snapshot, "telemetryReceipt");
+  const rawHardStopReceipt = readOwnPlainProp(snapshot, "hardStopReceipt");
+  const receiptCheck =
+    !freshnessVerified || policyCheck.status === "invalid" || repoIdConflict
+      ? { status: "invalid", receipt: null }
+      : validateBoardTelemetryReceipt(rawTelemetryReceipt, {
+          repoSlug: repo,
+          isFactoryRepo,
+          expectedRepoId,
+          refTimeValid,
+          parsedRef,
+          evalNowMs,
+          mainBranchName: mainBranch ? mainBranch.name : "",
+          mainHeadSha,
+          verifiedPolicy,
+          slos,
+        });
+  const receiptStatus = receiptCheck.status;
+  const verifiedReceipt =
+    freshnessVerified && receiptCheck.status === "verified" ? receiptCheck.receipt : null;
+  const verifiedGateSummary = verifiedReceipt ? verifiedReceipt.gateSummary : null;
+  const verifiedBilling = verifiedReceipt ? verifiedReceipt.billingAttribution : null;
+
+  const hardStopCheck =
+    !freshnessVerified || repoIdConflict
+      ? { status: "invalid", receipt: null }
+      : validateBoardHardStopReceipt(rawHardStopReceipt, {
+          refTimeValid,
+          parsedRef,
+          evalNowMs,
+          slos,
+        });
+  const hardStopOk = freshnessVerified && hardStopCheck.status === "verified";
+  const hardStopViolation = freshnessVerified && hardStopCheck.status === "violation";
+  const hardStopStale = hardStopCheck.status === "stale";
+
+  const items = [];
+  const missingSignals = [];
+  const withholdSnapshotItems = !isStale && !freshnessVerified;
+
+  // Priority 1: Verified spend / $0 hard-stop / included-quota exhaustion or quota-gate block
+  const aiCredits = verifiedBilling ? verifiedBilling.aiCredits : null;
+  const aiSpendViolation =
+    aiCredits !== null &&
+    aiCredits.attributionScope === "repository" &&
+    aiCredits.incrementalBilledUsdCents !== null &&
+    aiCredits.incrementalBilledUsdCents > 0;
+  const execReceipt = verifiedReceipt ? verifiedReceipt.executionReceipt : null;
+  const verifiedQuotaExhausted = execReceipt !== null && execReceipt.quota.state === "exhausted";
+  const quotaGateBlocked =
+    execReceipt !== null &&
+    !verifiedQuotaExhausted &&
+    execReceipt.outcome === "blocked" &&
+    execReceipt.reason === "QUOTA";
+  if (hardStopViolation || aiSpendViolation || verifiedQuotaExhausted || quotaGateBlocked) {
+    const spendReasons = [];
+    if (hardStopViolation) {
+      spendReasons.push(
+        `Account $0 hard-stop disabled or paid overage > $0 (receipt ${hardStopCheck.receipt.receiptId}, provider ${hardStopCheck.receipt.provider})`,
+      );
+    }
+    if (aiSpendViolation) {
+      spendReasons.push(
+        `Verified repository AI spend $${(aiCredits.incrementalBilledUsdCents / 100).toFixed(2)} > $0.00 (receipt ${verifiedReceipt.receiptId}, workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)})`,
+      );
+    }
+    if (verifiedQuotaExhausted) {
+      const quotaBits = ['quota.state="exhausted"'];
+      if (execReceipt.outcome === "blocked" && execReceipt.reason === "QUOTA") {
+        quotaBits.push(`outcome="blocked", reason="QUOTA" (stage="${execReceipt.stage}")`);
+      }
+      spendReasons.push(
+        `Verified included quota exhausted (${quotaBits.join("; ")}; receipt ${verifiedReceipt.receiptId}, workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)}, head ${verifiedReceipt.provenance.headCommitSha.slice(0, 7)})`,
+      );
+    } else if (quotaGateBlocked) {
+      const stateNote =
+        execReceipt.quota.state === "unknown"
+          ? 'quota.state="unknown" — quota unverified, not confirmed exhausted'
+          : `quota.state="${execReceipt.quota.state}" — exhaustion not claimed`;
+      spendReasons.push(
+        `Execution blocked by quota gate (outcome="blocked", reason="QUOTA", stage="${execReceipt.stage}", ${stateNote}; receipt ${verifiedReceipt.receiptId}, workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)}, head ${verifiedReceipt.provenance.headCommitSha.slice(0, 7)})`,
+      );
+    }
+    spendReasons.push("No direct GitHub billing/quota evidence link available in metadata");
+    const spendBreach = hardStopViolation || aiSpendViolation;
+    const itemTitle = spendBreach
+      ? "Autonomous spend / $0 hard-stop violation"
+      : verifiedQuotaExhausted
+        ? "Included quota exhausted"
+        : "Execution blocked by quota gate";
+    const itemBadge = spendBreach
+      ? "SPEND VIOLATION"
+      : verifiedQuotaExhausted
+        ? "QUOTA EXHAUSTED"
+        : "QUOTA BLOCKED";
+    items.push({
+      category: "spend-violation",
+      priority: 1,
+      entityKey: `spend:${repo.toLowerCase()}`,
+      focusKey: "attention-spend",
+      title: itemTitle,
+      badgeLabel: itemBadge,
+      badgeTone: "red",
+      labelDerived: false,
+      matchedLabels: [],
+      secondaryCategories: [],
+      detail: spendReasons.join(" · "),
+      url: null,
+      evidenceLinkUnavailable: true,
+    });
+  }
+
+  // Priority 2: Verified coverage / security / policy gate violations
+  const floorL = verifiedPolicy
+    ? Math.max(baseFloor.minLinePct, verifiedPolicy.requiredCoverage.minLinePct)
+    : baseFloor.minLinePct;
+  const floorB = verifiedPolicy
+    ? Math.max(baseFloor.minBranchPct, verifiedPolicy.requiredCoverage.minBranchPct)
+    : baseFloor.minBranchPct;
+  if (verifiedGateSummary !== null) {
+    const gs = verifiedGateSummary;
+    const effL = Math.max(floorL, gs.minLinePct);
+    const effB = Math.max(floorB, gs.minBranchPct);
+    const covComplete = gs.coveredLines !== null;
+    const covBelow =
+      covComplete &&
+      (gs.coveredLines * 100 < effL * gs.totalLines ||
+        gs.coveredBranches * 100 < effB * gs.totalBranches);
+    const gateReasons = [];
+    if (covBelow) {
+      gateReasons.push(
+        `Coverage ${((gs.coveredLines / gs.totalLines) * 100).toFixed(1)}%L / ${((gs.coveredBranches / gs.totalBranches) * 100).toFixed(1)}%B below >=${effL}%L / >=${effB}%B floor`,
+      );
+    }
+    if (gs.requiredChecksPassed === false) {
+      gateReasons.push("Required checks failed");
+    }
+    if (gs.exactHeadApprovedReview === false) {
+      gateReasons.push("Exact-head approved review missing");
+    }
+    if (gs.securityClear === false) {
+      gateReasons.push("Security gate violation");
+    }
+    if (gs.gateBypasses !== null && gs.gateBypasses > 0) {
+      gateReasons.push(
+        `${gs.gateBypasses} policy gate bypass${gs.gateBypasses === 1 ? "" : "es"}`,
+      );
+    }
+    if (gateReasons.length > 0) {
+      gateReasons.push(
+        `Verified receipt ${verifiedReceipt.receiptId} (workflow ${verifiedReceipt.provenance.calledWorkflowId}@${verifiedReceipt.provenance.pinnedWorkflowSha.slice(0, 7)}, head ${gs.headCommitSha.slice(0, 7)})`,
+      );
+      gateReasons.push("No direct GitHub gate-receipt evidence link available in metadata");
+      items.push({
+        category: "gate-violation",
+        priority: 2,
+        entityKey: `gate:${gs.headCommitSha}`,
+        focusKey: "attention-gate",
+        title: "Coverage / security / policy gate violation",
+        badgeLabel: "GATE VIOLATION",
+        badgeTone: "red",
+        labelDerived: false,
+        matchedLabels: [],
+        secondaryCategories: [],
+        detail: gateReasons.join(" · "),
+        url: null,
+        evidenceLinkUnavailable: true,
+      });
+    }
+  }
+
+  // Priority 3: Default-branch CI failure
+  if (!withholdSnapshotItems && mainBranch !== null && mainBranch.ci.state === "FAIL") {
+    const mainUrl = /^[0-9a-f]{40}$/.test(mainHeadSha)
+      ? safeGitHubRepoUrl(`https://github.com/${repo}/commit/${mainHeadSha}`, repo)
+      : safeGitHubRepoUrl(`https://github.com/${repo}/tree/${encodeURIComponent(mainName)}`, repo);
+    const mainDetail =
+      mainBranch.ci.total > 0
+        ? `${mainBranch.ci.failed} failed (${mainBranch.ci.passed}/${mainBranch.ci.total} passed)`
+        : "Default-branch check rollup reported FAIL";
+    items.push({
+      category: "main-ci-fail",
+      priority: 3,
+      entityKey: `main-ci:${mainName}`,
+      focusKey: "attention-main-ci",
+      title: `Default branch ${mainName} CI failing`,
+      badgeLabel: "MAIN CI FAIL",
+      badgeTone: "red",
+      labelDerived: false,
+      matchedLabels: [],
+      secondaryCategories: [],
+      detail: isStale ? `Last-verified (stale snapshot): ${mainDetail}` : mainDetail,
+      url: mainUrl,
+    });
+  }
+
+  // Priorities 4-7: Open PR conditions, deduplicated per PR at highest priority
+  const prCandidates = [];
+  for (const pr of withholdSnapshotItems ? [] : snapshot.openPulls) {
+    const prNum = pr.number;
+    const isDraft = pr.isDraft === true;
+    const conditions = [];
+    if (pr.ci.state === "FAIL") {
+      conditions.push({
+        category: "pr-ci-fail",
+        priority: 4,
+        badgeLabel: "PR CI FAIL",
+        badgeTone: "red",
+        text:
+          pr.ci.total > 0
+            ? `CI FAIL (${pr.ci.failed} failed, ${pr.ci.passed}/${pr.ci.total} passed)`
+            : "CI FAIL",
+      });
+    }
+    if (
+      !isDraft &&
+      (pr.mergeStateStatus === "DIRTY" || pr.mergeStateStatus === "CONFLICTING")
+    ) {
+      conditions.push({
+        category: "pr-merge-conflict",
+        priority: 5,
+        badgeLabel: "MERGE CONFLICT",
+        badgeTone: "red",
+        text: `Merge conflict (${pr.mergeStateStatus})`,
+      });
+    }
+    if (pr.reviewStatus === "CHANGES_REQUESTED") {
+      conditions.push({
+        category: "pr-changes-requested",
+        priority: 6,
+        badgeLabel: "CHANGES REQ",
+        badgeTone: "red",
+        text: "Review decision: CHANGES_REQUESTED",
+      });
+    }
+    if (!isDraft && pr.reviewStatus === "REVIEW_REQUIRED") {
+      conditions.push({
+        category: "pr-review-required",
+        priority: 7,
+        badgeLabel: "REVIEW REQ",
+        badgeTone: "",
+        text: "Review decision: REVIEW_REQUIRED",
+      });
+    }
+    if (conditions.length > 0) {
+      const primary = conditions[0];
+      const secondary = conditions.slice(1);
+      const prTitle = typeof pr.title === "string" ? pr.title : `Pull Request #${prNum}`;
+      const detailParts = conditions.map((c) => c.text);
+      if (isDraft) {
+        detailParts.push("draft PR");
+      }
+      const prUrl =
+        safeGitHubRepoUrl(pr.url, repo) ??
+        safeGitHubRepoUrl(`https://github.com/${repo}/pull/${prNum}`, repo);
+      prCandidates.push({
+        category: primary.category,
+        priority: primary.priority,
+        entityKey: `pr:${prNum}`,
+        focusKey: `attention-pr-${prNum}`,
+        title: `PR #${prNum} ${prTitle}`,
+        badgeLabel: primary.badgeLabel,
+        badgeTone: primary.badgeTone,
+        labelDerived: false,
+        matchedLabels: [],
+        secondaryCategories: secondary.map((c) => c.category),
+        detail: isStale
+          ? `Last-verified (stale snapshot): ${detailParts.join(" · ")}`
+          : detailParts.join(" · "),
+        url: prUrl,
+        _isDraft: isDraft,
+        _number: prNum,
+      });
+    }
+  }
+  prCandidates.sort(
+    (a, b) =>
+      a.priority - b.priority ||
+      (a._isDraft === b._isDraft ? 0 : a._isDraft ? 1 : -1) ||
+      a._number - b._number,
+  );
+  for (const { _isDraft: _d, _number: _n, ...prItem } of prCandidates) {
+    items.push(prItem);
+  }
+
+  // Priority 8: Explicitly labeled open issues (LABEL-DERIVED, exact quoted raw labels)
+  const issuePriorityRank = (priority) => {
+    const m = typeof priority === "string" ? /^P([0-9])$/.exec(priority) : null;
+    return m ? Number.parseInt(m[1], 10) : 99;
+  };
+  const seenIssueNumbers = new Set();
+  const issueCandidates = [];
+  let anyOpenIssueLabelsTruncated = false;
+  let issueInventoryIncomplete = false;
+  let issueLabelsIncomplete = false;
+  let observedOpenIssueCount = 0;
+
+  const inspectIssueList = (list) => {
+    if (!Array.isArray(list) || isNodeProxy(list)) {
+      issueInventoryIncomplete = true;
+      return;
+    }
+    for (let i = 0; i < list.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(list, i);
+      const iss = desc && desc.enumerable && Object.hasOwn(desc, "value") ? desc.value : undefined;
+      if (!iss || typeof iss !== "object" || Array.isArray(iss) || isNodeProxy(iss)) {
+        issueInventoryIncomplete = true;
+        continue;
+      }
+      const issNum = readOwnPlainProp(iss, "number");
+      if (!Number.isSafeInteger(issNum) || issNum < 1) {
+        issueInventoryIncomplete = true;
+        continue;
+      }
+      if (seenIssueNumbers.has(issNum)) {
+        issueInventoryIncomplete = true;
+        continue;
+      }
+      seenIssueNumbers.add(issNum);
+      const issState = readOwnPlainProp(iss, "state");
+      if (issState !== "OPEN" && issState !== "CLOSED") {
+        issueInventoryIncomplete = true;
+        continue;
+      }
+      if (issState !== "OPEN") {
+        continue;
+      }
+      observedOpenIssueCount += 1;
+      if (readOwnPlainProp(iss, "labelsTruncated") === true) {
+        anyOpenIssueLabelsTruncated = true;
+      }
+      const labelsIncomplete = readOwnPlainProp(iss, "labelsIncomplete");
+      if (labelsIncomplete !== false) {
+        issueLabelsIncomplete = true;
+      }
+      const labels = readOwnPlainProp(iss, "labels");
+      if (!Array.isArray(labels) || isNodeProxy(labels)) {
+        issueLabelsIncomplete = true;
+        continue;
+      }
+      const matchedLabels = [];
+      const seenLabels = new Set();
+      for (let j = 0; j < labels.length; j += 1) {
+        const ld = Object.getOwnPropertyDescriptor(labels, j);
+        const rawLabel = ld && ld.enumerable && Object.hasOwn(ld, "value") ? ld.value : undefined;
+        if (typeof rawLabel !== "string") {
+          issueLabelsIncomplete = true;
+          continue;
+        }
+        if (
+          ATTENTION_ISSUE_LABEL_PATTERN.test(rawLabel.trim()) &&
+          !seenLabels.has(rawLabel)
+        ) {
+          seenLabels.add(rawLabel);
+          matchedLabels.push(rawLabel);
+        }
+      }
+      if (!withholdSnapshotItems && matchedLabels.length > 0) {
+        const rawTitle = readOwnPlainProp(iss, "title");
+        const issTitle = typeof rawTitle === "string" ? rawTitle : `Issue #${issNum}`;
+        const rawUrl = readOwnPlainProp(iss, "url");
+        const issUrl =
+          safeGitHubRepoUrl(rawUrl, repo) ??
+          safeGitHubRepoUrl(`https://github.com/${repo}/issues/${issNum}`, repo);
+        const quotedLabels = matchedLabels.map((l) => `"${l}"`).join(", ");
+        const issueDetail = `Label-derived observation from GitHub ${matchedLabels.length === 1 ? "label" : "labels"} ${quotedLabels} (cause/resolution not inferred).`;
+        issueCandidates.push({
+          category: "issue-label-attention",
+          priority: 8,
+          entityKey: `issue:${issNum}`,
+          focusKey: `attention-issue-${issNum}`,
+          title: `Issue #${issNum} ${issTitle}`,
+          badgeLabel: "LABEL-DERIVED",
+          badgeTone: "muted",
+          labelDerived: true,
+          matchedLabels,
+          secondaryCategories: [],
+          detail: isStale ? `Last-verified (stale snapshot): ${issueDetail}` : issueDetail,
+          url: issUrl,
+          _prioRank: issuePriorityRank(readOwnPlainProp(iss, "priority")),
+          _number: issNum,
+        });
+      }
+    }
+  };
+
+  const milestonesProp = readOwnPlainProp(snapshot, "milestones");
+  if (!Array.isArray(milestonesProp) || isNodeProxy(milestonesProp)) {
+    issueInventoryIncomplete = true;
+  } else {
+    for (let i = 0; i < milestonesProp.length; i += 1) {
+      const md = Object.getOwnPropertyDescriptor(milestonesProp, i);
+      const ms = md && md.enumerable && Object.hasOwn(md, "value") ? md.value : undefined;
+      if (!ms || typeof ms !== "object" || Array.isArray(ms) || isNodeProxy(ms)) {
+        issueInventoryIncomplete = true;
+        continue;
+      }
+      inspectIssueList(readOwnPlainProp(ms, "issues"));
+    }
+  }
+  inspectIssueList(readOwnPlainProp(snapshot, "unassignedIssues"));
+  if (
+    !Number.isSafeInteger(snapshot.totals.issuesOpen) ||
+    snapshot.totals.issuesOpen < 0 ||
+    observedOpenIssueCount !== snapshot.totals.issuesOpen
+  ) {
+    issueInventoryIncomplete = true;
+  }
+
+  issueCandidates.sort((a, b) => a._prioRank - b._prioRank || a._number - b._number);
+  for (const { _prioRank: _p, _number: _n, ...issueItem } of issueCandidates) {
+    items.push(issueItem);
+  }
+
+  // Always surface missing / unverified signals even when active attention items are present
+  if (isStale) {
+    missingSignals.push(
+      agedStaleReason ??
+        "Snapshot is stale — current CI, review, policy gate, and spend status are unverified.",
+    );
+  }
+  if (freshnessUnverifiedReason !== null) {
+    missingSignals.push(freshnessUnverifiedReason);
+  }
+  // Clock-independent structural missing-evidence diagnostics always surface
+  if (isPartial) {
+    missingSignals.push(
+      "Bounded repository inventory is partial/truncated — additional blockers or labeled issues may be omitted.",
+    );
+  } else if (anyOpenIssueLabelsTruncated) {
+    missingSignals.push(
+      "One or more open issues have truncated labels — label-derived items may be incomplete.",
+    );
+  }
+  if (issueInventoryIncomplete) {
+    missingSignals.push(
+      "Issue inventory is missing, malformed, or inconsistent with open-issue totals — label-derived attention may be incomplete.",
+    );
+  }
+  if (issueLabelsIncomplete) {
+    missingSignals.push(
+      "One or more open issues have missing or invalid label lists — label-derived attention may be incomplete.",
+    );
+  }
+  if (mainBranch === null) {
+    missingSignals.push("Default-branch CI status unavailable.");
+  }
+  if (snapshot.totals.queuedPulls === null) {
+    missingSignals.push("Merge Queue state unknown (GraphQL required).");
+  }
+  if (!consumerPolicyVerified) {
+    missingSignals.push("Authoritative repository policy unavailable.");
+  }
+
+  if (withholdSnapshotItems) {
+    missingSignals.push(
+      "Snapshot-derived CI, PR, issue, and receipt items withheld because evaluation clock freshness is unverified.",
+    );
+  } else {
+    const staleSigPrefix = isStale ? "In stale snapshot: " : "";
+    if (mainBranch !== null && (mainBranch.ci.state === "PENDING" || mainBranch.ci.pending > 0)) {
+      missingSignals.push(
+        `${staleSigPrefix}Default-branch (${mainName}) CI checks are pending (${mainBranch.ci.pending} pending; outcome unverified${isRollupInventoryComplete(mainBranch.ci) ? "" : ", rollup incomplete"}).`,
+      );
+    } else if (
+      mainBranch !== null &&
+      (mainBranch.ci.state === "UNKNOWN" || !isRollupInventoryComplete(mainBranch.ci))
+    ) {
+      missingSignals.push(
+        `${staleSigPrefix}Default-branch (${mainName}) CI check rollup unknown, truncated, or incomplete.`,
+      );
+    }
+    const pendingPrCiCount = snapshot.openPulls.filter(
+      (pr) => pr.ci.state === "PENDING" || pr.ci.pending > 0,
+    ).length;
+    if (pendingPrCiCount > 0) {
+      missingSignals.push(
+        `${staleSigPrefix}${pendingPrCiCount} open PR${pendingPrCiCount === 1 ? "" : "s"} with pending CI checks (outcome unverified).`,
+      );
+    }
+    const unverifiedPrCiCount = snapshot.openPulls.filter(
+      (pr) =>
+        pr.ci.state === "UNKNOWN" ||
+        !isRollupInventoryComplete(pr.ci),
+    ).length;
+    if (unverifiedPrCiCount > 0) {
+      missingSignals.push(
+        `${staleSigPrefix}${unverifiedPrCiCount} open PR${unverifiedPrCiCount === 1 ? "" : "s"} with unknown or truncated CI checks or incomplete rollups.`,
+      );
+    }
+    const hasUnknownReview = snapshot.openPulls.some(
+      (pr) => pr.reviewStatus === "UNKNOWN" || pr.reviewStatus === "HAS_APPROVAL",
+    );
+    if ((snapshot.openPulls.length > 0 && snapshot.totals.approvedPulls === null) || hasUnknownReview) {
+      missingSignals.push(
+        `${staleSigPrefix}Open PR review decisions unverified (public REST or incomplete review data).`,
+      );
+    }
+    const unknownMergeConflictCount = snapshot.openPulls.filter(
+      (pr) =>
+        pr.isDraft !== true &&
+        (typeof pr.mergeStateStatus !== "string" ||
+          pr.mergeStateStatus.length === 0 ||
+          pr.mergeStateStatus === "UNKNOWN"),
+    ).length;
+    if (unknownMergeConflictCount > 0) {
+      missingSignals.push(
+        `${staleSigPrefix}${unknownMergeConflictCount} open non-draft PR${unknownMergeConflictCount === 1 ? "" : "s"} with unknown merge-conflict state.`,
+      );
+    }
+    const blockedMergeCount = snapshot.openPulls.filter(
+      (pr) => pr.isDraft !== true && pr.mergeStateStatus === "BLOCKED",
+    ).length;
+    if (blockedMergeCount > 0) {
+      missingSignals.push(
+        `${staleSigPrefix}${blockedMergeCount} open non-draft PR${blockedMergeCount === 1 ? "" : "s"} report GitHub mergeStateStatus "BLOCKED" (specific blocking rule not exposed in metadata).`,
+      );
+    }
+    const otherNonCleanStatuses = new Set();
+    let otherNonCleanMergeCount = 0;
+    for (const pr of snapshot.openPulls) {
+      if (
+        pr.isDraft !== true &&
+        typeof pr.mergeStateStatus === "string" &&
+        pr.mergeStateStatus.length > 0 &&
+        pr.mergeStateStatus !== "CLEAN" &&
+        pr.mergeStateStatus !== "HAS_HOOKS" &&
+        pr.mergeStateStatus !== "DIRTY" &&
+        pr.mergeStateStatus !== "CONFLICTING" &&
+        pr.mergeStateStatus !== "UNKNOWN" &&
+        pr.mergeStateStatus !== "BLOCKED"
+      ) {
+        otherNonCleanMergeCount += 1;
+        otherNonCleanStatuses.add(pr.mergeStateStatus);
+      }
+    }
+    if (otherNonCleanMergeCount > 0) {
+      missingSignals.push(
+        `${staleSigPrefix}${otherNonCleanMergeCount} open non-draft PR${otherNonCleanMergeCount === 1 ? "" : "s"} report non-clean GitHub mergeStateStatus (${[...otherNonCleanStatuses].sort().join(", ")}; merge readiness unverified).`,
+      );
+    }
+  }
+  if (freshnessVerified) {
+    if (receiptStatus === "stale") {
+      missingSignals.push("Coverage, gate, and spend telemetry receipt is stale (>24h).");
+    } else if (verifiedGateSummary === null) {
+      missingSignals.push("Coverage and policy gate compliance receipt unavailable.");
+    } else if (
+      verifiedGateSummary.coveredLines === null ||
+      verifiedGateSummary.requiredChecksPassed === null ||
+      verifiedGateSummary.exactHeadApprovedReview === null ||
+      verifiedGateSummary.securityClear === null ||
+      verifiedGateSummary.gateBypasses === null
+    ) {
+      missingSignals.push("Coverage and policy gate receipt is partial (some gate checks unverified).");
+    }
+
+    if (!hardStopOk && !hardStopViolation) {
+      missingSignals.push(
+        hardStopStale
+          ? "Account $0 hard-stop receipt is stale (>60s)."
+          : "Account $0 hard-stop receipt unavailable or unverified.",
+      );
+    }
+    if (receiptStatus !== "stale") {
+      if (verifiedBilling === null) {
+        missingSignals.push("Repository autonomous spend receipt unavailable.");
+      } else {
+        const totalRepoMetersVerified =
+          verifiedReceipt.executionReceipt.cost.state === "verified-zero" &&
+          verifiedReceipt.executionReceipt.cost.verified === true &&
+          verifiedReceipt.executionReceipt.cost.amountMicros === 0 &&
+          verifiedReceipt.executionReceipt.quota.verified === true &&
+          verifiedReceipt.executionReceipt.quota.includedOnly === true &&
+          verifiedBilling.actionsCompute.attributionScope === "repository" &&
+          verifiedBilling.actionsCompute.billedEntityScope !== "unknown" &&
+          verifiedBilling.artifactStorage.attributionScope === "repository" &&
+          verifiedBilling.artifactStorage.billedEntityScope !== "unknown" &&
+          verifiedBilling.cloudSandbox.attributionScope === "repository" &&
+          verifiedBilling.cloudSandbox.sandboxSeconds !== null &&
+          verifiedBilling.aiCredits.attributionScope === "repository" &&
+          verifiedBilling.aiCredits.incrementalBilledUsdCents !== null;
+        if (!totalRepoMetersVerified) {
+          missingSignals.push(
+            "Repository autonomous spend attribution incomplete (Actions, storage, sandbox, or AI meters unverified).",
+          );
+        }
+      }
+    }
+  }
+
+  const totalCount = withholdSnapshotItems ? null : items.length;
+  const displayedItems = items.slice(0, maxItems);
+  const displayedCount = displayedItems.length;
+  const omittedCount = withholdSnapshotItems ? 0 : Math.max(0, items.length - displayedCount);
+  const truncated = omittedCount > 0;
+  const truncationNotice = truncated
+    ? `Showing top ${displayedCount} of ${items.length} items (${omittedCount} more omitted by ${maxItems}-item cap in deterministic priority order).`
+    : null;
+
+  const hasRedItem = items.some((it) => it.badgeTone === "red");
+  let status;
+  let statusLabel;
+  let statusTone;
+  let verifiedClear = false;
+  let complete = false;
+  let summaryText;
+
+  if (isStale) {
+    status = "stale";
+    statusLabel = "STALE";
+    statusTone = "muted";
+    summaryText =
+      items.length > 0
+        ? `Stale snapshot — showing ${displayedCount} of ${items.length} last-verified item${items.length === 1 ? "" : "s"}; current blockers, costs, and gates unverified.`
+        : "Stale snapshot — current blockers, costs, and gates are unverified.";
+  } else if (withholdSnapshotItems) {
+    status = "partial-evidence";
+    statusLabel = "PARTIAL EVIDENCE";
+    statusTone = "muted";
+    summaryText = `Freshness unverified — ${missingSignals.length} unverified signal${missingSignals.length === 1 ? "" : "s"}; current blockers, costs, and gates cannot be confirmed`;
+  } else if (items.length > 0 && missingSignals.length > 0) {
+    status = "attention-partial";
+    statusLabel = "ATTENTION · PARTIAL";
+    statusTone = hasRedItem ? "red" : "";
+    summaryText =
+      `${items.length} item${items.length === 1 ? " needs" : "s need"} attention` +
+      (truncated ? ` (showing ${displayedCount})` : "") +
+      ` · ${missingSignals.length} unverified signal${missingSignals.length === 1 ? "" : "s"}`;
+  } else if (items.length > 0) {
+    status = "needs-attention";
+    statusLabel = "NEEDS ATTENTION";
+    statusTone = hasRedItem ? "red" : "";
+    complete = true;
+    summaryText =
+      `${items.length} item${items.length === 1 ? " needs" : "s need"} attention` +
+      (truncated ? ` (showing ${displayedCount})` : "");
+  } else if (missingSignals.length > 0) {
+    status = "partial-evidence";
+    statusLabel = "PARTIAL EVIDENCE";
+    statusTone = "muted";
+    summaryText = `No observed items · ${missingSignals.length} unverified signal${missingSignals.length === 1 ? "" : "s"} (not verified clear)`;
+  } else {
+    status = "verified-clear";
+    statusLabel = "VERIFIED CLEAR";
+    statusTone = "blue";
+    verifiedClear = true;
+    complete = true;
+    summaryText = "0 items need attention · all verified repository signals clear";
+  }
+
+  return {
+    status,
+    statusLabel,
+    statusTone,
+    verifiedClear,
+    complete,
+    freshnessVerified,
+    stale: isStale,
+    partial: isPartial,
+    maxItems,
+    totalCount,
+    displayedCount,
+    truncated,
+    omittedCount,
+    truncationNotice,
+    items: displayedItems,
+    missingSignals,
+    summaryText,
+  };
+}
+
 const CLIENT_KPI_PRELUDE = [
   "const isNodeProxy = () => false;",
+  `const MIN_INTERVAL_SECONDS = ${MIN_INTERVAL_SECONDS};`,
+  `const MAX_INTERVAL_SECONDS = ${MAX_INTERVAL_SECONDS};`,
   `const BOARD_KPI_SLOS = ${JSON.stringify(BOARD_KPI_SLOS)};`,
+  `const DEFAULT_MAX_ATTENTION_ITEMS = ${DEFAULT_MAX_ATTENTION_ITEMS};`,
+  `const ATTENTION_PRIORITY_ORDER = ${JSON.stringify(ATTENTION_PRIORITY_ORDER)};`,
+  `const ATTENTION_ISSUE_LABEL_PATTERN = ${ATTENTION_ISSUE_LABEL_PATTERN.toString()};`,
+  `const REPO_SLUG_PATTERN = ${REPO_SLUG_PATTERN.toString()};`,
   `const ISO_TZ_TIMESTAMP_PATTERN = ${ISO_TZ_TIMESTAMP_PATTERN.toString()};`,
   `const RECEIPT_SECRET_PATTERN = ${RECEIPT_SECRET_PATTERN.toString()};`,
   `const FORBIDDEN_RECEIPT_PRIVACY_KEYS = new Set(${JSON.stringify([...FORBIDDEN_RECEIPT_PRIVACY_KEYS])});`,
@@ -4303,6 +5246,8 @@ const CLIENT_KPI_PRELUDE = [
   validateBoardHardStopReceipt.toString(),
   validateBoardTelemetryReceipt.toString(),
   computeBoardKpiCards.toString(),
+  safeGitHubRepoUrl.toString(),
+  computeBoardAttentionSummary.toString(),
 ].join("\n");
 
 export function initFactoryBoardClient(win) {
@@ -4310,6 +5255,7 @@ export function initFactoryBoardClient(win) {
   const fetchImpl = win.fetch;
   const EventSourceImpl = win.EventSource;
   const boardToken = doc.body.getAttribute("data-board-token") || "";
+  const isStaticPages = doc.body.getAttribute("data-static-pages") === "true";
   const nowFn = win.Date && typeof win.Date.now === "function" ? () => win.Date.now() : Date.now;
   const setTimer = typeof win.setTimeout === "function" ? win.setTimeout.bind(win) : setTimeout;
   const clearTimer =
@@ -4323,7 +5269,7 @@ export function initFactoryBoardClient(win) {
     }
   };
 
-  const scheduleReceiptExpiry = (snap, evalMs) => {
+  const scheduleReceiptExpiry = (snap, cfg, evalMs) => {
     clearReceiptExpiryTimer();
     if (!snap || snap.stale) return;
     const deadlines = [];
@@ -4334,6 +5280,23 @@ export function initFactoryBoardClient(win) {
     const trMs = snap.telemetryReceipt?.observedAtMs;
     if (Number.isSafeInteger(trMs) && trMs + BOARD_KPI_SLOS.maxReceiptAgeMs >= evalMs) {
       deadlines.push(trMs + BOARD_KPI_SLOS.maxReceiptAgeMs + 1);
+    }
+    const genMs = parseStrictIsoMs(snap.generatedAt);
+    if (!Number.isNaN(genMs)) {
+      const cfgInterval =
+        Number.isSafeInteger(cfg?.intervalSeconds) &&
+        cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+        cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
+          ? cfg.intervalSeconds * 1000
+          : null;
+      const snapLimitMs = cfg?.paused
+        ? cfgInterval ?? 0
+        : cfgInterval !== null
+          ? MAX_INTERVAL_SECONDS * 1000
+          : BOARD_KPI_SLOS.maxReceiptAgeMs;
+      if (genMs + snapLimitMs >= evalMs) {
+        deadlines.push(genMs + snapLimitMs + 1);
+      }
     }
     if (deadlines.length === 0) return;
     const delayMs = Math.min(2_147_483_647, Math.max(10, Math.min(...deadlines) - evalMs));
@@ -4354,22 +5317,51 @@ export function initFactoryBoardClient(win) {
     refreshing: false,
     sectionHtml: new Map(),
   };
-
-  function applyEnvelope(next) {
-    if (!next || typeof next !== "object") {
-      return;
-    }
-    if (typeof next.seq === "number") {
-      if (next.seq < state.lastSeq) {
-        return;
-      }
-      state.lastSeq = next.seq;
-    }
-    state.envelope = next;
-    render();
-  }
+  let hasRenderedSnapshot = false;
+  let invalidationEpoch = 0;
+  let invalidated = false;
+  let pullGeneration = 0;
+  let satisfiedPullGeneration = 0;
+  let pendingNotifyTargetSeq = null;
+  let pendingNotifyBaselineSeq = -1;
+  let announcedSeqFloor = -1;
+  let lastKnownConfig = null;
+  let lastKnownConfigSeq = -1;
+  let controlPending = false;
+  let controlUncertain = false;
+  let controlFailed = false;
+  let unsequencedReplayEpoch = -1;
+  let streamConnected = false;
+  let streamStatus = "Connecting…";
 
   const el = (id) => doc.getElementById(id);
+
+  function updatePauseControl(config) {
+    const paused = config?.paused;
+    const known =
+      typeof paused === "boolean" &&
+      !controlUncertain &&
+      lastKnownConfigSeq >= announcedSeqFloor;
+    const button = el("toggle-pause");
+    button.disabled = !known || controlPending;
+    button.setAttribute("aria-pressed", paused === true ? "true" : "false");
+    button.textContent = known
+      ? paused ? "Resume auto-refresh" : "Pause auto-refresh"
+      : "Auto-refresh state unavailable";
+    const select = el("interval-select");
+    select.disabled = !known || controlPending;
+    if (Number.isSafeInteger(config?.intervalSeconds)) {
+      const value = String(config.intervalSeconds);
+      if (![...select.options].some((option) => option.value === value)) {
+        const option = doc.createElement("option");
+        option.value = value;
+        option.textContent = value + "s";
+        select.appendChild(option);
+      }
+      select.value = value;
+    }
+  }
+  updatePauseControl(null);
 
   function updateSectionHtml(id, nextHtml, onUpdated) {
     const container = el(id);
@@ -4396,6 +5388,129 @@ export function initFactoryBoardClient(win) {
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;")
       .replaceAll("'", "&#39;");
+
+  const renderKpiCardsHtml = (cards) =>
+    cards
+      .map(
+        (k) =>
+          '<div class="kpi-card" data-kpi="' +
+          esc(k.id) +
+          '">' +
+          '<div class="kpi-top">' +
+          '<span class="kpi-label">' +
+          esc(k.label) +
+          "</span>" +
+          '<span class="pill' +
+          (k.statusTone ? " " + k.statusTone : "") +
+          '">' +
+          esc(k.statusLabel) +
+          "</span>" +
+          "</div>" +
+          '<span class="kpi-value">' +
+          esc(k.value) +
+          "</span>" +
+          '<span class="kpi-sub">' +
+          esc(k.sub) +
+          "</span>" +
+          "</div>",
+      )
+      .join("");
+
+  function invalidateBoardUi(bannerMsg, statusMsg, emptyMsg, advanceEpoch = true) {
+    if (advanceEpoch) {
+      invalidationEpoch += 1;
+    }
+    invalidated = true;
+    state.envelope = null;
+    updatePauseControl(lastKnownConfig);
+    clearReceiptExpiryTimer();
+    const banner = el("error-banner");
+    banner.hidden = false;
+    banner.textContent = bannerMsg;
+    el("attention-badge").textContent = "UNAVAILABLE";
+    el("attention-badge").className = "pill muted";
+    el("attention-status").textContent = statusMsg;
+    el("merged-prs-summary").textContent = "Recently Updated Merged Pull Requests (—)";
+    el("kpi-grid").innerHTML = renderKpiCardsHtml(computeBoardKpiCards(null));
+    const emptyHtml = '<div class="empty-state">' + esc(emptyMsg) + "</div>";
+    updateSectionHtml("attention-wrap", emptyHtml);
+    updateSectionHtml("milestones-grid", emptyHtml);
+    updateSectionHtml("open-prs-wrap", emptyHtml);
+    updateSectionHtml("merged-prs-wrap", emptyHtml);
+  }
+
+  const validObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
+  const isValidEnvelopeShape = (next) =>
+    validObj(next) &&
+    Number.isSafeInteger(next.seq) &&
+    next.seq >= 0 &&
+    validObj(next.config) &&
+    typeof next.config.paused === "boolean" &&
+    Number.isSafeInteger(next.config.intervalSeconds) &&
+    next.config.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+    next.config.intervalSeconds <= MAX_INTERVAL_SECONDS &&
+    (next.snapshot === undefined || next.snapshot === null || validObj(next.snapshot));
+
+  function applyEnvelope(next, fromStream = false, allowSameSeq = false) {
+    if (controlFailed) return false;
+    if (!isValidEnvelopeShape(next)) {
+      setSseState("error", "Malformed update");
+      invalidateBoardUi(
+        "Malformed board update received — displayed state is unverified.",
+        "Board update malformed — awaiting valid snapshot.",
+        "Malformed board update received — inventory unverified.",
+      );
+      return false;
+    }
+    if (
+      next.seq < announcedSeqFloor ||
+      next.seq < state.lastSeq ||
+      (invalidated && next.seq === state.lastSeq && !allowSameSeq)
+    ) {
+      return false;
+    }
+    if (controlPending) {
+      announcedSeqFloor = Math.max(announcedSeqFloor, next.seq);
+      controlUncertain = true;
+      return false;
+    }
+    state.lastSeq = next.seq;
+    if (!next.snapshot && hasRenderedSnapshot) {
+      setSseState("error", "Snapshot unavailable");
+      el("updated-text").textContent = "Snapshot unavailable — awaiting verified snapshot.";
+      invalidateBoardUi(
+        "Snapshot unavailable — awaiting verified snapshot.",
+        "Snapshot unavailable — awaiting verified snapshot.",
+        "Live GitHub metadata unavailable — awaiting verified snapshot.",
+      );
+      return false;
+    }
+    if (fromStream) {
+      streamConnected = true;
+    }
+    state.envelope = next;
+    try {
+      render();
+      lastKnownConfig = next.config;
+      lastKnownConfigSeq = next.seq;
+      controlUncertain = false;
+      updatePauseControl(lastKnownConfig);
+      if (next.snapshot) {
+        hasRenderedSnapshot = true;
+        invalidated = false;
+        unsequencedReplayEpoch = -1;
+      }
+    } catch {
+      setSseState("error", "Render error");
+      invalidateBoardUi(
+        "Unable to render board snapshot — displayed state is unverified.",
+        "Snapshot render failed — awaiting valid snapshot.",
+        "Snapshot could not be rendered — inventory unverified.",
+      );
+      return false;
+    }
+    return Boolean(next.snapshot) && !invalidated;
+  }
 
   const safeHref = (url) => {
     try {
@@ -4522,21 +5637,7 @@ export function initFactoryBoardClient(win) {
       el("repo-pill").textContent = cfg.repo;
     }
     el("status-text").textContent = cfg.status || "Auto-refreshing";
-    const pauseBtn = el("toggle-pause");
-    pauseBtn.setAttribute("aria-pressed", cfg.paused ? "true" : "false");
-    pauseBtn.textContent = cfg.paused ? "Resume auto-refresh" : "Pause auto-refresh";
-
-    const select = el("interval-select");
-    if (cfg.intervalSeconds) {
-      const strVal = String(cfg.intervalSeconds);
-      if (![...select.options].some((o) => o.value === strVal)) {
-        const opt = doc.createElement("option");
-        opt.value = strVal;
-        opt.textContent = strVal + "s";
-        select.appendChild(opt);
-      }
-      select.value = strVal;
-    }
+    updatePauseControl(cfg);
 
     el("pr-timeframe-select").value = state.prTimeframe;
 
@@ -4545,18 +5646,157 @@ export function initFactoryBoardClient(win) {
       return;
     }
 
-    el("source-text").textContent = "Source: " + snap.source;
+    const t = snap.totals;
+    const evalNowMs = nowFn();
+    const cfgIntervalSeconds =
+      Number.isSafeInteger(cfg.intervalSeconds) &&
+      cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+      cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
+        ? cfg.intervalSeconds
+        : null;
+    const attentionSummary = computeBoardAttentionSummary(snap, {
+      evalNowMs,
+      paused: Boolean(cfg.paused),
+      intervalSeconds: cfgIntervalSeconds,
+    });
+    const effectiveStale = Boolean(snap.stale || attentionSummary.stale);
+    const freshnessUnverified = Boolean(
+      snap.verified && t && !effectiveStale && !attentionSummary.freshnessVerified,
+    );
+    const effectiveSnap =
+      effectiveStale && !snap.stale ? { ...snap, stale: true } : snap;
+
+    const isBakedStatic =
+      isStaticPages && snap.source !== "github-rest" && snap.source !== "unavailable";
+    const sourceQual = effectiveStale
+      ? "stale"
+      : freshnessUnverified
+        ? "freshness unverified"
+        : "";
+    el("source-text").textContent = isBakedStatic
+      ? "Source: " + snap.source + " (baked static" + (sourceQual ? " · " + sourceQual : "") + ")"
+      : "Source: " + snap.source + (sourceQual ? " (" + sourceQual + ")" : "");
     el("updated-text").textContent =
-      (snap.stale ? "Stale snapshot from " : "Updated ") + fmtTime(snap.generatedAt);
+      (effectiveStale
+        ? "Stale snapshot from "
+        : freshnessUnverified
+          ? "Unverified timestamp "
+          : "Updated ") + fmtTime(snap.generatedAt);
+
+    if (isStaticPages) {
+      if (!snap.verified || !t) {
+        setSseState("error", "Unavailable (Static Pages)");
+      } else if (effectiveStale) {
+        setSseState("error", "Stale static snapshot");
+      } else if (freshnessUnverified) {
+        setSseState("error", "Freshness unverified (Static Pages)");
+      } else if (snap.source === "github-rest") {
+        setSseState("live", "Browser REST polling");
+      } else {
+        setSseState("", "Static snapshot");
+      }
+    } else if (effectiveStale) {
+      setSseState("error", "Stale snapshot (SSE)");
+    } else if (freshnessUnverified) {
+      setSseState("error", "Freshness unverified (SSE)");
+    } else if (streamConnected) {
+      setSseState("live", "Live SSE");
+    } else {
+      setSseState(streamStatus === "Reconnecting…" ? "error" : "", streamStatus);
+    }
+
+    const isRenderableIssue = (iss) =>
+      Boolean(
+        iss &&
+          typeof iss === "object" &&
+          !Array.isArray(iss) &&
+          Number.isSafeInteger(iss.number) &&
+          iss.number >= 1 &&
+          typeof iss.title === "string" &&
+          Array.isArray(iss.linkedPullNumbers) &&
+          iss.linkedPullNumbers.every((n) => Number.isSafeInteger(n) && n >= 1) &&
+          Array.isArray(iss.assignees) &&
+          Array.isArray(iss.labels),
+      );
+    const isRenderableMilestone = (m) =>
+      Boolean(
+        m &&
+          typeof m === "object" &&
+          !Array.isArray(m) &&
+          typeof m.id === "string" &&
+          m.id.trim().length > 0 &&
+          typeof m.title === "string" &&
+          Array.isArray(m.issues) &&
+          m.issues.every(isRenderableIssue) &&
+          m.eta &&
+          typeof m.eta === "object" &&
+          typeof m.eta.label === "string" &&
+          Array.isArray(m.eta.unsupportedAssumptions),
+      );
+    const isRenderableOpenPr = (pr) =>
+      Boolean(
+        pr &&
+          typeof pr === "object" &&
+          !Array.isArray(pr) &&
+          Number.isSafeInteger(pr.number) &&
+          pr.number >= 1 &&
+          typeof pr.title === "string" &&
+          pr.ci &&
+          typeof pr.ci === "object",
+      );
+    const parsedSnapRef = parseStrictIsoMs(snap.generatedAt);
+    const snapRefValid = !Number.isNaN(parsedSnapRef);
+    const isRenderableMergedPr = (pr) => {
+      if (
+        !pr ||
+        typeof pr !== "object" ||
+        Array.isArray(pr) ||
+        !Number.isSafeInteger(pr.number) ||
+        pr.number < 1 ||
+        typeof pr.title !== "string"
+      ) {
+        return false;
+      }
+      const mergedMs = parseStrictIsoMs(pr.mergedAt);
+      return !Number.isNaN(mergedMs) && (!snapRefValid || mergedMs <= parsedSnapRef);
+    };
+    const milestonesValid =
+      Array.isArray(snap.milestones) && snap.milestones.every(isRenderableMilestone);
+    const unassignedValid =
+      Array.isArray(snap.unassignedIssues) && snap.unassignedIssues.every(isRenderableIssue);
+    const openPullsValid =
+      Array.isArray(snap.openPulls) && snap.openPulls.every(isRenderableOpenPr);
+    const mergedPullsValid =
+      Array.isArray(snap.mergedPulls) && snap.mergedPulls.every(isRenderableMergedPr);
+    const inventoryMalformed =
+      Boolean(snap.verified && t) &&
+      (!milestonesValid || !unassignedValid || !openPullsValid || !mergedPullsValid);
 
     const banner = el("error-banner");
     const notices = [];
     if (!snap.ok && snap.error) {
       notices.push(
-        (snap.stale ? "Degraded (showing last verified snapshot) — " : "Snapshot unavailable — ") +
+        (effectiveStale ? "Degraded (showing last verified snapshot) — " : "Snapshot unavailable — ") +
           snap.error.code +
           ": " +
           snap.error.message,
+      );
+    } else if (effectiveStale) {
+      notices.push(
+        "Stale snapshot (last updated " +
+          fmtTime(snap.generatedAt) +
+          ") — displayed KPIs, milestones, and PR inventory may be out of date.",
+      );
+    } else if (freshnessUnverified) {
+      notices.push(
+        "Snapshot freshness unverified (timestamp " +
+          fmtTime(snap.generatedAt) +
+          ") — displayed KPIs, milestones, and PR inventory cannot be verified as current.",
+      );
+    }
+    if (inventoryMalformed) {
+      notices.push(
+        "Snapshot inventory incomplete or malformed — affected milestone or pull-request panels are unverified.",
       );
     }
     if (snap.partial) {
@@ -4575,40 +5815,90 @@ export function initFactoryBoardClient(win) {
     const mergedSummaryEl = el("merged-prs-summary");
     mergedDrawerEl.open = state.mergedPrsOpen;
 
-    const renderKpiCardsHtml = (cards) =>
-      cards
-        .map(
-          (k) =>
-            '<div class="kpi-card" data-kpi="' +
-            esc(k.id) +
-            '">' +
-            '<div class="kpi-top">' +
-            '<span class="kpi-label">' +
-            esc(k.label) +
-            "</span>" +
-            '<span class="pill' +
-            (k.statusTone ? " " + k.statusTone : "") +
-            '">' +
-            esc(k.statusLabel) +
-            "</span>" +
-            "</div>" +
-            '<span class="kpi-value">' +
-            esc(k.value) +
-            "</span>" +
-            '<span class="kpi-sub">' +
-            esc(k.sub) +
-            "</span>" +
-            "</div>",
-        )
-        .join("");
+    const renderAttentionSection = (attention, repoSlug) => {
+      const badgeEl = el("attention-badge");
+      badgeEl.textContent = attention.statusLabel;
+      badgeEl.className = "pill" + (attention.statusTone ? " " + attention.statusTone : "");
+      el("attention-status").textContent = attention.summaryText;
 
-    const t = snap.totals;
-    const evalNowMs = nowFn();
+      let itemsHtml;
+      if (attention.items.length > 0) {
+        itemsHtml =
+          '<ul class="attention-list">' +
+          attention.items
+            .map((item) => {
+              const safeUrl = safeGitHubRepoUrl(item.url, repoSlug);
+              const titleHtml = safeUrl
+                ? '<a class="attention-link" data-focus-key="' +
+                  esc(item.focusKey) +
+                  '" href="' +
+                  esc(safeUrl) +
+                  '" target="_blank" rel="noopener noreferrer">' +
+                  esc(item.title) +
+                  "</a>"
+                : '<span class="attention-link">' +
+                  esc(item.title) +
+                  '</span><span class="pill muted">NO DIRECT LINK</span>';
+              return (
+                '<li class="attention-item" data-attention-category="' +
+                esc(item.category) +
+                '">' +
+                '<div class="attention-item-main">' +
+                '<div class="attention-item-head">' +
+                '<span class="pill' +
+                (item.badgeTone ? " " + item.badgeTone : "") +
+                '">' +
+                esc(item.badgeLabel) +
+                "</span>" +
+                titleHtml +
+                "</div>" +
+                '<div class="attention-detail">' +
+                esc(item.detail) +
+                "</div>" +
+                "</div>" +
+                "</li>"
+              );
+            })
+            .join("") +
+          "</ul>";
+      } else if (attention.status === "verified-clear") {
+        itemsHtml =
+          '<div class="empty-state">All verified repository checks, reviews, gates, and $0 spend evidence are clear.</div>';
+      } else if (attention.status === "stale") {
+        itemsHtml =
+          '<div class="empty-state">Snapshot is stale — current blockers, costs, and gates are unverified.</div>';
+      } else if (attention.status === "partial-evidence") {
+        itemsHtml = !attention.freshnessVerified
+          ? '<div class="empty-state">Snapshot freshness is unverified — current attention items are withheld below.</div>'
+          : '<div class="empty-state">No active attention items observed in available data, but unverified signals remain below.</div>';
+      } else {
+        itemsHtml =
+          '<div class="empty-state">Live GitHub metadata unavailable — awaiting verified snapshot.</div>';
+      }
+
+      const truncHtml =
+        attention.truncated && attention.truncationNotice
+          ? '<div class="attention-truncation">' + esc(attention.truncationNotice) + "</div>"
+          : "";
+      const missingHtml =
+        attention.missingSignals.length > 0
+          ? '<div class="attention-missing">' +
+            '<div class="attention-missing-title">Unverified / Missing Signals (' +
+            attention.missingSignals.length +
+            ")</div>" +
+            '<ul class="attention-missing-list">' +
+            attention.missingSignals.map((sig) => "<li>" + esc(sig) + "</li>").join("") +
+            "</ul></div>"
+          : "";
+      updateSectionHtml("attention-wrap", itemsHtml + truncHtml + missingHtml);
+    };
+
+    renderAttentionSection(attentionSummary, snap.repo);
     if (!snap.verified || !t) {
       clearReceiptExpiryTimer();
       mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
       el("kpi-grid").innerHTML = renderKpiCardsHtml(
-        computeBoardKpiCards(snap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
+        computeBoardKpiCards(effectiveSnap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
       );
       const unavailableHtml =
         '<div class="empty-state">Live GitHub metadata unavailable — awaiting verified snapshot.</div>';
@@ -4618,21 +5908,26 @@ export function initFactoryBoardClient(win) {
       return;
     }
 
-    const scopedMerged = filterMergedByTimeframe(
-      snap.mergedPulls,
-      state.prTimeframe,
-      snap.generatedAt,
-    );
+    const scopedMerged = mergedPullsValid
+      ? filterMergedByTimeframe(snap.mergedPulls, state.prTimeframe, snap.generatedAt)
+      : [];
     const activeTfLabel = timeframeLabel(state.prTimeframe);
     const mergedIncomplete = isWindowIncomplete(snap, state.prTimeframe);
-    mergedSummaryEl.textContent = mergedIncomplete
-      ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled)"
-      : "Recently Updated Merged Pull Requests (" + scopedMerged.length + ")";
+    const staleTag = effectiveStale
+      ? " · stale"
+      : freshnessUnverified
+        ? " · freshness unverified"
+        : "";
+    mergedSummaryEl.textContent = !mergedPullsValid
+      ? "Recently Updated Merged Pull Requests (unverified)"
+      : mergedIncomplete
+        ? "Recently Updated Merged Pull Requests (≥ " + scopedMerged.length + " sampled" + staleTag + ")"
+        : "Recently Updated Merged Pull Requests (" + scopedMerged.length + staleTag + ")";
 
     el("kpi-grid").innerHTML = renderKpiCardsHtml(
-      computeBoardKpiCards(snap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
+      computeBoardKpiCards(effectiveSnap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
     );
-    scheduleReceiptExpiry(snap, evalNowMs);
+    scheduleReceiptExpiry(snap, cfg, evalNowMs);
 
     const renderIssueItems = (issues) =>
       issues.length === 0
@@ -4820,93 +6115,136 @@ export function initFactoryBoardClient(win) {
       );
     };
 
-    const activeMilestoneCards = [];
-    const bottomMilestoneCards = [];
-    for (const m of snap.milestones) {
-      const missingEmpty = m.state === "missing" && m.totalIssues === 0 && m.activePulls === 0;
-      if (missingEmpty || isCompletedMilestone(m)) {
-        bottomMilestoneCards.push(renderMilestoneCard(m));
-      } else {
-        activeMilestoneCards.push(renderMilestoneCard(m));
+    if (!milestonesValid || !unassignedValid) {
+      updateSectionHtml(
+        "milestones-grid",
+        '<div class="empty-state">Milestone and issue inventory unavailable or malformed in snapshot — unverified.</div>',
+      );
+    } else {
+      const activeMilestoneCards = [];
+      const bottomMilestoneCards = [];
+      for (const m of snap.milestones) {
+        const missingEmpty = m.state === "missing" && m.totalIssues === 0 && m.activePulls === 0;
+        if (missingEmpty || isCompletedMilestone(m)) {
+          bottomMilestoneCards.push(renderMilestoneCard(m));
+        } else {
+          activeMilestoneCards.push(renderMilestoneCard(m));
+        }
       }
-    }
 
-    const orderedCards =
-      uOpen > 0
-        ? [...activeMilestoneCards, unassignedCardHtml, ...bottomMilestoneCards]
-        : [...activeMilestoneCards, ...bottomMilestoneCards, unassignedCardHtml];
-    const milestonesHtml =
-      orderedCards.filter(Boolean).length === 0
-        ? '<div class="empty-state">No milestones or issues found for this repository.</div>'
-        : orderedCards.join("");
+      const orderedCards =
+        uOpen > 0
+          ? [...activeMilestoneCards, unassignedCardHtml, ...bottomMilestoneCards]
+          : [...activeMilestoneCards, ...bottomMilestoneCards, unassignedCardHtml];
+      const staleMilestoneBanner = effectiveStale
+        ? '<div class="stale-inventory-note">Showing last-verified milestone inventory from stale snapshot (' +
+          esc(fmtTime(snap.generatedAt)) +
+          ") — current issue and PR counts are unverified.</div>"
+        : freshnessUnverified
+          ? '<div class="stale-inventory-note">Showing milestone inventory with unverified freshness (' +
+            esc(fmtTime(snap.generatedAt)) +
+            ") — current issue and PR counts are unverified.</div>"
+          : "";
+      const milestonesHtml =
+        orderedCards.filter(Boolean).length === 0
+          ? staleMilestoneBanner +
+            '<div class="empty-state">No milestones or issues found for this repository.</div>'
+          : staleMilestoneBanner + orderedCards.join("");
 
-    updateSectionHtml("milestones-grid", milestonesHtml, (grid) => {
-      grid.querySelectorAll("details.issue-drawer").forEach((d) => {
-        d.addEventListener("toggle", () => {
-          const id = d.getAttribute("data-ms");
-          if (d.open) state.openDrawers.add(id);
-          else state.openDrawers.delete(id);
+      updateSectionHtml("milestones-grid", milestonesHtml, (grid) => {
+        grid.querySelectorAll("details.issue-drawer").forEach((d) => {
+          d.addEventListener("toggle", () => {
+            const id = d.getAttribute("data-ms");
+            if (d.open) state.openDrawers.add(id);
+            else state.openDrawers.delete(id);
+          });
         });
       });
-    });
+    }
 
-    const filteredPrs = snap.openPulls.filter((pr) => {
-      if (state.prFilter === "queue") {
-        return Boolean(
-          pr.mergeQueue &&
-            (pr.mergeQueue.queued === true || pr.mergeQueue.known === false),
-        );
-      }
-      if (state.prFilter === "fail") return pr.ci.state === "FAIL";
-      if (state.prFilter === "pending") return pr.ci.state === "PENDING";
-      if (state.prFilter === "pass") return pr.ci.state === "PASS";
-      return true;
-    });
+    if (!openPullsValid) {
+      updateSectionHtml(
+        "open-prs-wrap",
+        '<div class="empty-state">Open pull request inventory unavailable or malformed in snapshot — unverified.</div>',
+      );
+    } else {
+      const filteredPrs = snap.openPulls.filter((pr) => {
+        if (state.prFilter === "queue") {
+          return Boolean(
+            pr.mergeQueue &&
+              (pr.mergeQueue.queued === true || pr.mergeQueue.known === false),
+          );
+        }
+        if (state.prFilter === "fail") return pr.ci.state === "FAIL";
+        if (state.prFilter === "pending") return pr.ci.state === "PENDING";
+        if (state.prFilter === "pass") return pr.ci.state === "PASS";
+        return true;
+      });
 
-    const openPrsHtml =
-      filteredPrs.length === 0
-        ? '<div class="empty-state">No open pull requests match the current filter.</div>'
-        : "<table><thead><tr>" +
-          "<th>PR</th><th>Milestone</th><th>Branch</th><th>CI Checks</th><th>Review</th><th>Merge / Queue</th>" +
-          "</tr></thead><tbody>" +
-          filteredPrs
-            .map(
-              (pr) =>
-                "<tr>" +
-                '<td><a data-focus-key="open-pr-' +
-                pr.number +
-                '" href="' +
-                safeHref(pr.url) +
-                '" target="_blank" rel="noopener noreferrer"><span class="mono">#' +
-                pr.number +
-                "</span> " +
-                esc(pr.title) +
-                "</a></td>" +
-                "<td>" +
-                (pr.milestoneId
-                  ? '<span class="pill mono">' + esc(pr.milestoneId) + "</span>"
-                  : '<span class="pill muted">—</span>') +
-                "</td>" +
-                "<td><code>" +
-                esc(pr.headRefName || "—") +
-                "</code></td>" +
-                "<td>" +
-                ciBadge(pr.ci) +
-                "</td>" +
-                "<td>" +
-                reviewBadge(pr.reviewStatus) +
-                "</td>" +
-                "<td>" +
-                queueBadge(pr) +
-                "</td>" +
-                "</tr>",
-            )
-            .join("") +
-          "</tbody></table>";
-    updateSectionHtml("open-prs-wrap", openPrsHtml);
+      const staleOpenPrBanner = effectiveStale
+        ? '<div class="stale-inventory-note">Showing last-verified open pull requests from stale snapshot (' +
+          esc(fmtTime(snap.generatedAt)) +
+          ") — live PR inventory is unverified.</div>"
+        : freshnessUnverified
+          ? '<div class="stale-inventory-note">Showing open pull requests with unverified freshness (' +
+            esc(fmtTime(snap.generatedAt)) +
+            ") — live PR inventory is unverified.</div>"
+          : "";
+      const openPrsHtml =
+        filteredPrs.length === 0
+          ? effectiveStale
+            ? '<div class="empty-state">No open pull requests in stale snapshot from ' +
+              esc(fmtTime(snap.generatedAt)) +
+              " — live open PRs are unverified.</div>"
+            : freshnessUnverified
+              ? '<div class="empty-state">No open pull requests in freshness-unverified snapshot (' +
+                esc(fmtTime(snap.generatedAt)) +
+                ") — live open PRs are unverified.</div>"
+              : '<div class="empty-state">No open pull requests match the current filter.</div>'
+          : staleOpenPrBanner +
+            "<table><thead><tr>" +
+            "<th>PR</th><th>Milestone</th><th>Branch</th><th>CI Checks</th><th>Review</th><th>Merge / Queue</th>" +
+            "</tr></thead><tbody>" +
+            filteredPrs
+              .map(
+                (pr) =>
+                  "<tr>" +
+                  '<td><a data-focus-key="open-pr-' +
+                  pr.number +
+                  '" href="' +
+                  safeHref(pr.url) +
+                  '" target="_blank" rel="noopener noreferrer"><span class="mono">#' +
+                  pr.number +
+                  "</span> " +
+                  esc(pr.title) +
+                  "</a></td>" +
+                  "<td>" +
+                  (pr.milestoneId
+                    ? '<span class="pill mono">' + esc(pr.milestoneId) + "</span>"
+                    : '<span class="pill muted">—</span>') +
+                  "</td>" +
+                  "<td><code>" +
+                  esc(pr.headRefName || "—") +
+                  "</code></td>" +
+                  "<td>" +
+                  ciBadge(pr.ci) +
+                  "</td>" +
+                  "<td>" +
+                  reviewBadge(pr.reviewStatus) +
+                  "</td>" +
+                  "<td>" +
+                  queueBadge(pr) +
+                  "</td>" +
+                  "</tr>",
+              )
+              .join("") +
+            "</tbody></table>";
+      updateSectionHtml("open-prs-wrap", openPrsHtml);
+    }
 
-    const mergedPrsHtml =
-      scopedMerged.length === 0
+    const mergedPrsHtml = !mergedPullsValid
+      ? '<div class="empty-state">Merged pull request inventory unavailable or malformed in snapshot — unverified.</div>'
+      : scopedMerged.length === 0
         ? mergedIncomplete
           ? '<div class="empty-state">Merged pull request history is capped before covering ' +
             esc(activeTfLabel.toLowerCase()) +
@@ -4949,7 +6287,7 @@ export function initFactoryBoardClient(win) {
   }
 
   async function postJson(path, body) {
-    await fetchImpl(path, {
+    return fetchImpl(path, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -4974,15 +6312,77 @@ export function initFactoryBoardClient(win) {
     }
   });
 
+  async function updateControl(body) {
+    if (controlPending || controlUncertain || lastKnownConfigSeq < announcedSeqFloor) return;
+    const config = lastKnownConfig;
+    if (typeof config?.paused !== "boolean") {
+      updatePauseControl(null);
+      return;
+    }
+    const requestSeq = lastKnownConfigSeq;
+    controlPending = true;
+    if (!invalidated && state.envelope?.snapshot) {
+      setSseState("error", "Control update pending");
+      invalidateBoardUi(
+        "Auto-refresh control is changing — displayed state is unverified.",
+        "Auto-refresh control is changing — awaiting valid state.",
+        "Auto-refresh control is changing — inventory unverified.",
+      );
+    }
+    updatePauseControl(config);
+    let refreshSeq = null;
+    try {
+      const response = await postJson("/api/control", body);
+      if (!response?.ok) throw new Error("CONTROL_REQUEST_FAILED");
+      const next = await response.json();
+      if (!isValidEnvelopeShape(next) || next.seq <= requestSeq) {
+        throw new Error("CONTROL_RESPONSE_INVALID");
+      }
+      refreshSeq = Math.max(next.seq, announcedSeqFloor);
+      if (
+        !controlUncertain &&
+        next.seq >= announcedSeqFloor &&
+        next.seq > lastKnownConfigSeq &&
+        next.seq >= state.lastSeq
+      ) {
+        lastKnownConfig = next.config;
+        lastKnownConfigSeq = next.seq;
+      } else {
+        controlUncertain = true;
+      }
+      announcedSeqFloor = refreshSeq;
+    } catch {
+      lastKnownConfig = null;
+      controlUncertain = true;
+      controlFailed = true;
+      setSseState("error", "Control update failed");
+      invalidateBoardUi(
+        "Auto-refresh control failed — its state and displayed evidence are unverified. Confirm the outcome and restart the board.",
+        "Auto-refresh control failed — confirm the outcome and restart the board.",
+        "Auto-refresh control failed — inventory unverified.",
+      );
+    } finally {
+      controlPending = false;
+      updatePauseControl(lastKnownConfig);
+    }
+    if (refreshSeq !== null) {
+      const pendingUnsequenced = pullGeneration > satisfiedPullGeneration && pendingNotifyTargetSeq === null;
+      void pullLatestState(pendingUnsequenced ? null : refreshSeq);
+    }
+  }
+
   el("toggle-pause").addEventListener("click", async () => {
-    const currentlyPaused = Boolean(state.envelope?.config?.paused);
-    await postJson("/api/control", { paused: !currentlyPaused });
+    if (typeof lastKnownConfig?.paused === "boolean") {
+      await updateControl({ paused: !lastKnownConfig.paused });
+    }
   });
 
   el("interval-select").addEventListener("change", async (ev) => {
     const val = Number.parseInt(ev.target.value, 10);
-    if (Number.isSafeInteger(val)) {
-      await postJson("/api/control", { intervalSeconds: val });
+    if (Number.isSafeInteger(val) && val >= MIN_INTERVAL_SECONDS && val <= MAX_INTERVAL_SECONDS) {
+      await updateControl({ intervalSeconds: val });
+    } else {
+      updatePauseControl(lastKnownConfig);
     }
   });
 
@@ -5013,39 +6413,207 @@ export function initFactoryBoardClient(win) {
     render();
   });
 
-  const pullLatestState = () =>
-    fetchImpl("/api/state")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) {
-          applyEnvelope(data);
+  const pullLatestState = (announcedSeq = null) => {
+    pullGeneration += 1;
+    const reqGen = pullGeneration;
+    const reqEpoch = invalidationEpoch;
+    const targetSeq =
+      Number.isSafeInteger(announcedSeq) && announcedSeq >= 0 ? announcedSeq : null;
+    if (targetSeq !== null) {
+      unsequencedReplayEpoch = -1;
+    } else if (!invalidated && state.envelope?.snapshot && !controlPending) {
+      unsequencedReplayEpoch = invalidationEpoch;
+    } else if (unsequencedReplayEpoch !== invalidationEpoch) {
+      unsequencedReplayEpoch = -1;
+    }
+    pendingNotifyTargetSeq = targetSeq;
+    pendingNotifyBaselineSeq = state.lastSeq;
+    if (targetSeq !== null) {
+      announcedSeqFloor = Math.max(announcedSeqFloor, targetSeq);
+    }
+    if (targetSeq === null || targetSeq > lastKnownConfigSeq) {
+      controlUncertain = true;
+      updatePauseControl(lastKnownConfig);
+    }
+    if (
+      !invalidated &&
+      state.envelope?.snapshot &&
+      (targetSeq === null || targetSeq > state.lastSeq)
+    ) {
+      setSseState("error", "Awaiting board update");
+      invalidateBoardUi(
+        "A board update was announced — displayed state is unverified.",
+        "Awaiting announced board update.",
+        "Awaiting announced board update — inventory unverified.",
+        false,
+      );
+    }
+    const isFailureObsolete = () =>
+      reqGen !== pullGeneration ||
+      reqEpoch !== invalidationEpoch ||
+      satisfiedPullGeneration >= reqGen ||
+      (targetSeq !== null &&
+        !invalidated &&
+        Boolean(state.envelope?.snapshot) &&
+        state.lastSeq >= Math.max(targetSeq, announcedSeqFloor));
+    const failPull = () => {
+      if (isFailureObsolete()) {
+        return;
+      }
+      setSseState("error", "State refresh failed");
+      invalidateBoardUi(
+        "State refresh failed after update notification — displayed state is unverified.",
+        "State refresh failed — awaiting valid snapshot.",
+        "State refresh failed — inventory unverified.",
+      );
+    };
+    return fetchImpl("/api/state")
+      .then((r) => {
+        if (reqEpoch !== invalidationEpoch) {
+          return null;
+        }
+        if (!r || !r.ok) {
+          failPull();
+          return null;
+        }
+        return r.json().then(
+          (data) => ({ ok: true, data }),
+          () => {
+            failPull();
+            return null;
+          },
+        );
+      })
+      .then((outcome) => {
+        if (!outcome || reqEpoch !== invalidationEpoch) {
+          return;
+        }
+        const data = outcome.data;
+        if (!isValidEnvelopeShape(data)) {
+          if (!isFailureObsolete()) {
+            applyEnvelope(data);
+          }
+          return;
+        }
+        if (invalidated && reqGen !== pullGeneration && pendingNotifyTargetSeq === null) {
+          announcedSeqFloor = Math.max(announcedSeqFloor, data.seq);
+          return;
+        }
+        if (data.seq < announcedSeqFloor) {
+          failPull();
+          return;
+        }
+        if (reqGen !== pullGeneration && data.seq <= state.lastSeq) {
+          return;
+        }
+        const allowSameSeq =
+          reqGen === pullGeneration &&
+          targetSeq === null &&
+          unsequencedReplayEpoch === reqEpoch;
+        const accepted = applyEnvelope(data, false, allowSameSeq);
+        if (
+          accepted &&
+          reqEpoch === invalidationEpoch &&
+          !invalidated &&
+          (targetSeq === null || data.seq >= targetSeq)
+        ) {
+          satisfiedPullGeneration = Math.max(satisfiedPullGeneration, reqGen);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        failPull();
+      });
+  };
 
   const source = new EventSourceImpl("/events");
-  source.addEventListener("open", () => setSseState("live", "Live SSE"));
-  source.addEventListener("error", () => setSseState("error", "Reconnecting…"));
-  source.addEventListener("state", (ev) => {
-    try {
-      const parsed = JSON.parse(ev.data);
-      setSseState("live", "Live SSE");
-      applyEnvelope(parsed);
-    } catch {
-      setSseState("error", "Stream parse error");
+  source.addEventListener("open", () => {
+    streamConnected = true;
+    if (!invalidated) {
+      if (state.envelope?.snapshot) {
+        render();
+      } else {
+        setSseState("", isStaticPages ? "Static Pages polling" : "Awaiting snapshot");
+      }
     }
   });
-  source.addEventListener("state_notify", () => {
-    setSseState("live", "Live SSE");
-    void pullLatestState();
+  source.addEventListener("error", () => {
+    streamConnected = false;
+    streamStatus = "Reconnecting…";
+    setSseState("error", isStaticPages ? "REST refresh degraded" : streamStatus);
+  });
+  source.addEventListener("state", (ev) => {
+    if (controlFailed) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(ev.data);
+    } catch {
+      setSseState("error", "Stream parse error");
+      invalidateBoardUi(
+        "Stream parse error — latest board update could not be parsed; displayed state is unverified.",
+        "Stream parse error — latest update could not be parsed.",
+        "Stream parse error — latest update could not be parsed; inventory unverified.",
+      );
+      return;
+    }
+    const epochBefore = invalidationEpoch;
+    const accepted = applyEnvelope(parsed, true);
+    if (
+      accepted &&
+      epochBefore === invalidationEpoch &&
+      !invalidated &&
+      isValidEnvelopeShape(parsed) &&
+      (pendingNotifyTargetSeq === null
+        ? parsed.seq > pendingNotifyBaselineSeq
+        : parsed.seq >= pendingNotifyTargetSeq)
+    ) {
+      satisfiedPullGeneration = Math.max(satisfiedPullGeneration, pullGeneration);
+    }
+  });
+  source.addEventListener("state_notify", (ev) => {
+    if (controlFailed) return;
+    let announcedSeq = null;
+    if (ev && typeof ev.data === "string" && ev.data.length > 0) {
+      try {
+        const parsedNotify = JSON.parse(ev.data);
+        if (
+          parsedNotify &&
+          typeof parsedNotify === "object" &&
+          Number.isSafeInteger(parsedNotify.seq) &&
+          parsedNotify.seq >= 0
+        ) {
+          announcedSeq = parsedNotify.seq;
+        }
+      } catch {
+        announcedSeq = null;
+      }
+    }
+    void pullLatestState(announcedSeq);
   });
 
+  const initialEpoch = invalidationEpoch;
   fetchImpl("/api/state")
-    .then((r) => (r.ok ? r.json() : null))
+    .then((r) => (r && r.ok ? r.json() : null))
     .then((data) => {
-      if (data && !state.envelope) {
-        applyEnvelope(data);
+      if (data === null || data === undefined || initialEpoch !== invalidationEpoch) {
+        return;
       }
+      if (!isValidEnvelopeShape(data)) {
+        if (pullGeneration === 0 && !hasRenderedSnapshot) {
+          applyEnvelope(data);
+        }
+        return;
+      }
+      if (pullGeneration > satisfiedPullGeneration && pendingNotifyTargetSeq === null) {
+        announcedSeqFloor = Math.max(announcedSeqFloor, data.seq);
+        return;
+      }
+      if (
+        (pullGeneration > 0 || hasRenderedSnapshot || state.envelope) &&
+        data.seq <= state.lastSeq
+      ) {
+        return;
+      }
+      applyEnvelope(data);
     })
     .catch(() => {});
 
@@ -5053,10 +6621,12 @@ export function initFactoryBoardClient(win) {
     state,
     render,
     safeHref,
+    safeGitHubRepoUrl,
     fmtTime,
     timeframeLabel,
     filterMergedByTimeframe,
     computeBoardKpiCards,
+    computeBoardAttentionSummary,
     ciBadge,
     reviewBadge,
     queueBadge,
@@ -5186,12 +6756,26 @@ export function renderBoardHtml({
     code, .mono { font-family: var(--font-mono, "SFMono-Regular", Consolas, "Liberation Mono", monospace); font-size: var(--text-code-inline, 12px); }
     .banner { border: 1px solid var(--board-red); background: var(--board-red-soft); color: var(--board-red); border-radius: 8px; padding: 10px 14px; font-size: 13px; }
     .banner[hidden] { display: none; }
+    .stale-inventory-note { border: 1px solid var(--board-red); background: var(--board-red-soft); color: var(--board-red); border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: var(--font-weight-semibold, 600); }
+    .milestones-grid > .stale-inventory-note { grid-column: 1 / -1; }
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
     .kpi-card { border: 1px solid var(--board-border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
     .kpi-label { color: var(--board-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: var(--font-weight-semibold, 600); }
     .kpi-value { font-size: 20px; font-weight: var(--font-weight-semibold, 600); line-height: 24px; }
     .kpi-sub { color: var(--board-muted); font-size: 12px; }
+    .attention-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .attention-panel { border: 1px solid var(--board-border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .attention-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+    .attention-item { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--board-border); border-radius: 8px; min-width: 0; }
+    .attention-item-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 240px; }
+    .attention-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+    .attention-link { font-weight: var(--font-weight-semibold, 600); overflow-wrap: anywhere; word-break: break-word; }
+    .attention-detail { color: var(--board-muted); font-size: 12px; overflow-wrap: anywhere; }
+    .attention-truncation { color: var(--board-muted); font-size: 12px; border-top: 1px solid var(--board-border); padding-top: 8px; }
+    .attention-missing { border-top: 1px solid var(--board-border); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+    .attention-missing-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--board-muted); font-weight: var(--font-weight-semibold, 600); }
+    .attention-missing-list { margin: 0; padding-left: 18px; color: var(--board-muted); font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
     .section-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
     h2 { margin: 0; font-size: 15px; font-weight: var(--font-weight-semibold, 600); }
     .milestones-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
@@ -5226,6 +6810,8 @@ export function renderBoardHtml({
       .topbar { position: static; }
       button, select { min-height: 36px; padding: 7px 12px; }
       details.issue-drawer summary, details.merged-drawer summary { min-height: 36px; display: flex; align-items: center; }
+      .attention-link { display: inline-flex; align-items: center; min-height: 36px; padding: 4px 0; }
+      .attention-item { flex-direction: column; align-items: stretch; }
     }
   </style>
 </head>
@@ -5264,13 +6850,23 @@ export function renderBoardHtml({
           <option value="120">120s</option>
           <option value="300">300s</option>
         </select>
-        <button type="button" id="toggle-pause" aria-pressed="false">Pause auto-refresh</button>
+        <button type="button" id="toggle-pause" aria-pressed="false" disabled>Auto-refresh state unavailable</button>
         <button type="button" id="refresh-now" class="primary">Refresh now</button>
       </div>
     </header>
     <div id="error-banner" class="banner" role="alert" hidden></div>
     <section aria-label="Summary metrics">
       <div class="kpi-grid" id="kpi-grid"></div>
+    </section>
+    <section class="attention-section" aria-labelledby="attention-heading">
+      <div class="section-header">
+        <div class="attention-title-row">
+          <h2 id="attention-heading">Needs Attention</h2>
+          <span class="pill muted" id="attention-badge">UNAVAILABLE</span>
+        </div>
+        <span class="meta-row" id="attention-status" role="status" aria-live="polite">Awaiting verified snapshot…</span>
+      </div>
+      <div class="attention-panel" id="attention-wrap"></div>
     </section>
     <section aria-label="Milestone progress">
       <div class="section-header">
@@ -5389,7 +6985,10 @@ export function createStaticPagesHost(
           closedAt: it.closed_at || null,
           updatedAt: it.updated_at || null,
           assignees: (it.assignees || []).map((a) => (typeof a === "string" ? a : a.login)),
-          labels: (it.labels || []).map((l) => (typeof l === "string" ? l : l.name)),
+          labels: Array.isArray(it.labels)
+            ? it.labels.map((l) => (typeof l === "string" ? l : l?.name))
+            : null,
+          labelsTruncated: Array.isArray(it.labels) && it.labels.length >= 100,
           milestoneNumber: it.milestone ? it.milestone.number : null,
           milestoneTitle: it.milestone ? it.milestone.title : null,
         })),
@@ -5892,7 +7491,7 @@ export function createSseClientRegistry({
     clients.delete(res);
   }
 
-  function write(res, frame, { isState = false } = {}) {
+  function write(res, frame, { isState = false, seq = null } = {}) {
     const client = clients.get(res);
     if (!client || res.destroyed || res.writableEnded) {
       remove(res);
@@ -5905,11 +7504,13 @@ export function createSseClientRegistry({
     }
     const wireFrame =
       isState && Buffer.byteLength(frame) > maxBufferBytes
-        ? 'event: state_notify\ndata: {"pull":true}\n\n'
+        ? `event: state_notify\ndata: ${JSON.stringify(
+            Number.isSafeInteger(seq) && seq >= 0 ? { pull: true, seq } : { pull: true },
+          )}\n\n`
         : frame;
     if (client.waitingDrain) {
       if (isState) {
-        client.pendingStateFrame = wireFrame;
+        client.pendingStateFrame = { frame: wireFrame, seq };
       }
       return;
     }
@@ -5926,7 +7527,7 @@ export function createSseClientRegistry({
         const nextFrame = client.pendingStateFrame;
         client.pendingStateFrame = null;
         if (nextFrame !== null) {
-          write(res, nextFrame, { isState: true });
+          write(res, nextFrame.frame, { isState: true, seq: nextFrame.seq });
         }
       });
     }
@@ -5936,9 +7537,9 @@ export function createSseClientRegistry({
     clients.set(res, { keepAlive, waitingDrain: false, pendingStateFrame: null });
   }
 
-  function broadcastState(frame) {
+  function broadcastState(frame, seq) {
     for (const res of [...clients.keys()]) {
-      write(res, frame, { isState: true });
+      write(res, frame, { isState: true, seq });
     }
   }
 
@@ -5998,7 +7599,7 @@ export async function startLoopbackBoardServer({
   let expectedOrigin = "";
 
   const unsubscribe = poller.subscribe((envelope) => {
-    sseRegistry.broadcastState(`event: state\ndata: ${JSON.stringify(envelope)}\n\n`);
+    sseRegistry.broadcastState(`event: state\ndata: ${JSON.stringify(envelope)}\n\n`, envelope.seq);
   });
 
   const server = createServer(async (req, res) => {
@@ -6133,10 +7734,12 @@ export async function startLoopbackBoardServer({
         keepAlive.unref?.();
 
         sseRegistry.add(res, keepAlive);
-        sseRegistry.write(res, `event: state\ndata: ${JSON.stringify(poller.getState())}\n\n`, {
+        const current = poller.getState();
+        sseRegistry.write(res, `event: state\ndata: ${JSON.stringify(current)}\n\n`, {
           isState: true,
+          seq: current.seq,
         });
-        if (!poller.getState().snapshot) {
+        if (!current.snapshot) {
           void poller.refresh();
         }
 
