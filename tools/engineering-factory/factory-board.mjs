@@ -5329,6 +5329,8 @@ export function initFactoryBoardClient(win) {
   let lastKnownConfigSeq = -1;
   let controlPending = false;
   let controlUncertain = false;
+  let controlFailed = false;
+  let unsequencedReplayEpoch = -1;
   let streamConnected = false;
   let streamStatus = "Connecting…";
 
@@ -5449,7 +5451,8 @@ export function initFactoryBoardClient(win) {
     next.config.intervalSeconds <= MAX_INTERVAL_SECONDS &&
     (next.snapshot === undefined || next.snapshot === null || validObj(next.snapshot));
 
-  function applyEnvelope(next, fromStream = false) {
+  function applyEnvelope(next, fromStream = false, allowSameSeq = false) {
+    if (controlFailed) return false;
     if (!isValidEnvelopeShape(next)) {
       setSseState("error", "Malformed update");
       invalidateBoardUi(
@@ -5461,7 +5464,8 @@ export function initFactoryBoardClient(win) {
     }
     if (
       next.seq < announcedSeqFloor ||
-      (invalidated ? next.seq <= state.lastSeq : next.seq < state.lastSeq)
+      next.seq < state.lastSeq ||
+      (invalidated && next.seq === state.lastSeq && !allowSameSeq)
     ) {
       return false;
     }
@@ -5494,6 +5498,7 @@ export function initFactoryBoardClient(win) {
       if (next.snapshot) {
         hasRenderedSnapshot = true;
         invalidated = false;
+        unsequencedReplayEpoch = -1;
       }
     } catch {
       setSseState("error", "Render error");
@@ -6342,18 +6347,18 @@ export function initFactoryBoardClient(win) {
       ) {
         lastKnownConfig = next.config;
         lastKnownConfigSeq = next.seq;
-        announcedSeqFloor = refreshSeq;
       } else {
         controlUncertain = true;
       }
+      announcedSeqFloor = refreshSeq;
     } catch {
       lastKnownConfig = null;
       controlUncertain = true;
-      state.lastSeq = Math.max(state.lastSeq, announcedSeqFloor);
+      controlFailed = true;
       setSseState("error", "Control update failed");
       invalidateBoardUi(
-        "Auto-refresh control failed — its state and displayed evidence are unverified.",
-        "Auto-refresh control failed — awaiting valid state.",
+        "Auto-refresh control failed — its state and displayed evidence are unverified. Confirm the outcome and restart the board.",
+        "Auto-refresh control failed — confirm the outcome and restart the board.",
         "Auto-refresh control failed — inventory unverified.",
       );
     } finally {
@@ -6361,7 +6366,8 @@ export function initFactoryBoardClient(win) {
       updatePauseControl(lastKnownConfig);
     }
     if (refreshSeq !== null) {
-      void pullLatestState(refreshSeq);
+      const pendingUnsequenced = pullGeneration > satisfiedPullGeneration && pendingNotifyTargetSeq === null;
+      void pullLatestState(pendingUnsequenced ? null : refreshSeq);
     }
   }
 
@@ -6413,6 +6419,13 @@ export function initFactoryBoardClient(win) {
     const reqEpoch = invalidationEpoch;
     const targetSeq =
       Number.isSafeInteger(announcedSeq) && announcedSeq >= 0 ? announcedSeq : null;
+    if (targetSeq !== null) {
+      unsequencedReplayEpoch = -1;
+    } else if (!invalidated && state.envelope?.snapshot && !controlPending) {
+      unsequencedReplayEpoch = invalidationEpoch;
+    } else if (unsequencedReplayEpoch !== invalidationEpoch) {
+      unsequencedReplayEpoch = -1;
+    }
     pendingNotifyTargetSeq = targetSeq;
     pendingNotifyBaselineSeq = state.lastSeq;
     if (targetSeq !== null) {
@@ -6493,7 +6506,11 @@ export function initFactoryBoardClient(win) {
         if (reqGen !== pullGeneration && data.seq <= state.lastSeq) {
           return;
         }
-        const accepted = applyEnvelope(data);
+        const allowSameSeq =
+          reqGen === pullGeneration &&
+          targetSeq === null &&
+          unsequencedReplayEpoch === reqEpoch;
+        const accepted = applyEnvelope(data, false, allowSameSeq);
         if (
           accepted &&
           reqEpoch === invalidationEpoch &&
@@ -6525,6 +6542,7 @@ export function initFactoryBoardClient(win) {
     setSseState("error", isStaticPages ? "REST refresh degraded" : streamStatus);
   });
   source.addEventListener("state", (ev) => {
+    if (controlFailed) return;
     let parsed;
     try {
       parsed = JSON.parse(ev.data);
@@ -6552,6 +6570,7 @@ export function initFactoryBoardClient(win) {
     }
   });
   source.addEventListener("state_notify", (ev) => {
+    if (controlFailed) return;
     let announcedSeq = null;
     if (ev && typeof ev.data === "string" && ev.data.length > 0) {
       try {

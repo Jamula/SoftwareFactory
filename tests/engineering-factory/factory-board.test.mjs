@@ -7732,6 +7732,45 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
   });
 
+  await t.test("a current same-sequence pull can reconcile an unsequenced replay", async () => {
+    const pending = [];
+    let now = refMs;
+    const { els, handlers } = makeAttentionClient(
+      () => new Promise((resolve) => pending.push(resolve)),
+      () => now,
+    );
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, true)) });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    pending[1](new Response(JSON.stringify(attentionEnvelope(1, true)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    pending[2](new Response(JSON.stringify(attentionEnvelope(1, true)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(els.get("toggle-pause").textContent, "Resume auto-refresh");
+    assert.equal(els.get("toggle-pause").disabled, false);
+    now += 21_000;
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    pending[3](new Response(JSON.stringify(attentionEnvelope(1, true)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "STALE");
+  });
+
+  await t.test("a notification replay cannot erase an earlier stream parse error", async () => {
+    const pending = [];
+    const { els, handlers } = makeAttentionClient(() => new Promise((resolve) => pending.push(resolve)));
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, true)) });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    handlers.get("state")({ data: "{bad" });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    pending[1](new Response(JSON.stringify(attentionEnvelope(1, true)), { status: 200 }));
+    pending[2](new Response(JSON.stringify(attentionEnvelope(1, true)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.match(els.get("error-banner").textContent, /parse error/i);
+  });
+
   await t.test("initial fetch cannot satisfy a newer unsequenced notification", async () => {
     const pending = [];
     const { els, handlers } = makeAttentionClient(() => new Promise((resolve) => pending.push(resolve)));
@@ -7852,7 +7891,69 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
     now += 21_000;
     handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3, true)) });
-    assert.equal(els.get("attention-badge").textContent, "STALE");
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(els.get("toggle-pause").disabled, true);
+    assert.match(els.get("error-banner").textContent, /confirm.*restart/i);
+  });
+
+  await t.test("a delayed state cannot reconcile an ambiguous failed control", async () => {
+    let rejectControl;
+    let stateReads = 0;
+    const { els, handlers, listeners } = makeAttentionClient((path) => {
+      if (path === "/api/state") {
+        stateReads += 1;
+        return new Promise(() => {});
+      }
+      return new Promise((_, reject) => { rejectControl = reject; });
+    });
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1)) });
+    const control = listeners.get("toggle-pause:click")();
+    rejectControl(new Error("response lost"));
+    await control;
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(2)) });
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(els.get("toggle-pause").disabled, true);
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3, true)) });
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(els.get("interval-select").disabled, true);
+    handlers.get("state")({ data: "{bad" });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    assert.equal(stateReads, 1);
+    assert.match(els.get("error-banner").textContent, /confirm.*restart/i);
+
+    const restarted = makeAttentionClient(() => new Promise(() => {}));
+    restarted.handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3, true)) });
+    assert.equal(restarted.els.get("attention-badge").textContent, "VERIFIED CLEAR");
+    assert.equal(restarted.els.get("toggle-pause").textContent, "Resume auto-refresh");
+  });
+
+  await t.test("control recovery cannot supersede pending unsequenced notifications", async () => {
+    const stateReads = [];
+    let resolveControl;
+    const { els, handlers, listeners } = makeAttentionClient((path) =>
+      path === "/api/state"
+        ? new Promise((resolve, reject) => stateReads.push({ resolve, reject }))
+        : new Promise((resolve) => { resolveControl = resolve; }));
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1)) });
+    const control = listeners.get("toggle-pause:click")();
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    resolveControl(new Response(JSON.stringify(attentionEnvelope(2, true)), { status: 200 }));
+    await control;
+    stateReads[1].resolve(new Response(JSON.stringify(attentionEnvelope(2, true)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    stateReads[2].resolve(new Response(null, { status: 503 }));
+    stateReads.at(-1).resolve(new Response(null, { status: 503 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.match(els.get("error-banner").textContent, /State refresh failed/);
+    const failingSnapshot = structuredClone(healthyBase);
+    failingSnapshot.mainBranch.ci.state = "FAILURE";
+    failingSnapshot.mainBranch.ci.failed = 1;
+    failingSnapshot.mainBranch.ci.passed = 0;
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3, true, failingSnapshot)) });
+    assert.notEqual(els.get("attention-badge").textContent, "VERIFIED CLEAR");
   });
 
   await t.test("interval responses cannot leave old paused freshness in force", async () => {
@@ -8263,8 +8364,15 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
         }
       },
       fetch: async (path, opts) => {
-        if (path === "/api/control") seqPosts.push(JSON.parse(opts.body));
-        return new Response("{}", { status: 200 });
+        if (path === "/api/control") {
+          seqPosts.push(JSON.parse(opts.body));
+          return new Response(JSON.stringify({
+            seq: 12,
+            config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false },
+            snapshot: seqFirstSnap,
+          }), { status: 200 });
+        }
+        return new Promise(() => {});
       },
     });
     const emitSeq = (seq, snapshot, paused = false) =>
