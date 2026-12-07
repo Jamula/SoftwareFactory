@@ -170,6 +170,13 @@ const isFresh = (observedAtMs, nowMs, maxAgeMs) =>
   time(observedAtMs) && observedAtMs <= nowMs && nowMs - observedAtMs <= maxAgeMs;
 const isProtectedPath = path => PROTECTED_PREFIXES.some(prefix =>
   identity(path) === prefix || identity(path).startsWith(`${prefix}/`));
+const pathsCollide = (left, right) => {
+  const normalizedLeft = identity(left);
+  const normalizedRight = identity(right);
+  return normalizedLeft === normalizedRight ||
+    normalizedLeft.startsWith(`${normalizedRight}/`) ||
+    normalizedRight.startsWith(`${normalizedLeft}/`);
+};
 const ISSUE_TEMPLATE_CONTENT = `name: Factory task
 description: Bounded, evidence-ready SoftwareFactory task
 title: "[P?] "
@@ -297,6 +304,12 @@ function firstEvidenceFailure(stage0) {
     return 'DISCOVERY_INVENTORY_INCOMPLETE';
   }
   if (repo.defaultBranch !== ruleset.defaultBranch) return 'RULESET_BRANCH_MISMATCH';
+  const discovered = stage0.discovery.discoveredRepository;
+  if (dataObject(discovered) && token(discovered.defaultBranch, 100) &&
+      (discovered.defaultBranch !== repo.defaultBranch ||
+        discovered.defaultBranch !== ruleset.defaultBranch)) {
+    return 'DISCOVERY_BRANCH_MISMATCH';
+  }
   if (!ruleset.formalApprovedReview || !ruleset.strictUpToDate || !ruleset.squashMergeQueue) {
     return 'RULESET_HARDENING_REQUIRED';
   }
@@ -526,22 +539,27 @@ export function planAutonomousStage1Wiring(input) {
   }
   const replay = evaluateAutonomousStage0(original.evaluationInput);
   if (!replay.valid) return denied(stage, replay.reason);
-  if (!dataObject(original.discoveryPlan) ||
-      !dataObject(original.discoveryPlan.policy) ||
-      !dataObject(original.discoveryPlan.policy.coverage) ||
-      !denseArray(original.discoveryPlan.policy.checks, 32) ||
-      !original.discoveryPlan.policy.checks.every(check =>
+  const suppliedPlan = canonicalSnapshot(original.discoveryPlan);
+  if (suppliedPlan === INVALID_SNAPSHOT ||
+      !dataObject(suppliedPlan) ||
+      !dataObject(suppliedPlan.policy) ||
+      !dataObject(suppliedPlan.policy.coverage) ||
+      !percent(suppliedPlan.policy.coverage.line) ||
+      !percent(suppliedPlan.policy.coverage.branch) ||
+      !positive(suppliedPlan.policy.maxActive) ||
+      !denseArray(suppliedPlan.policy.checks, 32) ||
+      !suppliedPlan.policy.checks.every(check =>
         exact(check, ['name', 'appId']) && token(check.name, 160) && positive(check.appId)) ||
-      !denseArray(original.discoveryPlan.plannedFiles, 32) ||
-      !original.discoveryPlan.plannedFiles.every(file =>
+      !denseArray(suppliedPlan.plannedFiles, 32) ||
+      !suppliedPlan.plannedFiles.every(file =>
         dataObject(file) && token(file.path, 240))) {
     return denied(stage, 'STAGE0_SNAPSHOT_INVALID');
   }
-  if (original.discoveryPlan.plannedFiles.some(file =>
+  if (suppliedPlan.plannedFiles.some(file =>
     dataObject(file) && /\.(?:mjs|cs)$/i.test(file.path))) {
     return denied(stage, 'COPIED_ENGINE_FILE_FORBIDDEN');
   }
-  const snapshotPolicy = original.discoveryPlan.policy;
+  const snapshotPolicy = suppliedPlan.policy;
   const discoveredSnapshot = replay.evaluationInput.discovery.discoveredRepository;
   if (snapshotPolicy.mode !== 'disabled' || snapshotPolicy.killSwitch !== true ||
       snapshotPolicy.coverage.line < discoveredSnapshot.coverage.line ||
@@ -557,7 +575,7 @@ export function planAutonomousStage1Wiring(input) {
         'repositoryIssueReadiness', 'readinessReport'
       ]) ||
       !exactDataEqual(original.evaluationInput, acceptedSnapshot.evaluationInput) ||
-      !exactDataEqual(original.discoveryPlan, acceptedSnapshot.discoveryPlan) ||
+      !exactDataEqual(suppliedPlan, acceptedSnapshot.discoveryPlan) ||
       !exactDataEqual(original.issueMilestoneAudit, acceptedSnapshot.issueMilestoneAudit) ||
       !exactDataEqual(original.repositoryIssueReadiness, acceptedSnapshot.repositoryIssueReadiness) ||
       !exactDataEqual(original.readinessReport, acceptedSnapshot.readinessReport)) {
@@ -589,7 +607,7 @@ export function planAutonomousStage1Wiring(input) {
   const discovery = replay.evaluationInput.discovery;
   const existingFiles = discovery.discoveredRepository.existingFiles;
   const existingPaths = existingFiles.map(item => typeof item === 'string' ? item : item.path);
-  if (existingPaths.some(path => identity(path) === identity(STAGE1_ISSUE_TEMPLATE_PATH))) {
+  if (existingPaths.some(path => pathsCollide(path, STAGE1_ISSUE_TEMPLATE_PATH))) {
     return denied(stage, 'EXISTING_FILE_CONFLICT');
   }
 

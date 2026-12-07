@@ -81,18 +81,22 @@ The full field set is defined by the evaluator and exercised in
 `tests/engineering-coordinator/autonomous-onboarding.test.mjs`. All evidence
 must be no older than `maxAgeMs`, never exceed five minutes, and bind to the
 same repository, repository ID, and exact `headSha`. A Stage 0 report blocks
-on missing inventory, stale evidence, ruleset weakening, closed or unready
-open-work records, cross-repository ruleset or issue inventory records, missing
-readiness sections, inadequate coverage, non-zero or unverified budgets,
-privacy leakage, and plan file conflicts. Nested discovery identity values are
-validated as data properties before repository normalization, so malformed,
-proxied, or accessor-backed identity fields are denied without invoking hooks.
+on missing inventory, stale evidence, discovered-branch divergence from
+verified repository/ruleset branch evidence, ruleset weakening, closed or
+unready open-work records, cross-repository ruleset or issue inventory
+records, missing readiness sections, inadequate coverage, non-zero or
+unverified budgets, privacy leakage, and plan file conflicts. Nested discovery
+identity values are validated as data properties before repository
+normalization, so malformed, proxied, or accessor-backed identity fields are
+denied without invoking hooks.
 
 ## Stage 1 disabled-at-rest plan
 
 `planAutonomousStage1Wiring` replays Stage 0 from the source snapshot before
 accepting the result. Stage 0 captures a deep-frozen, hook-free canonical
-snapshot of the accepted evaluation and plan. Stage 1 requires exact
+snapshot of the accepted evaluation and plan. Stage 1 canonicalizes the
+supplied plan again and requires coverage and concurrency values to be
+hook-free primitive numbers before comparing them. It also requires exact
 bidirectional equality of the replayed policy, checks, planned files,
 component selection, and rollback plan against that snapshot and rejects any
 post-acceptance mutation. The generated plan contains:
@@ -109,7 +113,8 @@ files, retains all stronger checks, reviewers, coverage floors, and
 concurrency constraints, and records a single-commit revert. Proposed runtime
 mutations are rejected; generated paths are a human-reviewed patch plan, not
 permission to write. Existing policy, workflow, issue-template, or alias
-conflicts fail closed.
+conflicts fail closed, including existing paths that are ancestors or
+descendants of a generated path.
 
 ## Default-off `gh-aw` onboarding contract
 

@@ -265,10 +265,7 @@ test('Stage 0 safely denies malformed discovery repository identity without invo
     else fixture.discovery[field] = value;
     assert.equal(evaluateAutonomousStage0(fixture).reason, reason);
   }
-  for (const [field, reason] of [
-    ['repository', 'DISCOVERY_REPOSITORY_INVALID'],
-    ['repositoryId', 'DISCOVERY_REPOSITORY_ID_INVALID']
-  ]) {
+  for (const field of ['repository', 'repositoryId']) {
     const fixture = stage0Fixture();
     Object.defineProperty(fixture.discovery, field, {
       enumerable: true,
@@ -312,6 +309,31 @@ test('Stage 0 binds ruleset and issue inventory evidence to the same repository'
       evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {[path]: value})).reason,
       reason,
       path
+    );
+  }
+});
+
+test('Stage 0 binds discovered default branch to verified repository and ruleset evidence', () => {
+  const cases = [
+    [
+      stage0Fixture('baseline-95-90', {
+        'discovery.discoveredRepository.defaultBranch': 'trunk'
+      }),
+      'discovery branch'
+    ],
+    [
+      stage0Fixture('baseline-95-90', {
+        'evidence.repository.defaultBranch': 'trunk',
+        'evidence.ruleset.defaultBranch': 'trunk'
+      }),
+      'verified branch'
+    ]
+  ];
+  for (const [fixture, label] of cases) {
+    assert.equal(
+      evaluateAutonomousStage0(fixture).reason,
+      'DISCOVERY_BRANCH_MISMATCH',
+      label
     );
   }
 });
@@ -505,6 +527,45 @@ test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', (
   );
 });
 
+test('Stage 1 rejects non-primitive policy scalars without invoking proxy or getter hooks', () => {
+  const setScalar = (policy, field, value) => {
+    if (field === 'maxActive') policy.maxActive = value;
+    else policy.coverage[field] = value;
+  };
+  for (const field of ['line', 'branch', 'maxActive']) {
+    const stage0 = JSON.parse(JSON.stringify(readyStage0()));
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    setScalar(stage0.discoveryPlan.policy, field, revoked.proxy);
+    assert.equal(
+      planAutonomousStage1Wiring({stage0}).reason,
+      'STAGE0_SNAPSHOT_INVALID',
+      field
+    );
+  }
+
+  let hookCalls = 0;
+  for (const field of ['line', 'branch', 'maxActive']) {
+    const stage0 = JSON.parse(JSON.stringify(readyStage0()));
+    const target = field === 'maxActive'
+      ? stage0.discoveryPlan.policy
+      : stage0.discoveryPlan.policy.coverage;
+    Object.defineProperty(target, field, {
+      enumerable: true,
+      get() {
+        hookCalls += 1;
+        throw new Error('getter');
+      }
+    });
+    assert.equal(
+      planAutonomousStage1Wiring({stage0}).reason,
+      'STAGE0_SNAPSHOT_INVALID',
+      field
+    );
+  }
+  assert.equal(hookCalls, 0);
+});
+
 test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue-template conflicts', () => {
   const stage0 = readyStage0();
   assert.equal(
@@ -579,12 +640,19 @@ test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue
     'REMOTE_MCP_OUTSIDE_STAGE1_SCOPE'
   );
 
-  const templateConflict = stage0Fixture();
-  templateConflict.discovery.discoveredRepository.existingFiles = [STAGE1_ISSUE_TEMPLATE_PATH];
-  assert.equal(
-    planAutonomousStage1Wiring({stage0: evaluateAutonomousStage0(templateConflict)}).reason,
-    'EXISTING_FILE_CONFLICT'
-  );
+  for (const existingPath of [
+    STAGE1_ISSUE_TEMPLATE_PATH,
+    '.github/ISSUE_TEMPLATE',
+    `${STAGE1_ISSUE_TEMPLATE_PATH}/child`
+  ]) {
+    const templateConflict = stage0Fixture();
+    templateConflict.discovery.discoveredRepository.existingFiles = [existingPath];
+    assert.equal(
+      planAutonomousStage1Wiring({stage0: evaluateAutonomousStage0(templateConflict)}).reason,
+      'EXISTING_FILE_CONFLICT',
+      existingPath
+    );
+  }
 });
 
 test('gh-aw contract is verified only when disabled, staged, separated, capped, and isolated', () => {
