@@ -93,6 +93,11 @@ export const BOARD_KPI_SLOS = Object.freeze({
   maxReceiptAgeMs: 86_400_000,
   maxHardStopAgeMs: 60_000,
 });
+export const BOARD_SNAPSHOT_FRESHNESS = Object.freeze({
+  activeMaxAgeMs: MAX_INTERVAL_SECONDS * 1000,
+  pausedUnknownMaxAgeMs: 0,
+  futureClockSkewToleranceMs: 0,
+});
 
 const ISO_TZ_TIMESTAMP_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|([+-])(\d{2}):(\d{2}))$/i;
@@ -123,6 +128,195 @@ function parseStrictIsoMs(value) {
     return Number.NaN;
   }
   return Date.parse(value);
+}
+
+export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
+  const unavailable = (
+    reason,
+    maxAgeMs = null,
+    ageMs = null,
+    reasonCode = "FRESHNESS_UNVERIFIED",
+  ) => ({
+    state: "unverified",
+    status: "unverified",
+    verified: false,
+    stale: false,
+    unverified: true,
+    degraded: false,
+    ageMs,
+    maxAgeMs,
+    reason,
+    reasonCode,
+  });
+
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    isNodeProxy(snapshot) ||
+    Array.isArray(snapshot)
+  ) {
+    return unavailable("Snapshot unavailable — freshness cannot be verified.");
+  }
+
+  let staleDescriptor;
+  try {
+    staleDescriptor = Object.getOwnPropertyDescriptor(snapshot, "stale");
+  } catch {
+    return unavailable(
+      "Snapshot stale marker cannot be inspected — snapshot freshness cannot be verified.",
+      null,
+      null,
+      "INVALID_STALE_MARKER",
+    );
+  }
+  if (
+    staleDescriptor !== undefined &&
+    (!staleDescriptor.enumerable ||
+      !Object.hasOwn(staleDescriptor, "value") ||
+      (staleDescriptor.value !== false && staleDescriptor.value !== true))
+  ) {
+    return unavailable(
+      "Snapshot stale marker must be absent or a plain boolean — snapshot freshness cannot be verified.",
+      null,
+      null,
+      "INVALID_STALE_MARKER",
+    );
+  }
+  if (staleDescriptor?.value === true) {
+    return {
+      state: "stale",
+      status: "stale",
+      verified: false,
+      stale: true,
+      unverified: false,
+      degraded: true,
+      ageMs: null,
+      maxAgeMs: null,
+      reason:
+        "Snapshot is stale after a degraded refresh — current CI, review, policy gate, and spend status are unverified.",
+      reasonCode: "PRODUCER_STALE",
+    };
+  }
+
+  let optionsArePlain = false;
+  if (options && typeof options === "object" && !isNodeProxy(options) && !Array.isArray(options)) {
+    try {
+      const optionKeys = Reflect.ownKeys(options);
+      optionsArePlain =
+        Object.getPrototypeOf(options) === Object.prototype &&
+        optionKeys.length <= 8 &&
+        optionKeys.every((key) => {
+          if (typeof key !== "string" || key === "__proto__") {
+            return false;
+          }
+          const descriptor = Object.getOwnPropertyDescriptor(options, key);
+          return Boolean(
+            descriptor &&
+              descriptor.enumerable &&
+              Object.hasOwn(descriptor, "value"),
+          );
+        });
+    } catch {
+      optionsArePlain = false;
+    }
+  }
+  if (!optionsArePlain) {
+    return unavailable("Snapshot freshness options are invalid — freshness cannot be verified.");
+  }
+
+  const evalNowMs = readOwnPlainProp(options, "evalNowMs");
+  const paused = readOwnPlainProp(options, "paused") ?? false;
+  const intervalSeconds = readOwnPlainProp(options, "intervalSeconds") ?? null;
+  const explicitMaxAgeMs = readOwnPlainProp(options, "maxSnapshotAgeMs") ?? null;
+  if (
+    typeof paused !== "boolean" ||
+    (intervalSeconds !== null &&
+      (!Number.isSafeInteger(intervalSeconds) ||
+        intervalSeconds < MIN_INTERVAL_SECONDS ||
+        intervalSeconds > MAX_INTERVAL_SECONDS)) ||
+    (explicitMaxAgeMs !== null &&
+      (!Number.isSafeInteger(explicitMaxAgeMs) ||
+        explicitMaxAgeMs < 1 ||
+        explicitMaxAgeMs > BOARD_KPI_SLOS.maxReceiptAgeMs))
+  ) {
+    return unavailable("Snapshot freshness options are invalid — freshness cannot be verified.");
+  }
+
+  const generatedAtMs = parseStrictIsoMs(readOwnPlainProp(snapshot, "generatedAt"));
+  if (Number.isNaN(generatedAtMs)) {
+    return unavailable(
+      "Snapshot generatedAt timestamp missing or invalid — snapshot freshness cannot be verified.",
+    );
+  }
+  if (
+    evalNowMs === undefined ||
+    evalNowMs === null ||
+    !Number.isSafeInteger(evalNowMs) ||
+    evalNowMs < 0
+  ) {
+    return unavailable(
+      evalNowMs === undefined || evalNowMs === null
+        ? "Evaluation clock omitted — snapshot and receipt freshness cannot be verified."
+        : "Evaluation clock is invalid — snapshot freshness cannot be verified.",
+    );
+  }
+
+  const ageMs = evalNowMs - generatedAtMs;
+  if (ageMs < BOARD_SNAPSHOT_FRESHNESS.futureClockSkewToleranceMs) {
+    return unavailable(
+      "Evaluation clock precedes snapshot generatedAt — snapshot freshness cannot be verified.",
+      null,
+      ageMs,
+    );
+  }
+
+  const maxAgeMs =
+    explicitMaxAgeMs !== null
+      ? explicitMaxAgeMs
+      : paused
+        ? intervalSeconds !== null
+          ? intervalSeconds * 1000
+          : BOARD_SNAPSHOT_FRESHNESS.pausedUnknownMaxAgeMs
+        : BOARD_SNAPSHOT_FRESHNESS.activeMaxAgeMs;
+  let staleReason = null;
+  if (ageMs > maxAgeMs) {
+    if (explicitMaxAgeMs !== null) {
+      staleReason = `Snapshot age exceeded freshness limit (${Math.round(maxAgeMs / 1000)}s) — current CI, review, policy gate, and spend status are unverified.`;
+    } else if (paused && intervalSeconds !== null) {
+      staleReason = `Auto-refresh is paused and snapshot age exceeded configured ${intervalSeconds}s refresh interval (no authoritative longer paused-snapshot freshness window exists) — current CI, review, policy gate, and spend status are unverified.`;
+    } else if (paused) {
+      staleReason =
+        "Auto-refresh is paused with no authoritative paused-snapshot freshness threshold — current CI, review, policy gate, and spend status are unverified.";
+    } else {
+      staleReason = `Snapshot age exceeded maximum board refresh window (${Math.round(maxAgeMs / 1000)}s) — current CI, review, policy gate, and spend status are unverified.`;
+    }
+  }
+  if (staleReason !== null) {
+    return {
+      state: "stale",
+      status: "stale",
+      verified: false,
+      stale: true,
+      unverified: false,
+      degraded: false,
+      ageMs,
+      maxAgeMs,
+      reason: staleReason,
+      reasonCode: "AGE_STALE",
+    };
+  }
+  return {
+    state: "fresh",
+    status: "fresh",
+    verified: true,
+    stale: false,
+    unverified: false,
+    degraded: false,
+    ageMs,
+    maxAgeMs,
+    reason: null,
+    reasonCode: "FRESH",
+  };
 }
 
 const RECEIPT_SECRET_PATTERN = new RegExp(
@@ -3621,6 +3815,7 @@ export function computeBoardKpiCards(
   timeframe = "7d",
   slos = BOARD_KPI_SLOS,
   evalNowMs = null,
+  freshnessOptions = {},
 ) {
   const CARD_DEFS = [
     ["cycle-time", "PR Cycle Time (Proxy)"],
@@ -3639,18 +3834,58 @@ export function computeBoardKpiCards(
       statusTone: "muted",
       sub: "Unavailable until verified read",
     }));
+  const freshnessCards = (freshness) => {
+    const statusLabel = freshness.stale ? "STALE" : "UNVERIFIED";
+    return CARD_DEFS.map(([id, label]) => ({
+      id,
+      label,
+      value: id === "cycle-time" ? "—" : "Unavailable",
+      statusLabel,
+      statusTone: "muted",
+      sub: freshness.reason,
+    }));
+  };
+  const validFreshnessOptions =
+    freshnessOptions &&
+    typeof freshnessOptions === "object" &&
+    !isNodeProxy(freshnessOptions) &&
+    !Array.isArray(freshnessOptions) &&
+    isPlainSnapshotData(freshnessOptions, 1);
+  const freshnessArgs = {
+    evalNowMs,
+    paused: validFreshnessOptions
+      ? readOwnPlainProp(freshnessOptions, "paused") ?? false
+      : "invalid",
+    intervalSeconds: validFreshnessOptions
+      ? readOwnPlainProp(freshnessOptions, "intervalSeconds") ?? null
+      : null,
+    maxSnapshotAgeMs: validFreshnessOptions
+      ? readOwnPlainProp(freshnessOptions, "maxSnapshotAgeMs") ?? null
+      : null,
+  };
+  const preliminaryFreshness =
+    snapshot &&
+    typeof snapshot === "object" &&
+    !isNodeProxy(snapshot) &&
+    !Array.isArray(snapshot)
+      ? classifyBoardSnapshotFreshness(snapshot, freshnessArgs)
+      : null;
+  if (preliminaryFreshness?.reasonCode === "INVALID_STALE_MARKER") {
+    return freshnessCards(preliminaryFreshness);
+  }
   if (
     !snapshot ||
     typeof snapshot !== "object" ||
-    !isPlainSnapshotData(snapshot) ||
+    isNodeProxy(snapshot) ||
     Array.isArray(snapshot) ||
+    !isPlainSnapshotData(snapshot) ||
     !slos ||
     typeof slos !== "object" ||
-    !isPlainSnapshotData(slos) ||
+    isNodeProxy(slos) ||
     Array.isArray(slos) ||
+    !isPlainSnapshotData(slos) ||
     !isValidBoardKpiSlos(slos) ||
     snapshot.verified !== true ||
-    (snapshot.stale !== undefined && typeof snapshot.stale !== "boolean") ||
     (snapshot.partial !== undefined && typeof snapshot.partial !== "boolean") ||
     (snapshot.mergedPullsTruncated !== undefined &&
       typeof snapshot.mergedPullsTruncated !== "boolean") ||
@@ -3673,22 +3908,19 @@ export function computeBoardKpiCards(
     return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
   };
 
+  const freshness =
+    preliminaryFreshness ??
+    classifyBoardSnapshotFreshness(snapshot, freshnessArgs);
+  if (!freshness.verified) {
+    return freshnessCards(freshness);
+  }
+
   const tf = timeframe === "30d" || timeframe === "90d" || timeframe === "all" ? timeframe : "7d";
   const tfLabel =
     tf === "30d" ? "Last 30d" : tf === "90d" ? "Last 90d" : tf === "all" ? "All" : "This week (7d)";
   const parsedRef = parseStrictIsoMs(snapshot.generatedAt);
-  const refTimeValid = !Number.isNaN(parsedRef);
-  const hasEvalNow = evalNowMs !== null && evalNowMs !== undefined;
-  const evalClockValid = hasEvalNow && Number.isSafeInteger(evalNowMs) && evalNowMs >= 0;
-  const kpiClockUnverified =
-    !hasEvalNow || !evalClockValid || !refTimeValid || evalNowMs < parsedRef;
-  const kpiClockReason = !hasEvalNow
-    ? "Evaluation clock omitted"
-    : !refTimeValid
-      ? "Reference time unavailable"
-      : "Evaluation clock unverified";
   const windowDays = tf === "30d" ? 30 : tf === "90d" ? 90 : 7;
-  const cutoffMs = refTimeValid ? parsedRef - windowDays * 86_400_000 : Number.NaN;
+  const cutoffMs = parsedRef - windowDays * 86_400_000;
 
   const mergedList = Array.isArray(snapshot.mergedPulls) ? snapshot.mergedPulls : null;
   const hasInvalidMergeTimestamp =
@@ -3698,9 +3930,9 @@ export function computeBoardKpiCards(
         return true;
       }
       const mMs = parseStrictIsoMs(pr.mergedAt);
-      return Number.isNaN(mMs) || (refTimeValid && mMs > parsedRef);
+      return Number.isNaN(mMs) || mMs > parsedRef;
     });
-  const windowTimingComplete = refTimeValid && !hasInvalidMergeTimestamp;
+  const windowTimingComplete = !hasInvalidMergeTimestamp;
 
   const scopedMerged = !windowTimingComplete
     ? []
@@ -3710,7 +3942,7 @@ export function computeBoardKpiCards(
 
   let mergedIncomplete = false;
   if (snapshot.mergedPullsTruncated === true) {
-    if (tf === "all" || !refTimeValid) {
+    if (tf === "all") {
       mergedIncomplete = true;
     } else {
       const bMs = parseStrictIsoMs(snapshot.mergedHistoryBoundaryAt);
@@ -3739,13 +3971,13 @@ export function computeBoardKpiCards(
   const consumerPolicyVerified = !repoIdConflict && (isFactoryRepo || verifiedPolicy !== null);
 
   const receiptCheck =
-    policyCheck.status === "invalid" || repoIdConflict || kpiClockUnverified
+    policyCheck.status === "invalid" || repoIdConflict
       ? { status: "invalid", receipt: null }
       : validateBoardTelemetryReceipt(readOwnPlainProp(snapshot, "telemetryReceipt"), {
           repoSlug: snapshot.repo,
           isFactoryRepo,
           expectedRepoId,
-          refTimeValid,
+          refTimeValid: true,
           parsedRef,
           evalNowMs,
           mainBranchName: snapshot.mainBranch?.name ?? "",
@@ -3758,16 +3990,16 @@ export function computeBoardKpiCards(
   const verifiedGateSummary = verifiedReceipt ? verifiedReceipt.gateSummary : null;
   const verifiedBilling = verifiedReceipt ? verifiedReceipt.billingAttribution : null;
   const hardStopCheck =
-    repoIdConflict || kpiClockUnverified
+    repoIdConflict
       ? { status: "invalid", receipt: null }
       : validateBoardHardStopReceipt(readOwnPlainProp(snapshot, "hardStopReceipt"), {
-          refTimeValid,
+          refTimeValid: true,
           parsedRef,
           evalNowMs,
           slos,
         });
-  const hardStopOk = !snapshot.stale && hardStopCheck.status === "verified";
-  const hardStopViolation = !snapshot.stale && hardStopCheck.status === "violation";
+  const hardStopOk = hardStopCheck.status === "verified";
+  const hardStopViolation = hardStopCheck.status === "violation";
   const hardStopStale = hardStopCheck.status === "stale";
 
   const t = snapshot.totals;
@@ -3789,89 +4021,44 @@ export function computeBoardKpiCards(
 
   let cycleCard;
   if (!windowTimingComplete) {
-    cycleCard = snapshot.stale
-      ? {
-          id: "cycle-time",
-          label: "PR Cycle Time (Proxy)",
-          value: "—",
-          statusLabel: "STALE",
-          statusTone: "muted",
-          sub: `Stale snapshot (${tfLabel}) · ${cycleSloText}`,
-        }
-      : {
-          id: "cycle-time",
-          label: "PR Cycle Time (Proxy)",
-          value: "—",
-          statusLabel: "UNVERIFIED",
-          statusTone: "muted",
-          sub: `${!refTimeValid ? "Reference time unavailable" : "Merge timestamps incomplete"} (${tfLabel}) · ${cycleSloText}`,
-        };
-  } else if (!snapshot.stale && kpiClockUnverified) {
     cycleCard = {
       id: "cycle-time",
       label: "PR Cycle Time (Proxy)",
       value: "—",
       statusLabel: "UNVERIFIED",
       statusTone: "muted",
-      sub: `${kpiClockReason} (${tfLabel}) · ${cycleSloText}`,
+      sub: `Merge timestamps incomplete (${tfLabel}) · ${cycleSloText}`,
     };
   } else if (mergedIncomplete || missingCycleCount > 0) {
-    cycleCard = snapshot.stale
-      ? {
-          id: "cycle-time",
-          label: "PR Cycle Time (Proxy)",
-          value: "—",
-          statusLabel: "STALE",
-          statusTone: "muted",
-          sub: `Stale snapshot (${tfLabel}) · ${cycleSloText}`,
-        }
-      : {
-          id: "cycle-time",
-          label: "PR Cycle Time (Proxy)",
-          value: "—",
-          statusLabel: mergedIncomplete && n > 0 ? "SAMPLED" : "UNVERIFIED",
-          statusTone: "muted",
-          sub: `${mergedIncomplete ? `History capped (≥ ${scopedMerged.length} sampled, ${tfLabel})` : `Timestamps incomplete (${tfLabel})`} · ${cycleSloText}`,
-        };
+    cycleCard = {
+      id: "cycle-time",
+      label: "PR Cycle Time (Proxy)",
+      value: "—",
+      statusLabel: mergedIncomplete && n > 0 ? "SAMPLED" : "UNVERIFIED",
+      statusTone: "muted",
+      sub: `${mergedIncomplete ? `History capped (≥ ${scopedMerged.length} sampled, ${tfLabel})` : `Timestamps incomplete (${tfLabel})`} · ${cycleSloText}`,
+    };
   } else if (n === 0) {
-    cycleCard = snapshot.stale
-      ? {
-          id: "cycle-time",
-          label: "PR Cycle Time (Proxy)",
-          value: "—",
-          statusLabel: "STALE",
-          statusTone: "muted",
-          sub: `Stale snapshot (${tfLabel}) · ${cycleSloText}`,
-        }
-      : {
-          id: "cycle-time",
-          label: "PR Cycle Time (Proxy)",
-          value: "—",
-          statusLabel: "AWAITING SAMPLE",
-          statusTone: "muted",
-          sub: `0 merged PRs in ${tfLabel} · ${cycleSloText}`,
-        };
+    cycleCard = {
+      id: "cycle-time",
+      label: "PR Cycle Time (Proxy)",
+      value: "—",
+      statusLabel: "AWAITING SAMPLE",
+      statusTone: "muted",
+      sub: `0 merged PRs in ${tfLabel} · ${cycleSloText}`,
+    };
   } else {
     const p50 = durations[Math.ceil(0.5 * n) - 1];
     const p95 = durations[Math.ceil(0.95 * n) - 1];
     const withinSlo = p50 <= slos.creationToMergeP50Ms;
-    cycleCard = snapshot.stale
-      ? {
-          id: "cycle-time",
-          label: "PR Cycle Time (Proxy)",
-          value: `${fmtDuration(p50)} p50`,
-          statusLabel: "STALE",
-          statusTone: "muted",
-          sub: `Stale · p95 ${fmtDuration(p95)} (n=${n}, ${tfLabel}) · ${cycleSloText}`,
-        }
-      : {
-          id: "cycle-time",
-          label: "PR Cycle Time (Proxy)",
-          value: `${fmtDuration(p50)} p50`,
-          statusLabel: withinSlo ? "SLO MET" : "SLO WARN",
-          statusTone: withinSlo ? "blue" : "red",
-          sub: `p95 ${fmtDuration(p95)} (n=${n}, ${tfLabel} PR proxy) · ${cycleSloText}`,
-        };
+    cycleCard = {
+      id: "cycle-time",
+      label: "PR Cycle Time (Proxy)",
+      value: `${fmtDuration(p50)} p50`,
+      statusLabel: withinSlo ? "SLO MET" : "SLO WARN",
+      statusTone: withinSlo ? "blue" : "red",
+      sub: `p95 ${fmtDuration(p95)} (n=${n}, ${tfLabel} PR proxy) · ${cycleSloText}`,
+    };
   }
 
   const openPart =
@@ -3879,48 +4066,13 @@ export function computeBoardKpiCards(
     (t.queuedPulls !== null && t.queuedPulls > 0 ? ` (${t.queuedPulls} queued)` : "");
   let throughputCard;
   if (!windowTimingComplete) {
-    throughputCard = snapshot.stale
-      ? {
-          id: "throughput",
-          label: "Delivery Throughput (Proxy)",
-          value: "Unavailable",
-          statusLabel: "STALE",
-          statusTone: "muted",
-          sub: kpiClockUnverified
-            ? `Stale (${tfLabel} PR proxy · ${kpiClockReason})`
-            : `Stale (${tfLabel} PR proxy) · ${openPart}`,
-        }
-      : {
-          id: "throughput",
-          label: "Delivery Throughput (Proxy)",
-          value: "Unavailable",
-          statusLabel: "UNVERIFIED",
-          statusTone: "muted",
-          sub: kpiClockUnverified
-            ? `${!refTimeValid ? "Reference time unavailable" : `${kpiClockReason}; merge timestamps incomplete`} (${tfLabel})`
-            : `${!refTimeValid ? "Reference time unavailable" : "Merge timestamps incomplete"} (${tfLabel}) · ${openPart}`,
-        };
-  } else if (snapshot.stale) {
-    throughputCard = {
-      id: "throughput",
-      label: "Delivery Throughput (Proxy)",
-      value: kpiClockUnverified
-        ? "Unavailable"
-        : `${mergedIncomplete ? "≥ " : ""}${scopedMerged.length} merged`,
-      statusLabel: "STALE",
-      statusTone: "muted",
-      sub: kpiClockUnverified
-        ? `Stale (${tfLabel} PR proxy · ${kpiClockReason})`
-        : `Stale (${tfLabel} PR proxy) · ${openPart}`,
-    };
-  } else if (kpiClockUnverified) {
     throughputCard = {
       id: "throughput",
       label: "Delivery Throughput (Proxy)",
       value: "Unavailable",
       statusLabel: "UNVERIFIED",
       statusTone: "muted",
-      sub: `${kpiClockReason} (${tfLabel} PR proxy)`,
+      sub: `Merge timestamps incomplete (${tfLabel}) · ${openPart}`,
     };
   } else if (mergedIncomplete) {
     throughputCard = {
@@ -3999,25 +4151,7 @@ export function computeBoardKpiCards(
         : `${mainName} ${mainState}`;
 
   let ciCard;
-  if (snapshot.stale === true) {
-    ciCard = {
-      id: "ci-health",
-      label: "CI & Default-Branch Health",
-      value: "Unavailable",
-      statusLabel: "STALE",
-      statusTone: "muted",
-      sub: `Snapshot stale · ${ciSloText}`,
-    };
-  } else if (kpiClockUnverified) {
-    ciCard = {
-      id: "ci-health",
-      label: "CI & Default-Branch Health",
-      value: "Unverified",
-      statusLabel: "UNVERIFIED",
-      statusTone: "muted",
-      sub: `${kpiClockReason} · ${ciSloText}`,
-    };
-  } else if (mainState === "FAIL" || t.ciFailingPulls > 0) {
+  if (mainState === "FAIL" || t.ciFailingPulls > 0) {
     const failVal =
       mainState === "FAIL" && t.ciFailingPulls > 0
         ? `${mainName} + ${t.ciFailingPulls} PR fail`
@@ -4086,25 +4220,7 @@ export function computeBoardKpiCards(
   );
 
   let reviewQueueCard;
-  if (snapshot.stale === true) {
-    reviewQueueCard = {
-      id: "review-queue",
-      label: "Review & Merge Queue",
-      value: "Unavailable",
-      statusLabel: "STALE",
-      statusTone: "muted",
-      sub: `Snapshot stale · ${mergeSloText} eligible->merge`,
-    };
-  } else if (kpiClockUnverified) {
-    reviewQueueCard = {
-      id: "review-queue",
-      label: "Review & Merge Queue",
-      value: "Unverified",
-      statusLabel: "UNVERIFIED",
-      statusTone: "muted",
-      sub: `${kpiClockReason} · ${mergeSloText} eligible->merge`,
-    };
-  } else if (changesReqCount > 0 || conflictCount > 0) {
+  if (changesReqCount > 0 || conflictCount > 0) {
     reviewQueueCard = {
       id: "review-queue",
       label: "Review & Merge Queue",
@@ -4148,7 +4264,7 @@ export function computeBoardKpiCards(
     ? Math.max(baseFloor.minBranchPct, verifiedPolicy.requiredCoverage.minBranchPct)
     : baseFloor.minBranchPct;
   let complianceCard;
-  if (snapshot.stale || receiptStatus === "stale") {
+  if (receiptStatus === "stale") {
     complianceCard = {
       id: "gate-compliance",
       label: "Coverage & Gate Compliance",
@@ -4234,18 +4350,7 @@ export function computeBoardKpiCards(
       ? "Hard-stop stale (>60s)"
       : "Hard-stop unverified";
   let spendCard;
-  if (snapshot.stale) {
-    spendCard = {
-      id: "spend-safety",
-      label: "Autonomous Spend & Safety",
-      value: "Unavailable",
-      statusLabel: "STALE",
-      statusTone: "muted",
-      sub: hardStopStale
-        ? "Hard-stop stale (>60s) · repo spend & snapshot stale"
-        : "Repo spend & hard-stop receipt stale",
-    };
-  } else if (hardStopViolation && verifiedBilling === null) {
+  if (hardStopViolation && verifiedBilling === null) {
     spendCard = {
       id: "spend-safety",
       label: "Autonomous Spend & Safety",
@@ -4487,48 +4592,16 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   const isPartial = snapshot.partial === true;
   const parsedRef = parseStrictIsoMs(snapshot.generatedAt);
   const refTimeValid = !Number.isNaN(parsedRef);
-  const hasEvalNow = evalNowMs !== null;
-  const evalClockValid = !hasEvalNow || (Number.isSafeInteger(evalNowMs) && evalNowMs >= 0);
-  const clockSkewed = hasEvalNow && evalClockValid && refTimeValid && evalNowMs < parsedRef;
-
-  let agedStaleReason = null;
-  let freshnessUnverifiedReason = null;
-  if (!refTimeValid) {
-    freshnessUnverifiedReason =
-      "Snapshot generatedAt timestamp missing or invalid — snapshot freshness cannot be verified.";
-  } else if (!evalClockValid) {
-    freshnessUnverifiedReason =
-      "Evaluation clock is invalid — snapshot freshness cannot be verified.";
-  } else if (clockSkewed) {
-    freshnessUnverifiedReason =
-      "Evaluation clock precedes snapshot generatedAt — snapshot freshness cannot be verified.";
-  } else if (hasEvalNow) {
-    const snapshotAgeMs = evalNowMs - parsedRef;
-    if (maxSnapshotAgeMs !== null) {
-      if (snapshotAgeMs > maxSnapshotAgeMs) {
-        agedStaleReason = `Snapshot age exceeded freshness limit (${Math.round(maxSnapshotAgeMs / 1000)}s) — current CI, review, policy gate, and spend status are unverified.`;
-      }
-    } else if (paused) {
-      if (intervalSeconds !== null) {
-        if (snapshotAgeMs > intervalSeconds * 1000) {
-          agedStaleReason = `Auto-refresh is paused and snapshot age exceeded configured ${intervalSeconds}s refresh interval (no authoritative longer paused-snapshot freshness window exists) — current CI, review, policy gate, and spend status are unverified.`;
-        }
-      } else if (snapshotAgeMs > 0) {
-        agedStaleReason =
-          "Auto-refresh is paused with no authoritative paused-snapshot freshness threshold — current CI, review, policy gate, and spend status are unverified.";
-      }
-    } else if (intervalSeconds !== null && snapshotAgeMs > MAX_INTERVAL_SECONDS * 1000) {
-      agedStaleReason = `Snapshot age exceeded maximum board refresh window (${MAX_INTERVAL_SECONDS}s) — current CI, review, policy gate, and spend status are unverified.`;
-    } else if (snapshotAgeMs > slos.maxReceiptAgeMs) {
-      agedStaleReason =
-        "Snapshot age exceeded repository 24h freshness ceiling — current CI, review, policy gate, and spend status are unverified.";
-    }
-  } else {
-    freshnessUnverifiedReason =
-      "Evaluation clock omitted — snapshot and receipt freshness cannot be verified.";
-  }
-  const isStale = snapshot.stale === true || agedStaleReason !== null;
-  const freshnessVerified = !isStale && freshnessUnverifiedReason === null;
+  const freshness = classifyBoardSnapshotFreshness(snapshot, {
+    evalNowMs,
+    paused,
+    intervalSeconds,
+    maxSnapshotAgeMs,
+  });
+  const isStale = freshness.stale;
+  const agedStaleReason = isStale ? freshness.reason : null;
+  const freshnessUnverifiedReason = freshness.unverified ? freshness.reason : null;
+  const freshnessVerified = freshness.verified;
   const isFactoryRepo = repo.toLowerCase() === slos.defaultRepo.toLowerCase();
   const expectedRepoId = resolveExpectedRepoId(isFactoryRepo, snapshot.repositoryId, slos);
   const repoIdConflict =
@@ -5207,6 +5280,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     complete,
     freshnessVerified,
     stale: isStale,
+    freshness,
     partial: isPartial,
     maxItems,
     totalCount,
@@ -5225,6 +5299,7 @@ const CLIENT_KPI_PRELUDE = [
   `const MIN_INTERVAL_SECONDS = ${MIN_INTERVAL_SECONDS};`,
   `const MAX_INTERVAL_SECONDS = ${MAX_INTERVAL_SECONDS};`,
   `const BOARD_KPI_SLOS = ${JSON.stringify(BOARD_KPI_SLOS)};`,
+  `const BOARD_SNAPSHOT_FRESHNESS = ${JSON.stringify(BOARD_SNAPSHOT_FRESHNESS)};`,
   `const DEFAULT_MAX_ATTENTION_ITEMS = ${DEFAULT_MAX_ATTENTION_ITEMS};`,
   `const ATTENTION_PRIORITY_ORDER = ${JSON.stringify(ATTENTION_PRIORITY_ORDER)};`,
   `const ATTENTION_ISSUE_LABEL_PATTERN = ${ATTENTION_ISSUE_LABEL_PATTERN.toString()};`,
@@ -5240,6 +5315,7 @@ const CLIENT_KPI_PRELUDE = [
   isValidNormalizedCi.toString(),
   isRollupInventoryComplete.toString(),
   isValidBoardTotals.toString(),
+  classifyBoardSnapshotFreshness.toString(),
   resolveExpectedRepoId.toString(),
   resolveMinimumCoverageFloor.toString(),
   validateBoardRepoPolicy.toString(),
@@ -5281,22 +5357,25 @@ export function initFactoryBoardClient(win) {
     if (Number.isSafeInteger(trMs) && trMs + BOARD_KPI_SLOS.maxReceiptAgeMs >= evalMs) {
       deadlines.push(trMs + BOARD_KPI_SLOS.maxReceiptAgeMs + 1);
     }
+    const cfgInterval =
+      Number.isSafeInteger(cfg?.intervalSeconds) &&
+      cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+      cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
+        ? cfg.intervalSeconds
+        : null;
+    const freshness = classifyBoardSnapshotFreshness(snap, {
+      evalNowMs: evalMs,
+      paused: cfg?.paused === true,
+      intervalSeconds: cfgInterval,
+    });
     const genMs = parseStrictIsoMs(snap.generatedAt);
-    if (!Number.isNaN(genMs)) {
-      const cfgInterval =
-        Number.isSafeInteger(cfg?.intervalSeconds) &&
-        cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
-        cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
-          ? cfg.intervalSeconds * 1000
-          : null;
-      const snapLimitMs = cfg?.paused
-        ? cfgInterval ?? 0
-        : cfgInterval !== null
-          ? MAX_INTERVAL_SECONDS * 1000
-          : BOARD_KPI_SLOS.maxReceiptAgeMs;
-      if (genMs + snapLimitMs >= evalMs) {
-        deadlines.push(genMs + snapLimitMs + 1);
-      }
+    if (
+      freshness.verified &&
+      freshness.maxAgeMs !== null &&
+      !Number.isNaN(genMs) &&
+      genMs + freshness.maxAgeMs >= evalMs
+    ) {
+      deadlines.push(genMs + freshness.maxAgeMs + 1);
     }
     if (deadlines.length === 0) return;
     const delayMs = Math.min(2_147_483_647, Math.max(10, Math.min(...deadlines) - evalMs));
@@ -5430,6 +5509,10 @@ export function initFactoryBoardClient(win) {
     el("attention-badge").textContent = "UNAVAILABLE";
     el("attention-badge").className = "pill muted";
     el("attention-status").textContent = statusMsg;
+    if (el("freshness-pill")) {
+      el("freshness-pill").textContent = "UNAVAILABLE";
+      el("freshness-pill").className = "pill red";
+    }
     el("merged-prs-summary").textContent = "Recently Updated Merged Pull Requests (—)";
     el("kpi-grid").innerHTML = renderKpiCardsHtml(computeBoardKpiCards(null));
     const emptyHtml = '<div class="empty-state">' + esc(emptyMsg) + "</div>";
@@ -5668,6 +5751,30 @@ export function initFactoryBoardClient(win) {
 
     const isBakedStatic =
       isStaticPages && snap.source !== "github-rest" && snap.source !== "unavailable";
+    const freshnessPill = el("freshness-pill");
+    if (freshnessPill) {
+      const freshnessState = !snap.verified || !t
+        ? "UNAVAILABLE"
+        : effectiveStale
+          ? "STALE"
+          : freshnessUnverified
+            ? "UNVERIFIED"
+            : "FRESH";
+      freshnessPill.textContent = freshnessState;
+      freshnessPill.className =
+        "pill" + (freshnessState === "STALE" || freshnessState === "UNAVAILABLE"
+          ? " red"
+          : freshnessState === "UNVERIFIED"
+            ? " muted"
+            : " blue");
+      freshnessPill.setAttribute(
+        "title",
+        !snap.verified || !t
+          ? "Snapshot is unavailable; data freshness cannot be verified."
+          : attentionSummary.freshness?.reason ??
+            "Snapshot age is within the configured freshness boundary.",
+      );
+    }
     const sourceQual = effectiveStale
       ? "stale"
       : freshnessUnverified
@@ -5686,21 +5793,18 @@ export function initFactoryBoardClient(win) {
     if (isStaticPages) {
       if (!snap.verified || !t) {
         setSseState("error", "Unavailable (Static Pages)");
-      } else if (effectiveStale) {
-        setSseState("error", "Stale static snapshot");
-      } else if (freshnessUnverified) {
-        setSseState("error", "Freshness unverified (Static Pages)");
       } else if (snap.source === "github-rest") {
-        setSseState("live", "Browser REST polling");
+        setSseState(
+          streamConnected ? "live" : "",
+          streamConnected ? "Browser REST polling" : streamStatus,
+        );
       } else {
         setSseState("", "Static snapshot");
       }
-    } else if (effectiveStale) {
-      setSseState("error", "Stale snapshot (SSE)");
-    } else if (freshnessUnverified) {
-      setSseState("error", "Freshness unverified (SSE)");
     } else if (streamConnected) {
       setSseState("live", "Live SSE");
+    } else if (!snap.verified || !t) {
+      setSseState("error", "Snapshot unavailable");
     } else {
       setSseState(streamStatus === "Reconnecting…" ? "error" : "", streamStatus);
     }
@@ -5898,7 +6002,13 @@ export function initFactoryBoardClient(win) {
       clearReceiptExpiryTimer();
       mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
       el("kpi-grid").innerHTML = renderKpiCardsHtml(
-        computeBoardKpiCards(effectiveSnap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
+        computeBoardKpiCards(
+          effectiveSnap,
+          state.prTimeframe,
+          BOARD_KPI_SLOS,
+          evalNowMs,
+          { paused: Boolean(cfg.paused), intervalSeconds: cfgIntervalSeconds },
+        ),
       );
       const unavailableHtml =
         '<div class="empty-state">Live GitHub metadata unavailable — awaiting verified snapshot.</div>';
@@ -5925,7 +6035,13 @@ export function initFactoryBoardClient(win) {
         : "Recently Updated Merged Pull Requests (" + scopedMerged.length + staleTag + ")";
 
     el("kpi-grid").innerHTML = renderKpiCardsHtml(
-      computeBoardKpiCards(effectiveSnap, state.prTimeframe, BOARD_KPI_SLOS, evalNowMs),
+      computeBoardKpiCards(
+        effectiveSnap,
+        state.prTimeframe,
+        BOARD_KPI_SLOS,
+        evalNowMs,
+        { paused: Boolean(cfg.paused), intervalSeconds: cfgIntervalSeconds },
+      ),
     );
     scheduleReceiptExpiry(snap, cfg, evalNowMs);
 
@@ -6826,6 +6942,7 @@ export function renderBoardHtml({
         </h1>
         <div class="meta-row">
           <span class="pill" id="sse-pill"><span class="dot" id="sse-dot"></span><span id="sse-text">Connecting…</span></span>
+          <span class="pill muted" id="freshness-pill" title="Snapshot freshness is being checked">CHECKING DATA AGE</span>
           <span id="source-text">Source: loading</span>
           <span>•</span>
           <span id="status-text">Auto-refreshing</span>
