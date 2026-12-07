@@ -73,6 +73,8 @@ function stage0Fixture(profileName = 'baseline-95-90', overrides = {}) {
         observedAtMs: NOW - 1_000
       },
       ruleset: {
+        repository: REPOSITORY,
+        repositoryId: REPOSITORY_ID,
         defaultBranch: profile.defaultBranch,
         inventoryComplete: true,
         requiredChecks: checks.map(item => ({...item})),
@@ -83,6 +85,8 @@ function stage0Fixture(profileName = 'baseline-95-90', overrides = {}) {
         observedAtMs: NOW - 900
       },
       issues: {
+        repository: REPOSITORY,
+        repositoryId: REPOSITORY_ID,
         inventoryComplete: true,
         milestones: [{
           number: 41,
@@ -195,6 +199,9 @@ test('Stage 0 deterministically evaluates metadata, readiness, zero spend, and p
     assert.equal(result.readinessReport.openMilestonesAudited, 1);
     assert.equal(result.discoveryPlan.policy.mode, 'disabled');
     assert.equal(result.discoveryPlan.policy.killSwitch, true);
+    assert.equal(Object.isFrozen(result.evaluationInput), true);
+    assert.equal(Object.isFrozen(result.evaluationInput.discovery.optInComponents), true);
+    assert.equal(Object.isFrozen(result.acceptedSnapshot.discoveryPlan.policy.checks[0]), true);
   }
 });
 
@@ -208,6 +215,9 @@ test('Stage 0 rejects malformed, proxy, getter, and stale evidence at the bounda
     get() { throw new Error('getter'); }
   });
   assert.equal(evaluateAutonomousStage0(getter).reason, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
+  const cyclic = stage0Fixture();
+  cyclic.discovery.cycle = cyclic.discovery;
+  assert.equal(evaluateAutonomousStage0(cyclic).reason, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
   assert.equal(
     evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {
       'evidence.budget.observedAtMs': NOW - 300_001
@@ -231,6 +241,47 @@ test('Stage 0 rejects malformed, proxy, getter, and stale evidence at the bounda
   assert.equal(evaluateAutonomousStage0(greenfield).reason, 'DISCOVERED_REPOSITORY_REQUIRED');
 });
 
+test('Stage 0 safely denies malformed discovery repository identity without invoking hooks', () => {
+  let hookCalls = 0;
+  const malformedValues = [
+    ['repository', undefined, 'DISCOVERY_REPOSITORY_INVALID'],
+    ['repositoryId', undefined, 'DISCOVERY_REPOSITORY_ID_INVALID'],
+    ['repository', new Proxy({}, {
+      get() {
+        hookCalls += 1;
+        throw new Error('trap');
+      }
+    }), 'DISCOVERY_REPOSITORY_INVALID'],
+    ['repositoryId', new Proxy({}, {
+      get() {
+        hookCalls += 1;
+        throw new Error('trap');
+      }
+    }), 'DISCOVERY_REPOSITORY_ID_INVALID']
+  ];
+  for (const [field, value, reason] of malformedValues) {
+    const fixture = stage0Fixture();
+    if (value === undefined) delete fixture.discovery[field];
+    else fixture.discovery[field] = value;
+    assert.equal(evaluateAutonomousStage0(fixture).reason, reason);
+  }
+  for (const [field, reason] of [
+    ['repository', 'DISCOVERY_REPOSITORY_INVALID'],
+    ['repositoryId', 'DISCOVERY_REPOSITORY_ID_INVALID']
+  ]) {
+    const fixture = stage0Fixture();
+    Object.defineProperty(fixture.discovery, field, {
+      enumerable: true,
+      get() {
+        hookCalls += 1;
+        throw new Error('getter');
+      }
+    });
+    assert.equal(evaluateAutonomousStage0(fixture).reason, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
+  }
+  assert.equal(hookCalls, 0);
+});
+
 test('Stage 0 rejects repository identity, inventory, and branch evidence mismatches', () => {
   const cases = [
     ['evidence.repository.repository', 'synthetic/other', 'REPOSITORY_EVIDENCE_MISMATCH'],
@@ -242,6 +293,21 @@ test('Stage 0 rejects repository identity, inventory, and branch evidence mismat
     ['evidence.ruleset.defaultBranch', 'trunk', 'RULESET_BRANCH_MISMATCH']
   ];
   for (const [path, value, reason] of cases) {
+    assert.equal(
+      evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {[path]: value})).reason,
+      reason,
+      path
+    );
+  }
+});
+
+test('Stage 0 binds ruleset and issue inventory evidence to the same repository', () => {
+  for (const [path, value, reason] of [
+    ['evidence.ruleset.repository', 'synthetic/other', 'RULESET_REPOSITORY_EVIDENCE_MISMATCH'],
+    ['evidence.ruleset.repositoryId', REPOSITORY_ID + 1, 'RULESET_REPOSITORY_EVIDENCE_MISMATCH'],
+    ['evidence.issues.repository', 'synthetic/other', 'ISSUE_INVENTORY_REPOSITORY_EVIDENCE_MISMATCH'],
+    ['evidence.issues.repositoryId', REPOSITORY_ID + 1, 'ISSUE_INVENTORY_REPOSITORY_EVIDENCE_MISMATCH']
+  ]) {
     assert.equal(
       evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {[path]: value})).reason,
       reason,
@@ -362,6 +428,81 @@ test('Stage 1 creates a disabled-at-rest zero-copy plan with one-commit rollback
     assert.ok(result.plannedFiles.every(file => !/\.(?:mjs|cs)$/i.test(file.path)));
     assert.deepEqual([...result.selectedComponents], [...REQUIRED_STAGE1_COMPONENTS, 'copilot-setup-steps']);
   }
+});
+
+test('Stage 1 reuses a deep accepted Stage 0 snapshot after source input mutation', () => {
+  const source = stage0Fixture();
+  const stage0 = evaluateAutonomousStage0(source);
+  source.discovery.optInComponents.push('remote-mcp');
+  source.discovery.discoveredRepository.checks[0].appId += 1;
+  source.evidence.ruleset.requiredChecks[0].appId += 1;
+  source.evidence.issues.issues[0].title = 'mutated after acceptance';
+
+  assert.equal(stage0.valid, true);
+  assert.equal(stage0.evaluationInput.discovery.optInComponents.includes('remote-mcp'), false);
+  assert.notEqual(
+    stage0.evaluationInput.discovery.discoveredRepository.checks[0].appId,
+    source.discovery.discoveredRepository.checks[0].appId
+  );
+  const result = planAutonomousStage1Wiring({stage0});
+  assert.equal(result.valid, true);
+  assert.equal(result.reason, 'AUTONOMOUS_STAGE1_DISABLED_PLAN_READY');
+});
+
+test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', () => {
+  const cases = [
+    [
+      plan => {
+        plan.policy.creditLimit = 99;
+      },
+      'STAGE0_POLICY_SNAPSHOT_TAMPERED'
+    ],
+    [
+      plan => {
+        plan.plannedFiles[0].content += '# tampered';
+      },
+      'STAGE0_FILE_PLAN_SNAPSHOT_TAMPERED'
+    ],
+    [
+      plan => {
+        plan.optInSelection.selectedComponents.reverse();
+      },
+      'STAGE0_COMPONENT_SELECTION_SNAPSHOT_TAMPERED'
+    ],
+    [
+      plan => {
+        plan.localGates.requiredChecks[0].appId += 1;
+      },
+      'STAGE0_CHECKS_SNAPSHOT_TAMPERED'
+    ],
+    [
+      plan => {
+        plan.rollbackPlan.commitsToRevert = 2;
+      },
+      'STAGE0_ROLLBACK_SNAPSHOT_TAMPERED'
+    ]
+  ];
+  for (const [mutate, reason] of cases) {
+    const stage0 = JSON.parse(JSON.stringify(readyStage0()));
+    mutate(stage0.discoveryPlan);
+    mutate(stage0.acceptedSnapshot.discoveryPlan);
+    assert.equal(planAutonomousStage1Wiring({stage0}).reason, reason);
+  }
+
+  const missingAccepted = JSON.parse(JSON.stringify(readyStage0()));
+  delete missingAccepted.acceptedSnapshot;
+  assert.equal(
+    planAutonomousStage1Wiring({stage0: missingAccepted}).reason,
+    'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
+  );
+
+  const tamperedReport = JSON.parse(JSON.stringify(readyStage0()));
+  tamperedReport.readinessReport.openIssuesAudited += 1;
+  tamperedReport.acceptedSnapshot.readinessReport.openIssuesAudited += 1;
+  assert.equal(
+    planAutonomousStage1Wiring({stage0: tamperedReport}).reason,
+    'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
+  );
 });
 
 test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue-template conflicts', () => {

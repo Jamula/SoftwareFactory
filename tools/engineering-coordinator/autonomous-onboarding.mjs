@@ -90,6 +90,63 @@ const denseArray = (value, max = 256) => {
   }).every(Boolean);
 };
 
+const INVALID_SNAPSHOT = Symbol('invalid-snapshot');
+
+function canonicalSnapshot(value, ancestors = new Set(), depth = 0) {
+  if (depth > 16 || ancestors.has(value)) return INVALID_SNAPSHOT;
+  if (value === null || ['string', 'boolean', 'number', 'undefined'].includes(typeof value)) {
+    return typeof value === 'number' && !Number.isFinite(value) ? INVALID_SNAPSHOT : value;
+  }
+  if (typeof value !== 'object' || types.isProxy(value)) return INVALID_SNAPSHOT;
+
+  const nextAncestors = new Set(ancestors);
+  nextAncestors.add(value);
+  if (Array.isArray(value)) {
+    if (!denseArray(value, 512)) return INVALID_SNAPSHOT;
+    const copy = [];
+    for (let index = 0; index < value.length; index += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+      const item = canonicalSnapshot(descriptor.value, nextAncestors, depth + 1);
+      if (item === INVALID_SNAPSHOT) return INVALID_SNAPSHOT;
+      copy.push(item);
+    }
+    return Object.freeze(copy);
+  }
+  if (!dataObject(value, 512)) return INVALID_SNAPSHOT;
+  const copy = {};
+  for (const key of Reflect.ownKeys(value).sort()) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    const item = canonicalSnapshot(descriptor.value, nextAncestors, depth + 1);
+    if (item === INVALID_SNAPSHOT) return INVALID_SNAPSHOT;
+    Object.defineProperty(copy, key, {
+      value: item,
+      enumerable: true,
+      configurable: false,
+      writable: false
+    });
+  }
+  return Object.freeze(copy);
+}
+
+function exactDataEqual(left, right, depth = 0) {
+  if (depth > 16) return false;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
+    return Object.is(left, right);
+  }
+  if (types.isProxy(left) || types.isProxy(right)) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return denseArray(left, 512) && denseArray(right, 512) &&
+      left.length === right.length &&
+      left.every((item, index) => exactDataEqual(item, right[index], depth + 1));
+  }
+  if (!dataObject(left, 512) || !dataObject(right, 512)) return false;
+  const leftKeys = Reflect.ownKeys(left);
+  const rightKeys = Reflect.ownKeys(right);
+  return leftKeys.length === rightKeys.length &&
+    leftKeys.every(key => Object.hasOwn(right, key) &&
+      exactDataEqual(left[key], right[key], depth + 1));
+}
+
 const exact = (value, required, optional = []) => {
   if (!dataObject(value, required.length + optional.length)) return false;
   const allowed = new Set([...required, ...optional]);
@@ -160,9 +217,11 @@ function validEvidence(stage0) {
       typeof evidence.repository.inventoryComplete !== 'boolean' ||
       !time(evidence.repository.observedAtMs) ||
       !exact(evidence.ruleset, [
-        'defaultBranch', 'inventoryComplete', 'requiredChecks', 'reviewers',
+        'repository', 'repositoryId', 'defaultBranch', 'inventoryComplete', 'requiredChecks', 'reviewers',
         'formalApprovedReview', 'strictUpToDate', 'squashMergeQueue', 'observedAtMs'
       ]) ||
+      !repoSlug(evidence.ruleset.repository) ||
+      !positive(evidence.ruleset.repositoryId) ||
       !token(evidence.ruleset.defaultBranch, 100) ||
       typeof evidence.ruleset.inventoryComplete !== 'boolean' ||
       !validCheckList(evidence.ruleset.requiredChecks) ||
@@ -173,8 +232,11 @@ function validEvidence(stage0) {
       typeof evidence.ruleset.squashMergeQueue !== 'boolean' ||
       !time(evidence.ruleset.observedAtMs) ||
       !exact(evidence.issues, [
-        'inventoryComplete', 'milestones', 'issues', 'observedAtMs'
+        'repository', 'repositoryId', 'inventoryComplete',
+        'milestones', 'issues', 'observedAtMs'
       ]) ||
+      !repoSlug(evidence.issues.repository) ||
+      !positive(evidence.issues.repositoryId) ||
       typeof evidence.issues.inventoryComplete !== 'boolean' ||
       !denseArray(evidence.issues.milestones, 64) ||
       !denseArray(evidence.issues.issues, 256) ||
@@ -222,6 +284,14 @@ function firstEvidenceFailure(stage0) {
       privacy.repositoryId !== stage0.repositoryId ||
       identity(stage0.discovery.repository) !== identity(stage0.repository) ||
       stage0.discovery.repositoryId !== stage0.repositoryId) return 'REPOSITORY_EVIDENCE_MISMATCH';
+  if (identity(ruleset.repository) !== identity(stage0.repository) ||
+      ruleset.repositoryId !== stage0.repositoryId) {
+    return 'RULESET_REPOSITORY_EVIDENCE_MISMATCH';
+  }
+  if (identity(issues.repository) !== identity(stage0.repository) ||
+      issues.repositoryId !== stage0.repositoryId) {
+    return 'ISSUE_INVENTORY_REPOSITORY_EVIDENCE_MISMATCH';
+  }
   if (!repo.ownerAuthorized) return 'ONBOARDING_OWNER_AUTHORIZATION_REQUIRED';
   if (!repo.inventoryComplete || !ruleset.inventoryComplete || !issues.inventoryComplete) {
     return 'DISCOVERY_INVENTORY_INCOMPLETE';
@@ -280,10 +350,23 @@ export function evaluateAutonomousStage0(input) {
       input.schemaVersion !== AUTONOMOUS_ONBOARDING_CONTRACT_VERSION ||
       !repoSlug(input.repository) || !positive(input.repositoryId) ||
       !time(input.nowMs) || !positive(input.maxAgeMs) ||
-      input.maxAgeMs > MAX_EVIDENCE_AGE_MS ||
-      !dataObject(input.discovery) || !validEvidence(input)) {
+      input.maxAgeMs > MAX_EVIDENCE_AGE_MS) {
     return denied(stage, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
   }
+  if (!dataObject(input.discovery)) {
+    return denied(stage, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
+  }
+  if (!repoSlug(input.discovery.repository)) {
+    return denied(stage, 'DISCOVERY_REPOSITORY_INVALID');
+  }
+  if (!positive(input.discovery.repositoryId)) {
+    return denied(stage, 'DISCOVERY_REPOSITORY_ID_INVALID');
+  }
+  input = canonicalSnapshot(input);
+  if (input === INVALID_SNAPSHOT) {
+    return denied(stage, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
+  }
+  if (!validEvidence(input)) return denied(stage, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
   const evidenceFailure = firstEvidenceFailure(input);
   if (evidenceFailure !== null) return denied(stage, evidenceFailure);
 
@@ -337,6 +420,31 @@ export function evaluateAutonomousStage0(input) {
     plan.policy.reviewers.some(expected => identity(expected) === identity(reviewer)))) {
     return denied(stage, 'REVIEW_GATE_WEAKENED');
   }
+  const readinessReport = {
+    repository: input.repository,
+    repositoryId: input.repositoryId,
+    headSha: input.evidence.repository.headSha,
+    ready: true,
+    openIssuesAudited: milestoneAudit.summary.totalOpenIssues,
+    openMilestonesAudited: milestoneAudit.summary.totalOpenMilestones,
+    coverage: {
+      line: input.evidence.coverage.line,
+      branch: input.evidence.coverage.branch
+    },
+    budget: {
+      incrementalUsdCents: 0,
+      maxAiCredits: 0,
+      maxDailyAiCredits: 0
+    },
+    privacy: 'metadata-only-untrusted-input-isolated'
+  };
+  const acceptedSnapshot = canonicalSnapshot({
+    evaluationInput: input,
+    discoveryPlan: plan,
+    issueMilestoneAudit: milestoneAudit,
+    repositoryIssueReadiness: readiness,
+    readinessReport
+  });
   return Object.freeze({
     valid: true,
     ready: true,
@@ -347,28 +455,12 @@ export function evaluateAutonomousStage0(input) {
     mutatesGitHub: false,
     liveTransitionImplemented: false,
     incrementalSpendUsd: 0,
-    discoveryPlan: plan,
-    issueMilestoneAudit: milestoneAudit,
-    repositoryIssueReadiness: readiness,
-    evaluationInput: Object.freeze(input),
-    readinessReport: Object.freeze({
-      repository: input.repository,
-      repositoryId: input.repositoryId,
-      headSha: input.evidence.repository.headSha,
-      ready: true,
-      openIssuesAudited: milestoneAudit.summary.totalOpenIssues,
-      openMilestonesAudited: milestoneAudit.summary.totalOpenMilestones,
-      coverage: Object.freeze({
-        line: input.evidence.coverage.line,
-        branch: input.evidence.coverage.branch
-      }),
-      budget: Object.freeze({
-        incrementalUsdCents: 0,
-        maxAiCredits: 0,
-        maxDailyAiCredits: 0
-      }),
-      privacy: 'metadata-only-untrusted-input-isolated'
-    })
+    acceptedSnapshot,
+    discoveryPlan: acceptedSnapshot.discoveryPlan,
+    issueMilestoneAudit: acceptedSnapshot.issueMilestoneAudit,
+    repositoryIssueReadiness: acceptedSnapshot.repositoryIssueReadiness,
+    evaluationInput: acceptedSnapshot.evaluationInput,
+    readinessReport: acceptedSnapshot.readinessReport
   });
 }
 
@@ -389,6 +481,38 @@ function validStage1Input(input) {
       (denseArray(input.proposedMutations, 64) &&
         input.proposedMutations.every(repoPath))) &&
     (!Object.hasOwn(input, 'rollbackCommits') || positive(input.rollbackCommits));
+}
+
+function stage0ReplayMismatchReason(accepted, replayed) {
+  const acceptedPlan = accepted.discoveryPlan;
+  const replayedPlan = replayed.discoveryPlan;
+  const acceptedChecks = {
+    policyChecks: acceptedPlan.policy.checks,
+    requiredChecks: acceptedPlan.localGates.requiredChecks
+  };
+  const replayedChecks = {
+    policyChecks: replayedPlan.policy.checks,
+    requiredChecks: replayedPlan.localGates.requiredChecks
+  };
+  if (!exactDataEqual(acceptedChecks, replayedChecks)) {
+    return 'STAGE0_CHECKS_SNAPSHOT_TAMPERED';
+  }
+  if (!exactDataEqual(acceptedPlan.policy, replayedPlan.policy)) {
+    return 'STAGE0_POLICY_SNAPSHOT_TAMPERED';
+  }
+  if (!exactDataEqual(acceptedPlan.plannedFiles, replayedPlan.plannedFiles)) {
+    return 'STAGE0_FILE_PLAN_SNAPSHOT_TAMPERED';
+  }
+  if (!exactDataEqual(acceptedPlan.optInSelection, replayedPlan.optInSelection)) {
+    return 'STAGE0_COMPONENT_SELECTION_SNAPSHOT_TAMPERED';
+  }
+  if (!exactDataEqual(acceptedPlan.rollbackPlan, replayedPlan.rollbackPlan)) {
+    return 'STAGE0_ROLLBACK_SNAPSHOT_TAMPERED';
+  }
+  if (!exactDataEqual(accepted, replayed)) {
+    return 'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED';
+  }
+  return null;
 }
 
 export function planAutonomousStage1Wiring(input) {
@@ -426,6 +550,22 @@ export function planAutonomousStage1Wiring(input) {
       rulesetChecksMissing(discoveredSnapshot.checks, snapshotPolicy.checks)) {
     return denied(stage, 'LOCAL_GATE_WEAKENED');
   }
+  const acceptedSnapshot = canonicalSnapshot(original.acceptedSnapshot);
+  if (acceptedSnapshot === INVALID_SNAPSHOT ||
+      !exact(acceptedSnapshot, [
+        'evaluationInput', 'discoveryPlan', 'issueMilestoneAudit',
+        'repositoryIssueReadiness', 'readinessReport'
+      ]) ||
+      !exactDataEqual(original.evaluationInput, acceptedSnapshot.evaluationInput) ||
+      !exactDataEqual(original.discoveryPlan, acceptedSnapshot.discoveryPlan) ||
+      !exactDataEqual(original.issueMilestoneAudit, acceptedSnapshot.issueMilestoneAudit) ||
+      !exactDataEqual(original.repositoryIssueReadiness, acceptedSnapshot.repositoryIssueReadiness) ||
+      !exactDataEqual(original.readinessReport, acceptedSnapshot.readinessReport)) {
+    return denied(stage, 'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED');
+  }
+  const replayedSnapshot = replay.acceptedSnapshot;
+  const replayMismatch = stage0ReplayMismatchReason(acceptedSnapshot, replayedSnapshot);
+  if (replayMismatch !== null) return denied(stage, replayMismatch);
 
   const mutations = Object.hasOwn(input, 'proposedMutations') ? input.proposedMutations : [];
   if (mutations.length > 0) {

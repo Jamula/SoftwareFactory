@@ -68,8 +68,8 @@ evidence is denied with a stable reason code.
   },
   evidence: {
     repository: {/* identity, head, owner authorization, freshness */},
-    ruleset: {/* complete checks, reviewers, approval, freshness */},
-    issues: {/* complete open issue and milestone inventory */},
+    ruleset: {/* same repository and ID, checks, approval, freshness */},
+    issues: {/* same repository and ID, complete issue/milestone inventory */},
     coverage: {/* exact-head line and branch floors */},
     budget: {/* verified $0 hard stop and zero AI-credit caps */},
     privacy: {/* metadata-only, isolated, no export evidence */}
@@ -82,13 +82,20 @@ The full field set is defined by the evaluator and exercised in
 must be no older than `maxAgeMs`, never exceed five minutes, and bind to the
 same repository, repository ID, and exact `headSha`. A Stage 0 report blocks
 on missing inventory, stale evidence, ruleset weakening, closed or unready
-open-work records, missing readiness sections, inadequate coverage, non-zero
-or unverified budgets, privacy leakage, and plan file conflicts.
+open-work records, cross-repository ruleset or issue inventory records, missing
+readiness sections, inadequate coverage, non-zero or unverified budgets,
+privacy leakage, and plan file conflicts. Nested discovery identity values are
+validated as data properties before repository normalization, so malformed,
+proxied, or accessor-backed identity fields are denied without invoking hooks.
 
 ## Stage 1 disabled-at-rest plan
 
 `planAutonomousStage1Wiring` replays Stage 0 from the source snapshot before
-accepting the result. The generated plan contains:
+accepting the result. Stage 0 captures a deep-frozen, hook-free canonical
+snapshot of the accepted evaluation and plan. Stage 1 requires exact
+bidirectional equality of the replayed policy, checks, planned files,
+component selection, and rollback plan against that snapshot and rejects any
+post-acceptance mutation. The generated plan contains:
 
 - `.github/softwarefactory-policy.json` with `mode: "disabled"` and
   `killSwitch: true`.
