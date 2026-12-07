@@ -15,6 +15,7 @@ import {
   MILESTONE_FORECAST_STATES,
   MIN_COHORT_ACCEPTED_OUTCOMES,
   MIN_CROSS_CONSUMER_REPOSITORIES,
+  OFFLINE_PROVENANCE_AUTHENTICATION,
   PROPOSAL_SCOPES,
   REQUIRED_GATE_PIPELINE,
   aggregateCrossConsumerFactoryLearning,
@@ -4777,6 +4778,10 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   });
   assert.equal(dotnetGovernedResult.proposals.length, 1);
   assert.equal(dotnetGovernedResult.proposals[0].requiresHumanApproval, true);
+  assert.deepEqual(
+    dotnetGovernedResult.proposals[0].provenanceAuthentication,
+    OFFLINE_PROVENANCE_AUTHENTICATION
+  );
 });
 
 test('hardens consumer telemetry provenance, retention boundaries, non-NONE acceptance reasons, and AI-credit safe-integer overflow', () => {
@@ -4790,6 +4795,14 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
   const DAY_MS = 86_400_000;
   const REPO_A = 210001;
   const REPO_B = 210002;
+
+  assert.deepEqual(OFFLINE_PROVENANCE_AUTHENTICATION, {
+    status: 'NOT_AUTHENTICATED',
+    validationScope: 'OFFLINE_FIELD_CONSISTENCY_ONLY',
+    authenticated: false,
+    artifactProvenanceAuthenticated: false,
+    runnerProvenanceAuthenticated: false
+  });
 
   const makeSpanId = idx => Number(idx).toString(16).padStart(16, '0');
   const makeTraceparent = idx => `00-${TRACE_ID}-${makeSpanId(idx)}-01`;
@@ -4941,7 +4954,49 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
     ]
   );
 
-  // 2. Strict runnerEnvironment === executionReceipt.source and evidenceClass alignment (SOURCE_PROVENANCE_MISMATCH)
+  // 2. Self-consistent hosted fields do not authenticate artifact or runner provenance,
+  // and caller-supplied authentication claims are rejected as unknown receipt fields.
+  const fieldConsistentReceipt = makeReceipt(REPO_A, 4, POLICY_SHA_A);
+  const authenticationClaimRun = verifyAndQuarantineConsumerReceipts({
+    nowMs: NOW,
+    maxAgeMs: 60_000,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [makeConsumer(REPO_A, 'example/repo-a', POLICY_SHA_A)],
+    receipts: [
+      fieldConsistentReceipt,
+      {
+        ...makeReceipt(REPO_A, 5, POLICY_SHA_A),
+        provenanceAuthentication: {
+          status: 'AUTHENTICATED',
+          authenticated: true,
+          artifactProvenanceAuthenticated: true,
+          runnerProvenanceAuthenticated: true
+        }
+      },
+      {
+        ...makeReceipt(REPO_A, 6, POLICY_SHA_A),
+        provenance: {
+          ...makeReceipt(REPO_A, 6, POLICY_SHA_A).provenance,
+          authenticated: true
+        }
+      }
+    ]
+  });
+  assert.equal(authenticationClaimRun.acceptedVerified.length, 1);
+  assert.deepEqual(
+    authenticationClaimRun.provenanceAuthentication,
+    OFFLINE_PROVENANCE_AUTHENTICATION
+  );
+  assert.deepEqual(
+    authenticationClaimRun.acceptedVerified[0].provenanceAuthentication,
+    OFFLINE_PROVENANCE_AUTHENTICATION
+  );
+  assert.deepEqual(
+    authenticationClaimRun.quarantinedRejected.map(r => r.quarantineReason),
+    ['INVALID_RECEIPT_SCHEMA', 'INVALID_RECEIPT_SCHEMA']
+  );
+
+  // 3. Strict runnerEnvironment === executionReceipt.source and evidenceClass alignment (SOURCE_PROVENANCE_MISMATCH)
   const provenanceRun = verifyAndQuarantineConsumerReceipts({
     nowMs: NOW,
     maxAgeMs: 60_000,
@@ -5025,7 +5080,7 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
     true
   );
 
-  // 3. Both maxAgeMs and per-consumer consent.retentionDays expiry boundaries behave fail-closed
+  // 4. Both maxAgeMs and per-consumer consent.retentionDays expiry boundaries behave fail-closed
   const maxAgeRun = verifyAndQuarantineConsumerReceipts({
     nowMs: NOW,
     maxAgeMs: 10_000,
@@ -5060,8 +5115,8 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
     [[`harden-${REPO_A}-33`, 'STALE_OR_FUTURE_RECEIPT']]
   );
 
-  // 4. Non-'NONE' acceptance reasons are excluded from acceptedOutcomeCount
-  // 5. Repository-attributed AI-credit totals preserve exact MAX_SAFE_INTEGER and fail closed to null on overflow
+  // 5. Non-'NONE' acceptance reasons are excluded from acceptedOutcomeCount
+  // 6. Repository-attributed AI-credit totals preserve exact MAX_SAFE_INTEGER and fail closed to null on overflow
   const factoryLanes = [
     {
       laneId: 'sf-velocity-ci',
@@ -5121,8 +5176,14 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
   assert.equal(summaryHardening.valid, true);
   assert.equal(summaryHardening.status, 'INSUFFICIENT_CROSS_CONSUMER_COHORT');
   assert.equal(summaryHardening.observedAcceptedOutcomes, 2);
+  assert.deepEqual(
+    summaryHardening.provenanceAuthentication,
+    OFFLINE_PROVENANCE_AUTHENTICATION
+  );
   const summaryA = summaryHardening.perRepository.find(r => r.repositoryId === REPO_A);
   const summaryB = summaryHardening.perRepository.find(r => r.repositoryId === REPO_B);
+  assert.deepEqual(summaryA.provenanceAuthentication, OFFLINE_PROVENANCE_AUTHENTICATION);
+  assert.deepEqual(summaryB.provenanceAuthentication, OFFLINE_PROVENANCE_AUTHENTICATION);
   assert.equal(summaryA.verifiedReceiptCount, 2);
   assert.equal(summaryA.acceptedOutcomeCount, 0);
   assert.deepEqual(summaryA.billingIsolation, {
