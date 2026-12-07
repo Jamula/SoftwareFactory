@@ -9,6 +9,7 @@ import {
   ATTENTION_ISSUE_LABEL_PATTERN,
   ATTENTION_PRIORITY_ORDER,
   BOARD_KPI_SLOS,
+  BOARD_SNAPSHOT_FRESHNESS,
   CANONICAL_MILESTONES,
   DEFAULT_INTERVAL_SECONDS,
   DEFAULT_MAX_ATTENTION_ITEMS,
@@ -20,6 +21,7 @@ import {
   buildFactoryBoardSnapshot,
   buildStaticBoardPagesBundle,
   buildUnavailableSnapshot,
+  classifyBoardSnapshotFreshness,
   combineRestChecksAndStatus,
   computeBoardAttentionSummary,
   computeBoardKpiCards,
@@ -111,6 +113,92 @@ test("parseRepoSlug and validateIntervalSeconds enforce strict boundaries", () =
   assert.equal(formatBoardTitleForRepo("Jamula/Spellbook", "Custom Board"), "Custom Board");
   assert.equal(DEFAULT_PR_TIMEFRAME, "7d");
   assert.deepEqual(PR_TIMEFRAMES, ["7d", "30d", "90d", "all"]);
+});
+
+test("snapshot freshness contract is boundary-inclusive and fail-closed on unknown or skewed clocks", () => {
+  const generatedAt = "2026-12-06T00:00:00Z";
+  const generatedAtMs = Date.parse(generatedAt);
+  const snapshot = { generatedAt, stale: false };
+  const boundaryMs = BOARD_SNAPSHOT_FRESHNESS.activeMaxAgeMs;
+
+  const atBoundary = classifyBoardSnapshotFreshness(snapshot, {
+    evalNowMs: generatedAtMs + boundaryMs,
+  });
+  assert.equal(atBoundary.state, "fresh");
+  assert.equal(atBoundary.ageMs, boundaryMs);
+  assert.equal(atBoundary.maxAgeMs, boundaryMs);
+
+  const stale = classifyBoardSnapshotFreshness(snapshot, {
+    evalNowMs: generatedAtMs + boundaryMs + 1,
+  });
+  assert.equal(stale.state, "stale");
+  assert.equal(stale.stale, true);
+  assert.match(stale.reason, /maximum board refresh window \(300s\)/);
+
+  for (const [candidate, evalNowMs, reason] of [
+    [{ ...snapshot, generatedAt: "invalid" }, generatedAtMs, /generatedAt timestamp missing or invalid/],
+    [snapshot, generatedAtMs - 1, /precedes snapshot generatedAt/],
+    [snapshot, Number.NaN, /Evaluation clock is invalid/],
+    [snapshot, undefined, /Evaluation clock omitted/],
+  ]) {
+    const result = classifyBoardSnapshotFreshness(candidate, { evalNowMs });
+    assert.equal(result.state, "unverified");
+    assert.match(result.reason, reason);
+  }
+
+  const degraded = classifyBoardSnapshotFreshness({ ...snapshot, stale: true });
+  assert.equal(degraded.state, "stale");
+  assert.equal(degraded.degraded, true);
+
+  const pausedBoundary = classifyBoardSnapshotFreshness(snapshot, {
+    evalNowMs: generatedAtMs + 20_000,
+    paused: true,
+    intervalSeconds: 20,
+  });
+  assert.equal(pausedBoundary.state, "fresh");
+  assert.equal(
+    classifyBoardSnapshotFreshness(snapshot, {
+      evalNowMs: generatedAtMs + 20_001,
+      paused: true,
+      intervalSeconds: 20,
+    }).state,
+    "stale",
+  );
+  assert.equal(
+    classifyBoardSnapshotFreshness(snapshot, {
+      evalNowMs: generatedAtMs + 1,
+      paused: true,
+    }).state,
+    "stale",
+  );
+
+  const boardSnapshot = buildFactoryBoardSnapshot(
+    {
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt },
+  );
+  assert.equal(
+    computeBoardKpiCards(
+      boardSnapshot,
+      "7d",
+      BOARD_KPI_SLOS,
+      generatedAtMs + boundaryMs + 1,
+    ).every((card) => card.statusLabel === "STALE" && card.value !== "0.0 PRs/d"),
+    true,
+  );
+  assert.equal(
+    computeBoardKpiCards(
+      { ...boardSnapshot, generatedAt: "invalid" },
+      "7d",
+      BOARD_KPI_SLOS,
+      generatedAtMs,
+    ).every((card) => card.statusLabel === "UNVERIFIED"),
+    true,
+  );
 });
 
 test("extractMilestoneStep, resolveMilestoneIdFromTitle, extractPriority, and milestone inference handle canonical, named, and consumer conventions", () => {
@@ -2923,6 +3011,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     [
       "sse-dot",
       "sse-text",
+      "freshness-pill",
       "repo-pill",
       "status-text",
       "toggle-pause",
@@ -5028,7 +5117,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       const badGenCards = evalBoardKpis({ ...healthySnap, generatedAt: badGenAt }, tf);
       assert.equal(badGenCards[0].value, "—");
       assert.equal(badGenCards[0].statusLabel, "UNVERIFIED");
-      assert.match(badGenCards[0].sub, /Reference time unavailable/);
+      assert.match(badGenCards[0].sub, /generatedAt timestamp missing or invalid/);
       assert.equal(badGenCards[1].value, "Unavailable");
       assert.equal(badGenCards[1].statusLabel, "UNVERIFIED");
       // Invalid reference timestamp fails freshness-sensitive CI/review/queue cards closed to UNVERIFIED
@@ -5171,15 +5260,15 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   );
   // Stale snapshot with >=1 valid merged PR (non-truncated vs truncated)
   const staleCompleteSample = evalBoardKpis({ ...prPendingSnap, stale: true }, "7d");
-  assert.equal(staleCompleteSample[0].statusLabel, "STALE");
-  assert.match(staleCompleteSample[0].value, /5m p50/);
+  assert.equal(staleCompleteSample.every((card) => card.statusLabel === "STALE"), true);
+  assert.equal(staleCompleteSample[0].value, "—");
   const staleTruncatedSample = evalBoardKpis(
     { ...prPendingSnap, stale: true, mergedPullsTruncated: true, mergedHistoryBoundaryAt: refIso },
     "7d",
   );
   assert.equal(staleTruncatedSample[0].statusLabel, "STALE");
   assert.equal(staleTruncatedSample[0].value, "—");
-  assert.equal(staleTruncatedSample[1].value, "≥ 1 merged");
+  assert.equal(staleTruncatedSample[1].value, "Unavailable");
   const staleZeroMerges = evalBoardKpis({ ...noReceiptMainPassZeroOpen, stale: true }, "7d");
   assert.equal(staleZeroMerges[0].statusLabel, "STALE");
   assert.equal(staleZeroMerges[0].value, "—");
@@ -5941,6 +6030,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     [
       "sse-dot",
       "sse-text",
+      "freshness-pill",
       "repo-pill",
       "status-text",
       "toggle-pause",
@@ -5994,11 +6084,12 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   sseStateCb({ data: JSON.stringify(pausedEnvelope) });
   assert.match(miniEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
   assert.equal(typeof pendingExpiryCb, "function");
-  // Advance viewer clock past 60s while refresh remains paused -> local expiry timer downgrades VERIFIED $0 to PARTIAL
+  // Advance viewer clock past the paused 60s boundary -> the whole snapshot becomes STALE.
   clientClockMs = refMs + 65_000;
   pendingExpiryCb();
   assert.doesNotMatch(miniEls.get("kpi-grid").innerHTML, /VERIFIED \$0/);
-  assert.match(miniEls.get("kpi-grid").innerHTML, /Hard-stop stale \(&gt;60s\)/);
+  assert.equal((miniEls.get("kpi-grid").innerHTML.match(/>STALE</g) ?? []).length, 6);
+  assert.doesNotMatch(miniEls.get("kpi-grid").innerHTML, /Hard-stop stale \(&gt;60s\)/);
   // Cold/unavailable state clears any scheduled receipt expiry timer
   sseStateCb({
     data: JSON.stringify({
@@ -6343,7 +6434,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   assert.equal(agedSnapshotSummary.statusLabel, "STALE");
   assert.equal(agedSnapshotSummary.stale, true);
   assert.equal(agedSnapshotSummary.verifiedClear, false);
-  assert.match(agedSnapshotSummary.missingSignals.join(" | "), /24h freshness ceiling/i);
+  assert.match(agedSnapshotSummary.missingSignals.join(" | "), /maximum board refresh window \(300s\)/i);
 
   const staleReceiptFreshSnap = {
     ...clearSnap,
@@ -7646,6 +7737,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     [
       "sse-dot",
       "sse-text",
+      "freshness-pill",
       "repo-pill",
       "status-text",
       "toggle-pause",
@@ -7799,10 +7891,12 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     handlers.get("state")({
       data: JSON.stringify(attentionEnvelope(3, false, { ...healthyBase, stale: true })),
     });
-    assert.equal(els.get("sse-text").textContent, "Stale snapshot (SSE)");
+    assert.equal(els.get("sse-text").textContent, "Live SSE");
+    assert.equal(els.get("freshness-pill").textContent, "STALE");
     handlers.get("error")();
     handlers.get("open")();
-    assert.equal(els.get("sse-text").textContent, "Stale snapshot (SSE)");
+    assert.equal(els.get("sse-text").textContent, "Live SSE");
+    assert.equal(els.get("freshness-pill").textContent, "STALE");
   });
 
   await t.test("applies validated pause responses without restoring invalid evidence", async () => {
@@ -8273,7 +8367,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   const unclockedIncompleteKpis = computeBoardKpiCards(incompleteMergeUnclockedSnap, "7d");
   assert.equal(unclockedIncompleteKpis[1].statusLabel, "UNVERIFIED");
   assert.doesNotMatch(unclockedIncompleteKpis[1].sub, /1 open/);
-  assert.match(unclockedIncompleteKpis[1].sub, /Evaluation clock omitted; merge timestamps incomplete/);
+  assert.match(unclockedIncompleteKpis[1].sub, /Evaluation clock omitted/);
   const skewedIncompleteKpis = computeBoardKpiCards(
     incompleteMergeUnclockedSnap,
     "7d",
@@ -8282,7 +8376,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   );
   assert.equal(skewedIncompleteKpis[1].statusLabel, "UNVERIFIED");
   assert.doesNotMatch(skewedIncompleteKpis[1].sub, /1 open/);
-  assert.match(skewedIncompleteKpis[1].sub, /Evaluation clock unverified; merge timestamps incomplete/);
+  assert.match(skewedIncompleteKpis[1].sub, /precedes snapshot generatedAt/);
 
   // Stale snapshot with unverified clock (both omitted and future-dated, complete and incomplete merge timestamps) suppresses open-PR count in throughput card
   for (const staleSnapVariant of [
@@ -9266,9 +9360,13 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.match(skewedEls.get("attention-wrap").innerHTML, /Snapshot freshness is unverified/);
     assert.equal(
       skewedEls.get("sse-text").textContent,
-      mode === "static-pages" ? "Freshness unverified (Static Pages)" : "Freshness unverified (SSE)",
+      mode === "static-pages" ? "Static snapshot" : "Live SSE",
     );
-    assert.equal(skewedEls.get("sse-dot").className, "dot error");
+    assert.equal(skewedEls.get("freshness-pill").textContent, "UNVERIFIED");
+    assert.equal(
+      skewedEls.get("sse-dot").className,
+      mode === "static-pages" ? "dot" : "dot live",
+    );
     assert.match(skewedEls.get("source-text").textContent, /freshness unverified/);
     assert.match(skewedEls.get("updated-text").textContent, /^Unverified timestamp /);
     assert.doesNotMatch(skewedEls.get("updated-text").textContent, /^Updated /);
@@ -9366,9 +9464,10 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   await new Promise((r) => setTimeout(r, 10));
 
   // Stale baked static snapshot MUST NOT claim Live SSE, fresh Source, or 0 live open PRs
-  assert.equal(deployedEls.get("sse-text").textContent, "Stale static snapshot");
-  assert.equal(deployedEls.get("sse-dot").className, "dot error");
+  assert.equal(deployedEls.get("sse-text").textContent, "Static snapshot");
+  assert.equal(deployedEls.get("sse-dot").className, "dot");
   assert.doesNotMatch(deployedEls.get("sse-text").textContent, /Live SSE/);
+  assert.equal(deployedEls.get("freshness-pill").textContent, "STALE");
   assert.equal(deployedEls.get("source-text").textContent, "Source: gh-graphql (baked static · stale)");
   assert.equal(deployedEls.get("updated-text").textContent, "Stale snapshot from 2026-12-05 21:17:23 UTC");
   assert.equal(deployedEls.get("error-banner").hidden, false);
