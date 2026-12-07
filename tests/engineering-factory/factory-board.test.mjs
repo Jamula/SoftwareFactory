@@ -199,6 +199,132 @@ test("snapshot freshness contract is boundary-inclusive and fail-closed on unkno
     ).every((card) => card.statusLabel === "UNVERIFIED"),
     true,
   );
+
+  const revokedSnapshot = Proxy.revocable({ ...snapshot }, {});
+  revokedSnapshot.revoke();
+  assert.doesNotThrow(() =>
+    classifyBoardSnapshotFreshness(revokedSnapshot.proxy, { evalNowMs: generatedAtMs }),
+  );
+  assert.equal(
+    classifyBoardSnapshotFreshness(revokedSnapshot.proxy, { evalNowMs: generatedAtMs }).state,
+    "unverified",
+  );
+  assert.equal(
+    computeBoardKpiCards(
+      revokedSnapshot.proxy,
+      "7d",
+      BOARD_KPI_SLOS,
+      generatedAtMs,
+    ).every((card) => card.statusLabel === "UNAVAILABLE"),
+    true,
+  );
+
+  const revokedOptions = Proxy.revocable({ evalNowMs: generatedAtMs }, {});
+  revokedOptions.revoke();
+  assert.equal(
+    classifyBoardSnapshotFreshness(snapshot, revokedOptions.proxy).state,
+    "unverified",
+  );
+  assert.equal(
+    computeBoardKpiCards(
+      boardSnapshot,
+      "7d",
+      BOARD_KPI_SLOS,
+      generatedAtMs,
+      revokedOptions.proxy,
+    ).every((card) => card.statusLabel === "UNVERIFIED"),
+    true,
+  );
+
+  assert.equal(
+    classifyBoardSnapshotFreshness([], { evalNowMs: generatedAtMs }).state,
+    "unverified",
+  );
+  assert.equal(classifyBoardSnapshotFreshness(snapshot, []).state, "unverified");
+  assert.equal(
+    computeBoardKpiCards([], "7d", BOARD_KPI_SLOS, generatedAtMs).every(
+      (card) => card.statusLabel === "UNAVAILABLE",
+    ),
+    true,
+  );
+  assert.equal(
+    computeBoardKpiCards(boardSnapshot, "7d", BOARD_KPI_SLOS, generatedAtMs, []).every(
+      (card) => card.statusLabel === "UNVERIFIED",
+    ),
+    true,
+  );
+
+  let staleGetterReads = 0;
+  const accessorStaleSnapshot = structuredClone(boardSnapshot);
+  Object.defineProperty(accessorStaleSnapshot, "stale", {
+    enumerable: true,
+    get() {
+      staleGetterReads += 1;
+      throw new Error("stale getter must not execute");
+    },
+  });
+  const accessorStaleResult = classifyBoardSnapshotFreshness(accessorStaleSnapshot, {
+    evalNowMs: generatedAtMs,
+  });
+  assert.equal(accessorStaleResult.state, "unverified");
+  assert.equal(accessorStaleResult.reasonCode, "INVALID_STALE_MARKER");
+  assert.equal(staleGetterReads, 0);
+  assert.equal(
+    computeBoardKpiCards(
+      accessorStaleSnapshot,
+      "7d",
+      BOARD_KPI_SLOS,
+      generatedAtMs,
+    ).every((card) => card.statusLabel === "UNVERIFIED"),
+    true,
+  );
+  assert.equal(staleGetterReads, 0);
+  assert.equal(
+    computeBoardKpiCards(
+      { ...boardSnapshot, stale: "false" },
+      "7d",
+      BOARD_KPI_SLOS,
+      generatedAtMs,
+    ).every((card) => card.statusLabel === "UNVERIFIED"),
+    true,
+  );
+  const hiddenStaleSnapshot = structuredClone(boardSnapshot);
+  delete hiddenStaleSnapshot.stale;
+  Object.defineProperty(hiddenStaleSnapshot, "stale", {
+    enumerable: false,
+    value: false,
+  });
+  assert.equal(
+    classifyBoardSnapshotFreshness(hiddenStaleSnapshot, {
+      evalNowMs: generatedAtMs,
+    }).reasonCode,
+    "INVALID_STALE_MARKER",
+  );
+
+  let evalNowGetterReads = 0;
+  const accessorOptions = {};
+  Object.defineProperty(accessorOptions, "evalNowMs", {
+    enumerable: true,
+    get() {
+      evalNowGetterReads += 1;
+      throw new Error("option getter must not execute");
+    },
+  });
+  assert.equal(
+    classifyBoardSnapshotFreshness(snapshot, accessorOptions).state,
+    "unverified",
+  );
+  assert.equal(
+    computeBoardKpiCards(
+      boardSnapshot,
+      "7d",
+      BOARD_KPI_SLOS,
+      generatedAtMs,
+      accessorOptions,
+    ).every((card) => card.statusLabel === "UNVERIFIED"),
+    true,
+  );
+  assert.equal(evalNowGetterReads, 0);
 });
 
 test("extractMilestoneStep, resolveMilestoneIdFromTitle, extractPriority, and milestone inference handle canonical, named, and consumer conventions", () => {
@@ -4393,7 +4519,6 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   for (const malformedFlagSnap of [
     { ...validMinimalSnap, verified: "false" },
     { ...validMinimalSnap, verified: 1 },
-    { ...validMinimalSnap, stale: "false" },
     { ...validMinimalSnap, partial: "false" },
     { ...validMinimalSnap, mergedPullsTruncated: 1 },
     { ...validMinimalSnap, mainBranch: { name: "", ci: validMinimalSnap.mainBranch.ci } },
@@ -4412,6 +4537,15 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       true,
     );
   }
+  assert.equal(
+    computeBoardKpiCards(
+      { ...validMinimalSnap, stale: "false" },
+      "7d",
+      BOARD_KPI_SLOS,
+      Date.parse(validMinimalSnap.generatedAt),
+    ).every((card) => card.statusLabel === "UNVERIFIED"),
+    true,
+  );
   assert.equal(
     computeBoardKpiCards({ verified: true, totals: {} }, "7d", proxySnapshot)[0].statusLabel,
     "UNAVAILABLE",

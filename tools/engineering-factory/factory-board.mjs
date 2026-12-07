@@ -131,7 +131,12 @@ function parseStrictIsoMs(value) {
 }
 
 export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
-  const unavailable = (reason, maxAgeMs = null, ageMs = null) => ({
+  const unavailable = (
+    reason,
+    maxAgeMs = null,
+    ageMs = null,
+    reasonCode = "FRESHNESS_UNVERIFIED",
+  ) => ({
     state: "unverified",
     status: "unverified",
     verified: false,
@@ -141,18 +146,43 @@ export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
     ageMs,
     maxAgeMs,
     reason,
+    reasonCode,
   });
 
   if (
     !snapshot ||
     typeof snapshot !== "object" ||
-    Array.isArray(snapshot) ||
-    isNodeProxy(snapshot)
+    isNodeProxy(snapshot) ||
+    Array.isArray(snapshot)
   ) {
     return unavailable("Snapshot unavailable — freshness cannot be verified.");
   }
 
-  if (readOwnPlainProp(snapshot, "stale") === true) {
+  let staleDescriptor;
+  try {
+    staleDescriptor = Object.getOwnPropertyDescriptor(snapshot, "stale");
+  } catch {
+    return unavailable(
+      "Snapshot stale marker cannot be inspected — snapshot freshness cannot be verified.",
+      null,
+      null,
+      "INVALID_STALE_MARKER",
+    );
+  }
+  if (
+    staleDescriptor !== undefined &&
+    (!staleDescriptor.enumerable ||
+      !Object.hasOwn(staleDescriptor, "value") ||
+      (staleDescriptor.value !== false && staleDescriptor.value !== true))
+  ) {
+    return unavailable(
+      "Snapshot stale marker must be absent or a plain boolean — snapshot freshness cannot be verified.",
+      null,
+      null,
+      "INVALID_STALE_MARKER",
+    );
+  }
+  if (staleDescriptor?.value === true) {
     return {
       state: "stale",
       status: "stale",
@@ -164,11 +194,12 @@ export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
       maxAgeMs: null,
       reason:
         "Snapshot is stale after a degraded refresh — current CI, review, policy gate, and spend status are unverified.",
+      reasonCode: "PRODUCER_STALE",
     };
   }
 
   let optionsArePlain = false;
-  if (options && typeof options === "object" && !Array.isArray(options) && !isNodeProxy(options)) {
+  if (options && typeof options === "object" && !isNodeProxy(options) && !Array.isArray(options)) {
     try {
       const optionKeys = Reflect.ownKeys(options);
       optionsArePlain =
@@ -271,6 +302,7 @@ export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
       ageMs,
       maxAgeMs,
       reason: staleReason,
+      reasonCode: "AGE_STALE",
     };
   }
   return {
@@ -283,6 +315,7 @@ export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
     ageMs,
     maxAgeMs,
     reason: null,
+    reasonCode: "FRESH",
   };
 }
 
@@ -3801,18 +3834,58 @@ export function computeBoardKpiCards(
       statusTone: "muted",
       sub: "Unavailable until verified read",
     }));
+  const freshnessCards = (freshness) => {
+    const statusLabel = freshness.stale ? "STALE" : "UNVERIFIED";
+    return CARD_DEFS.map(([id, label]) => ({
+      id,
+      label,
+      value: id === "cycle-time" ? "—" : "Unavailable",
+      statusLabel,
+      statusTone: "muted",
+      sub: freshness.reason,
+    }));
+  };
+  const validFreshnessOptions =
+    freshnessOptions &&
+    typeof freshnessOptions === "object" &&
+    !isNodeProxy(freshnessOptions) &&
+    !Array.isArray(freshnessOptions) &&
+    isPlainSnapshotData(freshnessOptions, 1);
+  const freshnessArgs = {
+    evalNowMs,
+    paused: validFreshnessOptions
+      ? readOwnPlainProp(freshnessOptions, "paused") ?? false
+      : "invalid",
+    intervalSeconds: validFreshnessOptions
+      ? readOwnPlainProp(freshnessOptions, "intervalSeconds") ?? null
+      : null,
+    maxSnapshotAgeMs: validFreshnessOptions
+      ? readOwnPlainProp(freshnessOptions, "maxSnapshotAgeMs") ?? null
+      : null,
+  };
+  const preliminaryFreshness =
+    snapshot &&
+    typeof snapshot === "object" &&
+    !isNodeProxy(snapshot) &&
+    !Array.isArray(snapshot)
+      ? classifyBoardSnapshotFreshness(snapshot, freshnessArgs)
+      : null;
+  if (preliminaryFreshness?.reasonCode === "INVALID_STALE_MARKER") {
+    return freshnessCards(preliminaryFreshness);
+  }
   if (
     !snapshot ||
     typeof snapshot !== "object" ||
-    !isPlainSnapshotData(snapshot) ||
+    isNodeProxy(snapshot) ||
     Array.isArray(snapshot) ||
+    !isPlainSnapshotData(snapshot) ||
     !slos ||
     typeof slos !== "object" ||
-    !isPlainSnapshotData(slos) ||
+    isNodeProxy(slos) ||
     Array.isArray(slos) ||
+    !isPlainSnapshotData(slos) ||
     !isValidBoardKpiSlos(slos) ||
     snapshot.verified !== true ||
-    (snapshot.stale !== undefined && typeof snapshot.stale !== "boolean") ||
     (snapshot.partial !== undefined && typeof snapshot.partial !== "boolean") ||
     (snapshot.mergedPullsTruncated !== undefined &&
       typeof snapshot.mergedPullsTruncated !== "boolean") ||
@@ -3835,33 +3908,11 @@ export function computeBoardKpiCards(
     return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
   };
 
-  const validFreshnessOptions =
-    freshnessOptions &&
-    typeof freshnessOptions === "object" &&
-    !Array.isArray(freshnessOptions) &&
-    isPlainSnapshotData(freshnessOptions, 1);
-  const freshness = classifyBoardSnapshotFreshness(snapshot, {
-    evalNowMs,
-    paused: validFreshnessOptions
-      ? readOwnPlainProp(freshnessOptions, "paused") ?? false
-      : "invalid",
-    intervalSeconds: validFreshnessOptions
-      ? readOwnPlainProp(freshnessOptions, "intervalSeconds") ?? null
-      : null,
-    maxSnapshotAgeMs: validFreshnessOptions
-      ? readOwnPlainProp(freshnessOptions, "maxSnapshotAgeMs") ?? null
-      : null,
-  });
+  const freshness =
+    preliminaryFreshness ??
+    classifyBoardSnapshotFreshness(snapshot, freshnessArgs);
   if (!freshness.verified) {
-    const statusLabel = freshness.stale ? "STALE" : "UNVERIFIED";
-    return CARD_DEFS.map(([id, label]) => ({
-      id,
-      label,
-      value: id === "cycle-time" ? "—" : "Unavailable",
-      statusLabel,
-      statusTone: "muted",
-      sub: freshness.reason,
-    }));
+    return freshnessCards(freshness);
   }
 
   const tf = timeframe === "30d" || timeframe === "90d" || timeframe === "all" ? timeframe : "7d";
