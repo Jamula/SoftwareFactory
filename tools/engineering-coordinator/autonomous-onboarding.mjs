@@ -1,0 +1,608 @@
+import {types} from 'node:util';
+import {
+  auditOnboardingIssuesAndMilestones,
+  buildReadOnlyOnboardingPlan,
+  evaluateConsumerGoApproval
+} from '../engineering-factory/consumer-onboarding.mjs';
+import {auditRepositoryIssueReadiness} from '../engineering-factory/issue-event.mjs';
+
+export const AUTONOMOUS_ONBOARDING_CONTRACT_VERSION = 1;
+export const REQUIRED_STAGE1_COMPONENTS = Object.freeze([
+  'reusable-automode-enqueue',
+  'reusable-kpi-telemetry',
+  'reusable-board-pages'
+]);
+export const STAGE1_ISSUE_TEMPLATE_PATH = '.github/ISSUE_TEMPLATE/factory-task.yml';
+export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
+  version: 1,
+  enabled: false,
+  safeOutputs: Object.freeze({
+    staged: true,
+    maxAiCredits: 0,
+    maxDailyAiCredits: 0
+  }),
+  discoveryJob: Object.freeze({
+    name: 'stage-0-discovery',
+    permissions: Object.freeze({contents: 'read'}),
+    mutations: false,
+    receivesUntrustedInput: true
+  }),
+  writeJob: Object.freeze({
+    name: 'stage-1-reviewable-pr',
+    separateFromDiscovery: true,
+    enabled: false,
+    requiresOwnerApproval: true,
+    permissions: Object.freeze({
+      contents: 'write',
+      pullRequests: 'write'
+    }),
+    runsAfterThreatScan: true
+  }),
+  untrustedInput: Object.freeze({
+    metadataOnly: true,
+    shellExecution: false,
+    forwardedToWriteJob: false
+  })
+});
+
+const MAX_EVIDENCE_AGE_MS = 300_000;
+const PROTECTED_PREFIXES = Object.freeze([
+  '.github/workflows',
+  '.github/softwarefactory-policy.json',
+  'tools/engineering-factory',
+  'tools/engineering-coordinator'
+]);
+const allowedComponents = new Set([
+  ...REQUIRED_STAGE1_COMPONENTS,
+  'copilot-setup-steps'
+]);
+
+const denied = (stage, reason, extra = {}) => Object.freeze({
+  valid: false,
+  ready: false,
+  stage,
+  reason,
+  readOnly: true,
+  offline: true,
+  mutatesGitHub: false,
+  liveTransitionImplemented: false,
+  ...extra
+});
+
+const dataObject = (value, maxKeys = 64) => {
+  if (value === null || typeof value !== 'object' || types.isProxy(value) ||
+      Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  const keys = Reflect.ownKeys(value);
+  return keys.length <= maxKeys && keys.every(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return typeof key === 'string' && descriptor && descriptor.enumerable &&
+      Object.hasOwn(descriptor, 'value');
+  });
+};
+
+const denseArray = (value, max = 256) => {
+  if (types.isProxy(value) || !Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Array.prototype || value.length > max ||
+      Reflect.ownKeys(value).length !== value.length + 1) return false;
+  return Array.from({length: value.length}, (_, index) => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    return descriptor && descriptor.enumerable && Object.hasOwn(descriptor, 'value');
+  }).every(Boolean);
+};
+
+const exact = (value, required, optional = []) => {
+  if (!dataObject(value, required.length + optional.length)) return false;
+  const allowed = new Set([...required, ...optional]);
+  return required.every(key => Object.hasOwn(value, key)) &&
+    Reflect.ownKeys(value).every(key => allowed.has(key));
+};
+
+const repoSlug = value => typeof value === 'string' && value.length <= 200 &&
+  !value.includes('..') && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value);
+const token = (value, max = 120) => typeof value === 'string' &&
+  value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);
+const positive = value => Number.isSafeInteger(value) && value > 0;
+const time = value => Number.isSafeInteger(value) && value >= 0;
+const sha40 = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const percent = value => Number.isInteger(value) && value >= 0 && value <= 100;
+const repoPath = value => token(value, 240) && !value.startsWith('/') &&
+  !value.includes('\\') && !value.includes(':') &&
+  !value.split('/').some(part => part.length === 0 || part === '.' || part === '..');
+const identity = value => value.toLowerCase();
+const isFresh = (observedAtMs, nowMs, maxAgeMs) =>
+  time(observedAtMs) && observedAtMs <= nowMs && nowMs - observedAtMs <= maxAgeMs;
+const isProtectedPath = path => PROTECTED_PREFIXES.some(prefix =>
+  identity(path) === prefix || identity(path).startsWith(`${prefix}/`));
+const ISSUE_TEMPLATE_CONTENT = `name: Factory task
+description: Bounded, evidence-ready SoftwareFactory task
+title: "[P?] "
+labels: []
+body:
+  - type: textarea
+    id: entry-criteria
+    attributes:
+      label: Entry Criteria
+    validations:
+      required: true
+  - type: textarea
+    id: exit-criteria
+    attributes:
+      label: Exit Criteria
+    validations:
+      required: true
+  - type: textarea
+    id: success
+    attributes:
+      label: What Success Looks Like
+    validations:
+      required: true
+`;
+
+function validCheckList(value) {
+  return denseArray(value, 32) && value.every(item =>
+    exact(item, ['name', 'appId']) && token(item.name, 160) && positive(item.appId));
+}
+
+function validEvidence(stage0) {
+  const evidence = stage0.evidence;
+  if (!exact(evidence, [
+    'repository', 'ruleset', 'issues', 'coverage', 'budget', 'privacy'
+  ]) ||
+      !exact(evidence.repository, [
+        'repository', 'repositoryId', 'defaultBranch', 'headSha',
+        'ownerAuthorized', 'inventoryComplete', 'observedAtMs'
+      ]) ||
+      !repoSlug(evidence.repository.repository) ||
+      !positive(evidence.repository.repositoryId) ||
+      !token(evidence.repository.defaultBranch, 100) ||
+      !sha40(evidence.repository.headSha) ||
+      typeof evidence.repository.ownerAuthorized !== 'boolean' ||
+      typeof evidence.repository.inventoryComplete !== 'boolean' ||
+      !time(evidence.repository.observedAtMs) ||
+      !exact(evidence.ruleset, [
+        'defaultBranch', 'inventoryComplete', 'requiredChecks', 'reviewers',
+        'formalApprovedReview', 'strictUpToDate', 'squashMergeQueue', 'observedAtMs'
+      ]) ||
+      !token(evidence.ruleset.defaultBranch, 100) ||
+      typeof evidence.ruleset.inventoryComplete !== 'boolean' ||
+      !validCheckList(evidence.ruleset.requiredChecks) ||
+      !denseArray(evidence.ruleset.reviewers, 32) ||
+      !evidence.ruleset.reviewers.every(item => token(item, 80)) ||
+      typeof evidence.ruleset.formalApprovedReview !== 'boolean' ||
+      typeof evidence.ruleset.strictUpToDate !== 'boolean' ||
+      typeof evidence.ruleset.squashMergeQueue !== 'boolean' ||
+      !time(evidence.ruleset.observedAtMs) ||
+      !exact(evidence.issues, [
+        'inventoryComplete', 'milestones', 'issues', 'observedAtMs'
+      ]) ||
+      typeof evidence.issues.inventoryComplete !== 'boolean' ||
+      !denseArray(evidence.issues.milestones, 64) ||
+      !denseArray(evidence.issues.issues, 256) ||
+      !time(evidence.issues.observedAtMs) ||
+      !exact(evidence.coverage, ['headSha', 'line', 'branch', 'observedAtMs']) ||
+      !sha40(evidence.coverage.headSha) ||
+      !percent(evidence.coverage.line) ||
+      !percent(evidence.coverage.branch) ||
+      !time(evidence.coverage.observedAtMs) ||
+      !exact(evidence.budget, [
+        'headSha', 'includedOnly', 'overageDisabled', 'authorityVerified',
+        'hardStopEnforced', 'incrementalUsdCents', 'maxAiCredits',
+        'maxDailyAiCredits', 'observedAtMs'
+      ]) ||
+      !sha40(evidence.budget.headSha) ||
+      !['includedOnly', 'overageDisabled', 'authorityVerified', 'hardStopEnforced']
+        .every(key => typeof evidence.budget[key] === 'boolean') ||
+      !Number.isSafeInteger(evidence.budget.incrementalUsdCents) ||
+      evidence.budget.incrementalUsdCents < 0 ||
+      !Number.isSafeInteger(evidence.budget.maxAiCredits) ||
+      evidence.budget.maxAiCredits < 0 ||
+      !Number.isSafeInteger(evidence.budget.maxDailyAiCredits) ||
+      evidence.budget.maxDailyAiCredits < 0 ||
+      !time(evidence.budget.observedAtMs) ||
+      !exact(evidence.privacy, [
+        'repositoryId', 'metadataOnly', 'privateDataExported',
+        'externalTelemetryEnabled', 'untrustedInputIsolated', 'observedAtMs'
+      ]) ||
+      !positive(evidence.privacy.repositoryId) ||
+      !['metadataOnly', 'privateDataExported', 'externalTelemetryEnabled', 'untrustedInputIsolated']
+        .every(key => typeof evidence.privacy[key] === 'boolean') ||
+      !time(evidence.privacy.observedAtMs)) {
+    return false;
+  }
+  return true;
+}
+
+function firstEvidenceFailure(stage0) {
+  const {repository: repo, ruleset, issues, coverage, budget, privacy} = stage0.evidence;
+  for (const record of [repo, ruleset, issues, coverage, budget, privacy]) {
+    if (!isFresh(record.observedAtMs, stage0.nowMs, stage0.maxAgeMs)) return 'STALE_ONBOARDING_EVIDENCE';
+  }
+  if (identity(repo.repository) !== identity(stage0.repository) ||
+      repo.repositoryId !== stage0.repositoryId ||
+      privacy.repositoryId !== stage0.repositoryId ||
+      identity(stage0.discovery.repository) !== identity(stage0.repository) ||
+      stage0.discovery.repositoryId !== stage0.repositoryId) return 'REPOSITORY_EVIDENCE_MISMATCH';
+  if (!repo.ownerAuthorized) return 'ONBOARDING_OWNER_AUTHORIZATION_REQUIRED';
+  if (!repo.inventoryComplete || !ruleset.inventoryComplete || !issues.inventoryComplete) {
+    return 'DISCOVERY_INVENTORY_INCOMPLETE';
+  }
+  if (repo.defaultBranch !== ruleset.defaultBranch) return 'RULESET_BRANCH_MISMATCH';
+  if (!ruleset.formalApprovedReview || !ruleset.strictUpToDate || !ruleset.squashMergeQueue) {
+    return 'RULESET_HARDENING_REQUIRED';
+  }
+  for (const sha of [coverage.headSha, budget.headSha]) {
+    if (sha !== repo.headSha) return 'STALE_ONBOARDING_EVIDENCE';
+  }
+  if (!budget.includedOnly || !budget.overageDisabled || !budget.authorityVerified ||
+      !budget.hardStopEnforced || budget.incrementalUsdCents !== 0 ||
+      budget.maxAiCredits !== 0 || budget.maxDailyAiCredits !== 0) {
+    return 'ZERO_DOLLAR_BUDGET_REQUIRED';
+  }
+  if (!privacy.metadataOnly || privacy.privateDataExported ||
+      privacy.externalTelemetryEnabled || !privacy.untrustedInputIsolated) {
+    return 'PRIVACY_ISOLATION_REQUIRED';
+  }
+  return null;
+}
+
+function validIssueAuditShape(issue) {
+  if (!exact(issue, ['number', 'title', 'state', 'milestoneNumber', 'body'])) return false;
+  return positive(issue.number) && token(issue.title, 200) &&
+    ['open', 'closed'].includes(issue.state) &&
+    (issue.milestoneNumber === null || positive(issue.milestoneNumber)) &&
+    (issue.body === null || typeof issue.body === 'string');
+}
+
+function issueReadinessInput(issues, milestones) {
+  const milestonesByNumber = new Map(milestones.map(item => [item.number, item]));
+  return issues.map(issue => ({
+    number: issue.number,
+    title: issue.title,
+    state: issue.state,
+    body: issue.body,
+    milestone: issue.milestoneNumber === null
+      ? null
+      : (() => {
+          const milestone = milestonesByNumber.get(issue.milestoneNumber);
+          return milestone === undefined
+            ? undefined
+            : {number: milestone.number, title: milestone.title, state: milestone.state};
+        })()
+  }));
+}
+
+export function evaluateAutonomousStage0(input) {
+  const stage = 'stage-0-discovery';
+  if (!exact(input, [
+    'schemaVersion', 'repository', 'repositoryId', 'nowMs', 'maxAgeMs',
+    'discovery', 'evidence'
+  ]) ||
+      input.schemaVersion !== AUTONOMOUS_ONBOARDING_CONTRACT_VERSION ||
+      !repoSlug(input.repository) || !positive(input.repositoryId) ||
+      !time(input.nowMs) || !positive(input.maxAgeMs) ||
+      input.maxAgeMs > MAX_EVIDENCE_AGE_MS ||
+      !dataObject(input.discovery) || !validEvidence(input)) {
+    return denied(stage, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
+  }
+  const evidenceFailure = firstEvidenceFailure(input);
+  if (evidenceFailure !== null) return denied(stage, evidenceFailure);
+
+  const auditInput = input.evidence.issues;
+  const milestoneAudit = auditOnboardingIssuesAndMilestones({
+    inventoryComplete: auditInput.inventoryComplete,
+    milestones: auditInput.milestones,
+    issues: auditInput.issues,
+    mutateConsumerMilestones: false
+  });
+  if (!milestoneAudit.valid) return denied(stage, milestoneAudit.reason);
+  if (!auditInput.issues.every(validIssueAuditShape)) {
+    return denied(stage, 'ISSUE_MILESTONE_AUDIT_INVALID');
+  }
+  if (auditInput.issues.some(issue => issue.state !== 'open')) {
+    return denied(stage, 'CLOSED_ISSUE_EVIDENCE_REJECTED', {issueMilestoneAudit: milestoneAudit});
+  }
+  if (auditInput.milestones.some(item =>
+    !dataObject(item) || item.state !== 'open')) {
+    return denied(stage, 'CLOSED_MILESTONE_EVIDENCE_REJECTED');
+  }
+  const readiness = auditRepositoryIssueReadiness(
+    issueReadinessInput(auditInput.issues, auditInput.milestones)
+  );
+  if (!readiness.valid) return denied(stage, readiness.reason);
+  if (!milestoneAudit.ready || !readiness.ready) {
+    return denied(stage, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND', {
+      issueMilestoneAudit: milestoneAudit,
+      repositoryIssueReadiness: readiness
+    });
+  }
+
+  const plan = buildReadOnlyOnboardingPlan(input.discovery);
+  if (!plan.valid) return denied(stage, plan.reason, {
+    discoveryBlockers: plan.blockers,
+    conflicts: plan.conflicts
+  });
+  if (!dataObject(input.discovery.discoveredRepository)) {
+    return denied(stage, 'DISCOVERED_REPOSITORY_REQUIRED');
+  }
+  if (plan.policy.coverage.line > input.evidence.coverage.line ||
+      plan.policy.coverage.branch > input.evidence.coverage.branch ||
+      input.evidence.coverage.line < input.discovery.discoveredRepository.coverage.line ||
+      input.evidence.coverage.branch < input.discovery.discoveredRepository.coverage.branch) {
+    return denied(stage, 'COVERAGE_GATE_WEAKENED');
+  }
+  if (rulesetChecksMissing(input.evidence.ruleset.requiredChecks, plan.policy.checks)) {
+    return denied(stage, 'REQUIRED_CHECK_GATE_WEAKENED');
+  }
+  if (!input.evidence.ruleset.reviewers.every(reviewer =>
+    plan.policy.reviewers.some(expected => identity(expected) === identity(reviewer)))) {
+    return denied(stage, 'REVIEW_GATE_WEAKENED');
+  }
+  return Object.freeze({
+    valid: true,
+    ready: true,
+    stage,
+    reason: 'AUTONOMOUS_STAGE0_READY',
+    readOnly: true,
+    offline: true,
+    mutatesGitHub: false,
+    liveTransitionImplemented: false,
+    incrementalSpendUsd: 0,
+    discoveryPlan: plan,
+    issueMilestoneAudit: milestoneAudit,
+    repositoryIssueReadiness: readiness,
+    evaluationInput: Object.freeze(input),
+    readinessReport: Object.freeze({
+      repository: input.repository,
+      repositoryId: input.repositoryId,
+      headSha: input.evidence.repository.headSha,
+      ready: true,
+      openIssuesAudited: milestoneAudit.summary.totalOpenIssues,
+      openMilestonesAudited: milestoneAudit.summary.totalOpenMilestones,
+      coverage: Object.freeze({
+        line: input.evidence.coverage.line,
+        branch: input.evidence.coverage.branch
+      }),
+      budget: Object.freeze({
+        incrementalUsdCents: 0,
+        maxAiCredits: 0,
+        maxDailyAiCredits: 0
+      }),
+      privacy: 'metadata-only-untrusted-input-isolated'
+    })
+  });
+}
+
+function rulesetChecksMissing(existing, planned) {
+  return existing.some(required =>
+    !planned.some(candidate =>
+      candidate.name === required.name && candidate.appId === required.appId));
+}
+
+function selectedStage1Components(plan) {
+  return plan.optInSelection === undefined ? [] : plan.optInSelection.selectedComponents;
+}
+
+function validStage1Input(input) {
+  return exact(input, ['stage0'], ['proposedMutations', 'rollbackCommits']) &&
+    dataObject(input.stage0) &&
+    (!Object.hasOwn(input, 'proposedMutations') ||
+      (denseArray(input.proposedMutations, 64) &&
+        input.proposedMutations.every(repoPath))) &&
+    (!Object.hasOwn(input, 'rollbackCommits') || positive(input.rollbackCommits));
+}
+
+export function planAutonomousStage1Wiring(input) {
+  const stage = 'stage-1-disabled-wiring';
+  if (!validStage1Input(input)) return denied(stage, 'AUTONOMOUS_STAGE1_INPUT_INVALID');
+  const original = input.stage0;
+  if (original.valid !== true || original.ready !== true ||
+      original.reason !== 'AUTONOMOUS_STAGE0_READY' ||
+      !dataObject(original.evaluationInput)) {
+    return denied(stage, 'STAGE0_REQUIRED');
+  }
+  const replay = evaluateAutonomousStage0(original.evaluationInput);
+  if (!replay.valid) return denied(stage, replay.reason);
+  if (!dataObject(original.discoveryPlan) ||
+      !dataObject(original.discoveryPlan.policy) ||
+      !dataObject(original.discoveryPlan.policy.coverage) ||
+      !denseArray(original.discoveryPlan.policy.checks, 32) ||
+      !original.discoveryPlan.policy.checks.every(check =>
+        exact(check, ['name', 'appId']) && token(check.name, 160) && positive(check.appId)) ||
+      !denseArray(original.discoveryPlan.plannedFiles, 32) ||
+      !original.discoveryPlan.plannedFiles.every(file =>
+        dataObject(file) && token(file.path, 240))) {
+    return denied(stage, 'STAGE0_SNAPSHOT_INVALID');
+  }
+  if (original.discoveryPlan.plannedFiles.some(file =>
+    dataObject(file) && /\.(?:mjs|cs)$/i.test(file.path))) {
+    return denied(stage, 'COPIED_ENGINE_FILE_FORBIDDEN');
+  }
+  const snapshotPolicy = original.discoveryPlan.policy;
+  const discoveredSnapshot = replay.evaluationInput.discovery.discoveredRepository;
+  if (snapshotPolicy.mode !== 'disabled' || snapshotPolicy.killSwitch !== true ||
+      snapshotPolicy.coverage.line < discoveredSnapshot.coverage.line ||
+      snapshotPolicy.coverage.branch < discoveredSnapshot.coverage.branch ||
+      snapshotPolicy.maxActive > discoveredSnapshot.maxConcurrency ||
+      rulesetChecksMissing(discoveredSnapshot.checks, snapshotPolicy.checks)) {
+    return denied(stage, 'LOCAL_GATE_WEAKENED');
+  }
+
+  const mutations = Object.hasOwn(input, 'proposedMutations') ? input.proposedMutations : [];
+  if (mutations.length > 0) {
+    return denied(stage,
+      mutations.some(isProtectedPath)
+        ? 'PROTECTED_PATH_MUTATION_FORBIDDEN'
+        : 'AUTONOMOUS_STAGE1_MUTATION_FORBIDDEN');
+  }
+  if ((Object.hasOwn(input, 'rollbackCommits') && input.rollbackCommits !== 1) ||
+      replay.discoveryPlan.rollbackPlan.commitsToRevert !== 1 ||
+      replay.discoveryPlan.rollbackPlan.singleCommitRevert !== true) {
+    return denied(stage, 'ONE_COMMIT_ROLLBACK_REQUIRED');
+  }
+  const selected = selectedStage1Components(replay.discoveryPlan);
+  if (REQUIRED_STAGE1_COMPONENTS.some(component => !selected.includes(component)) ||
+      selected.some(component =>
+        !allowedComponents.has(component) && component !== 'remote-mcp')) {
+    return denied(stage, 'STAGE1_COMPONENT_SELECTION_INCOMPLETE');
+  }
+  if (selected.includes('remote-mcp')) return denied(stage, 'REMOTE_MCP_OUTSIDE_STAGE1_SCOPE');
+  const discovery = replay.evaluationInput.discovery;
+  const existingFiles = discovery.discoveredRepository.existingFiles;
+  const existingPaths = existingFiles.map(item => typeof item === 'string' ? item : item.path);
+  if (existingPaths.some(path => identity(path) === identity(STAGE1_ISSUE_TEMPLATE_PATH))) {
+    return denied(stage, 'EXISTING_FILE_CONFLICT');
+  }
+
+  const plannedFiles = [
+    ...replay.discoveryPlan.plannedFiles,
+    Object.freeze({path: STAGE1_ISSUE_TEMPLATE_PATH, content: ISSUE_TEMPLATE_CONTENT})
+  ];
+  const policy = replay.discoveryPlan.policy;
+  return Object.freeze({
+    valid: true,
+    ready: true,
+    stage,
+    reason: 'AUTONOMOUS_STAGE1_DISABLED_PLAN_READY',
+    readOnly: true,
+    offline: true,
+    mutatesGitHub: false,
+    liveActivation: false,
+    reviewablePrRequired: true,
+    copiedEngineFiles: 0,
+    overwrittenExistingFiles: 0,
+    incrementalSpendUsd: 0,
+    policy: policy,
+    plannedFiles: Object.freeze(plannedFiles),
+    rollbackPlan: Object.freeze({
+      strategy: 'single-commit-revert',
+      commitsToRevert: 1,
+      revertPaths: Object.freeze(plannedFiles.map(file => file.path)),
+      mode: 'disabled',
+      killSwitch: true
+    }),
+    selectedComponents: Object.freeze([...selected]),
+    ghAwContract: GHAW_ONBOARDING_WORKFLOW_CONTRACT
+  });
+}
+
+function permissionsMatch(value, expected) {
+  return exact(value, Object.keys(expected)) &&
+    Object.entries(expected).every(([key, mode]) => value[key] === mode);
+}
+
+export function verifyGhAwOnboardingContract(input) {
+  const stage = 'gh-aw-onboarding-contract';
+  const expected = GHAW_ONBOARDING_WORKFLOW_CONTRACT;
+  if (!exact(input, [
+    'version', 'enabled', 'safeOutputs', 'discoveryJob', 'writeJob', 'untrustedInput'
+  ]) ||
+      input.version !== 1 || typeof input.enabled !== 'boolean' ||
+      !exact(input.safeOutputs, ['staged', 'maxAiCredits', 'maxDailyAiCredits']) ||
+      !['staged'].every(key => typeof input.safeOutputs[key] === 'boolean') ||
+      !Number.isSafeInteger(input.safeOutputs.maxAiCredits) ||
+      !Number.isSafeInteger(input.safeOutputs.maxDailyAiCredits) ||
+      !exact(input.discoveryJob, [
+        'name', 'permissions', 'mutations', 'receivesUntrustedInput'
+      ]) ||
+      !token(input.discoveryJob.name, 100) ||
+      typeof input.discoveryJob.mutations !== 'boolean' ||
+      typeof input.discoveryJob.receivesUntrustedInput !== 'boolean' ||
+      !exact(input.writeJob, [
+        'name', 'separateFromDiscovery', 'enabled', 'requiresOwnerApproval',
+        'permissions', 'runsAfterThreatScan'
+      ]) ||
+      !token(input.writeJob.name, 100) ||
+      !['separateFromDiscovery', 'enabled', 'requiresOwnerApproval', 'runsAfterThreatScan']
+        .every(key => typeof input.writeJob[key] === 'boolean') ||
+      !exact(input.untrustedInput, [
+        'metadataOnly', 'shellExecution', 'forwardedToWriteJob'
+      ]) ||
+      !Object.values(input.untrustedInput).every(value => typeof value === 'boolean')) {
+    return denied(stage, 'GHAW_CONTRACT_INPUT_INVALID');
+  }
+  if (input.enabled) return denied(stage, 'GHAW_WORKFLOW_MUST_DEFAULT_OFF');
+  if (!input.safeOutputs.staged) return denied(stage, 'SAFE_OUTPUTS_STAGING_REQUIRED');
+  if (input.safeOutputs.maxAiCredits !== 0 ||
+      input.safeOutputs.maxDailyAiCredits !== 0) {
+    return denied(stage, 'ZERO_DOLLAR_AI_CREDIT_CAP_REQUIRED');
+  }
+  if (!permissionsMatch(input.discoveryJob.permissions, expected.discoveryJob.permissions) ||
+      input.discoveryJob.mutations || !input.discoveryJob.receivesUntrustedInput) {
+    return denied(stage, 'READ_ONLY_DISCOVERY_JOB_REQUIRED');
+  }
+  if (!input.writeJob.separateFromDiscovery || input.writeJob.enabled ||
+      !input.writeJob.requiresOwnerApproval || !input.writeJob.runsAfterThreatScan ||
+      !permissionsMatch(input.writeJob.permissions, expected.writeJob.permissions)) {
+    return denied(stage, 'SAFE_OUTPUT_WRITE_JOB_SEPARATION_REQUIRED');
+  }
+  if (!input.untrustedInput.metadataOnly || input.untrustedInput.shellExecution ||
+      input.untrustedInput.forwardedToWriteJob) {
+    return denied(stage, 'UNTRUSTED_INPUT_ISOLATION_REQUIRED');
+  }
+  return Object.freeze({
+    valid: true,
+    ready: true,
+    stage,
+    reason: 'GHAW_ONBOARDING_CONTRACT_VERIFIED',
+    readOnly: true,
+    offline: true,
+    mutatesGitHub: false,
+    defaultEnabled: false,
+    staged: true,
+    maxAiCredits: 0,
+    maxDailyAiCredits: 0,
+    readWriteSeparated: true,
+    untrustedInputIsolated: true
+  });
+}
+
+const validStage2Evidence = evidence =>
+  exact(evidence, [
+    'synthetic', 'durable', 'offline', 'explicitOwnerAuthorization',
+    'approverType', 'rulesetHardened', 'independentApprovedReview',
+    'squashMergeQueueVerified', 'repoScopedCredentialsVerified'
+  ]) &&
+  ['synthetic', 'durable', 'offline', 'explicitOwnerAuthorization',
+    'rulesetHardened', 'independentApprovedReview', 'squashMergeQueueVerified',
+    'repoScopedCredentialsVerified'].every(key => typeof evidence[key] === 'boolean') &&
+  token(evidence.approverType, 80);
+
+export function evaluateAutonomousStage2Go(input) {
+  const stage = 'stage-2-owner-gated-go';
+  if (!exact(input, ['stage1', 'goApproval', 'evidence']) ||
+      !dataObject(input.stage1) || !dataObject(input.goApproval) ||
+      !validStage2Evidence(input.evidence)) {
+    return denied(stage, 'AUTONOMOUS_STAGE2_INPUT_INVALID');
+  }
+  if (input.stage1.valid !== true || input.stage1.ready !== true ||
+      input.stage1.reason !== 'AUTONOMOUS_STAGE1_DISABLED_PLAN_READY' ||
+      !dataObject(input.stage1.policy) ||
+      input.stage1.policy?.mode !== 'disabled' ||
+      input.stage1.policy?.killSwitch !== true) {
+    return denied(stage, 'STAGE1_DISABLED_PLAN_REQUIRED');
+  }
+  if (input.evidence.synthetic) return denied(stage, 'SYNTHETIC_STAGE2_EVIDENCE_FORBIDDEN');
+  if (!input.evidence.durable) return denied(stage, 'DURABLE_OWNER_APPROVAL_REQUIRED');
+  if (!input.evidence.offline) return denied(stage, 'OFFLINE_STAGE2_EVALUATION_REQUIRED');
+  if (!input.evidence.explicitOwnerAuthorization) {
+    return denied(stage, 'EXPLICIT_OWNER_AUTHORIZATION_REQUIRED');
+  }
+  if (input.evidence.approverType !== 'human-owner') {
+    return denied(stage, 'BOT_OR_PROXY_APPROVAL_FORBIDDEN');
+  }
+  if (!input.evidence.rulesetHardened || !input.evidence.independentApprovedReview ||
+      !input.evidence.squashMergeQueueVerified || !input.evidence.repoScopedCredentialsVerified) {
+    return denied(stage, 'STAGE2_GOVERNANCE_INCOMPLETE');
+  }
+  const approval = evaluateConsumerGoApproval(input.goApproval);
+  if (!approval.valid) {
+    return denied(stage, approval.reason, {
+      consumerGoEvaluation: approval,
+      explicitOwnerGated: true
+    });
+  }
+  return denied(stage, 'LIVE_GO_TRANSITION_UNIMPLEMENTED', {
+    consumerGoEvaluation: approval,
+    explicitOwnerGated: true
+  });
+}

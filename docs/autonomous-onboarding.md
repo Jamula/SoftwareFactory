@@ -1,0 +1,146 @@
+# Autonomous zero-copy onboarding
+
+`tools/engineering-coordinator/autonomous-onboarding.mjs` coordinates the
+reviewable, offline part of consumer onboarding. It is metadata-only: it does
+not read consumer source, execute consumer code, contact a provider, create
+issues or pull requests, change rulesets, dispatch workflows, provision
+credentials, deploy, merge, or spend.
+
+The coordinator reuses these existing evaluators instead of reimplementing
+their contracts:
+
+- `buildReadOnlyOnboardingPlan` for zero-copy consumer wiring and local-gate
+  preservation.
+- `auditOnboardingIssuesAndMilestones` for open issue and milestone readiness.
+- `auditRepositoryIssueReadiness` for the canonical issue-body readiness
+  parser.
+- `evaluateConsumerGoApproval` for the durable consumer go boundary.
+
+See [consumer onboarding](consumer-onboarding.md) and the
+[cloud-agent issue readiness gate](cloud-agent-admission.md) for the underlying
+contracts.
+
+## State machine
+
+| State | Entry | Exit |
+| --- | --- | --- |
+| Stage 0: discovery and audit | Fresh, owner-authorized repository, ruleset, issue, milestone, coverage, billing, and privacy evidence | Deterministic readiness report and a valid disabled-at-rest plan |
+| Stage 1: wiring plan | Stage 0 ready result | Review-only patchset with zero copied engine files, no overwrite, preserved gates, and one-commit rollback |
+| Stage 2: owner-gated go evaluation | Stage 1 plan and durable, non-synthetic owner evidence | A fail-closed offline decision; live transition remains unimplemented |
+
+Every transition returns `{valid, ready, stage, reason}`. `readOnly`,
+`offline`, and `mutatesGitHub: false` make the no-mutation boundary explicit.
+Unknown, malformed, proxied, accessor-backed, stale, ambiguous, or mismatched
+evidence is denied with a stable reason code.
+
+## Stage 0 evidence contract
+
+`evaluateAutonomousStage0` accepts one plain-data input:
+
+```js
+{
+  schemaVersion: 1,
+  repository: "example/consumer",
+  repositoryId: 123,
+  nowMs: 1800000000000,
+  maxAgeMs: 300000,
+  discovery: {
+    repository: "example/consumer",
+    repositoryId: 123,
+    pinnedFactorySha: "<immutable 40-hex workflow SHA>",
+    stackProfile: "baseline-95-90",
+    mode: "existing-repository",
+    discoveredRepository: {
+      defaultBranch: "main",
+      mergeMethod: "squash",
+      checks: [{name: "build-test", appId: 12345}],
+      reviewers: ["example-owner"],
+      owners: [{prefix: "src/", owner: "example-owner"}],
+      coverage: {line: 95, branch: 90},
+      maxConcurrency: 1,
+      existingFiles: []
+    },
+    optInComponents: [
+      "reusable-automode-enqueue",
+      "reusable-kpi-telemetry",
+      "reusable-board-pages"
+    ]
+  },
+  evidence: {
+    repository: {/* identity, head, owner authorization, freshness */},
+    ruleset: {/* complete checks, reviewers, approval, freshness */},
+    issues: {/* complete open issue and milestone inventory */},
+    coverage: {/* exact-head line and branch floors */},
+    budget: {/* verified $0 hard stop and zero AI-credit caps */},
+    privacy: {/* metadata-only, isolated, no export evidence */}
+  }
+}
+```
+
+The full field set is defined by the evaluator and exercised in
+`tests/engineering-coordinator/autonomous-onboarding.test.mjs`. All evidence
+must be no older than `maxAgeMs`, never exceed five minutes, and bind to the
+same repository, repository ID, and exact `headSha`. A Stage 0 report blocks
+on missing inventory, stale evidence, ruleset weakening, closed or unready
+open-work records, missing readiness sections, inadequate coverage, non-zero
+or unverified budgets, privacy leakage, and plan file conflicts.
+
+## Stage 1 disabled-at-rest plan
+
+`planAutonomousStage1Wiring` replays Stage 0 from the source snapshot before
+accepting the result. The generated plan contains:
+
+- `.github/softwarefactory-policy.json` with `mode: "disabled"` and
+  `killSwitch: true`.
+- SHA-pinned shadow replay and the three Wave 2 reusable workflow callers.
+- `.github/ISSUE_TEMPLATE/factory-task.yml`.
+- Optional Copilot setup and Dependabot configuration already validated by
+  `buildReadOnlyOnboardingPlan`.
+
+The plan copies `0` `.mjs` or `.cs` engine files, overwrites `0` existing
+files, retains all stronger checks, reviewers, coverage floors, and
+concurrency constraints, and records a single-commit revert. Proposed runtime
+mutations are rejected; generated paths are a human-reviewed patch plan, not
+permission to write. Existing policy, workflow, issue-template, or alias
+conflicts fail closed.
+
+## Default-off `gh-aw` onboarding contract
+
+`GHAW_ONBOARDING_WORKFLOW_CONTRACT` is the canonical verifier input:
+
+- `enabled: false`.
+- `safeOutputs.staged: true`.
+- `maxAiCredits: 0` and `maxDailyAiCredits: 0`.
+- Read-only `contents: read` discovery.
+- A distinct write/PR job, disabled by default, owner-approved, and gated
+  after threat scanning.
+- Metadata-only untrusted input, never executed in a shell and never
+  forwarded to the write job.
+
+`verifyGhAwOnboardingContract` rejects any deviation. It verifies a contract;
+it does not create, compile, enable, or dispatch a workflow.
+
+## Stage 2 remains an offline owner gate
+
+`evaluateAutonomousStage2Go` requires a valid Stage 1 plan plus:
+
+- non-synthetic, durable `github-reviewed-pr` or `github-issue-approval`
+  evidence;
+- explicit authorization by a human repository owner;
+- hardened rules, independent formal `APPROVED` review, and Squash Merge
+  Queue;
+- verified repo-scoped credentials and `$0` overage hard stops; and
+- offline evaluation.
+
+Synthetic proof, bots, proxies, chat approvals, missing owner authorization,
+weak governance, or missing billing proof fail closed. Even fully supplied
+explicit-owner evidence remains `LIVE_GO_TRANSITION_UNIMPLEMENTED`: this
+module cannot activate, dispatch, or mutate a consumer.
+
+## External acceptance gates
+
+Local evaluation proves deterministic Stage 0, Stage 1, and negative Stage 2
+behavior only. Actual authorized-consumer Stage 0/1 proof (for example,
+`Jamula/FamilyTree`), exact-head independent `APPROVED` review, pinned hosted
+CI, Squash Merge Queue landing, and separate owner authorization for any live
+Stage 2 transition remain externally gated.
