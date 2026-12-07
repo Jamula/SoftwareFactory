@@ -437,7 +437,7 @@ function isRollupInventoryComplete(ci) {
   return (
     Boolean(ci) &&
     ci.truncated === false &&
-    ci.inventoryIncomplete !== true &&
+    ci.inventoryIncomplete === false &&
     ci.total > 0 &&
     ci.passed + ci.failed + ci.pending === ci.total
   );
@@ -4880,7 +4880,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
         anyOpenIssueLabelsTruncated = true;
       }
       const labelsIncomplete = readOwnPlainProp(iss, "labelsIncomplete");
-      if (labelsIncomplete !== undefined && labelsIncomplete !== false) {
+      if (labelsIncomplete !== false) {
         issueLabelsIncomplete = true;
       }
       const labels = readOwnPlainProp(iss, "labels");
@@ -5328,6 +5328,7 @@ export function initFactoryBoardClient(win) {
   let lastKnownConfig = null;
   let lastKnownConfigSeq = -1;
   let controlPending = false;
+  let controlUncertain = false;
   let streamConnected = false;
   let streamStatus = "Connecting…";
 
@@ -5335,13 +5336,28 @@ export function initFactoryBoardClient(win) {
 
   function updatePauseControl(config) {
     const paused = config?.paused;
-    const known = typeof paused === "boolean";
+    const known =
+      typeof paused === "boolean" &&
+      !controlUncertain &&
+      lastKnownConfigSeq >= announcedSeqFloor;
     const button = el("toggle-pause");
     button.disabled = !known || controlPending;
     button.setAttribute("aria-pressed", paused === true ? "true" : "false");
     button.textContent = known
       ? paused ? "Resume auto-refresh" : "Pause auto-refresh"
       : "Auto-refresh state unavailable";
+    const select = el("interval-select");
+    select.disabled = !known || controlPending;
+    if (Number.isSafeInteger(config?.intervalSeconds)) {
+      const value = String(config.intervalSeconds);
+      if (![...select.options].some((option) => option.value === value)) {
+        const option = doc.createElement("option");
+        option.value = value;
+        option.textContent = value + "s";
+        select.appendChild(option);
+      }
+      select.value = value;
+    }
   }
   updatePauseControl(null);
 
@@ -5428,6 +5444,9 @@ export function initFactoryBoardClient(win) {
     next.seq >= 0 &&
     validObj(next.config) &&
     typeof next.config.paused === "boolean" &&
+    Number.isSafeInteger(next.config.intervalSeconds) &&
+    next.config.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+    next.config.intervalSeconds <= MAX_INTERVAL_SECONDS &&
     (next.snapshot === undefined || next.snapshot === null || validObj(next.snapshot));
 
   function applyEnvelope(next, fromStream = false) {
@@ -5444,6 +5463,11 @@ export function initFactoryBoardClient(win) {
       next.seq < announcedSeqFloor ||
       (invalidated ? next.seq <= state.lastSeq : next.seq < state.lastSeq)
     ) {
+      return false;
+    }
+    if (controlPending) {
+      announcedSeqFloor = Math.max(announcedSeqFloor, next.seq);
+      controlUncertain = true;
       return false;
     }
     state.lastSeq = next.seq;
@@ -5465,6 +5489,8 @@ export function initFactoryBoardClient(win) {
       render();
       lastKnownConfig = next.config;
       lastKnownConfigSeq = next.seq;
+      controlUncertain = false;
+      updatePauseControl(lastKnownConfig);
       if (next.snapshot) {
         hasRenderedSnapshot = true;
         invalidated = false;
@@ -5607,18 +5633,6 @@ export function initFactoryBoardClient(win) {
     }
     el("status-text").textContent = cfg.status || "Auto-refreshing";
     updatePauseControl(cfg);
-
-    const select = el("interval-select");
-    if (cfg.intervalSeconds) {
-      const strVal = String(cfg.intervalSeconds);
-      if (![...select.options].some((o) => o.value === strVal)) {
-        const opt = doc.createElement("option");
-        opt.value = strVal;
-        opt.textContent = strVal + "s";
-        select.appendChild(opt);
-      }
-      select.value = strVal;
-    }
 
     el("pr-timeframe-select").value = state.prTimeframe;
 
@@ -6293,8 +6307,8 @@ export function initFactoryBoardClient(win) {
     }
   });
 
-  el("toggle-pause").addEventListener("click", async () => {
-    if (controlPending) return;
+  async function updateControl(body) {
+    if (controlPending || controlUncertain || lastKnownConfigSeq < announcedSeqFloor) return;
     const config = lastKnownConfig;
     if (typeof config?.paused !== "boolean") {
       updatePauseControl(null);
@@ -6302,46 +6316,67 @@ export function initFactoryBoardClient(win) {
     }
     const requestSeq = lastKnownConfigSeq;
     controlPending = true;
+    if (!invalidated && state.envelope?.snapshot) {
+      setSseState("error", "Control update pending");
+      invalidateBoardUi(
+        "Auto-refresh control is changing — displayed state is unverified.",
+        "Auto-refresh control is changing — awaiting valid state.",
+        "Auto-refresh control is changing — inventory unverified.",
+      );
+    }
     updatePauseControl(config);
+    let refreshSeq = null;
     try {
-      const response = await postJson("/api/control", { paused: !config.paused });
+      const response = await postJson("/api/control", body);
       if (!response?.ok) throw new Error("CONTROL_REQUEST_FAILED");
       const next = await response.json();
       if (!isValidEnvelopeShape(next) || next.seq <= requestSeq) {
         throw new Error("CONTROL_RESPONSE_INVALID");
       }
-      if (next.seq <= lastKnownConfigSeq || next.seq < state.lastSeq) return;
-      lastKnownConfig = next.config;
-      lastKnownConfigSeq = next.seq;
-      announcedSeqFloor = Math.max(announcedSeqFloor, next.seq);
-      if (!invalidated && state.envelope?.snapshot) {
-        setSseState("error", "Awaiting board update");
-        invalidateBoardUi(
-          "Auto-refresh control changed — displayed state is unverified.",
-          "Awaiting board update after control change.",
-          "Awaiting board update after control change — inventory unverified.",
-        );
+      refreshSeq = Math.max(next.seq, announcedSeqFloor);
+      if (
+        !controlUncertain &&
+        next.seq >= announcedSeqFloor &&
+        next.seq > lastKnownConfigSeq &&
+        next.seq >= state.lastSeq
+      ) {
+        lastKnownConfig = next.config;
+        lastKnownConfigSeq = next.seq;
+        announcedSeqFloor = refreshSeq;
+      } else {
+        controlUncertain = true;
       }
     } catch {
-      if (lastKnownConfigSeq <= requestSeq) {
-        lastKnownConfig = null;
-        setSseState("error", "Control update failed");
-        invalidateBoardUi(
-          "Auto-refresh control failed — its state and displayed evidence are unverified.",
-          "Auto-refresh control failed — awaiting valid state.",
-          "Auto-refresh control failed — inventory unverified.",
-        );
-      }
+      lastKnownConfig = null;
+      controlUncertain = true;
+      state.lastSeq = Math.max(state.lastSeq, announcedSeqFloor);
+      setSseState("error", "Control update failed");
+      invalidateBoardUi(
+        "Auto-refresh control failed — its state and displayed evidence are unverified.",
+        "Auto-refresh control failed — awaiting valid state.",
+        "Auto-refresh control failed — inventory unverified.",
+      );
     } finally {
       controlPending = false;
       updatePauseControl(lastKnownConfig);
+    }
+    if (refreshSeq !== null) {
+      void pullLatestState(refreshSeq);
+    }
+  }
+
+  el("toggle-pause").addEventListener("click", async () => {
+    if (typeof lastKnownConfig?.paused === "boolean") {
+      await updateControl({ paused: !lastKnownConfig.paused });
     }
   });
 
   el("interval-select").addEventListener("change", async (ev) => {
     const val = Number.parseInt(ev.target.value, 10);
-    if (Number.isSafeInteger(val)) {
-      await postJson("/api/control", { intervalSeconds: val });
+    if (Number.isSafeInteger(val) && val >= MIN_INTERVAL_SECONDS && val <= MAX_INTERVAL_SECONDS) {
+      await updateControl({ intervalSeconds: val });
+    } else {
+      updatePauseControl(lastKnownConfig);
     }
   });
 
@@ -6382,6 +6417,10 @@ export function initFactoryBoardClient(win) {
     pendingNotifyBaselineSeq = state.lastSeq;
     if (targetSeq !== null) {
       announcedSeqFloor = Math.max(announcedSeqFloor, targetSeq);
+    }
+    if (targetSeq === null || targetSeq > lastKnownConfigSeq) {
+      controlUncertain = true;
+      updatePauseControl(lastKnownConfig);
     }
     if (
       !invalidated &&
@@ -6543,6 +6582,10 @@ export function initFactoryBoardClient(win) {
         if (pullGeneration === 0 && !hasRenderedSnapshot) {
           applyEnvelope(data);
         }
+        return;
+      }
+      if (pullGeneration > satisfiedPullGeneration && pendingNotifyTargetSeq === null) {
+        announcedSeqFloor = Math.max(announcedSeqFloor, data.seq);
         return;
       }
       if (

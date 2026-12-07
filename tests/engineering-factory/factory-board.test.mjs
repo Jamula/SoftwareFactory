@@ -3012,9 +3012,10 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
         return new Response(JSON.stringify(initialStateEnvelope), { status: 200 });
       }
       posted.push({ path, headers: opts.headers, body: JSON.parse(opts.body) });
+      if (path === "/api/control") fakeAutoSeq += 1;
       return new Response(
         JSON.stringify({
-          seq: fakeAutoSeq + 1,
+          seq: path === "/api/control" ? fakeAutoSeq : fakeAutoSeq + 1,
           config: { repo: DEFAULT_REPO, intervalSeconds: 60, paused: true, status: "Paused" },
           snapshot: buildUnavailableSnapshot({
             repo: DEFAULT_REPO,
@@ -4279,7 +4280,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     reviewStatus: "APPROVED",
     mergeStateStatus: "CLEAN",
     mergeQueue: { known: true, queued: false, state: null, position: null },
-    ci: { state: "PASS", total: 1, passed: 1, failed: 0, pending: 0, truncated: false },
+    ci: { state: "PASS", total: 1, passed: 1, failed: 0, pending: 0, truncated: false, inventoryIncomplete: false },
   };
   const validMinimalSnap = {
     verified: true,
@@ -4288,7 +4289,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     openPulls: [validMinimalPr],
     mainBranch: {
       name: "main",
-      ci: { state: "PASS", total: 1, passed: 1, failed: 0, pending: 0, truncated: false },
+      ci: { state: "PASS", total: 1, passed: 1, failed: 0, pending: 0, truncated: false, inventoryIncomplete: false },
     },
     totals: {
       openPulls: 1,
@@ -5120,7 +5121,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
 
   const mainPendingSnap = {
     ...noReceiptMainPassZeroOpen,
-    mainBranch: { name: "main", headSha: "", ci: { state: "PENDING", total: 1, passed: 0, failed: 0, pending: 1, truncated: false } },
+    mainBranch: { name: "main", headSha: "", ci: { state: "PENDING", total: 1, passed: 0, failed: 0, pending: 1, truncated: false, inventoryIncomplete: false } },
   };
   assert.equal(evalBoardKpis(mainPendingSnap, "7d")[2].value, "main pending");
   assert.equal(evalBoardKpis(mainPendingSnap, "7d")[2].statusLabel, "PENDING");
@@ -7476,6 +7477,42 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     assert.equal(result.complete, false);
   });
 
+  await t.test("does not promote legacy snapshots missing completeness markers", () => {
+    const legacyCi = structuredClone(healthyBase);
+    delete legacyCi.mainBranch.ci.inventoryIncomplete;
+    const ciResult = computeBoardAttentionSummary(legacyCi, { evalNowMs: refMs });
+    assert.equal(ciResult.verifiedClear, false);
+    assert.match(ciResult.missingSignals.join(" | "), /Default-branch.*rollup.*incomplete/i);
+    assert.equal(computeBoardKpiCards(legacyCi, "7d", BOARD_KPI_SLOS, refMs)[2].statusLabel, "UNVERIFIED");
+
+    const legacyPr = makeHealthySnap({
+      openPulls: [{
+        number: 303,
+        title: "PR with legacy check evidence",
+        isDraft: false,
+        headSha: "c".repeat(40),
+        reviewDecision: "APPROVED",
+        mergeStateStatus: "CLEAN",
+        mergeQueueEntry: null,
+        checkRollup: passRollup,
+      }],
+    });
+    delete legacyPr.openPulls[0].ci.inventoryIncomplete;
+    const prResult = computeBoardAttentionSummary(legacyPr, { evalNowMs: refMs });
+    assert.equal(prResult.verifiedClear, false);
+    assert.match(prResult.missingSignals.join(" | "), /open PR.*incomplete rollups/i);
+
+    const legacyLabels = structuredClone(healthyBase);
+    const issue = [...legacyLabels.unassignedIssues, ...legacyLabels.milestones.flatMap((m) => m.issues)]
+      .find((item) => item.number === 401);
+    issue.labels = ["blocked"];
+    delete issue.labelsIncomplete;
+    const labelResult = computeBoardAttentionSummary(legacyLabels, { evalNowMs: refMs });
+    assert.equal(labelResult.verifiedClear, false);
+    assert.equal(labelResult.items[0].category, "issue-label-attention");
+    assert.match(labelResult.missingSignals.join(" | "), /missing or invalid label lists/);
+  });
+
   const missingMilestones = { ...healthyBase, milestones: null };
   assert.equal(computeBoardAttentionSummary(missingMilestones, { evalNowMs: refMs }).statusLabel, "PARTIAL EVIDENCE");
   assert.match(
@@ -7630,7 +7667,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
       "pr-filters",
     ].map((id) => [id, makeStubEl()]),
   );
-  const makeAttentionClient = (fetch) => {
+  const makeAttentionClient = (fetch, now = () => refMs) => {
     const handlers = new Map();
     const listeners = new Map();
     const els = new Map([...pausedNoReceiptEls.keys()].map((id) => {
@@ -7639,7 +7676,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
       return [id, element];
     }));
     initFactoryBoardClient({
-      Date: { now: () => refMs },
+      Date: { now },
       setTimeout: () => ({ unref() {} }),
       clearTimeout: () => {},
       document: {
@@ -7655,13 +7692,13 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     });
     return { els, handlers, listeners };
   };
-  const attentionEnvelope = (seq, paused = false, snapshot = healthyBase) => ({
+  const attentionEnvelope = (seq, paused = false, snapshot = healthyBase, intervalSeconds = 20) => ({
     seq,
     config: {
       repo: DEFAULT_REPO,
-      intervalSeconds: 20,
+      intervalSeconds,
       paused,
-      status: paused ? "Paused" : "Auto-refreshing (20s)",
+      status: paused ? "Paused" : `Auto-refreshing (${intervalSeconds}s)`,
     },
     snapshot,
   });
@@ -7692,6 +7729,19 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
     handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3)) });
+    assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
+  });
+
+  await t.test("initial fetch cannot satisfy a newer unsequenced notification", async () => {
+    const pending = [];
+    const { els, handlers } = makeAttentionClient(() => new Promise((resolve) => pending.push(resolve)));
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1)) });
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true }) });
+    pending[0](new Response(JSON.stringify(attentionEnvelope(2)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    pending[1](new Response(JSON.stringify(attentionEnvelope(3)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
   });
 
@@ -7745,8 +7795,9 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
 
   await t.test("does not let delayed pause responses supersede newer state", async () => {
     const requests = [];
+    const stateReads = [];
     const { els, handlers, listeners } = makeAttentionClient((path, opts) => {
-      if (path === "/api/state") return new Promise(() => {});
+      if (path === "/api/state") return new Promise((resolve) => stateReads.push(resolve));
       return new Promise((resolve) => requests.push({ body: JSON.parse(opts.body), resolve }));
     });
     handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, true)) });
@@ -7758,6 +7809,9 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3, true)) });
     requests[0].resolve(new Response(JSON.stringify(attentionEnvelope(2, false)), { status: 200 }));
     await first;
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    stateReads.at(-1)(new Response(JSON.stringify(attentionEnvelope(3, true)), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(els.get("toggle-pause").disabled, false);
     assert.equal(els.get("toggle-pause").textContent, "Resume auto-refresh");
     assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
@@ -7773,6 +7827,93 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     handlers.get("state")({ data: JSON.stringify(attentionEnvelope(5, false)) });
     assert.equal(els.get("attention-badge").textContent, "VERIFIED CLEAR");
     assert.equal(els.get("toggle-pause").textContent, "Pause auto-refresh");
+  });
+
+  await t.test("failed pause after an unrelated newer state withholds evidence", async () => {
+    let rejectControl;
+    let now = refMs;
+    const { els, handlers, listeners } = makeAttentionClient(
+      (path) => path === "/api/state"
+        ? new Promise(() => {})
+        : new Promise((_, reject) => { rejectControl = reject; }),
+      () => now,
+    );
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1)) });
+    const control = listeners.get("toggle-pause:click")();
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(2)) });
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    rejectControl(new Error("response lost"));
+    await control;
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(els.get("toggle-pause").disabled, true);
+    assert.equal(els.get("interval-select").disabled, true);
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(2)) });
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    now += 21_000;
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3, true)) });
+    assert.equal(els.get("attention-badge").textContent, "STALE");
+  });
+
+  await t.test("interval responses cannot leave old paused freshness in force", async () => {
+    const requests = [];
+    let now = refMs;
+    const { els, handlers, listeners } = makeAttentionClient(
+      (path, opts) => path === "/api/state"
+        ? new Promise(() => {})
+        : new Promise((resolve) => requests.push({ body: JSON.parse(opts.body), resolve })),
+      () => now,
+    );
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, true, healthyBase, 300)) });
+    const control = listeners.get("interval-select:change")({ target: { value: "20" } });
+    assert.deepEqual(requests[0].body, { intervalSeconds: 20 });
+    requests[0].resolve(new Response(JSON.stringify(attentionEnvelope(2, true)), { status: 200 }));
+    await control;
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(els.get("interval-select").value, "20");
+    now += 25_000;
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(2, true)) });
+    assert.equal(els.get("attention-badge").textContent, "STALE");
+  });
+
+  await t.test("invalid intervals and failed interval updates withhold evidence", async () => {
+    for (const interval of [0, 301, "20"]) {
+      const { els, handlers } = makeAttentionClient(() => new Promise(() => {}));
+      handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, false, healthyBase, interval)) });
+      assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+      assert.equal(els.get("toggle-pause").disabled, true);
+      assert.equal(els.get("interval-select").disabled, true);
+    }
+
+    const { els, handlers, listeners } = makeAttentionClient((path) =>
+      path === "/api/state"
+        ? new Promise(() => {})
+        : Promise.resolve(new Response(null, { status: 503 })));
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1)) });
+    await listeners.get("interval-select:change")({ target: { value: "10" } });
+    assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
+    assert.equal(els.get("toggle-pause").disabled, true);
+    assert.equal(els.get("interval-select").disabled, true);
+  });
+
+  await t.test("control responses below the announced sequence stay disabled", async () => {
+    const requests = [];
+    const { els, handlers, listeners } = makeAttentionClient((path, opts) => {
+      if (path === "/api/state") return new Promise(() => {});
+      return new Promise((resolve) => requests.push({ body: JSON.parse(opts.body), resolve }));
+    });
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, true)) });
+    const control = listeners.get("toggle-pause:click")();
+    handlers.get("state_notify")({ data: JSON.stringify({ pull: true, seq: 3 }) });
+    requests[0].resolve(new Response(JSON.stringify(attentionEnvelope(2, false)), { status: 200 }));
+    await control;
+    assert.equal(els.get("toggle-pause").disabled, true);
+    assert.equal(els.get("interval-select").disabled, true);
+    await listeners.get("toggle-pause:click")();
+    assert.equal(requests.length, 1);
+    handlers.get("state")({ data: JSON.stringify(attentionEnvelope(3, true)) });
+    assert.equal(els.get("toggle-pause").disabled, false);
+    assert.equal(els.get("toggle-pause").textContent, "Resume auto-refresh");
   });
 
   const receiptFreeSnap = buildFactoryBoardSnapshot(
