@@ -182,22 +182,6 @@ export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
       "INVALID_STALE_MARKER",
     );
   }
-  if (staleDescriptor?.value === true) {
-    return {
-      state: "stale",
-      status: "stale",
-      verified: false,
-      stale: true,
-      unverified: false,
-      degraded: true,
-      ageMs: null,
-      maxAgeMs: null,
-      reason:
-        "Snapshot is stale after a degraded refresh — current CI, review, policy gate, and spend status are unverified.",
-      reasonCode: "PRODUCER_STALE",
-    };
-  }
-
   let optionsArePlain = false;
   if (options && typeof options === "object" && !isNodeProxy(options) && !Array.isArray(options)) {
     try {
@@ -225,21 +209,45 @@ export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
   }
 
   const evalNowMs = readOwnPlainProp(options, "evalNowMs");
-  const paused = readOwnPlainProp(options, "paused") ?? false;
+  const rawPaused = readOwnPlainProp(options, "paused");
+  const paused = rawPaused === undefined ? false : rawPaused;
   const intervalSeconds = readOwnPlainProp(options, "intervalSeconds") ?? null;
-  const explicitMaxAgeMs = readOwnPlainProp(options, "maxSnapshotAgeMs") ?? null;
+  const rawMaxSnapshotAgeMs = readOwnPlainProp(options, "maxSnapshotAgeMs");
+  const explicitMaxAgeMs =
+    rawMaxSnapshotAgeMs === undefined ? null : rawMaxSnapshotAgeMs;
+  const rawMaxReceiptAgeMs = readOwnPlainProp(options, "maxReceiptAgeMs");
+  const maxReceiptAgeMs =
+    rawMaxReceiptAgeMs === undefined
+      ? BOARD_KPI_SLOS.maxReceiptAgeMs
+      : rawMaxReceiptAgeMs;
   if (
     typeof paused !== "boolean" ||
     (intervalSeconds !== null &&
       (!Number.isSafeInteger(intervalSeconds) ||
         intervalSeconds < MIN_INTERVAL_SECONDS ||
         intervalSeconds > MAX_INTERVAL_SECONDS)) ||
-    (explicitMaxAgeMs !== null &&
+    (rawMaxSnapshotAgeMs !== undefined &&
       (!Number.isSafeInteger(explicitMaxAgeMs) ||
-        explicitMaxAgeMs < 1 ||
-        explicitMaxAgeMs > BOARD_KPI_SLOS.maxReceiptAgeMs))
+        explicitMaxAgeMs < 1)) ||
+    !Number.isSafeInteger(maxReceiptAgeMs) ||
+    maxReceiptAgeMs < 1
   ) {
     return unavailable("Snapshot freshness options are invalid — freshness cannot be verified.");
+  }
+  if (staleDescriptor?.value === true) {
+    return {
+      state: "stale",
+      status: "stale",
+      verified: false,
+      stale: true,
+      unverified: false,
+      degraded: true,
+      ageMs: null,
+      maxAgeMs: null,
+      reason:
+        "Snapshot is stale after a degraded refresh — current CI, review, policy gate, and spend status are unverified.",
+      reasonCode: "PRODUCER_STALE",
+    };
   }
 
   const generatedAtMs = parseStrictIsoMs(readOwnPlainProp(snapshot, "generatedAt"));
@@ -270,7 +278,7 @@ export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
     );
   }
 
-  const maxAgeMs =
+  const snapshotMaxAgeMs =
     explicitMaxAgeMs !== null
       ? explicitMaxAgeMs
       : paused
@@ -278,9 +286,12 @@ export function classifyBoardSnapshotFreshness(snapshot, options = {}) {
           ? intervalSeconds * 1000
           : BOARD_SNAPSHOT_FRESHNESS.pausedUnknownMaxAgeMs
         : BOARD_SNAPSHOT_FRESHNESS.activeMaxAgeMs;
+  const maxAgeMs = Math.min(snapshotMaxAgeMs, maxReceiptAgeMs);
   let staleReason = null;
   if (ageMs > maxAgeMs) {
-    if (explicitMaxAgeMs !== null) {
+    if (maxReceiptAgeMs < snapshotMaxAgeMs) {
+      staleReason = `Snapshot age exceeded configured receipt freshness limit (${Math.round(maxAgeMs / 1000)}s) — current CI, review, policy gate, and spend status are unverified.`;
+    } else if (explicitMaxAgeMs !== null) {
       staleReason = `Snapshot age exceeded freshness limit (${Math.round(maxAgeMs / 1000)}s) — current CI, review, policy gate, and spend status are unverified.`;
     } else if (paused && intervalSeconds !== null) {
       staleReason = `Auto-refresh is paused and snapshot age exceeded configured ${intervalSeconds}s refresh interval (no authoritative longer paused-snapshot freshness window exists) — current CI, review, policy gate, and spend status are unverified.`;
@@ -3851,17 +3862,26 @@ export function computeBoardKpiCards(
     !isNodeProxy(freshnessOptions) &&
     !Array.isArray(freshnessOptions) &&
     isPlainSnapshotData(freshnessOptions, 1);
+  const validSlos =
+    slos &&
+    typeof slos === "object" &&
+    !isNodeProxy(slos) &&
+    !Array.isArray(slos) &&
+    isPlainSnapshotData(slos) &&
+    isValidBoardKpiSlos(slos);
+  const rawPaused = validFreshnessOptions
+    ? readOwnPlainProp(freshnessOptions, "paused")
+    : "invalid";
   const freshnessArgs = {
     evalNowMs,
-    paused: validFreshnessOptions
-      ? readOwnPlainProp(freshnessOptions, "paused") ?? false
-      : "invalid",
+    paused: rawPaused === undefined ? false : rawPaused,
     intervalSeconds: validFreshnessOptions
       ? readOwnPlainProp(freshnessOptions, "intervalSeconds") ?? null
       : null,
     maxSnapshotAgeMs: validFreshnessOptions
-      ? readOwnPlainProp(freshnessOptions, "maxSnapshotAgeMs") ?? null
-      : null,
+      ? readOwnPlainProp(freshnessOptions, "maxSnapshotAgeMs")
+      : "invalid",
+    maxReceiptAgeMs: validSlos ? slos.maxReceiptAgeMs : "invalid",
   };
   const preliminaryFreshness =
     snapshot &&
@@ -3879,12 +3899,7 @@ export function computeBoardKpiCards(
     isNodeProxy(snapshot) ||
     Array.isArray(snapshot) ||
     !isPlainSnapshotData(snapshot) ||
-    !slos ||
-    typeof slos !== "object" ||
-    isNodeProxy(slos) ||
-    Array.isArray(slos) ||
-    !isPlainSnapshotData(slos) ||
-    !isValidBoardKpiSlos(slos) ||
+    !validSlos ||
     snapshot.verified !== true ||
     (snapshot.partial !== undefined && typeof snapshot.partial !== "boolean") ||
     (snapshot.mergedPullsTruncated !== undefined &&
@@ -4548,7 +4563,8 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   const rawIntervalSeconds = readOwnPlainProp(options, "intervalSeconds");
   const intervalSeconds = rawIntervalSeconds === undefined ? null : rawIntervalSeconds;
   const rawMaxSnapshotAgeMs = readOwnPlainProp(options, "maxSnapshotAgeMs");
-  const maxSnapshotAgeMs = rawMaxSnapshotAgeMs === undefined ? null : rawMaxSnapshotAgeMs;
+  const maxSnapshotAgeMs =
+    rawMaxSnapshotAgeMs === undefined ? undefined : rawMaxSnapshotAgeMs;
 
   if (
     !Number.isSafeInteger(maxItems) ||
@@ -4572,10 +4588,9 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     !isPlainSnapshotData(slos) ||
     Array.isArray(slos) ||
     !isValidBoardKpiSlos(slos) ||
-    (maxSnapshotAgeMs !== null &&
+    (rawMaxSnapshotAgeMs !== undefined &&
       (!Number.isSafeInteger(maxSnapshotAgeMs) ||
-        maxSnapshotAgeMs < 1 ||
-        maxSnapshotAgeMs > slos.maxReceiptAgeMs)) ||
+        maxSnapshotAgeMs < 1)) ||
     snapshot.verified !== true ||
     (snapshot.stale !== undefined && typeof snapshot.stale !== "boolean") ||
     (snapshot.partial !== undefined && typeof snapshot.partial !== "boolean") ||
@@ -4597,6 +4612,7 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
     paused,
     intervalSeconds,
     maxSnapshotAgeMs,
+    maxReceiptAgeMs: slos.maxReceiptAgeMs,
   });
   const isStale = freshness.stale;
   const agedStaleReason = isStale ? freshness.reason : null;
@@ -5347,7 +5363,24 @@ export function initFactoryBoardClient(win) {
 
   const scheduleReceiptExpiry = (snap, cfg, evalMs) => {
     clearReceiptExpiryTimer();
-    if (!snap || snap.stale) return;
+    if (!snap) return;
+    const cfgInterval =
+      Number.isSafeInteger(cfg?.intervalSeconds) &&
+      cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
+      cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
+        ? cfg.intervalSeconds
+        : null;
+    const freshness = classifyBoardSnapshotFreshness(snap, {
+      evalNowMs: evalMs,
+      paused: cfg?.paused === undefined ? false : cfg.paused,
+      intervalSeconds: cfgInterval,
+    });
+    if (
+      freshness.reasonCode === "INVALID_STALE_MARKER" ||
+      freshness.degraded
+    ) {
+      return;
+    }
     const deadlines = [];
     const hsMs = snap.hardStopReceipt?.observedMs;
     if (Number.isSafeInteger(hsMs) && hsMs + BOARD_KPI_SLOS.maxHardStopAgeMs >= evalMs) {
@@ -5357,17 +5390,6 @@ export function initFactoryBoardClient(win) {
     if (Number.isSafeInteger(trMs) && trMs + BOARD_KPI_SLOS.maxReceiptAgeMs >= evalMs) {
       deadlines.push(trMs + BOARD_KPI_SLOS.maxReceiptAgeMs + 1);
     }
-    const cfgInterval =
-      Number.isSafeInteger(cfg?.intervalSeconds) &&
-      cfg.intervalSeconds >= MIN_INTERVAL_SECONDS &&
-      cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
-        ? cfg.intervalSeconds
-        : null;
-    const freshness = classifyBoardSnapshotFreshness(snap, {
-      evalNowMs: evalMs,
-      paused: cfg?.paused === true,
-      intervalSeconds: cfgInterval,
-    });
     const genMs = parseStrictIsoMs(snap.generatedAt);
     if (
       freshness.verified &&
@@ -5412,6 +5434,7 @@ export function initFactoryBoardClient(win) {
   let unsequencedReplayEpoch = -1;
   let streamConnected = false;
   let streamStatus = "Connecting…";
+  let restPollingHealth = "unknown";
 
   const el = (id) => doc.getElementById(id);
 
@@ -5568,7 +5591,7 @@ export function initFactoryBoardClient(win) {
       );
       return false;
     }
-    if (fromStream) {
+    if (fromStream && !isStaticPages) {
       streamConnected = true;
     }
     state.envelope = next;
@@ -5656,6 +5679,10 @@ export function initFactoryBoardClient(win) {
   };
 
   function setSseState(mode, label) {
+    if (isStaticPages && restPollingHealth === "degraded") {
+      mode = "error";
+      label = "REST refresh degraded";
+    }
     const dot = el("sse-dot");
     dot.className = "dot" + (mode === "live" ? " live" : mode === "error" ? " error" : "");
     el("sse-text").textContent = label;
@@ -5737,29 +5764,35 @@ export function initFactoryBoardClient(win) {
       cfg.intervalSeconds <= MAX_INTERVAL_SECONDS
         ? cfg.intervalSeconds
         : null;
-    const attentionSummary = computeBoardAttentionSummary(snap, {
+    const cfgPaused = cfg.paused === undefined ? false : cfg.paused;
+    const freshnessOptions = {
       evalNowMs,
-      paused: Boolean(cfg.paused),
+      paused: cfgPaused,
       intervalSeconds: cfgIntervalSeconds,
-    });
-    const effectiveStale = Boolean(snap.stale || attentionSummary.stale);
+    };
+    const snapshotFreshness = classifyBoardSnapshotFreshness(snap, freshnessOptions);
+    const attentionSummary = computeBoardAttentionSummary(snap, freshnessOptions);
+    const effectiveStale =
+      snapshotFreshness.stale === true || attentionSummary.stale === true;
     const freshnessUnverified = Boolean(
-      snap.verified && t && !effectiveStale && !attentionSummary.freshnessVerified,
+      snapshotFreshness.unverified ||
+        (snap.verified && t && !effectiveStale && !attentionSummary.freshnessVerified),
     );
-    const effectiveSnap =
-      effectiveStale && !snap.stale ? { ...snap, stale: true } : snap;
 
     const isBakedStatic =
       isStaticPages && snap.source !== "github-rest" && snap.source !== "unavailable";
     const freshnessPill = el("freshness-pill");
     if (freshnessPill) {
-      const freshnessState = !snap.verified || !t
-        ? "UNAVAILABLE"
-        : effectiveStale
-          ? "STALE"
-          : freshnessUnverified
-            ? "UNVERIFIED"
-            : "FRESH";
+      const freshnessState =
+        snapshotFreshness.reasonCode === "INVALID_STALE_MARKER"
+          ? "UNVERIFIED"
+          : !snap.verified || !t
+            ? "UNAVAILABLE"
+            : effectiveStale
+              ? "STALE"
+              : freshnessUnverified
+                ? "UNVERIFIED"
+                : "FRESH";
       freshnessPill.textContent = freshnessState;
       freshnessPill.className =
         "pill" + (freshnessState === "STALE" || freshnessState === "UNAVAILABLE"
@@ -5771,7 +5804,8 @@ export function initFactoryBoardClient(win) {
         "title",
         !snap.verified || !t
           ? "Snapshot is unavailable; data freshness cannot be verified."
-          : attentionSummary.freshness?.reason ??
+          : snapshotFreshness.reason ??
+            attentionSummary.freshness?.reason ??
             "Snapshot age is within the configured freshness boundary.",
       );
     }
@@ -5793,10 +5827,12 @@ export function initFactoryBoardClient(win) {
     if (isStaticPages) {
       if (!snap.verified || !t) {
         setSseState("error", "Unavailable (Static Pages)");
+      } else if (restPollingHealth === "degraded") {
+        setSseState("error", "REST refresh degraded");
       } else if (snap.source === "github-rest") {
         setSseState(
-          streamConnected ? "live" : "",
-          streamConnected ? "Browser REST polling" : streamStatus,
+          restPollingHealth === "healthy" ? "live" : "",
+          restPollingHealth === "healthy" ? "Browser REST polling" : "Static Pages polling",
         );
       } else {
         setSseState("", "Static snapshot");
@@ -6003,11 +6039,11 @@ export function initFactoryBoardClient(win) {
       mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
       el("kpi-grid").innerHTML = renderKpiCardsHtml(
         computeBoardKpiCards(
-          effectiveSnap,
+          snap,
           state.prTimeframe,
           BOARD_KPI_SLOS,
           evalNowMs,
-          { paused: Boolean(cfg.paused), intervalSeconds: cfgIntervalSeconds },
+          { paused: cfgPaused, intervalSeconds: cfgIntervalSeconds },
         ),
       );
       const unavailableHtml =
@@ -6036,11 +6072,11 @@ export function initFactoryBoardClient(win) {
 
     el("kpi-grid").innerHTML = renderKpiCardsHtml(
       computeBoardKpiCards(
-        effectiveSnap,
+        snap,
         state.prTimeframe,
         BOARD_KPI_SLOS,
         evalNowMs,
-        { paused: Boolean(cfg.paused), intervalSeconds: cfgIntervalSeconds },
+        { paused: cfgPaused, intervalSeconds: cfgIntervalSeconds },
       ),
     );
     scheduleReceiptExpiry(snap, cfg, evalNowMs);
@@ -6642,8 +6678,14 @@ export function initFactoryBoardClient(win) {
   };
 
   const source = new EventSourceImpl("/events");
-  source.addEventListener("open", () => {
-    streamConnected = true;
+  source.addEventListener("open", (ev) => {
+    if (isStaticPages) {
+      if (ev?.restPollSucceeded === true) {
+        restPollingHealth = "healthy";
+      }
+    } else {
+      streamConnected = true;
+    }
     if (!invalidated) {
       if (state.envelope?.snapshot) {
         render();
@@ -6653,8 +6695,12 @@ export function initFactoryBoardClient(win) {
     }
   });
   source.addEventListener("error", () => {
-    streamConnected = false;
-    streamStatus = "Reconnecting…";
+    if (isStaticPages) {
+      restPollingHealth = "degraded";
+    } else {
+      streamConnected = false;
+      streamStatus = "Reconnecting…";
+    }
     setSseState("error", isStaticPages ? "REST refresh degraded" : streamStatus);
   });
   source.addEventListener("state", (ev) => {
@@ -7067,7 +7113,9 @@ export function createStaticPagesHost(
         error: { code, message },
         lastAttemptAt: new Date(nowFn()).toISOString(),
       };
+      emit("error", {});
       pushState();
+      return;
     }
     emit("error", {});
   }
@@ -7310,8 +7358,8 @@ export function createStaticPagesHost(
         closedHasNext,
         mergedHistoryBoundaryAt,
       );
-      emit("open", {});
       pushState();
+      emit("open", { restPollSucceeded: true });
     } catch {
       markDegradedSnapshot("NETWORK_ERROR", "Live GitHub REST refresh failed.");
     }
