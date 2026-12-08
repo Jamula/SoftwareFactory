@@ -3,7 +3,8 @@ import { types } from 'node:util';
 import { evaluate, validPolicy } from './core.mjs';
 import {
   hasSubstantiveIssueReadinessContent,
-  normalizeIssueReadinessHeading
+  normalizeIssueReadinessHeading,
+  stripIssueReadinessHiddenMarkupLine
 } from './issue-event.mjs';
 
 export const CONSUMER_CONTRACT_VERSION = 1;
@@ -821,12 +822,19 @@ const repoSlug = value => {
   return owner !== '.' && owner !== '..' && repo !== '.' && repo !== '..';
 };
 
-const branchName = value =>
+export const validGitBranchName = value =>
   text(value, 120) &&
+  value !== 'HEAD' &&
   /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
   !value.includes('..') &&
   !value.includes('//') &&
-  !value.endsWith('/');
+  value.split('/').every(component =>
+    component.length > 0 &&
+    !component.startsWith('.') &&
+    !component.endsWith('.') &&
+    !component.endsWith('.lock')
+  );
+const branchName = validGitBranchName;
 
 const renderShadowReplayWorkflow = pinnedWorkflowSha => [
   'name: SoftwareFactory synthetic replay',
@@ -2221,6 +2229,7 @@ const parseReadinessSections = markdown => {
   if (typeof markdown !== 'string' || markdown.length === 0) return found;
   let inFence = false;
   let inComment = false;
+  let hiddenTag = null;
   let fenceChar = '';
   let fenceLength = 0;
   let activeSection = null;
@@ -2233,12 +2242,14 @@ const parseReadinessSections = markdown => {
       else break;
       if (indent >= 4) break;
     }
-    if (indent >= 4 && !inComment && !rawLine.trimStart().startsWith('<!--')) continue;
+    if (indent >= 4 && !inComment && hiddenTag === null &&
+        !rawLine.trimStart().startsWith('<!--')) continue;
 
     const fenceLine = rawLine.trim();
     const markerChar = fenceLine[0];
     let markerLength = 0;
-    if ((!inComment || inFence) && (markerChar === '`' || markerChar === '~')) {
+    if (((!inComment && hiddenTag === null) || inFence) &&
+        (markerChar === '`' || markerChar === '~')) {
       while (fenceLine[markerLength] === markerChar) markerLength += 1;
     }
     if (markerLength >= 3) {
@@ -2261,27 +2272,11 @@ const parseReadinessSections = markdown => {
     }
     if (inFence) continue;
 
-    let line = '';
-    let pos = 0;
-    while (pos < rawLine.length) {
-      if (inComment) {
-        const end = rawLine.indexOf('-->', pos);
-        if (end === -1) break;
-        inComment = false;
-        pos = end + 3;
-      } else {
-        const start = rawLine.indexOf('<!--', pos);
-        if (start === -1) {
-          line += rawLine.slice(pos);
-          break;
-        }
-        line += rawLine.slice(pos, start);
-        inComment = true;
-        pos = start + 4;
-      }
-    }
+    const stripped = stripIssueReadinessHiddenMarkupLine(rawLine, inComment, hiddenTag);
+    inComment = stripped.inComment;
+    hiddenTag = stripped.hiddenTag;
     if (indent >= 4) continue;
-    const trimmed = line.trim();
+    const trimmed = stripped.line.trim();
     const markdownHeading = /^ {0,3}(#{1,6})[ \t]+/.exec(trimmed);
     const htmlHeading = /^ {0,3}<h([1-6])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>\s*:?\s*$/i
       .exec(trimmed);

@@ -526,6 +526,29 @@ test('Stage 0 compares every valid discovered branch length and rejects empty re
     'DISCOVERED_REPOSITORY_INVALID'
   );
 
+  for (const invalidBranch of [
+    'HEAD',
+    'release/.hidden',
+    'release/trailing.',
+    'release/config.lock',
+    'release/bad@{name}',
+    'release/bad~name',
+    'release/bad^name',
+    'release/bad:name',
+    'release/bad?name',
+    'release/bad*name',
+    'release/bad[name]',
+    'release/bad\\name'
+  ]) {
+    const invalid = stage0Fixture();
+    invalid.discovery.discoveredRepository.defaultBranch = invalidBranch;
+    assert.equal(
+      evaluateAutonomousStage0(invalid).reason,
+      'DISCOVERED_REPOSITORY_INVALID',
+      invalidBranch
+    );
+  }
+
   const emptyChecks = stage0Fixture();
   emptyChecks.evidence.ruleset.requiredChecks = [];
   assert.equal(
@@ -1005,6 +1028,31 @@ test('Stage 0 supports reviewed branchless components without weakening line gat
     badReview.evidence.coverage.branchless = [invalid];
     assert.notEqual(evaluateAutonomousStage0(badReview).valid, true);
   }
+
+  for (const bot of [
+    'github-actions',
+    'copilot-swe-agent',
+    'copilot-pull-request-reviewer',
+    'anthropic-code-agent',
+    'openai-code-agent'
+  ]) {
+    const badBotReview = stage0Fixture();
+    badBotReview.discovery.discoveredRepository.reviewers.push(bot);
+    badBotReview.evidence.ruleset.reviewers.push(bot);
+    badBotReview.evidence.coverage.coverageReports[0].branches = 0;
+    badBotReview.evidence.coverage.coverageReports[0].branchTotal = 0;
+    badBotReview.evidence.coverage.overall.branches = 0;
+    badBotReview.evidence.coverage.overall.branchTotal = 0;
+    badBotReview.evidence.coverage.branchless = [{
+      ...fixture.evidence.coverage.branchless[0],
+      reviewedBy: bot.toUpperCase()
+    }];
+    assert.equal(
+      evaluateAutonomousStage0(badBotReview).reason,
+      'BRANCHLESS_REVIEW_UNVERIFIED',
+      bot
+    );
+  }
 });
 
 test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-file conflicts', () => {
@@ -1021,6 +1069,18 @@ test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-fil
   const weakReviewers = stage0Fixture();
   weakReviewers.evidence.ruleset.reviewers.push('required-owner');
   assert.equal(evaluateAutonomousStage0(weakReviewers).reason, 'REVIEW_GATE_WEAKENED');
+  const missingRulesetReviewer = stage0Fixture();
+  missingRulesetReviewer.evidence.ruleset.reviewers = [];
+  assert.equal(
+    evaluateAutonomousStage0(missingRulesetReviewer).reason,
+    'REVIEW_GATE_WEAKENED'
+  );
+  const caseNormalizedReviewers = stage0Fixture();
+  caseNormalizedReviewers.evidence.ruleset.reviewers =
+    caseNormalizedReviewers.discovery.discoveredRepository.reviewers.map(reviewer =>
+      reviewer.toUpperCase()
+    );
+  assert.equal(evaluateAutonomousStage0(caseNormalizedReviewers).valid, true);
   const conflict = stage0Fixture();
   conflict.discovery.discoveredRepository.existingFiles = ['.github/softwarefactory-policy.json'];
   assert.equal(evaluateAutonomousStage0(conflict).reason, 'EXISTING_FILE_CONFLICT');

@@ -2,7 +2,8 @@ import {types} from 'node:util';
 import {
   auditOnboardingIssuesAndMilestones,
   buildReadOnlyOnboardingPlan,
-  evaluateConsumerGoApproval
+  evaluateConsumerGoApproval,
+  validGitBranchName
 } from '../engineering-factory/consumer-onboarding.mjs';
 import {verifyHardStopReceipt} from '../engineering-factory/budget.mjs';
 import {MAX_CREDIT_COUNT} from '../engineering-factory/cloud-agent-admission.mjs';
@@ -66,6 +67,13 @@ const PROTECTED_PREFIXES = Object.freeze([
 const allowedComponents = new Set([
   ...REQUIRED_STAGE1_COMPONENTS,
   'copilot-setup-steps'
+]);
+const KNOWN_BOT_BASE_LOGINS = new Set([
+  'copilot-swe-agent',
+  'copilot-pull-request-reviewer',
+  'anthropic-code-agent',
+  'openai-code-agent',
+  'github-actions'
 ]);
 
 const denied = (stage, reason, extra = {}) => Object.freeze({
@@ -218,9 +226,7 @@ const repoSlug = value => typeof value === 'string' && value.length <= 200 &&
   !value.includes('..') && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value);
 const token = (value, max = 120) => typeof value === 'string' &&
   value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);
-const branchName = value => token(value, 120) &&
-  /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
-  !value.includes('..') && !value.includes('//') && !value.endsWith('/');
+const branchName = validGitBranchName;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const time = value => Number.isSafeInteger(value) && value >= 0;
 const sha40 = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -231,6 +237,15 @@ const repoPath = value => token(value, 240) && !value.startsWith('/') &&
   !value.includes('\\') && !value.includes(':') &&
   !value.split('/').some(part => part.length === 0 || part === '.' || part === '..');
 const identity = value => value.toLowerCase();
+const isBotLogin = value => {
+  const lower = identity(value);
+  return lower.endsWith('[bot]') || KNOWN_BOT_BASE_LOGINS.has(lower);
+};
+const reviewerSetsMatch = (left, right) => {
+  const leftSet = new Set(left.map(identity));
+  const rightSet = new Set(right.map(identity));
+  return leftSet.size === rightSet.size && [...leftSet].every(value => rightSet.has(value));
+};
 const isFresh = (observedAtMs, nowMs, maxAgeMs) =>
   time(observedAtMs) && observedAtMs <= nowMs && nowMs - observedAtMs <= maxAgeMs;
 const isProtectedPath = path => PROTECTED_PREFIXES.some(prefix =>
@@ -729,8 +744,8 @@ export function evaluateAutonomousStage0(input) {
   }
   if (Object.hasOwn(coverage, 'branchless') &&
       coverage.branchless.some(entry => {
-        const reviewer = entry.reviewedBy.toLowerCase();
-        return reviewer.endsWith('[bot]') ||
+        const reviewer = identity(entry.reviewedBy);
+        return isBotLogin(reviewer) ||
           !input.evidence.ruleset.reviewers.some(expected =>
             identity(expected) === reviewer);
       })) {
@@ -739,8 +754,10 @@ export function evaluateAutonomousStage0(input) {
   if (rulesetChecksMissing(input.evidence.ruleset.requiredChecks, plan.policy.checks)) {
     return denied(stage, 'REQUIRED_CHECK_GATE_WEAKENED');
   }
-  if (!input.evidence.ruleset.reviewers.every(reviewer =>
-    plan.policy.reviewers.some(expected => identity(expected) === identity(reviewer)))) {
+  if (!reviewerSetsMatch(
+    input.discovery.discoveredRepository.reviewers,
+    input.evidence.ruleset.reviewers
+  ) || !reviewerSetsMatch(input.evidence.ruleset.reviewers, plan.policy.reviewers)) {
     return denied(stage, 'REVIEW_GATE_WEAKENED');
   }
   const readinessReport = {

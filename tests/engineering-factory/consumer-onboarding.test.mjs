@@ -1754,8 +1754,20 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     { ...completeDiscovered, maxConcurrency: 13 },
     { ...completeDiscovered, visibility: 'invalid' },
     { ...completeDiscovered, defaultBranch: 'bad..branch' },
+    { ...completeDiscovered, defaultBranch: 'HEAD' },
     { ...completeDiscovered, defaultBranch: 'bad//branch' },
     { ...completeDiscovered, defaultBranch: 'bad/' },
+    { ...completeDiscovered, defaultBranch: 'feature/.hidden' },
+    { ...completeDiscovered, defaultBranch: 'feature/trailing.' },
+    { ...completeDiscovered, defaultBranch: 'feature/config.lock' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad@{name}' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad~name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad^name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad:name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad?name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad*name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad[name]' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad\\name' },
     { ...completeDiscovered, mergeMethod: 'fast-forward' },
     { ...completeDiscovered, checks: [] },
     { ...completeDiscovered, reviewers: [] },
@@ -5218,6 +5230,32 @@ test('readiness prose ignores code and formatted placeholders without hiding rea
   assert.equal(aliasAudit.issueFindings[0].ready, true);
   const longHeading = `## Entry Criteria${':'.repeat(16_000)}\nReady\n## ${' '.repeat(16_000)}\n`;
   assert.equal(audit(longHeading).issueFindings[0].ready, false);
+
+  for (const tag of ['script', 'style', 'template']) {
+    const hidden = `<${tag} data-kind="template">
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}
+</${tag}>`;
+    const hiddenAudit = audit(hidden);
+    assert.deepEqual(hiddenAudit.milestoneFindings[0].reasons, [
+      'MILESTONE_MISSING_ENTRY_CRITERIA',
+      'MILESTONE_MISSING_EXIT_CRITERIA',
+      'MILESTONE_MISSING_SUCCESS_METRICS'
+    ], tag);
+    assert.deepEqual(hiddenAudit.issueFindings[0].reasons, allMissing, tag);
+    assert.equal(audit(`${hidden}\n${sections('Ready', 'Done', 'Success')}`).ready, true, tag);
+    assert.equal(
+      audit(`<${tag}>
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}`).ready,
+      false,
+      tag
+    );
+  }
+  assert.equal(audit(`## Entry <template>hidden</template> Criteria
+- Visible <script>hidden</script> entry
+## Exit <style>hidden</style> Criteria
+- Visible exit
+## What Success <template>hidden</template> Looks Like
+- Visible success`).ready, true);
 });
 
 test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and entry/exit/success criteria fail-closed without mutating GitHub state', () => {

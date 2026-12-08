@@ -399,28 +399,45 @@ function parseReadinessOptions(options, allowedKeys) {
   return {ok: true, maxBodyBytes, maxIssues};
 }
 
-function stripHtmlCommentsFromLine(rawLine, inComment) {
+export function stripIssueReadinessHiddenMarkupLine(rawLine, inComment = false, hiddenTag = null) {
   let out = '';
   let pos = 0;
   let inside = inComment;
+  let hidden = hiddenTag;
   while (pos < rawLine.length) {
-    if (inside) {
+    if (hidden !== null) {
+      const closeMatch = new RegExp(`</${hidden}\\s*>`, 'ig');
+      closeMatch.lastIndex = pos;
+      const close = closeMatch.exec(rawLine);
+      if (close === null) return {line: out, inComment: false, hiddenTag: hidden};
+      pos = close.index + close[0].length;
+      hidden = null;
+    } else if (inside) {
       const end = rawLine.indexOf('-->', pos);
-      if (end === -1) return {line: out, inComment: true};
+      if (end === -1) return {line: out, inComment: true, hiddenTag: null};
       pos = end + 3;
       inside = false;
     } else {
-      const start = rawLine.indexOf('<!--', pos);
-      if (start === -1) {
+      const commentStart = rawLine.indexOf('<!--', pos);
+      const hiddenStart = /<(script|style|template)\b[^>]*>/ig;
+      hiddenStart.lastIndex = pos;
+      const match = hiddenStart.exec(rawLine);
+      if (commentStart === -1 && match === null) {
         out += rawLine.slice(pos);
         break;
       }
-      out += rawLine.slice(pos, start);
-      pos = start + 4;
-      inside = true;
+      if (commentStart !== -1 && (match === null || commentStart < match.index)) {
+        out += rawLine.slice(pos, commentStart);
+        pos = commentStart + 4;
+        inside = true;
+      } else {
+        out += rawLine.slice(pos, match.index);
+        pos = match.index + match[0].length;
+        hidden = match[1].toLowerCase();
+      }
     }
   }
-  return {line: out, inComment: inside};
+  return {line: out, inComment: inside, hiddenTag: hidden};
 }
 
 function decodeReadinessEntity(match, body) {
@@ -444,9 +461,8 @@ function decodeReadinessEntity(match, body) {
 
 export function normalizeIssueReadinessMarkup(value) {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-    .replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+  const stripped = stripIssueReadinessHiddenMarkupLine(value);
+  return stripped.line
     .replace(/<[^<>]*>/g, tag =>
       /^<[a-z][a-z0-9+.-]{1,31}:[^<>\s]*>$/i.test(tag) ||
       /^<[^<>\s@]+@[^<>\s@]+>$/.test(tag) ? tag : ' ')
@@ -496,6 +512,7 @@ function parseIssueReadinessSections(body) {
   let fenceChar = null;
   let fenceLen = 0;
   let inComment = false;
+  let hiddenTag = null;
   for (const rawLine of body.split(/\r?\n/)) {
     if (fenceChar !== null) {
       const closeMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
@@ -508,7 +525,7 @@ function parseIssueReadinessSections(body) {
       }
       continue;
     }
-    if (!inComment) {
+    if (!inComment && hiddenTag === null) {
       const openMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
       if (openMatch) {
         fenceChar = openMatch[1][0];
@@ -516,10 +533,11 @@ function parseIssueReadinessSections(body) {
         continue;
       }
     }
-    const stripped = stripHtmlCommentsFromLine(rawLine, inComment);
+    const stripped = stripIssueReadinessHiddenMarkupLine(rawLine, inComment, hiddenTag);
     inComment = stripped.inComment;
+    hiddenTag = stripped.hiddenTag;
     const line = stripped.line;
-    if (!inComment) {
+    if (!inComment && hiddenTag === null) {
       const openAfterComment = /^ {0,3}(`{3,}|~{3,})/.exec(line);
       if (openAfterComment) {
         fenceChar = openAfterComment[1][0];

@@ -1018,8 +1018,12 @@ test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fai
     {...consumerCompact, repository: 'owner/..'},
     {...consumerCompact, repository: 'a'.repeat(201)},
     {...consumerCompact, repositoryId: 0},
+    {...consumerCompact, baseBranch: 'HEAD'},
     {...consumerCompact, baseBranch: 'bad..branch'},
     {...consumerCompact, baseBranch: 'main/'},
+    {...consumerCompact, baseBranch: 'release/.hidden'},
+    {...consumerCompact, baseBranch: 'release/trailing.'},
+    {...consumerCompact, baseBranch: 'release/config.lock'},
     {...consumerCompact, mode: 'live'},
     {...consumerCompact, killSwitch: 'true'},
     {...consumerCompact, requireFormalApproval: 'true'}

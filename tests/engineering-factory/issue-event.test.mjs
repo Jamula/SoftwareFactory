@@ -1050,3 +1050,65 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
  });
  assert.deepEqual(renderedFormBlankMetrics.reasons, ['MISSING_SUCCESS_METRICS']);
 });
+
+test('issue readiness strips multiline and unclosed hidden HTML elements', () => {
+ const readyIssue = {
+  number: 302,
+  state: 'open',
+  milestone: {number: 1, title: 'M01', state: 'open'}
+ };
+ const visibleSections = [
+  '## Entry Criteria',
+  '- Visible entry',
+  '## Exit Criteria',
+  '- Visible exit',
+  '## Success Metrics',
+  '- Visible success'
+ ].join('\n');
+ const hiddenSections = [
+  '## Entry Criteria',
+  '- Hidden entry',
+  '## Exit Criteria',
+  '- Hidden exit',
+  '## Success Metrics',
+  '- Hidden success'
+ ].join('\n');
+
+ for (const tag of ['script', 'style', 'template']) {
+  const closedHidden = `<${tag} data-kind="template">\n${hiddenSections}\n</${tag}>\n${visibleSections}`;
+  assert.equal(evaluateIssueReadiness({...readyIssue, body: closedHidden}).ready, true, tag);
+  assert.deepEqual(
+   evaluateIssueReadiness({...readyIssue, body: `<${tag}>\n${hiddenSections}\n</${tag}>`}).reasons,
+   ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'],
+   tag
+  );
+  assert.deepEqual(
+   evaluateIssueReadiness({
+    ...readyIssue,
+    body: `## Entry Criteria\n- Visible entry\n<${tag}>\n${hiddenSections.split('\n').slice(2).join('\n')}`
+   }).reasons,
+   ['MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'],
+   tag
+  );
+ }
+
+ const inlineHidden = `## Entry <template>hidden</template> Criteria
+- Visible <script>hidden</script> entry
+## Exit <style>hidden</style> Criteria
+- Visible exit
+## What Success <template>hidden</template> Looks Like
+- Visible success`;
+ assert.equal(evaluateIssueReadiness({...readyIssue, body: inlineHidden}).ready, true);
+
+ const fencedHiddenLikeText = `## Entry Criteria
+\`\`\`html
+<script>
+Visible fenced evidence
+</script>
+\`\`\`
+## Exit Criteria
+- Visible exit
+## Success Metrics
+- Visible success`;
+ assert.equal(evaluateIssueReadiness({...readyIssue, body: fencedHiddenLikeText}).ready, true);
+});
