@@ -586,6 +586,13 @@ test('Stage 0 reuses both onboarding and issue-readiness audits and rejects gaps
   invalidAudit.evidence.issues.issues.push({...invalidAudit.evidence.issues.issues[0]});
   assert.equal(evaluateAutonomousStage0(invalidAudit).reason, 'ISSUE_MILESTONE_AUDIT_INVALID');
 
+  const unsupportedIssueMetadata = stage0Fixture();
+  unsupportedIssueMetadata.evidence.issues.issues[0].privateNotes = 'not accepted metadata';
+  assert.equal(
+    evaluateAutonomousStage0(unsupportedIssueMetadata).reason,
+    'ISSUE_MILESTONE_AUDIT_INVALID'
+  );
+
   const malformedIssue = stage0Fixture();
   delete malformedIssue.evidence.issues.issues[0].body;
   assert.equal(
@@ -862,6 +869,14 @@ test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', (
     planAutonomousStage1Wiring(stage1Input(missingLocalGates)).reason,
     'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
   );
+
+  const invalidLocalGates = JSON.parse(JSON.stringify(readyStage0()));
+  invalidLocalGates.discoveryPlan.localGates.minLineCoverage = 0;
+  invalidLocalGates.acceptedSnapshot.discoveryPlan.localGates.minLineCoverage = 0;
+  assert.equal(
+    planAutonomousStage1Wiring(stage1Input(invalidLocalGates)).reason,
+    'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
+  );
 });
 
 test('Stage 1 rejects non-primitive policy scalars without invoking proxy or getter hooks', () => {
@@ -1071,6 +1086,31 @@ test('Stage 2 rejects synthetic, non-durable, proxy, bot, and incomplete governa
   const proxyEvidence = stage2Fixture();
   proxyEvidence.evidence = new Proxy(proxyEvidence.evidence, {get() { throw new Error('trap'); }});
   assert.equal(evaluateAutonomousStage2Go(proxyEvidence).reason, 'AUTONOMOUS_STAGE2_INPUT_INVALID');
+});
+
+test('Stage 2 rejects cyclic snapshots and malformed live approval identity evidence', () => {
+  const cyclicApproval = stage2Fixture();
+  cyclicApproval.goApproval.self = cyclicApproval.goApproval;
+  assert.equal(
+    evaluateAutonomousStage2Go(cyclicApproval).reason,
+    'AUTONOMOUS_STAGE2_INPUT_INVALID'
+  );
+
+  for (const [path, value] of [
+    ['repository', 'not-a-repository-slug'],
+    ['repositoryId', 0],
+    ['executionRepository', 'not-a-repository-slug'],
+    ['billedAccountScope', ''],
+    ['perProductAttribution', null]
+  ]) {
+    const fixture = stage2Fixture();
+    fixture.goApproval[path] = value;
+    assert.equal(
+      evaluateAutonomousStage2Go(fixture).reason,
+      'AUTONOMOUS_STAGE2_INPUT_INVALID',
+      path
+    );
+  }
 });
 
 test('Stage 2 reuses consumer go approval and preserves its fail-closed reason codes', () => {

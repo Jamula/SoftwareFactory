@@ -518,15 +518,6 @@ function firstEvidenceFailure(stage0) {
   return null;
 }
 
-function validIssueAuditShape(issue) {
-  if (!exact(issue, ['number', 'title', 'state'], ['milestoneNumber', 'body'])) return false;
-  return positive(issue.number) && token(issue.title, 200) &&
-    ['open', 'closed'].includes(issue.state) &&
-    (!Object.hasOwn(issue, 'milestoneNumber') ||
-      issue.milestoneNumber === null || positive(issue.milestoneNumber)) &&
-    (!Object.hasOwn(issue, 'body') || issue.body === null || typeof issue.body === 'string');
-}
-
 const placeholderReadiness =
   /^(?:no response|n\/a|na|none|tbd|to be determined|todo|pending|pending review|placeholder|not provided|not yet defined|coming soon|fill in(?: later)?|add details later|\.{2,}|-+)(?:\s*\([^)]*\))?[.!:;,]*$/i;
 const readinessHeadingMap = new Map([
@@ -634,9 +625,6 @@ export function evaluateAutonomousStage0(input) {
     mutateConsumerMilestones: false
   });
   if (!milestoneAudit.valid) return denied(stage, milestoneAudit.reason);
-  if (!auditInput.issues.every(validIssueAuditShape)) {
-    return denied(stage, 'ISSUE_MILESTONE_AUDIT_INVALID');
-  }
   if (auditInput.milestones.some(milestone =>
     milestone.state === 'open' && !substantiveMilestoneDescription(milestone.description))) {
     return denied(stage, 'MILESTONE_READINESS_DESCRIPTION_INVALID');
@@ -869,7 +857,6 @@ export function planAutonomousStage1Wiring(input) {
         'repositoryIssueReadiness', 'readinessReport'
       ]) ||
       !dataObject(acceptedSnapshot.discoveryPlan) ||
-      !validLocalGates(acceptedSnapshot.discoveryPlan.localGates) ||
       !exactDataEqual(original.evaluationInput, acceptedSnapshot.evaluationInput) ||
       !exactDataEqual(suppliedPlan, acceptedSnapshot.discoveryPlan) ||
       !exactDataEqual(original.issueMilestoneAudit, acceptedSnapshot.issueMilestoneAudit) ||
@@ -1088,13 +1075,7 @@ export function evaluateAutonomousStage2Go(input) {
     return denied(stage, 'STAGE2_GOVERNANCE_INCOMPLETE');
   }
   const approval = evaluateConsumerGoApproval(input.goApproval);
-  if (!approval.valid) {
-    return denied(stage, approval.reason, {
-      consumerGoEvaluation: approval,
-      explicitOwnerGated: true
-    });
-  }
-  return denied(stage, 'LIVE_GO_TRANSITION_UNIMPLEMENTED', {
+  return denied(stage, approval.reason, {
     consumerGoEvaluation: approval,
     explicitOwnerGated: true
   });
