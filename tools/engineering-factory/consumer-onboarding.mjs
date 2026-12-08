@@ -2229,7 +2229,7 @@ const parseReadinessSections = markdown => {
   if (typeof markdown !== 'string' || markdown.length === 0) return found;
   let inFence = false;
   let inComment = false;
-  let hiddenTag = null;
+  let hiddenTags = [];
   let fenceChar = '';
   let fenceLength = 0;
   let activeSection = null;
@@ -2242,13 +2242,13 @@ const parseReadinessSections = markdown => {
       else break;
       if (indent >= 4) break;
     }
-    if (indent >= 4 && !inComment && hiddenTag === null &&
+    if (indent >= 4 && !inComment && hiddenTags.length === 0 &&
         !rawLine.trimStart().startsWith('<!--')) continue;
 
     const fenceLine = rawLine.trim();
     const markerChar = fenceLine[0];
     let markerLength = 0;
-    if (((!inComment && hiddenTag === null) || inFence) &&
+    if (((!inComment && hiddenTags.length === 0) || inFence) &&
         (markerChar === '`' || markerChar === '~')) {
       while (fenceLine[markerLength] === markerChar) markerLength += 1;
     }
@@ -2272,9 +2272,9 @@ const parseReadinessSections = markdown => {
     }
     if (inFence) continue;
 
-    const stripped = stripIssueReadinessHiddenMarkupLine(rawLine, inComment, hiddenTag);
+    const stripped = stripIssueReadinessHiddenMarkupLine(rawLine, inComment, hiddenTags);
     inComment = stripped.inComment;
-    hiddenTag = stripped.hiddenTag;
+    hiddenTags = stripped.hiddenTags;
     if (indent >= 4) continue;
     const trimmed = stripped.line.trim();
     const markdownHeading = /^ {0,3}(#{1,6})[ \t]+/.exec(trimmed);

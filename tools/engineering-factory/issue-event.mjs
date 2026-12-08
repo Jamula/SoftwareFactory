@@ -27,6 +27,9 @@ export {
 
 export const ISSUE_READINESS_MAX_BODY_BYTES = 262_144;
 export const ISSUE_READINESS_MAX_BATCH_SIZE = 1000;
+const ISSUE_READINESS_MAX_HIDDEN_TAG_DEPTH = 16;
+const ISSUE_READINESS_HIDDEN_TAGS = new Set(['script', 'style', 'template']);
+const ISSUE_READINESS_HIDDEN_TAG_OVERFLOW = '*';
 export const ISSUE_READINESS_REASON_CODES = Object.freeze([
   'ISSUE_READY',
   'INVALID_ISSUE_READINESS_INPUT',
@@ -399,24 +402,52 @@ function parseReadinessOptions(options, allowedKeys) {
   return {ok: true, maxBodyBytes, maxIssues};
 }
 
-export function stripIssueReadinessHiddenMarkupLine(rawLine, inComment = false, hiddenTag = null) {
+export function stripIssueReadinessHiddenMarkupLine(rawLine, inComment = false, hiddenTags = []) {
   let out = '';
   let pos = 0;
   let inside = inComment;
-  let hidden = hiddenTag;
+  const hidden = hiddenTags.slice();
+  if (hidden.length > ISSUE_READINESS_MAX_HIDDEN_TAG_DEPTH ||
+      hidden.some(tag => !ISSUE_READINESS_HIDDEN_TAGS.has(tag))) {
+    return {
+      line: '',
+      inComment: false,
+      hiddenTags: [ISSUE_READINESS_HIDDEN_TAG_OVERFLOW]
+    };
+  }
   while (pos < rawLine.length) {
-    if (hidden !== null) {
-      const closeMatch = new RegExp(`</${hidden}\\s*>`, 'ig');
-      closeMatch.lastIndex = pos;
-      const close = closeMatch.exec(rawLine);
-      if (close === null) return {line: out, inComment: false, hiddenTag: hidden};
-      pos = close.index + close[0].length;
-      hidden = null;
-    } else if (inside) {
+    if (inside) {
       const end = rawLine.indexOf('-->', pos);
-      if (end === -1) return {line: out, inComment: true, hiddenTag: null};
+      if (end === -1) return {line: out, inComment: true, hiddenTags: hidden};
       pos = end + 3;
       inside = false;
+    } else if (hidden.length > 0) {
+      const commentStart = rawLine.indexOf('<!--', pos);
+      const tagPattern = /<\/?(script|style|template)\b[^>]*>/ig;
+      tagPattern.lastIndex = pos;
+      const tag = tagPattern.exec(rawLine);
+      if (commentStart === -1 && tag === null) {
+        return {line: out, inComment: false, hiddenTags: hidden};
+      }
+      if (commentStart !== -1 && (tag === null || commentStart < tag.index)) {
+        pos = commentStart + 4;
+        inside = true;
+        continue;
+      }
+      pos = tag.index + tag[0].length;
+      const name = tag[1].toLowerCase();
+      if (tag[0][1] === '/') {
+        if (hidden.at(-1) === name) hidden.pop();
+      } else {
+        if (hidden.length >= ISSUE_READINESS_MAX_HIDDEN_TAG_DEPTH) {
+          return {
+            line: '',
+            inComment: false,
+            hiddenTags: [ISSUE_READINESS_HIDDEN_TAG_OVERFLOW]
+          };
+        }
+        hidden.push(name);
+      }
     } else {
       const commentStart = rawLine.indexOf('<!--', pos);
       const hiddenStart = /<(script|style|template)\b[^>]*>/ig;
@@ -433,11 +464,11 @@ export function stripIssueReadinessHiddenMarkupLine(rawLine, inComment = false, 
       } else {
         out += rawLine.slice(pos, match.index);
         pos = match.index + match[0].length;
-        hidden = match[1].toLowerCase();
+        hidden.push(match[1].toLowerCase());
       }
     }
   }
-  return {line: out, inComment: inside, hiddenTag: hidden};
+  return {line: out, inComment: inside, hiddenTags: hidden};
 }
 
 function decodeReadinessEntity(match, body) {
@@ -512,7 +543,7 @@ function parseIssueReadinessSections(body) {
   let fenceChar = null;
   let fenceLen = 0;
   let inComment = false;
-  let hiddenTag = null;
+  let hiddenTags = [];
   for (const rawLine of body.split(/\r?\n/)) {
     if (fenceChar !== null) {
       const closeMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
@@ -525,7 +556,7 @@ function parseIssueReadinessSections(body) {
       }
       continue;
     }
-    if (!inComment && hiddenTag === null) {
+    if (!inComment && hiddenTags.length === 0) {
       const openMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
       if (openMatch) {
         fenceChar = openMatch[1][0];
@@ -533,11 +564,11 @@ function parseIssueReadinessSections(body) {
         continue;
       }
     }
-    const stripped = stripIssueReadinessHiddenMarkupLine(rawLine, inComment, hiddenTag);
+    const stripped = stripIssueReadinessHiddenMarkupLine(rawLine, inComment, hiddenTags);
     inComment = stripped.inComment;
-    hiddenTag = stripped.hiddenTag;
+    hiddenTags = stripped.hiddenTags;
     const line = stripped.line;
-    if (!inComment && hiddenTag === null) {
+    if (!inComment && hiddenTags.length === 0) {
       const openAfterComment = /^ {0,3}(`{3,}|~{3,})/.exec(line);
       if (openAfterComment) {
         fenceChar = openAfterComment[1][0];

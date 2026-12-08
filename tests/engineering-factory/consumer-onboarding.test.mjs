@@ -5250,6 +5250,16 @@ ${sections('Hidden entry', 'Hidden exit', 'Hidden success')}`).ready,
       tag
     );
   }
+  const nestedTemplateAudit = audit(`<template>
+<template>Hidden wrapper</template>
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}
+</template>`);
+  assert.deepEqual(nestedTemplateAudit.milestoneFindings[0].reasons, [
+    'MILESTONE_MISSING_ENTRY_CRITERIA',
+    'MILESTONE_MISSING_EXIT_CRITERIA',
+    'MILESTONE_MISSING_SUCCESS_METRICS'
+  ]);
+  assert.deepEqual(nestedTemplateAudit.issueFindings[0].reasons, allMissing);
   assert.equal(audit(`## Entry <template>hidden</template> Criteria
 - Visible <script>hidden</script> entry
 ## Exit <style>hidden</style> Criteria

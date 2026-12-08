@@ -1051,7 +1051,7 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
  assert.deepEqual(renderedFormBlankMetrics.reasons, ['MISSING_SUCCESS_METRICS']);
 });
 
-test('issue readiness strips multiline and unclosed hidden HTML elements', () => {
+test('issue readiness handles nested and unclosed hidden HTML elements', () => {
  const readyIssue = {
   number: 302,
   state: 'open',
@@ -1090,7 +1090,39 @@ test('issue readiness strips multiline and unclosed hidden HTML elements', () =>
    ['MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'],
    tag
   );
+  assert.deepEqual(
+   evaluateIssueReadiness({
+    ...readyIssue,
+    body: `<${tag}>\n<${tag}>hidden wrapper</${tag}>\n${hiddenSections}\n</${tag}>`
+   }).reasons,
+   ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'],
+   `nested ${tag}`
+  );
  }
+
+ const inlineNestedHidden = `<template><template>hidden wrapper</template>${hiddenSections}\n</template>`;
+ assert.deepEqual(
+  evaluateIssueReadiness({...readyIssue, body: inlineNestedHidden}).reasons,
+  ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']
+ );
+
+ const commentedNestedClose = `<template><template><!-- </template> --></template>
+${hiddenSections}
+</template>`;
+ assert.deepEqual(
+  evaluateIssueReadiness({...readyIssue, body: commentedNestedClose}).reasons,
+  ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']
+ );
+
+ const mixedNestedHidden = `<template><script><style>hidden wrapper</style></script></template>
+${visibleSections}`;
+ assert.equal(evaluateIssueReadiness({...readyIssue, body: mixedNestedHidden}).ready, true);
+
+ const overDepth = `${'<template>'.repeat(17)}\n${hiddenSections}\n${'</template>'.repeat(17)}`;
+ assert.deepEqual(
+  evaluateIssueReadiness({...readyIssue, body: overDepth}).reasons,
+  ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']
+ );
 
  const inlineHidden = `## Entry <template>hidden</template> Criteria
 - Visible <script>hidden</script> entry
