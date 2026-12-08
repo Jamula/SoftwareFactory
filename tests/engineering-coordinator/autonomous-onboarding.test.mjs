@@ -106,13 +106,51 @@ function stage0Fixture(profileName = 'baseline-95-90', overrides = {}) {
         observedAtMs: NOW - 800
       },
       coverage: {
+        repository: REPOSITORY,
+        repositoryId: REPOSITORY_ID,
         headSha: HEAD,
         line: profile.coverage.line,
         branch: profile.coverage.branch,
         observedAtMs: NOW - 700
       },
       budget: {
+        repository: REPOSITORY,
+        repositoryId: REPOSITORY_ID,
         headSha: HEAD,
+        billedAccountScope: 'consumer-repo-owner-account',
+        perProductAttribution: {
+          actionsComputeAndStorageRepoAttributed: true,
+          copilotAndAiCreditsRepoAttributedByPlatform: false
+        },
+        billingAttribution: {
+          actionsCompute: {
+            attributionScope: 'repository',
+            billedEntityScope: 'caller-owner-account'
+          },
+          artifactStorage: {
+            attributionScope: 'repository',
+            billedEntityScope: 'caller-owner-account-pooled'
+          },
+          cloudSandbox: {
+            attributionScope: 'repository',
+            sandboxSeconds: 0
+          },
+          aiCredits: {
+            attributionScope: 'repository',
+            aiCreditsUsed: 0,
+            incrementalBilledUsdCents: 0
+          },
+          accountHardStopStatus: 'verified-enforced'
+        },
+        hardStopReceipt: {
+          receiptId: 'synthetic-stage0-hard-stop',
+          provider: 'github-actions',
+          includedOnly: true,
+          overageDisabled: true,
+          hardStopEnforced: true,
+          paidUsageMicros: 0,
+          observedMs: NOW - 600
+        },
         includedOnly: true,
         overageDisabled: true,
         authorityVerified: true,
@@ -313,6 +351,21 @@ test('Stage 0 binds ruleset and issue inventory evidence to the same repository'
   }
 });
 
+test('Stage 0 binds coverage and budget evidence to the verified repository identity', () => {
+  for (const [path, value, reason] of [
+    ['evidence.coverage.repository', 'synthetic/other', 'COVERAGE_REPOSITORY_EVIDENCE_MISMATCH'],
+    ['evidence.coverage.repositoryId', REPOSITORY_ID + 1, 'COVERAGE_REPOSITORY_EVIDENCE_MISMATCH'],
+    ['evidence.budget.repository', 'synthetic/other', 'BUDGET_REPOSITORY_EVIDENCE_MISMATCH'],
+    ['evidence.budget.repositoryId', REPOSITORY_ID + 1, 'BUDGET_REPOSITORY_EVIDENCE_MISMATCH']
+  ]) {
+    assert.equal(
+      evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {[path]: value})).reason,
+      reason,
+      path
+    );
+  }
+});
+
 test('Stage 0 binds discovered default branch to verified repository and ruleset evidence', () => {
   const cases = [
     [
@@ -371,6 +424,64 @@ test('Stage 0 requires hardened rules, exact-head coverage, and a verified zero-
   }
 });
 
+test('Stage 0 requires trusted account attribution and account-level zero-overage proof', () => {
+  const cases = [
+    ['evidence.budget.billedAccountScope', 'other-account', 'BUDGET_ACCOUNT_EVIDENCE_MISMATCH'],
+    [
+      'evidence.budget.perProductAttribution.actionsComputeAndStorageRepoAttributed',
+      false,
+      'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED'
+    ],
+    [
+      'evidence.budget.perProductAttribution.copilotAndAiCreditsRepoAttributedByPlatform',
+      true,
+      'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED'
+    ],
+    [
+      'evidence.budget.billingAttribution.actionsCompute.attributionScope',
+      'unverified',
+      'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED'
+    ],
+    [
+      'evidence.budget.billingAttribution.artifactStorage.billedEntityScope',
+      'unknown',
+      'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED'
+    ],
+    [
+      'evidence.budget.billingAttribution.cloudSandbox.sandboxSeconds',
+      null,
+      'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED'
+    ],
+    [
+      'evidence.budget.billingAttribution.aiCredits.aiCreditsUsed',
+      null,
+      'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED'
+    ],
+    [
+      'evidence.budget.billingAttribution.accountHardStopStatus',
+      'unknown',
+      'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED'
+    ],
+    [
+      'evidence.budget.billingAttribution.aiCredits.incrementalBilledUsdCents',
+      1,
+      'ZERO_DOLLAR_BUDGET_REQUIRED'
+    ],
+    ['evidence.budget.hardStopReceipt.paidUsageMicros', 1, 'PAID_USAGE_NONZERO']
+  ];
+  for (const [path, value, reason] of cases) {
+    assert.equal(
+      evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {[path]: value})).reason,
+      reason,
+      path
+    );
+  }
+  const includedUsage = stage0Fixture();
+  includedUsage.evidence.budget.billingAttribution.cloudSandbox.sandboxSeconds = 120;
+  includedUsage.evidence.budget.billingAttribution.aiCredits.aiCreditsUsed = 15;
+  assert.equal(evaluateAutonomousStage0(includedUsage).valid, true);
+});
+
 test('Stage 0 rejects weak privacy boundaries and stale issue audit records', () => {
   for (const [path, value] of [
     ['evidence.privacy.metadataOnly', false],
@@ -406,15 +517,36 @@ test('Stage 0 reuses both onboarding and issue-readiness audits and rejects gaps
 
   const malformedIssue = stage0Fixture();
   delete malformedIssue.evidence.issues.issues[0].body;
-  assert.equal(evaluateAutonomousStage0(malformedIssue).reason, 'ISSUE_MILESTONE_AUDIT_INVALID');
+  assert.equal(
+    evaluateAutonomousStage0(malformedIssue).reason,
+    'ISSUE_MILESTONE_READINESS_GAPS_FOUND'
+  );
 
   const closedIssue = stage0Fixture();
   closedIssue.evidence.issues.issues[0].state = 'closed';
-  assert.equal(evaluateAutonomousStage0(closedIssue).reason, 'CLOSED_ISSUE_EVIDENCE_REJECTED');
+  delete closedIssue.evidence.issues.issues[0].body;
+  delete closedIssue.evidence.issues.issues[0].milestoneNumber;
+  assert.equal(evaluateAutonomousStage0(closedIssue).valid, true);
 
   const closedMilestone = stage0Fixture();
   closedMilestone.evidence.issues.milestones[0].state = 'closed';
-  assert.equal(evaluateAutonomousStage0(closedMilestone).reason, 'CLOSED_MILESTONE_EVIDENCE_REJECTED');
+  assert.equal(
+    evaluateAutonomousStage0(closedMilestone).reason,
+    'ISSUE_MILESTONE_READINESS_GAPS_FOUND'
+  );
+
+  const historicalMilestone = stage0Fixture();
+  historicalMilestone.evidence.issues.milestones.push({
+    number: 40,
+    title: 'Historical onboarding',
+    state: 'closed'
+  });
+  historicalMilestone.evidence.issues.issues.push({
+    number: 41,
+    title: 'Historical closed task',
+    state: 'closed'
+  });
+  assert.equal(evaluateAutonomousStage0(historicalMilestone).valid, true);
 });
 
 test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-file conflicts', () => {
@@ -435,6 +567,23 @@ test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-fil
   assert.equal(evaluateAutonomousStage0(conflict).reason, 'EXISTING_FILE_CONFLICT');
 });
 
+test('Stage 0 and Stage 1 preserve finite fractional coverage floors without rounding', () => {
+  const fixture = stage0Fixture('baseline-95-90', {
+    'discovery.discoveredRepository.coverage.line': 95.25,
+    'discovery.discoveredRepository.coverage.branch': 90.75,
+    'evidence.coverage.line': 95.5,
+    'evidence.coverage.branch': 91.125
+  });
+  const stage0 = evaluateAutonomousStage0(fixture);
+  assert.equal(stage0.valid, true);
+  assert.equal(stage0.discoveryPlan.policy.coverage.line, 95.25);
+  assert.equal(stage0.discoveryPlan.policy.coverage.branch, 90.75);
+  const stage1 = planAutonomousStage1Wiring({stage0});
+  assert.equal(stage1.valid, true);
+  assert.equal(stage1.policy.coverage.line, 95.25);
+  assert.equal(stage1.policy.coverage.branch, 90.75);
+});
+
 test('Stage 1 creates a disabled-at-rest zero-copy plan with one-commit rollback', () => {
   for (const profile of ['baseline-95-90', 'web-genealogy-95-90']) {
     const result = readyStage1(profile);
@@ -445,6 +594,8 @@ test('Stage 1 creates a disabled-at-rest zero-copy plan with one-commit rollback
     assert.equal(result.incrementalSpendUsd, 0);
     assert.equal(result.policy.mode, 'disabled');
     assert.equal(result.policy.killSwitch, true);
+    assert.equal(result.repository, REPOSITORY);
+    assert.equal(result.repositoryId, REPOSITORY_ID);
     assert.equal(result.rollbackPlan.commitsToRevert, 1);
     assert.ok(result.plannedFiles.some(file => file.path === STAGE1_ISSUE_TEMPLATE_PATH));
     assert.ok(result.plannedFiles.every(file => !/\.(?:mjs|cs)$/i.test(file.path)));
@@ -523,6 +674,14 @@ test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', (
   tamperedReport.acceptedSnapshot.readinessReport.openIssuesAudited += 1;
   assert.equal(
     planAutonomousStage1Wiring({stage0: tamperedReport}).reason,
+    'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
+  );
+
+  const missingLocalGates = JSON.parse(JSON.stringify(readyStage0()));
+  delete missingLocalGates.discoveryPlan.localGates;
+  delete missingLocalGates.acceptedSnapshot.discoveryPlan.localGates;
+  assert.equal(
+    planAutonomousStage1Wiring({stage0: missingLocalGates}).reason,
     'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
   );
 });
@@ -643,7 +802,9 @@ test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue
   for (const existingPath of [
     STAGE1_ISSUE_TEMPLATE_PATH,
     '.github/ISSUE_TEMPLATE',
-    `${STAGE1_ISSUE_TEMPLATE_PATH}/child`
+    `${STAGE1_ISSUE_TEMPLATE_PATH}/child`,
+    STAGE1_ISSUE_TEMPLATE_PATH.replace(/\.yml$/, '.yaml'),
+    '.GITHUB/ISSUE_TEMPLATE/FACTORY-TASK.YAML/child'
   ]) {
     const templateConflict = stage0Fixture();
     templateConflict.discovery.discoveredRepository.existingFiles = [existingPath];
@@ -664,6 +825,7 @@ test('gh-aw contract is verified only when disabled, staged, separated, capped, 
     [c => { c.safeOutputs.maxAiCredits = 1; }, 'ZERO_DOLLAR_AI_CREDIT_CAP_REQUIRED'],
     [c => { c.safeOutputs.maxDailyAiCredits = 1; }, 'ZERO_DOLLAR_AI_CREDIT_CAP_REQUIRED'],
     [c => { c.discoveryJob.permissions.contents = 'write'; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { delete c.discoveryJob.permissions.issues; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { c.discoveryJob.mutations = true; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { c.discoveryJob.receivesUntrustedInput = false; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { c.writeJob.separateFromDiscovery = false; }, 'SAFE_OUTPUT_WRITE_JOB_SEPARATION_REQUIRED'],
@@ -698,7 +860,7 @@ test('Stage 2 is explicit-owner-gated, offline, and remains unimplemented for li
   stage1Approval.goApproval.targetStage = 'stage-1-shadow-pr';
   assert.equal(
     evaluateAutonomousStage2Go(stage1Approval).reason,
-    'LIVE_GO_TRANSITION_UNIMPLEMENTED'
+    'STAGE2_LIVE_DELIVERY_TARGET_REQUIRED'
   );
 });
 
@@ -741,5 +903,34 @@ test('Stage 2 reuses consumer go approval and preserves its fail-closed reason c
     const result = evaluateAutonomousStage2Go(fixture);
     assert.equal(result.reason, reason);
     assert.equal(result.liveTransitionImplemented, false);
+  }
+});
+
+test('Stage 2 binds Stage 1 repository and billing identity to the live go approval', () => {
+  for (const [mutate, reason] of [
+    [fixture => { fixture.goApproval.repository = 'synthetic/other'; }, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH'],
+    [fixture => { fixture.goApproval.repositoryId += 1; }, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH'],
+    [fixture => { fixture.goApproval.executionRepository = 'synthetic/other'; }, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH'],
+    [fixture => { fixture.stage1.policy.repository = 'synthetic/other'; }, 'STAGE1_DISABLED_PLAN_REQUIRED']
+  ]) {
+    const fixture = stage2Fixture();
+    fixture.stage1 = JSON.parse(JSON.stringify(fixture.stage1));
+    mutate(fixture);
+    assert.equal(
+      evaluateAutonomousStage2Go(fixture).reason,
+      reason
+    );
+  }
+
+  for (const mutate of [
+    fixture => { fixture.goApproval.billedAccountScope = 'other-account'; },
+    fixture => { fixture.goApproval.perProductAttribution.actionsComputeAndStorageRepoAttributed = false; }
+  ]) {
+    const fixture = stage2Fixture();
+    mutate(fixture);
+    assert.equal(
+      evaluateAutonomousStage2Go(fixture).reason,
+      'STAGE1_BUDGET_EVIDENCE_MISMATCH'
+    );
   }
 });

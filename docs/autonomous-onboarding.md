@@ -70,8 +70,8 @@ evidence is denied with a stable reason code.
     repository: {/* identity, head, owner authorization, freshness */},
     ruleset: {/* same repository and ID, checks, approval, freshness */},
     issues: {/* same repository and ID, complete issue/milestone inventory */},
-    coverage: {/* exact-head line and branch floors */},
-    budget: {/* verified $0 hard stop and zero AI-credit caps */},
+    coverage: {/* repository identity, exact-head line and branch floors */},
+    budget: {/* repository/account identity, meter attribution, verified $0 hard stop */},
     privacy: {/* metadata-only, isolated, no export evidence */}
   }
 }
@@ -82,13 +82,22 @@ The full field set is defined by the evaluator and exercised in
 must be no older than `maxAgeMs`, never exceed five minutes, and bind to the
 same repository, repository ID, and exact `headSha`. A Stage 0 report blocks
 on missing inventory, stale evidence, discovered-branch divergence from
-verified repository/ruleset branch evidence, ruleset weakening, closed or
-unready open-work records, cross-repository ruleset or issue inventory
-records, missing readiness sections, inadequate coverage, non-zero or
-unverified budgets, privacy leakage, and plan file conflicts. Nested discovery
-identity values are validated as data properties before repository
-normalization, so malformed, proxied, or accessor-backed identity fields are
-denied without invoking hooks.
+verified repository/ruleset branch evidence, ruleset weakening, unready
+open-work records, cross-repository ruleset, issue, coverage, or budget
+records, missing readiness sections, inadequate coverage, and privacy leakage.
+Coverage may be finite fractional percentages in `[0, 100]` and is preserved
+without rounding. Closed historical issues and unreferenced closed milestones
+are skipped by the reused audits; open issues still must reference an open
+ready milestone and satisfy all readiness sections.
+
+Budget evidence must bind to the repository and repository ID, identify the
+trusted consumer owner account scope, preserve repository-level attribution
+for Actions, storage, sandbox, and AI-credit meters, and include both
+account-level hard-stop evidence and a fresh hard-stop receipt. Included usage
+may be non-zero, but incremental billed usage must remain zero. Zero `gh-aw`
+soft caps alone are not billing proof. Nested discovery identity and budget
+values are canonicalized as hook-free data before normalization, so malformed,
+proxied, or accessor-backed values are denied without invoking hooks.
 
 ## Stage 1 disabled-at-rest plan
 
@@ -99,7 +108,9 @@ supplied plan again and requires coverage and concurrency values to be
 hook-free primitive numbers before comparing them. It also requires exact
 bidirectional equality of the replayed policy, checks, planned files,
 component selection, and rollback plan against that snapshot and rejects any
-post-acceptance mutation. The generated plan contains:
+post-acceptance mutation. The Stage 1 result carries the replayed repository
+slug, ID, and trusted billing attribution for Stage 2 comparison. The
+generated plan contains:
 
 - `.github/softwarefactory-policy.json` with `mode: "disabled"` and
   `killSwitch: true`.
@@ -114,7 +125,8 @@ concurrency constraints, and records a single-commit revert. Proposed runtime
 mutations are rejected; generated paths are a human-reviewed patch plan, not
 permission to write. Existing policy, workflow, issue-template, or alias
 conflicts fail closed, including existing paths that are ancestors or
-descendants of a generated path.
+descendants of a generated path. The appended issue template rejects both
+case-insensitive `.yml` and `.yaml` spellings, including directory collisions.
 
 ## Default-off `gh-aw` onboarding contract
 
@@ -123,7 +135,7 @@ descendants of a generated path.
 - `enabled: false`.
 - `safeOutputs.staged: true`.
 - `maxAiCredits: 0` and `maxDailyAiCredits: 0`.
-- Read-only `contents: read` discovery.
+- Read-only `contents: read` and `issues: read` discovery.
 - A distinct write/PR job, disabled by default, owner-approved, and gated
   after threat scanning.
 - Metadata-only untrusted input, never executed in a shell and never
@@ -147,7 +159,10 @@ it does not create, compile, enable, or dispatch a workflow.
 Synthetic proof, bots, proxies, chat approvals, missing owner authorization,
 weak governance, or missing billing proof fail closed. Even fully supplied
 explicit-owner evidence remains `LIVE_GO_TRANSITION_UNIMPLEMENTED`: this
-module cannot activate, dispatch, or mutate a consumer.
+module cannot activate, dispatch, or mutate a consumer. Stage 2 requires the
+Stage 1 replayed repository slug, ID, and billing attribution to match the
+go-approval target exactly, and accepts only the `live-autonomous-delivery`
+target stage.
 
 ## External acceptance gates
 

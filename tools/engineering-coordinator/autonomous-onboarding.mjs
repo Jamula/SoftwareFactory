@@ -4,6 +4,7 @@ import {
   buildReadOnlyOnboardingPlan,
   evaluateConsumerGoApproval
 } from '../engineering-factory/consumer-onboarding.mjs';
+import {verifyHardStopReceipt} from '../engineering-factory/budget.mjs';
 import {auditRepositoryIssueReadiness} from '../engineering-factory/issue-event.mjs';
 
 export const AUTONOMOUS_ONBOARDING_CONTRACT_VERSION = 1;
@@ -23,7 +24,7 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
   }),
   discoveryJob: Object.freeze({
     name: 'stage-0-discovery',
-    permissions: Object.freeze({contents: 'read'}),
+    permissions: Object.freeze({contents: 'read', issues: 'read'}),
     mutations: false,
     receivesUntrustedInput: true
   }),
@@ -46,6 +47,7 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
 });
 
 const MAX_EVIDENCE_AGE_MS = 300_000;
+const TRUSTED_BILLED_ACCOUNT_SCOPE = 'consumer-repo-owner-account';
 const PROTECTED_PREFIXES = Object.freeze([
   '.github/workflows',
   '.github/softwarefactory-policy.json',
@@ -161,7 +163,9 @@ const token = (value, max = 120) => typeof value === 'string' &&
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const time = value => Number.isSafeInteger(value) && value >= 0;
 const sha40 = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-const percent = value => Number.isInteger(value) && value >= 0 && value <= 100;
+const percent = value => typeof value === 'number' &&
+  Number.isFinite(value) && value >= 0 && value <= 100;
+const nonNegative = value => Number.isSafeInteger(value) && value >= 0;
 const repoPath = value => token(value, 240) && !value.startsWith('/') &&
   !value.includes('\\') && !value.includes(':') &&
   !value.split('/').some(part => part.length === 0 || part === '.' || part === '..');
@@ -207,6 +211,52 @@ function validCheckList(value) {
     exact(item, ['name', 'appId']) && token(item.name, 160) && positive(item.appId));
 }
 
+function validPerProductAttribution(value) {
+  return exact(value, [
+    'actionsComputeAndStorageRepoAttributed',
+    'copilotAndAiCreditsRepoAttributedByPlatform'
+  ]) &&
+    typeof value.actionsComputeAndStorageRepoAttributed === 'boolean' &&
+    typeof value.copilotAndAiCreditsRepoAttributedByPlatform === 'boolean';
+}
+
+function validBillingAttribution(value) {
+  return exact(value, [
+    'actionsCompute', 'artifactStorage', 'cloudSandbox', 'aiCredits',
+    'accountHardStopStatus'
+  ]) &&
+    exact(value.actionsCompute, ['attributionScope', 'billedEntityScope']) &&
+    token(value.actionsCompute.attributionScope, 32) &&
+    token(value.actionsCompute.billedEntityScope, 64) &&
+    exact(value.artifactStorage, ['attributionScope', 'billedEntityScope']) &&
+    token(value.artifactStorage.attributionScope, 32) &&
+    token(value.artifactStorage.billedEntityScope, 64) &&
+    exact(value.cloudSandbox, ['attributionScope', 'sandboxSeconds']) &&
+    token(value.cloudSandbox.attributionScope, 32) &&
+    (value.cloudSandbox.sandboxSeconds === null || nonNegative(value.cloudSandbox.sandboxSeconds)) &&
+    exact(value.aiCredits, [
+      'attributionScope', 'aiCreditsUsed', 'incrementalBilledUsdCents'
+    ]) &&
+    token(value.aiCredits.attributionScope, 32) &&
+    (value.aiCredits.aiCreditsUsed === null || nonNegative(value.aiCredits.aiCreditsUsed)) &&
+    (value.aiCredits.incrementalBilledUsdCents === null ||
+      nonNegative(value.aiCredits.incrementalBilledUsdCents)) &&
+    token(value.accountHardStopStatus, 32);
+}
+
+function validHardStopReceipt(value) {
+  return exact(value, [
+    'receiptId', 'provider', 'includedOnly', 'overageDisabled',
+    'hardStopEnforced', 'paidUsageMicros', 'observedMs'
+  ]) &&
+    token(value.receiptId, 120) &&
+    token(value.provider, 64) &&
+    ['includedOnly', 'overageDisabled', 'hardStopEnforced']
+      .every(key => typeof value[key] === 'boolean') &&
+    nonNegative(value.paidUsageMicros) &&
+    time(value.observedMs);
+}
+
 function validEvidence(stage0) {
   const evidence = stage0.evidence;
   if (!exact(evidence, [
@@ -248,17 +298,29 @@ function validEvidence(stage0) {
       !denseArray(evidence.issues.milestones, 64) ||
       !denseArray(evidence.issues.issues, 256) ||
       !time(evidence.issues.observedAtMs) ||
-      !exact(evidence.coverage, ['headSha', 'line', 'branch', 'observedAtMs']) ||
+      !exact(evidence.coverage, [
+        'repository', 'repositoryId', 'headSha', 'line', 'branch', 'observedAtMs'
+      ]) ||
+      !repoSlug(evidence.coverage.repository) ||
+      !positive(evidence.coverage.repositoryId) ||
       !sha40(evidence.coverage.headSha) ||
       !percent(evidence.coverage.line) ||
       !percent(evidence.coverage.branch) ||
       !time(evidence.coverage.observedAtMs) ||
       !exact(evidence.budget, [
-        'headSha', 'includedOnly', 'overageDisabled', 'authorityVerified',
+        'repository', 'repositoryId', 'headSha', 'billedAccountScope',
+        'perProductAttribution', 'billingAttribution', 'hardStopReceipt',
+        'includedOnly', 'overageDisabled', 'authorityVerified',
         'hardStopEnforced', 'incrementalUsdCents', 'maxAiCredits',
         'maxDailyAiCredits', 'observedAtMs'
       ]) ||
+      !repoSlug(evidence.budget.repository) ||
+      !positive(evidence.budget.repositoryId) ||
       !sha40(evidence.budget.headSha) ||
+      !token(evidence.budget.billedAccountScope, 64) ||
+      !validPerProductAttribution(evidence.budget.perProductAttribution) ||
+      !validBillingAttribution(evidence.budget.billingAttribution) ||
+      !validHardStopReceipt(evidence.budget.hardStopReceipt) ||
       !['includedOnly', 'overageDisabled', 'authorityVerified', 'hardStopEnforced']
         .every(key => typeof evidence.budget[key] === 'boolean') ||
       !Number.isSafeInteger(evidence.budget.incrementalUsdCents) ||
@@ -299,6 +361,14 @@ function firstEvidenceFailure(stage0) {
       issues.repositoryId !== stage0.repositoryId) {
     return 'ISSUE_INVENTORY_REPOSITORY_EVIDENCE_MISMATCH';
   }
+  if (identity(coverage.repository) !== identity(stage0.repository) ||
+      coverage.repositoryId !== stage0.repositoryId) {
+    return 'COVERAGE_REPOSITORY_EVIDENCE_MISMATCH';
+  }
+  if (identity(budget.repository) !== identity(stage0.repository) ||
+      budget.repositoryId !== stage0.repositoryId) {
+    return 'BUDGET_REPOSITORY_EVIDENCE_MISMATCH';
+  }
   if (!repo.ownerAuthorized) return 'ONBOARDING_OWNER_AUTHORIZATION_REQUIRED';
   if (!repo.inventoryComplete || !ruleset.inventoryComplete || !issues.inventoryComplete) {
     return 'DISCOVERY_INVENTORY_INCOMPLETE';
@@ -316,11 +386,34 @@ function firstEvidenceFailure(stage0) {
   for (const sha of [coverage.headSha, budget.headSha]) {
     if (sha !== repo.headSha) return 'STALE_ONBOARDING_EVIDENCE';
   }
+  if (budget.billedAccountScope !== TRUSTED_BILLED_ACCOUNT_SCOPE) {
+    return 'BUDGET_ACCOUNT_EVIDENCE_MISMATCH';
+  }
+  if (!budget.perProductAttribution.actionsComputeAndStorageRepoAttributed ||
+      budget.perProductAttribution.copilotAndAiCreditsRepoAttributedByPlatform) {
+    return 'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED';
+  }
+  const accounting = budget.billingAttribution;
+  if (accounting.actionsCompute.attributionScope !== 'repository' ||
+      accounting.actionsCompute.billedEntityScope !== 'caller-owner-account' ||
+      accounting.artifactStorage.attributionScope !== 'repository' ||
+      accounting.artifactStorage.billedEntityScope !== 'caller-owner-account-pooled' ||
+      accounting.cloudSandbox.attributionScope !== 'repository' ||
+      accounting.cloudSandbox.sandboxSeconds === null ||
+      accounting.aiCredits.attributionScope !== 'repository' ||
+      accounting.aiCredits.aiCreditsUsed === null ||
+      accounting.aiCredits.incrementalBilledUsdCents === null ||
+      accounting.accountHardStopStatus !== 'verified-enforced') {
+    return 'BUDGET_ATTRIBUTION_EVIDENCE_UNVERIFIED';
+  }
   if (!budget.includedOnly || !budget.overageDisabled || !budget.authorityVerified ||
       !budget.hardStopEnforced || budget.incrementalUsdCents !== 0 ||
-      budget.maxAiCredits !== 0 || budget.maxDailyAiCredits !== 0) {
+      budget.maxAiCredits !== 0 || budget.maxDailyAiCredits !== 0 ||
+      accounting.aiCredits.incrementalBilledUsdCents !== 0) {
     return 'ZERO_DOLLAR_BUDGET_REQUIRED';
   }
+  const hardStop = verifyHardStopReceipt(budget.hardStopReceipt, stage0.nowMs);
+  if (!hardStop.valid) return hardStop.reason;
   if (!privacy.metadataOnly || privacy.privateDataExported ||
       privacy.externalTelemetryEnabled || !privacy.untrustedInputIsolated) {
     return 'PRIVACY_ISOLATION_REQUIRED';
@@ -329,11 +422,12 @@ function firstEvidenceFailure(stage0) {
 }
 
 function validIssueAuditShape(issue) {
-  if (!exact(issue, ['number', 'title', 'state', 'milestoneNumber', 'body'])) return false;
+  if (!exact(issue, ['number', 'title', 'state'], ['milestoneNumber', 'body'])) return false;
   return positive(issue.number) && token(issue.title, 200) &&
     ['open', 'closed'].includes(issue.state) &&
-    (issue.milestoneNumber === null || positive(issue.milestoneNumber)) &&
-    (issue.body === null || typeof issue.body === 'string');
+    (!Object.hasOwn(issue, 'milestoneNumber') ||
+      issue.milestoneNumber === null || positive(issue.milestoneNumber)) &&
+    (!Object.hasOwn(issue, 'body') || issue.body === null || typeof issue.body === 'string');
 }
 
 function issueReadinessInput(issues, milestones) {
@@ -342,8 +436,8 @@ function issueReadinessInput(issues, milestones) {
     number: issue.number,
     title: issue.title,
     state: issue.state,
-    body: issue.body,
-    milestone: issue.milestoneNumber === null
+    body: Object.hasOwn(issue, 'body') ? issue.body : null,
+    milestone: issue.milestoneNumber === undefined || issue.milestoneNumber === null
       ? null
       : (() => {
           const milestone = milestonesByNumber.get(issue.milestoneNumber);
@@ -394,15 +488,11 @@ export function evaluateAutonomousStage0(input) {
   if (!auditInput.issues.every(validIssueAuditShape)) {
     return denied(stage, 'ISSUE_MILESTONE_AUDIT_INVALID');
   }
-  if (auditInput.issues.some(issue => issue.state !== 'open')) {
-    return denied(stage, 'CLOSED_ISSUE_EVIDENCE_REJECTED', {issueMilestoneAudit: milestoneAudit});
-  }
-  if (auditInput.milestones.some(item =>
-    !dataObject(item) || item.state !== 'open')) {
-    return denied(stage, 'CLOSED_MILESTONE_EVIDENCE_REJECTED');
-  }
   const readiness = auditRepositoryIssueReadiness(
-    issueReadinessInput(auditInput.issues, auditInput.milestones)
+    issueReadinessInput(
+      auditInput.issues.filter(issue => issue.state === 'open'),
+      auditInput.milestones
+    )
   );
   if (!readiness.valid) return denied(stage, readiness.reason);
   if (!milestoneAudit.ready || !readiness.ready) {
@@ -447,7 +537,8 @@ export function evaluateAutonomousStage0(input) {
     budget: {
       incrementalUsdCents: 0,
       maxAiCredits: 0,
-      maxDailyAiCredits: 0
+      maxDailyAiCredits: 0,
+      billedAccountScope: input.evidence.budget.billedAccountScope
     },
     privacy: 'metadata-only-untrusted-input-isolated'
   };
@@ -496,9 +587,29 @@ function validStage1Input(input) {
     (!Object.hasOwn(input, 'rollbackCommits') || positive(input.rollbackCommits));
 }
 
+function validLocalGates(value) {
+  return dataObject(value) &&
+    exact(value, [
+      'minLineCoverage', 'minBranchCoverage', 'maxConcurrency',
+      'requiredChecks', 'requireExplicitApproval', 'requireStrictUpToDate'
+    ]) &&
+    percent(value.minLineCoverage) &&
+    percent(value.minBranchCoverage) &&
+    positive(value.maxConcurrency) &&
+    validCheckList(value.requiredChecks) &&
+    value.requiredChecks.length > 0 &&
+    value.requireExplicitApproval === true &&
+    value.requireStrictUpToDate === true;
+}
+
 function stage0ReplayMismatchReason(accepted, replayed) {
   const acceptedPlan = accepted.discoveryPlan;
   const replayedPlan = replayed.discoveryPlan;
+  if (!dataObject(acceptedPlan) || !dataObject(replayedPlan) ||
+      !validLocalGates(acceptedPlan.localGates) ||
+      !validLocalGates(replayedPlan.localGates)) {
+    return 'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED';
+  }
   const acceptedChecks = {
     policyChecks: acceptedPlan.policy.checks,
     requiredChecks: acceptedPlan.localGates.requiredChecks
@@ -574,6 +685,8 @@ export function planAutonomousStage1Wiring(input) {
         'evaluationInput', 'discoveryPlan', 'issueMilestoneAudit',
         'repositoryIssueReadiness', 'readinessReport'
       ]) ||
+      !dataObject(acceptedSnapshot.discoveryPlan) ||
+      !validLocalGates(acceptedSnapshot.discoveryPlan.localGates) ||
       !exactDataEqual(original.evaluationInput, acceptedSnapshot.evaluationInput) ||
       !exactDataEqual(suppliedPlan, acceptedSnapshot.discoveryPlan) ||
       !exactDataEqual(original.issueMilestoneAudit, acceptedSnapshot.issueMilestoneAudit) ||
@@ -607,7 +720,12 @@ export function planAutonomousStage1Wiring(input) {
   const discovery = replay.evaluationInput.discovery;
   const existingFiles = discovery.discoveredRepository.existingFiles;
   const existingPaths = existingFiles.map(item => typeof item === 'string' ? item : item.path);
-  if (existingPaths.some(path => pathsCollide(path, STAGE1_ISSUE_TEMPLATE_PATH))) {
+  const issueTemplatePaths = [
+    STAGE1_ISSUE_TEMPLATE_PATH,
+    STAGE1_ISSUE_TEMPLATE_PATH.replace(/\.yml$/, '.yaml')
+  ];
+  if (existingPaths.some(path =>
+    issueTemplatePaths.some(candidate => pathsCollide(path, candidate)))) {
     return denied(stage, 'EXISTING_FILE_CONFLICT');
   }
 
@@ -616,6 +734,7 @@ export function planAutonomousStage1Wiring(input) {
     Object.freeze({path: STAGE1_ISSUE_TEMPLATE_PATH, content: ISSUE_TEMPLATE_CONTENT})
   ];
   const policy = replay.discoveryPlan.policy;
+  const budget = replay.evaluationInput.evidence.budget;
   return Object.freeze({
     valid: true,
     ready: true,
@@ -629,6 +748,11 @@ export function planAutonomousStage1Wiring(input) {
     copiedEngineFiles: 0,
     overwrittenExistingFiles: 0,
     incrementalSpendUsd: 0,
+    repository: replay.discoveryPlan.repository,
+    repositoryId: replay.discoveryPlan.repositoryId,
+    billedAccountScope: budget.billedAccountScope,
+    perProductAttribution: canonicalSnapshot(budget.perProductAttribution),
+    billingAttribution: canonicalSnapshot(budget.billingAttribution),
     policy: policy,
     plannedFiles: Object.freeze(plannedFiles),
     rollbackPlan: Object.freeze({
@@ -732,12 +856,41 @@ export function evaluateAutonomousStage2Go(input) {
       !validStage2Evidence(input.evidence)) {
     return denied(stage, 'AUTONOMOUS_STAGE2_INPUT_INVALID');
   }
+  input = canonicalSnapshot(input);
+  if (input === INVALID_SNAPSHOT) {
+    return denied(stage, 'AUTONOMOUS_STAGE2_INPUT_INVALID');
+  }
   if (input.stage1.valid !== true || input.stage1.ready !== true ||
       input.stage1.reason !== 'AUTONOMOUS_STAGE1_DISABLED_PLAN_READY' ||
+      !repoSlug(input.stage1.repository) || !positive(input.stage1.repositoryId) ||
       !dataObject(input.stage1.policy) ||
+      !repoSlug(input.stage1.policy.repository) ||
+      identity(input.stage1.policy.repository) !== identity(input.stage1.repository) ||
       input.stage1.policy?.mode !== 'disabled' ||
-      input.stage1.policy?.killSwitch !== true) {
+      input.stage1.policy?.killSwitch !== true ||
+      !token(input.stage1.billedAccountScope, 64) ||
+      !validPerProductAttribution(input.stage1.perProductAttribution) ||
+      !validBillingAttribution(input.stage1.billingAttribution)) {
     return denied(stage, 'STAGE1_DISABLED_PLAN_REQUIRED');
+  }
+  if (!repoSlug(input.goApproval.repository) ||
+      !positive(input.goApproval.repositoryId) ||
+      !repoSlug(input.goApproval.executionRepository) ||
+      !token(input.goApproval.billedAccountScope, 64) ||
+      !validPerProductAttribution(input.goApproval.perProductAttribution)) {
+    return denied(stage, 'AUTONOMOUS_STAGE2_INPUT_INVALID');
+  }
+  if (identity(input.goApproval.repository) !== identity(input.stage1.repository) ||
+      input.goApproval.repositoryId !== input.stage1.repositoryId ||
+      identity(input.goApproval.executionRepository) !== identity(input.stage1.repository)) {
+    return denied(stage, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH');
+  }
+  if (input.goApproval.billedAccountScope !== input.stage1.billedAccountScope ||
+      !exactDataEqual(input.goApproval.perProductAttribution, input.stage1.perProductAttribution)) {
+    return denied(stage, 'STAGE1_BUDGET_EVIDENCE_MISMATCH');
+  }
+  if (input.goApproval.targetStage !== 'live-autonomous-delivery') {
+    return denied(stage, 'STAGE2_LIVE_DELIVERY_TARGET_REQUIRED');
   }
   if (input.evidence.synthetic) return denied(stage, 'SYNTHETIC_STAGE2_EVIDENCE_FORBIDDEN');
   if (!input.evidence.durable) return denied(stage, 'DURABLE_OWNER_APPROVAL_REQUIRED');
