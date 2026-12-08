@@ -47,6 +47,8 @@ evidence is denied with a stable reason code.
   discovery: {
     repository: "example/consumer",
     repositoryId: 123,
+    headSha: "<same exact 40-hex evidence repository head>",
+    observedAtMs: 1799999999000,
     pinnedFactorySha: "<immutable 40-hex workflow SHA>",
     stackProfile: "baseline-95-90",
     mode: "existing-repository",
@@ -113,22 +115,33 @@ Coverage evidence is count-based: the complete component inventory and
 overall repository totals must match, and component and aggregate percentages
 are derived without rounding before the finite fractional policy floors are
 enforced. Existing-file inventories are path-only metadata and reject content
-objects. Closed historical issues and unreferenced closed milestones are
-skipped by the reused audits; open issues still must reference an open ready
-milestone, contain substantive entry, exit, and success sections, and reject
-placeholder-only values. Stage 0 milestone descriptions are bounded and parsed
-after a linear, read-only HTML-comment pass removes complete and unclosed
-comments while retaining newline boundaries; every required section must remain
-visible outside comments.
+objects. The discovery inventory observation must be fresh and no older than
+the verified repository-head observation, preventing a newer head from being
+paired with stale zero-overwrite path evidence. Optional documented branchless
+components use the shared `coverage-evidence` shape: each exact-head `0/0`
+report requires a substantive justification reviewed by an authorized
+non-bot reviewer, while line counts and repository totals remain enforced.
+
+Closed historical issues and unreferenced closed milestones are skipped by
+the reused audits. Every open issue and milestone must be substantive:
+placeholder, HTML-entity-only, markup-only, `TBD.`, `N/A.`, and pending values
+do not count. Markdown and visible HTML headings, inline-fence formatting,
+trailing colons, aliases, comments, and nested heading sections are normalized
+by the shared readiness parsers. Denials retain every open-milestone finding,
+remediation item, and failing milestone ID. When `backlogDiscovery` is present,
+its milestones and issues must exactly match the audited inventory and every
+prioritized issue must remain ready.
 
 Budget evidence must bind to the repository and repository ID, identify the
 trusted consumer owner account scope, preserve repository-level attribution
 for Actions, storage, sandbox, and AI-credit meters, and include both
 account-level hard-stop evidence and a fresh hard-stop receipt. Included usage
-may be non-zero, but incremental billed usage must remain zero. Zero `gh-aw`
-soft caps alone are not billing proof. Nested discovery identity and budget
-values are canonicalized as hook-free data before normalization, so malformed,
-proxied, or accessor-backed values are denied without invoking hooks.
+may be non-zero, but incremental billed usage must remain zero. Positive
+`gh-aw` soft caps alone are not billing proof, and both the fixed verifier
+window and caller-supplied `maxAgeMs` apply to the hard-stop observation.
+Nested discovery identity and budget values are canonicalized as hook-free
+data before normalization, so malformed, proxied, or accessor-backed values
+are denied without invoking hooks.
 
 ## Stage 1 disabled-at-rest plan
 
@@ -169,7 +182,8 @@ case-insensitive `.yml` and `.yaml` spellings, including directory collisions.
 
 - `enabled: false`.
 - `safeOutputs.staged: true`.
-- `maxAiCredits: 0` and `maxDailyAiCredits: 0`.
+- positive, bounded `maxAiCredits: 100` and
+  `maxDailyAiCredits: 1000` soft caps accepted by cloud-agent admission.
 - Read-only `contents: read` and `issues: read` discovery.
 - A distinct write/PR job, disabled by default, owner-approved, and gated
   after threat scanning.
@@ -177,7 +191,10 @@ case-insensitive `.yml` and `.yaml` spellings, including directory collisions.
   forwarded to the write job.
 
 `verifyGhAwOnboardingContract` rejects any deviation. It verifies a contract;
-it does not create, compile, enable, or dispatch a workflow.
+it requires the distinct canonical `stage-0-discovery` and
+`stage-1-reviewable-pr` job names and does not create, compile, enable, or
+dispatch a workflow. Soft caps are not proof of billing safety; the separate
+verified account-level `$0` overage hard stop remains mandatory.
 
 ## Stage 2 remains an offline owner gate
 

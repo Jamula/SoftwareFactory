@@ -5205,7 +5205,7 @@ test('readiness prose ignores code and formatted placeholders without hiding rea
     `${'~'.repeat(16_000)}\u2028example\n${sections('Fake', 'Fake', 'Fake')}`
   ]) {
     const result = audit(body);
-    assert.deepEqual(result.issueFindings[0].reasons, allMissing);
+    assert.deepEqual(result.issueFindings[0].reasons, allMissing, body.slice(0, 80));
     assert.equal(result.milestoneFindings[0].reasons.length, 3);
   }
   const realAfterFence = `~~~html <!--\n<!--\n~~~\n${sections('Ready', 'Done', 'Success')}`;
@@ -5214,7 +5214,7 @@ test('readiness prose ignores code and formatted placeholders without hiding rea
   assert.equal(audit(`<!-- hidden\n--> ${sections('Ready', 'Done', 'Success')}`).ready, true);
   const acceptance = sections('Ready', 'Done', 'Success', 'Acceptance Criteria');
   const aliasAudit = audit(acceptance);
-  assert.deepEqual(aliasAudit.milestoneFindings[0].reasons, ['MILESTONE_MISSING_EXIT_CRITERIA']);
+  assert.equal(aliasAudit.milestoneFindings[0].ready, true);
   assert.equal(aliasAudit.issueFindings[0].ready, true);
   const longHeading = `## Entry Criteria${':'.repeat(16_000)}\nReady\n## ${' '.repeat(16_000)}\n`;
   assert.equal(audit(longHeading).issueFindings[0].ready, false);

@@ -1,6 +1,10 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
 import { evaluate, validPolicy } from './core.mjs';
+import {
+  hasSubstantiveIssueReadinessContent,
+  normalizeIssueReadinessHeading
+} from './issue-event.mjs';
 
 export const CONSUMER_CONTRACT_VERSION = 1;
 export const FACTORY_REPOSITORY = 'Jamula/SoftwareFactory';
@@ -2211,10 +2215,9 @@ const READINESS_HEADING_MAP = Object.freeze(
     'success criteria': 'success'
   })
 );
-const PLACEHOLDER_CRITERIA = /^(?:tbd|todo|n\/a|none|pending|no response|\.{2,}|-+)$/i;
-
-const parseReadinessSections = (markdown, allowAcceptance = true) => {
+const parseReadinessSections = markdown => {
   const found = { entry: false, exit: false, success: false };
+  const collected = { entry: [], exit: [], success: [] };
   if (typeof markdown !== 'string' || markdown.length === 0) return found;
   let inFence = false;
   let inComment = false;
@@ -2230,7 +2233,7 @@ const parseReadinessSections = (markdown, allowAcceptance = true) => {
       else break;
       if (indent >= 4) break;
     }
-    if (indent >= 4 && !inComment) continue;
+    if (indent >= 4 && !inComment && !rawLine.trimStart().startsWith('<!--')) continue;
 
     const fenceLine = rawLine.trim();
     const markerChar = fenceLine[0];
@@ -2279,20 +2282,20 @@ const parseReadinessSections = (markdown, allowAcceptance = true) => {
     }
     if (indent >= 4) continue;
     const trimmed = line.trim();
-    if (/^<(?:[a-zA-Z/?!])/.test(trimmed)) {
-      return { entry: false, exit: false, success: false };
-    }
-    let level = 0;
-    while (level < trimmed.length && trimmed[level] === '#') level += 1;
-    if (level > 0 && level <= 6 && /\s/.test(trimmed[level] ?? '')) {
-      let end = trimmed.length;
-      while (end > level && trimmed[end - 1] === '#') end -= 1;
-      while (end > level && /\s/.test(trimmed[end - 1])) end -= 1;
-      while (end > level && trimmed[end - 1] === ':') end -= 1;
-      const key = trimmed.slice(level, end).trim().replace(/\s+/g, ' ').toLowerCase();
-      const matched = !allowAcceptance && key.includes('acceptance')
-        ? undefined
-        : READINESS_HEADING_MAP[key];
+    const markdownHeading = /^ {0,3}(#{1,6})[ \t]+/.exec(trimmed);
+    const htmlHeading = /^ {0,3}<h([1-6])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>\s*:?\s*$/i
+      .exec(trimmed);
+    if (markdownHeading || htmlHeading) {
+      const level = markdownHeading ? markdownHeading[1].length : Number(htmlHeading[1]);
+      let heading = markdownHeading
+        ? trimmed.slice(markdownHeading[0].length).trimEnd()
+        : htmlHeading[2];
+      let end = heading.length;
+      while (end > 0 && heading[end - 1] === '#') end -= 1;
+      while (end > 0 && /\s/.test(heading[end - 1])) end -= 1;
+      while (end > 0 && heading[end - 1] === ':') end -= 1;
+      const key = normalizeIssueReadinessHeading(heading.slice(0, end)).toLowerCase();
+      const matched = READINESS_HEADING_MAP[key];
       if (matched !== undefined) {
         activeSection = matched;
         activeLevel = level;
@@ -2305,20 +2308,11 @@ const parseReadinessSections = (markdown, allowAcceptance = true) => {
     if (activeSection === null || trimmed.length === 0 || /^[-*_]{3,}$/.test(trimmed)) {
       continue;
     }
-    const content = trimmed
-      .replace(/^(?:>\s*)+/, '')
-      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
-      .replace(/^\[[ xX]\]\s*/, '')
-      .trim();
-    let start = 0;
-    let end = content.length;
-    while (start < end && '*_~` '.includes(content[start])) start += 1;
-    while (end > start && '*_~` '.includes(content[end - 1])) end -= 1;
-    const normalized = content.slice(start, end).trim();
-    if (normalized.length > 0 && !PLACEHOLDER_CRITERIA.test(normalized)) {
-      found[activeSection] = true;
-    }
+    collected[activeSection].push(trimmed);
   }
+  found.entry = hasSubstantiveIssueReadinessContent(collected.entry);
+  found.exit = hasSubstantiveIssueReadinessContent(collected.exit);
+  found.success = hasSubstantiveIssueReadinessContent(collected.success);
   return found;
 };
 
@@ -2411,7 +2405,7 @@ export function auditOnboardingIssuesAndMilestones(auditInput) {
       closedMilestonesSkipped += 1;
       continue;
     }
-    const sections = parseReadinessSections(Object.hasOwn(m, 'description') ? m.description : null, false);
+    const sections = parseReadinessSections(Object.hasOwn(m, 'description') ? m.description : null);
     const reasons = [];
     if (!sections.entry) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_ENTRY_CRITERIA);
     if (!sections.exit) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_EXIT_CRITERIA);

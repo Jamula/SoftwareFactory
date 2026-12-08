@@ -5,6 +5,7 @@ import {
   evaluateConsumerGoApproval
 } from '../engineering-factory/consumer-onboarding.mjs';
 import {verifyHardStopReceipt} from '../engineering-factory/budget.mjs';
+import {MAX_CREDIT_COUNT} from '../engineering-factory/cloud-agent-admission.mjs';
 import {coverageEvidence} from '../engineering-factory/coverage-evidence.mjs';
 import {auditRepositoryIssueReadiness} from '../engineering-factory/issue-event.mjs';
 
@@ -20,8 +21,8 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
   enabled: false,
   safeOutputs: Object.freeze({
     staged: true,
-    maxAiCredits: 0,
-    maxDailyAiCredits: 0
+    maxAiCredits: 100,
+    maxDailyAiCredits: 1_000
   }),
   discoveryJob: Object.freeze({
     name: 'stage-0-discovery',
@@ -54,6 +55,7 @@ const MAX_COVERAGE_REPORTS = 250;
 const MAX_COMPONENT_COVERAGE_COUNT = 100_000_000;
 const MAX_REPOSITORY_COVERAGE_COUNT =
   MAX_COVERAGE_REPORTS * MAX_COMPONENT_COVERAGE_COUNT;
+const MAX_GHAW_SOFT_CAP_CREDITS = MAX_CREDIT_COUNT;
 const TRUSTED_BILLED_ACCOUNT_SCOPE = 'consumer-repo-owner-account';
 const PROTECTED_PREFIXES = Object.freeze([
   '.github/workflows',
@@ -216,6 +218,9 @@ const repoSlug = value => typeof value === 'string' && value.length <= 200 &&
   !value.includes('..') && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value);
 const token = (value, max = 120) => typeof value === 'string' &&
   value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);
+const branchName = value => token(value, 120) &&
+  /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
+  !value.includes('..') && !value.includes('//') && !value.endsWith('/');
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const time = value => Number.isSafeInteger(value) && value >= 0;
 const sha40 = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -347,7 +352,7 @@ function validCoverageEvidence(value) {
   return exact(value, [
     'repository', 'repositoryId', 'headSha', 'expectedComponents',
     'coverageReports', 'overall', 'observedAtMs'
-  ]) &&
+  ], ['branchless']) &&
     repoSlug(value.repository) && positive(value.repositoryId) && sha40(value.headSha) &&
     denseArray(value.expectedComponents, MAX_COVERAGE_REPORTS) &&
     value.expectedComponents.length > 0 &&
@@ -370,7 +375,7 @@ function validEvidence(stage0) {
       ]) ||
       !repoSlug(evidence.repository.repository) ||
       !positive(evidence.repository.repositoryId) ||
-      !token(evidence.repository.defaultBranch, 100) ||
+      !branchName(evidence.repository.defaultBranch) ||
       !sha40(evidence.repository.headSha) ||
       typeof evidence.repository.ownerAuthorized !== 'boolean' ||
       typeof evidence.repository.inventoryComplete !== 'boolean' ||
@@ -381,9 +386,10 @@ function validEvidence(stage0) {
       ]) ||
       !repoSlug(evidence.ruleset.repository) ||
       !positive(evidence.ruleset.repositoryId) ||
-      !token(evidence.ruleset.defaultBranch, 100) ||
+      !branchName(evidence.ruleset.defaultBranch) ||
       typeof evidence.ruleset.inventoryComplete !== 'boolean' ||
       !validCheckList(evidence.ruleset.requiredChecks) ||
+      evidence.ruleset.requiredChecks.length === 0 ||
       !denseArray(evidence.ruleset.reviewers, 32) ||
       !evidence.ruleset.reviewers.every(item => token(item, 80)) ||
       typeof evidence.ruleset.formalApprovedReview !== 'boolean' ||
@@ -420,9 +426,12 @@ function validEvidence(stage0) {
       !Number.isSafeInteger(evidence.budget.incrementalUsdCents) ||
       evidence.budget.incrementalUsdCents < 0 ||
       !Number.isSafeInteger(evidence.budget.maxAiCredits) ||
-      evidence.budget.maxAiCredits < 0 ||
+      evidence.budget.maxAiCredits <= 0 ||
+      evidence.budget.maxAiCredits > MAX_GHAW_SOFT_CAP_CREDITS ||
       !Number.isSafeInteger(evidence.budget.maxDailyAiCredits) ||
-      evidence.budget.maxDailyAiCredits < 0 ||
+      evidence.budget.maxDailyAiCredits <= 0 ||
+      evidence.budget.maxDailyAiCredits > MAX_GHAW_SOFT_CAP_CREDITS ||
+      evidence.budget.maxDailyAiCredits < evidence.budget.maxAiCredits ||
       !time(evidence.budget.observedAtMs) ||
       !exact(evidence.privacy, [
         'repositoryId', 'metadataOnly', 'privateDataExported',
@@ -439,7 +448,9 @@ function validEvidence(stage0) {
 
 function firstEvidenceFailure(stage0) {
   const {repository: repo, ruleset, issues, coverage, budget, privacy} = stage0.evidence;
-  for (const record of [repo, ruleset, issues, coverage, budget, privacy]) {
+  for (const record of [
+    stage0.discovery, repo, ruleset, issues, coverage, budget, privacy
+  ]) {
     if (!isFresh(record.observedAtMs, stage0.nowMs, stage0.maxAgeMs)) return 'STALE_ONBOARDING_EVIDENCE';
   }
   if (identity(repo.repository) !== identity(stage0.repository) ||
@@ -469,11 +480,15 @@ function firstEvidenceFailure(stage0) {
   if (!repo.inventoryComplete || !ruleset.inventoryComplete || !issues.inventoryComplete) {
     return 'DISCOVERY_INVENTORY_INCOMPLETE';
   }
+  if (stage0.discovery.headSha !== repo.headSha) return 'DISCOVERY_HEAD_MISMATCH';
+  if (stage0.discovery.observedAtMs < repo.observedAtMs) {
+    return 'DISCOVERY_INVENTORY_STALE';
+  }
   if (repo.defaultBranch !== ruleset.defaultBranch) return 'RULESET_BRANCH_MISMATCH';
   const discovered = stage0.discovery.discoveredRepository;
-  if (dataObject(discovered) && token(discovered.defaultBranch, 100) &&
+  if (dataObject(discovered) &&
       (discovered.defaultBranch !== repo.defaultBranch ||
-        discovered.defaultBranch !== ruleset.defaultBranch)) {
+       discovered.defaultBranch !== ruleset.defaultBranch)) {
     return 'DISCOVERY_BRANCH_MISMATCH';
   }
   if (!ruleset.formalApprovedReview || !ruleset.strictUpToDate || !ruleset.squashMergeQueue) {
@@ -505,9 +520,11 @@ function firstEvidenceFailure(stage0) {
   }
   if (!budget.includedOnly || !budget.overageDisabled || !budget.authorityVerified ||
       !budget.hardStopEnforced || budget.incrementalUsdCents !== 0 ||
-      budget.maxAiCredits !== 0 || budget.maxDailyAiCredits !== 0 ||
       accounting.aiCredits.incrementalBilledUsdCents !== 0) {
     return 'ZERO_DOLLAR_BUDGET_REQUIRED';
+  }
+  if (!isFresh(budget.hardStopReceipt.observedMs, stage0.nowMs, stage0.maxAgeMs)) {
+    return 'STALE_HARD_STOP_RECEIPT';
   }
   const hardStop = verifyHardStopReceipt(budget.hardStopReceipt, stage0.nowMs);
   if (!hardStop.valid) return hardStop.reason;
@@ -516,80 +533,6 @@ function firstEvidenceFailure(stage0) {
     return 'PRIVACY_ISOLATION_REQUIRED';
   }
   return null;
-}
-
-const placeholderReadiness =
-  /^(?:no response|n\/a|na|none|tbd|to be determined|todo|pending|pending review|placeholder|not provided|not yet defined|coming soon|fill in(?: later)?|add details later|\.{2,}|-+)(?:\s*\([^)]*\))?[.!:;,]*$/i;
-const readinessHeadingMap = new Map([
-  ['entry criteria', 'entry criteria'],
-  ['exit criteria', 'exit criteria'],
-  ['acceptance criteria', 'exit criteria'],
-  ['exit / acceptance criteria', 'exit criteria'],
-  ['exit & acceptance criteria', 'exit criteria'],
-  ['success metrics', 'success metrics'],
-  ['what success looks like', 'success metrics'],
-  ['what success looks like / success metrics', 'success metrics'],
-  ['success criteria', 'success metrics']
-]);
-
-const MAX_MILESTONE_DESCRIPTION_LENGTH = 65_536;
-
-function stripHtmlComments(description) {
-  if (typeof description !== 'string' ||
-      description.length > MAX_MILESTONE_DESCRIPTION_LENGTH) {
-    return null;
-  }
-  const visible = [];
-  let inComment = false;
-  for (let index = 0; index < description.length;) {
-    if (inComment) {
-      if (description.startsWith('-->', index)) {
-        inComment = false;
-        index += 3;
-      } else {
-        if (description[index] === '\r' || description[index] === '\n') {
-          visible.push(description[index]);
-        }
-        index += 1;
-      }
-    } else if (description.startsWith('<!--', index)) {
-      inComment = true;
-      index += 4;
-    } else {
-      visible.push(description[index]);
-      index += 1;
-    }
-  }
-  return visible.join('');
-}
-
-function substantiveMilestoneDescription(description) {
-  const visibleDescription = stripHtmlComments(description);
-  if (visibleDescription === null) return false;
-  const sections = new Map([
-    ['entry criteria', false],
-    ['exit criteria', false],
-    ['success metrics', false]
-  ]);
-  let active = null;
-  for (const rawLine of visibleDescription.split(/\r\n?|\n/)) {
-    const heading = /^ {0,3}#{1,4}\s+(.+?)\s*$/.exec(rawLine)?.[1]?.trim().toLowerCase();
-    if (heading) {
-      active = readinessHeadingMap.get(heading) ?? null;
-      continue;
-    }
-    if (active === null) continue;
-    const content = rawLine.trim()
-      .replace(/^(?:>\s*)+/, '')
-      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
-      .replace(/^\[[ xX]\]\s*/, '')
-      .replace(/^[*_~`]+|[*_~`]+$/g, '')
-      .trim();
-    if (/[\p{L}\p{N}]/u.test(content) && !placeholderReadiness.test(content)) {
-      sections.set(active, true);
-    }
-  }
-  return [...sections.values()].every(Boolean);
 }
 
 function issueReadinessInput(issues, milestones) {
@@ -608,6 +551,67 @@ function issueReadinessInput(issues, milestones) {
             : {number: milestone.number, title: milestone.title, state: milestone.state};
         })()
   }));
+}
+
+function auditedMilestoneProjection(item) {
+  const projected = {
+    number: item.number,
+    title: item.title,
+    state: item.state
+  };
+  for (const field of ['description', 'openIssues', 'closedIssues', 'dueOn']) {
+    if (Object.hasOwn(item, field)) projected[field] = item[field];
+  }
+  return projected;
+}
+
+function auditedIssueProjection(item) {
+  const projected = {
+    number: item.number,
+    title: item.title,
+    state: item.state
+  };
+  for (const field of ['milestoneNumber', 'body']) {
+    if (Object.hasOwn(item, field)) projected[field] = item[field];
+  }
+  return projected;
+}
+
+function compareAuditedInventory(left, right, project) {
+  if (!denseArray(left, 256) || !denseArray(right, 256)) return false;
+  const canonical = items => [...items]
+    .map(project)
+    .sort((a, b) => a.number - b.number);
+  return exactDataEqual(canonical(left), canonical(right));
+}
+
+function backlogBindingFailure(discovery, audited, plan, milestoneAudit, readiness) {
+  if (!Object.hasOwn(discovery, 'backlogDiscovery')) return null;
+  const backlog = discovery.backlogDiscovery;
+  if (!dataObject(backlog) ||
+      !compareAuditedInventory(
+        backlog.milestones, audited.milestones, auditedMilestoneProjection
+      ) ||
+      !compareAuditedInventory(
+        backlog.issues, audited.issues, auditedIssueProjection
+      )) {
+    return 'BACKLOG_DISCOVERY_INVENTORY_MISMATCH';
+  }
+  const milestoneReady = new Map(
+    milestoneAudit.milestoneFindings.map(finding => [finding.number, finding.ready])
+  );
+  const issueReady = new Map(
+    readiness.results.map(finding => [finding.number, finding.ready])
+  );
+  const prioritized = plan.backlogPlan?.eligibleIssues;
+  if (!denseArray(prioritized, 256) ||
+      prioritized.some(issue =>
+        issueReady.get(issue.number) !== true ||
+        (issue.milestoneNumber !== undefined &&
+          milestoneReady.get(issue.milestoneNumber) !== true))) {
+    return 'PRIORITIZED_ISSUE_NOT_READY';
+  }
+  return null;
 }
 
 export function evaluateAutonomousStage0(input) {
@@ -631,13 +635,21 @@ export function evaluateAutonomousStage0(input) {
   if (!positive(input.discovery.repositoryId)) {
     return denied(stage, 'DISCOVERY_REPOSITORY_ID_INVALID');
   }
+  if (!sha40(input.discovery.headSha)) {
+    return denied(stage, 'DISCOVERY_HEAD_INVALID');
+  }
+  if (!time(input.discovery.observedAtMs)) {
+    return denied(stage, 'DISCOVERY_OBSERVED_AT_INVALID');
+  }
   if (Object.hasOwn(input.discovery, 'existingFiles') &&
       !pathInventory(input.discovery.existingFiles)) {
     return denied(stage, 'EXISTING_FILES_INVALID');
   }
   if (Object.hasOwn(input.discovery, 'discoveredRepository')) {
     const discovered = input.discovery.discoveredRepository;
-    if (!dataObject(discovered, 32) || !pathInventory(discovered.existingFiles)) {
+    if (!dataObject(discovered, 32) ||
+        !branchName(discovered.defaultBranch) ||
+        !pathInventory(discovered.existingFiles)) {
       return denied(stage, 'DISCOVERED_REPOSITORY_INVALID');
     }
   }
@@ -657,10 +669,6 @@ export function evaluateAutonomousStage0(input) {
     mutateConsumerMilestones: false
   });
   if (!milestoneAudit.valid) return denied(stage, milestoneAudit.reason);
-  if (auditInput.milestones.some(milestone =>
-    milestone.state === 'open' && !substantiveMilestoneDescription(milestone.description))) {
-    return denied(stage, 'MILESTONE_READINESS_DESCRIPTION_INVALID');
-  }
   const readiness = auditRepositoryIssueReadiness(
     issueReadinessInput(
       auditInput.issues.filter(issue => issue.state === 'open'),
@@ -669,13 +677,21 @@ export function evaluateAutonomousStage0(input) {
   );
   if (!readiness.valid) return denied(stage, readiness.reason);
   if (!milestoneAudit.ready || !readiness.ready) {
+    const failingMilestoneIds = milestoneAudit.milestoneFindings
+      .filter(finding => !finding.ready)
+      .map(finding => finding.number);
     return denied(stage, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND', {
       issueMilestoneAudit: milestoneAudit,
-      repositoryIssueReadiness: readiness
+      repositoryIssueReadiness: readiness,
+      failingMilestoneIds: Object.freeze(failingMilestoneIds),
+      remediationItems: milestoneAudit.remediationItems
     });
   }
 
-  const plan = buildReadOnlyOnboardingPlan(input.discovery);
+  const planningDiscovery = {...input.discovery};
+  delete planningDiscovery.headSha;
+  delete planningDiscovery.observedAtMs;
+  const plan = buildReadOnlyOnboardingPlan(planningDiscovery);
   if (!plan.valid) return denied(stage, plan.reason, {
     discoveryBlockers: plan.blockers,
     conflicts: plan.conflicts
@@ -683,19 +699,42 @@ export function evaluateAutonomousStage0(input) {
   if (!dataObject(input.discovery.discoveredRepository)) {
     return denied(stage, 'DISCOVERED_REPOSITORY_REQUIRED');
   }
-  const coverage = input.evidence.coverage;
-  const coverageResult = coverageEvidence(coverage.headSha, coverage.expectedComponents,
-    coverage.coverageReports, {
-      repository: input.repository,
-      lineMin: plan.policy.coverage.line,
-      branchMin: plan.policy.coverage.branch
+  const backlogFailure = backlogBindingFailure(
+    input.discovery, auditInput, plan, milestoneAudit, readiness
+  );
+  if (backlogFailure !== null) {
+    return denied(stage, backlogFailure, {
+      issueMilestoneAudit: milestoneAudit,
+      repositoryIssueReadiness: readiness,
+      backlogPlan: plan.backlogPlan
     });
+  }
+  const coverage = input.evidence.coverage;
+  const coveragePolicy = {
+    repository: input.repository,
+    lineMin: plan.policy.coverage.line,
+    branchMin: plan.policy.coverage.branch,
+    ...(Object.hasOwn(coverage, 'branchless')
+      ? {branchless: coverage.branchless}
+      : {})
+  };
+  const coverageResult = coverageEvidence(coverage.headSha, coverage.expectedComponents,
+    coverage.coverageReports, coveragePolicy);
   if (!coverageResult.valid ||
       coverageResult.lines !== coverage.overall.lines ||
       coverageResult.lineTotal !== coverage.overall.lineTotal ||
       coverageResult.branches !== coverage.overall.branches ||
       coverageResult.branchTotal !== coverage.overall.branchTotal) {
     return denied(stage, 'COVERAGE_GATE_WEAKENED');
+  }
+  if (Object.hasOwn(coverage, 'branchless') &&
+      coverage.branchless.some(entry => {
+        const reviewer = entry.reviewedBy.toLowerCase();
+        return reviewer.endsWith('[bot]') ||
+          !input.evidence.ruleset.reviewers.some(expected =>
+            identity(expected) === reviewer);
+      })) {
+    return denied(stage, 'BRANCHLESS_REVIEW_UNVERIFIED');
   }
   if (rulesetChecksMissing(input.evidence.ruleset.requiredChecks, plan.policy.checks)) {
     return denied(stage, 'REQUIRED_CHECK_GATE_WEAKENED');
@@ -719,8 +758,8 @@ export function evaluateAutonomousStage0(input) {
     },
     budget: {
       incrementalUsdCents: 0,
-      maxAiCredits: 0,
-      maxDailyAiCredits: 0,
+      maxAiCredits: input.evidence.budget.maxAiCredits,
+      maxDailyAiCredits: input.evidence.budget.maxDailyAiCredits,
       billedAccountScope: input.evidence.budget.billedAccountScope
     },
     privacy: 'metadata-only-untrusted-input-isolated'
@@ -842,12 +881,20 @@ export function planAutonomousStage1Wiring(input) {
   }
   const replayEvidence = replay.evaluationInput.evidence;
   for (const record of [
-    replayEvidence.repository, replayEvidence.ruleset, replayEvidence.issues,
+    replay.evaluationInput.discovery, replayEvidence.repository,
+    replayEvidence.ruleset, replayEvidence.issues,
     replayEvidence.coverage, replayEvidence.budget, replayEvidence.privacy
   ]) {
     if (!isFresh(record.observedAtMs, evaluationNowMs, replay.evaluationInput.maxAgeMs)) {
       return denied(stage, 'STALE_ONBOARDING_EVIDENCE');
     }
+  }
+  if (!isFresh(
+    replayEvidence.budget.hardStopReceipt.observedMs,
+    evaluationNowMs,
+    replay.evaluationInput.maxAgeMs
+  )) {
+    return denied(stage, 'STALE_HARD_STOP_RECEIPT');
   }
   const currentHardStop = verifyHardStopReceipt(
     replayEvidence.budget.hardStopReceipt, evaluationNowMs
@@ -1005,15 +1052,23 @@ export function verifyGhAwOnboardingContract(input) {
   }
   if (input.enabled) return denied(stage, 'GHAW_WORKFLOW_MUST_DEFAULT_OFF');
   if (!input.safeOutputs.staged) return denied(stage, 'SAFE_OUTPUTS_STAGING_REQUIRED');
-  if (input.safeOutputs.maxAiCredits !== 0 ||
-      input.safeOutputs.maxDailyAiCredits !== 0) {
-    return denied(stage, 'ZERO_DOLLAR_AI_CREDIT_CAP_REQUIRED');
+  if (input.safeOutputs.maxAiCredits <= 0 ||
+      input.safeOutputs.maxAiCredits > MAX_GHAW_SOFT_CAP_CREDITS ||
+      input.safeOutputs.maxDailyAiCredits <= 0 ||
+      input.safeOutputs.maxDailyAiCredits > MAX_GHAW_SOFT_CAP_CREDITS ||
+      input.safeOutputs.maxDailyAiCredits < input.safeOutputs.maxAiCredits) {
+    return denied(stage, 'GHAW_SOFT_CAPS_INVALID');
   }
   if (!permissionsMatch(input.discoveryJob.permissions, expected.discoveryJob.permissions) ||
       input.discoveryJob.mutations || !input.discoveryJob.receivesUntrustedInput) {
     return denied(stage, 'READ_ONLY_DISCOVERY_JOB_REQUIRED');
   }
-  if (!input.writeJob.separateFromDiscovery || input.writeJob.enabled ||
+  if (input.discoveryJob.name !== expected.discoveryJob.name) {
+    return denied(stage, 'GHAW_DISCOVERY_JOB_NAME_INVALID');
+  }
+  if (input.writeJob.name !== expected.writeJob.name ||
+      input.writeJob.name === input.discoveryJob.name ||
+      !input.writeJob.separateFromDiscovery || input.writeJob.enabled ||
       !input.writeJob.requiresOwnerApproval || !input.writeJob.runsAfterThreatScan ||
       !permissionsMatch(input.writeJob.permissions, expected.writeJob.permissions)) {
     return denied(stage, 'SAFE_OUTPUT_WRITE_JOB_SEPARATION_REQUIRED');
@@ -1032,8 +1087,8 @@ export function verifyGhAwOnboardingContract(input) {
     mutatesGitHub: false,
     defaultEnabled: false,
     staged: true,
-    maxAiCredits: 0,
-    maxDailyAiCredits: 0,
+    maxAiCredits: input.safeOutputs.maxAiCredits,
+    maxDailyAiCredits: input.safeOutputs.maxDailyAiCredits,
     readWriteSeparated: true,
     untrustedInputIsolated: true
   });

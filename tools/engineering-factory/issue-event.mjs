@@ -340,13 +340,18 @@ async function reconcileIssueTriggerCore(env, options, forceAutonomous) {
 
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 const BODY_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
-const EMPTY_PLACEHOLDER_RE = /^(?:no response|n\/a|na|none|tbd|todo|pending|placeholder|\.+|-+)$/i;
+const EMPTY_PLACEHOLDER_RE =
+  /^(?:no response|n\/a|na|none|tbd|to be determined|todo|pending(?: review)?|placeholder|not provided|not yet defined|coming soon|fill in(?: later)?|add details later|\.{2,}|-+)(?:\s*\([^)]*\))?(?:[.!:;,…-]*)$/iu;
 const READINESS_HEADING_MAP = new Map([
   ['entry criteria', 'entryCriteria'],
   ['exit criteria', 'exitCriteria'],
   ['acceptance criteria', 'exitCriteria'],
+  ['exit / acceptance criteria', 'exitCriteria'],
+  ['exit & acceptance criteria', 'exitCriteria'],
   ['what success looks like', 'successMetrics'],
-  ['success metrics', 'successMetrics']
+  ['success metrics', 'successMetrics'],
+  ['what success looks like / success metrics', 'successMetrics'],
+  ['success criteria', 'successMetrics']
 ]);
 const READINESS_OPTION_KEYS = new Set(['maxBodyBytes']);
 const AUDIT_OPTION_KEYS = new Set(['maxBodyBytes', 'maxIssues']);
@@ -418,19 +423,59 @@ function stripHtmlCommentsFromLine(rawLine, inComment) {
   return {line: out, inComment: inside};
 }
 
-function hasSubstantiveContent(lines) {
+function decodeReadinessEntity(match, body) {
+  if (body[0] !== '#') {
+    const spaces = new Set(['nbsp', 'ensp', 'emsp', 'thinsp', 'tab', 'newline']);
+    if (spaces.has(body.toLowerCase())) return ' ';
+    if (body.toLowerCase() === 'colon') return ':';
+    if (body.toLowerCase() === 'sol') return '/';
+    if (body.toLowerCase() === 'amp') return '&';
+    if (body.toLowerCase() === 'lt') return '<';
+    if (body.toLowerCase() === 'gt') return '>';
+    return ' ';
+  }
+  const radix = body[1]?.toLowerCase() === 'x' ? 16 : 10;
+  const digits = body.slice(radix === 16 ? 2 : 1);
+  const codePoint = Number.parseInt(digits, radix);
+  if (!Number.isSafeInteger(codePoint) || codePoint <= 0 || codePoint > 0x10ffff) return ' ';
+  const decoded = String.fromCodePoint(codePoint);
+  return /[\u0000-\u001f\u007f-\u009f]/u.test(decoded) ? ' ' : decoded;
+}
+
+export function normalizeIssueReadinessMarkup(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    .replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<[^<>]*>/g, tag =>
+      /^<[a-z][a-z0-9+.-]{1,31}:[^<>\s]*>$/i.test(tag) ||
+      /^<[^<>\s@]+@[^<>\s@]+>$/.test(tag) ? tag : ' ')
+    .replace(/&(#x[\da-f]+|#\d+|[a-z][a-z0-9]*);?/gi, decodeReadinessEntity)
+    .replace(/[\p{Cf}\uFE00-\uFE0F]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeIssueReadinessHeading(value) {
+  return normalizeIssueReadinessMarkup(value)
+    .replace(/^[*_~`\s]+|[*_~`\s]+$/g, '')
+    .replace(/:{1,}\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function hasSubstantiveIssueReadinessContent(lines) {
+  if (!isDenseDataArray(lines, ISSUE_READINESS_MAX_BODY_BYTES)) {
+    return false;
+  }
   for (const rawLine of lines) {
-    const line = rawLine.trim();
+    if (typeof rawLine !== 'string') return false;
+    const line = normalizeIssueReadinessMarkup(rawLine);
     if (!line || /^#{1,6}\s/.test(line) || /^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) continue;
     let stripped = line
       .replace(/^(?:>\s*)+/, '')
       .replace(/^(?:[-*+]|\d+[.)])\s*/, '')
       .replace(/^\[[ xX]\]\s*/, '')
-      .replace(/<[^<>]*>/g, tag =>
-        /^<[a-z][a-z0-9+.-]{1,31}:[^<>\s]*>$/i.test(tag) ||
-        /^<[^<>\s@]+@[^<>\s@]+>$/.test(tag) ? tag : '')
-      .replace(/&(?:[a-z][a-z0-9]*|#x?[\da-f]+);?/gi, '')
-      .replace(/[\p{Cf}\uFE00-\uFE0F]/gu, '')
       .trim();
     let start = 0;
     let end = stripped.length;
@@ -482,10 +527,14 @@ function parseIssueReadinessSections(body) {
         continue;
       }
     }
-    const headingMatch = /^ {0,3}(#{1,4})[ \t]+/.exec(line);
-    if (headingMatch && !/[\r\u2028\u2029]/.test(line)) {
-      const level = headingMatch[1].length;
-      let heading = line.slice(headingMatch[0].length).trimEnd();
+    const markdownHeading = /^ {0,3}(#{1,4})[ \t]+/.exec(line);
+    const htmlHeading = /^ {0,3}<h([1-6])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>\s*:?\s*$/i
+      .exec(line);
+    if ((markdownHeading || htmlHeading) && !/[\r\u2028\u2029]/.test(line)) {
+      const level = markdownHeading ? markdownHeading[1].length : Number(htmlHeading[1]);
+      let heading = markdownHeading
+        ? line.slice(markdownHeading[0].length).trimEnd()
+        : htmlHeading[2];
       let end = heading.length;
       while (end > 0 && heading[end - 1] === '#') end--;
       if (end < heading.length && end > 0 && /[ \t]/.test(heading[end - 1])) {
@@ -494,10 +543,7 @@ function parseIssueReadinessSections(body) {
       end = heading.length;
       while (end > 0 && heading[end - 1] === ':') end--;
       heading = heading.slice(0, end);
-      const normalizedHeading = heading
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase();
+      const normalizedHeading = normalizeIssueReadinessHeading(heading).toLowerCase();
       const matchedSection = READINESS_HEADING_MAP.get(normalizedHeading) ?? null;
       if (matchedSection !== null) {
         activeSection = matchedSection;
@@ -513,9 +559,9 @@ function parseIssueReadinessSections(body) {
     }
   }
   return {
-    entryCriteria: hasSubstantiveContent(collected.entryCriteria),
-    exitCriteria: hasSubstantiveContent(collected.exitCriteria),
-    successMetrics: hasSubstantiveContent(collected.successMetrics)
+    entryCriteria: hasSubstantiveIssueReadinessContent(collected.entryCriteria),
+    exitCriteria: hasSubstantiveIssueReadinessContent(collected.exitCriteria),
+    successMetrics: hasSubstantiveIssueReadinessContent(collected.successMetrics)
   };
 }
 

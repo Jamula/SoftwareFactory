@@ -52,6 +52,8 @@ function stage0Fixture(profileName = 'baseline-95-90', overrides = {}) {
     discovery: {
       repository: REPOSITORY,
       repositoryId: REPOSITORY_ID,
+      headSha: HEAD,
+      observedAtMs: NOW - 1_000,
       pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
       stackProfile: profileName,
       mode: 'existing-repository',
@@ -172,8 +174,8 @@ function stage0Fixture(profileName = 'baseline-95-90', overrides = {}) {
         authorityVerified: true,
         hardStopEnforced: true,
         incrementalUsdCents: 0,
-        maxAiCredits: 0,
-        maxDailyAiCredits: 0,
+        maxAiCredits: 100,
+        maxDailyAiCredits: 1_000,
         observedAtMs: NOW - 600
       },
       privacy: {
@@ -250,13 +252,16 @@ function stage2Fixture() {
 test('Stage 0 deterministically evaluates metadata, readiness, zero spend, and privacy', () => {
   for (const profile of ['baseline-95-90', 'ios-webkit-97-90']) {
     const result = evaluateAutonomousStage0(stage0Fixture(profile));
-    assert.equal(result.valid, true);
+    assert.equal(result.valid, true, result.reason);
     assert.equal(result.ready, true);
     assert.equal(result.reason, 'AUTONOMOUS_STAGE0_READY');
     assert.equal(result.readOnly, true);
     assert.equal(result.offline, true);
     assert.equal(result.mutatesGitHub, false);
     assert.equal(result.incrementalSpendUsd, 0);
+    assert.ok(result.readinessReport.budget.maxAiCredits > 0);
+    assert.ok(result.readinessReport.budget.maxDailyAiCredits >=
+      result.readinessReport.budget.maxAiCredits);
     assert.equal(result.readinessReport.openIssuesAudited, 1);
     assert.equal(result.readinessReport.openMilestonesAudited, 1);
     assert.equal(result.discoveryPlan.policy.mode, 'disabled');
@@ -462,6 +467,73 @@ test('Stage 0 binds discovered default branch to verified repository and ruleset
   }
 });
 
+test('Stage 0 binds fresh exact-head discovery and zero-overwrite inventory observations', () => {
+  const cases = [
+    [
+      fixture => { delete fixture.discovery.headSha; },
+      'DISCOVERY_HEAD_INVALID'
+    ],
+    [
+      fixture => { delete fixture.discovery.observedAtMs; },
+      'DISCOVERY_OBSERVED_AT_INVALID'
+    ],
+    [
+      fixture => { fixture.discovery.headSha = 'b'.repeat(40); },
+      'DISCOVERY_HEAD_MISMATCH'
+    ],
+    [
+      fixture => { fixture.discovery.observedAtMs = NOW - 300_001; },
+      'STALE_ONBOARDING_EVIDENCE'
+    ],
+    [
+      fixture => {
+        fixture.discovery.observedAtMs = NOW - 2_000;
+        fixture.evidence.repository.observedAtMs = NOW - 1_000;
+      },
+      'DISCOVERY_INVENTORY_STALE'
+    ]
+  ];
+  for (const [mutate, reason] of cases) {
+    const fixture = stage0Fixture();
+    mutate(fixture);
+    assert.equal(evaluateAutonomousStage0(fixture).reason, reason);
+  }
+});
+
+test('Stage 0 compares every valid discovered branch length and rejects empty required checks', () => {
+  const longBranch = `release/${'a'.repeat(112)}`;
+  assert.equal(longBranch.length, 120);
+  const mismatchedLongBranch = stage0Fixture();
+  mismatchedLongBranch.discovery.discoveredRepository.defaultBranch = longBranch;
+  assert.equal(
+    evaluateAutonomousStage0(mismatchedLongBranch).reason,
+    'DISCOVERY_BRANCH_MISMATCH'
+  );
+
+  const verifiedLongBranch = stage0Fixture();
+  verifiedLongBranch.discovery.discoveredRepository.defaultBranch = longBranch;
+  verifiedLongBranch.evidence.repository.defaultBranch = longBranch;
+  verifiedLongBranch.evidence.ruleset.defaultBranch = longBranch;
+  assert.equal(
+    evaluateAutonomousStage0(verifiedLongBranch).valid,
+    true
+  );
+
+  const tooLong = stage0Fixture();
+  tooLong.discovery.discoveredRepository.defaultBranch = `${longBranch}a`;
+  assert.equal(
+    evaluateAutonomousStage0(tooLong).reason,
+    'DISCOVERED_REPOSITORY_INVALID'
+  );
+
+  const emptyChecks = stage0Fixture();
+  emptyChecks.evidence.ruleset.requiredChecks = [];
+  assert.equal(
+    evaluateAutonomousStage0(emptyChecks).reason,
+    'AUTONOMOUS_STAGE0_INPUT_INVALID'
+  );
+});
+
 test('Stage 0 requires hardened rules, exact-head coverage, and a verified zero-dollar budget', () => {
   for (const path of [
     'evidence.ruleset.formalApprovedReview',
@@ -484,15 +556,42 @@ test('Stage 0 requires hardened rules, exact-head coverage, and a verified zero-
     ['evidence.budget.overageDisabled', false],
     ['evidence.budget.authorityVerified', false],
     ['evidence.budget.hardStopEnforced', false],
-    ['evidence.budget.incrementalUsdCents', 1],
-    ['evidence.budget.maxAiCredits', 1],
-    ['evidence.budget.maxDailyAiCredits', 1]
+    ['evidence.budget.incrementalUsdCents', 1]
   ]) {
     assert.equal(
       evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {[path]: value})).reason,
       'ZERO_DOLLAR_BUDGET_REQUIRED'
     );
   }
+});
+
+test('Stage 0 treats bounded positive gh-aw caps as soft caps, not zero-spend proof', () => {
+  const fixture = stage0Fixture();
+  fixture.evidence.budget.maxAiCredits = 250;
+  fixture.evidence.budget.maxDailyAiCredits = 500;
+  assert.equal(evaluateAutonomousStage0(fixture).valid, true);
+
+  for (const [maxAiCredits, maxDailyAiCredits] of [
+    [0, 100],
+    [100, 0],
+    [500, 100],
+    [1_000_000_001, 1_000_000_001]
+  ]) {
+    const invalid = stage0Fixture();
+    invalid.evidence.budget.maxAiCredits = maxAiCredits;
+    invalid.evidence.budget.maxDailyAiCredits = maxDailyAiCredits;
+    assert.equal(
+      evaluateAutonomousStage0(invalid).reason,
+      'AUTONOMOUS_STAGE0_INPUT_INVALID'
+    );
+  }
+
+  const noHardStop = stage0Fixture();
+  noHardStop.evidence.budget.hardStopReceipt.hardStopEnforced = false;
+  assert.equal(
+    evaluateAutonomousStage0(noHardStop).reason,
+    'HARD_STOP_UNVERIFIED'
+  );
 });
 
 test('Stage 0 requires trusted account attribution and account-level zero-overage proof', () => {
@@ -627,13 +726,57 @@ test('Stage 0 reuses both onboarding and issue-readiness audits and rejects gaps
   assert.equal(evaluateAutonomousStage0(historicalMilestone).valid, true);
 });
 
+test('Stage 0 preserves complete milestone audit findings and exact failing IDs', () => {
+  const fixture = stage0Fixture();
+  fixture.evidence.issues.milestones[0].description = `## Entry Criteria
+- TBD.
+
+## Exit Criteria
+- reviewed wiring exists
+
+## What Success Looks Like
+- zero unauthorized mutations
+`;
+  fixture.evidence.issues.milestones.push({
+    number: 43,
+    title: 'Second incomplete milestone',
+    state: 'open',
+    description: `## Entry Criteria
+- inventory complete
+
+## Exit Criteria
+- reviewed wiring exists
+
+## What Success Looks Like
+- pending...
+`,
+    openIssues: 0,
+    closedIssues: 0
+  });
+  const result = evaluateAutonomousStage0(fixture);
+  assert.equal(result.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+  assert.deepEqual(result.failingMilestoneIds, [41, 43]);
+  assert.deepEqual(
+    result.remediationItems.map(item => [item.targetType, item.number]),
+    [['milestone', 41], ['milestone', 43]]
+  );
+  assert.deepEqual(
+    result.issueMilestoneAudit.milestoneFindings.map(finding => [
+      finding.number, finding.ready, finding.reasons
+    ]),
+    [
+      [41, false, ['MILESTONE_MISSING_ENTRY_CRITERIA']],
+      [43, false, ['MILESTONE_MISSING_SUCCESS_METRICS']]
+    ]
+  );
+});
+
 test('Stage 0 rejects absent or placeholder-only open milestone readiness sections', () => {
   const absent = stage0Fixture();
   absent.evidence.issues.milestones[0].description = null;
-  assert.equal(
-    evaluateAutonomousStage0(absent).reason,
-    'MILESTONE_READINESS_DESCRIPTION_INVALID'
-  );
+  const absentResult = evaluateAutonomousStage0(absent);
+  assert.equal(absentResult.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+  assert.deepEqual(absentResult.failingMilestoneIds, [41]);
 
   const placeholder = stage0Fixture();
   placeholder.evidence.issues.milestones[0].description = `## Entry Criteria
@@ -647,8 +790,67 @@ test('Stage 0 rejects absent or placeholder-only open milestone readiness sectio
 `;
   assert.equal(
     evaluateAutonomousStage0(placeholder).reason,
-    'MILESTONE_READINESS_DESCRIPTION_INVALID'
+    'ISSUE_MILESTONE_READINESS_GAPS_FOUND'
   );
+});
+
+test('Stage 0 rejects placeholder-only and markup-only open issue sections', () => {
+  for (const placeholder of [
+    'TBD.',
+    'N/A.',
+    'pending...',
+    '&nbsp;',
+    '<strong></strong>'
+  ]) {
+    const fixture = stage0Fixture();
+    fixture.evidence.issues.issues[0].body = `## Entry Criteria
+- Metadata inventory is complete
+
+## Exit Criteria
+- ${placeholder}
+
+## What Success Looks Like
+- Zero unauthorized mutations
+`;
+    const result = evaluateAutonomousStage0(fixture);
+    assert.equal(result.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND', placeholder);
+    assert.ok(
+      result.repositoryIssueReadiness.results[0].reasons.includes('MISSING_EXIT_CRITERIA'),
+      placeholder
+    );
+  }
+});
+
+test('Stage 0 accepts shared normalized heading, entity, fence, and nesting formats', () => {
+  const fixture = stage0Fixture();
+  fixture.evidence.issues.milestones[0].description = `<h2>**Entry&nbsp;Criteria:**</h2>
+- <strong>Metadata inventory is complete</strong>
+
+### Entry detail
+- Nested detail remains in the section
+
+## \`Exit & Acceptance Criteria:\`
+- Reviewed wiring exists
+
+#### Nested exit detail
+- Still part of the exit section
+
+## <span>What Success Looks Like</span>:
+- Zero unauthorized mutations
+`;
+  fixture.evidence.issues.issues[0].body = `<h2>\`Entry Criteria:\`</h2>
+- Metadata inventory is complete
+
+### Nested entry
+- Verified inventory
+
+## Exit / Acceptance Criteria:
+- Reviewed wiring exists
+
+## **What Success Looks Like / Success Metrics:**
+- Zero unauthorized mutations
+`;
+  assert.equal(evaluateAutonomousStage0(fixture).valid, true);
 });
 
 test('Stage 0 strips multiline comments without hiding visible section boundaries', () => {
@@ -678,7 +880,7 @@ test('Stage 0 strips multiline comments without hiding visible section boundarie
 `;
   assert.equal(
     evaluateAutonomousStage0(hiddenSections).reason,
-    'MILESTONE_READINESS_DESCRIPTION_INVALID'
+    'ISSUE_MILESTONE_READINESS_GAPS_FOUND'
   );
 });
 
@@ -718,7 +920,7 @@ test('Stage 0 strips unclosed comments and still requires every visible section'
 `;
   assert.equal(
     evaluateAutonomousStage0(hiddenSuccess).reason,
-    'MILESTONE_READINESS_DESCRIPTION_INVALID'
+    'ISSUE_MILESTONE_READINESS_GAPS_FOUND'
   );
 });
 
@@ -758,6 +960,53 @@ test('Stage 0 requires coherent count-based repository coverage evidence', () =>
   );
 });
 
+test('Stage 0 supports reviewed branchless components without weakening line gates', () => {
+  const fixture = stage0Fixture();
+  fixture.evidence.ruleset.reviewers.push('branchless-owner');
+  fixture.discovery.discoveredRepository.reviewers.push('branchless-owner');
+  fixture.evidence.coverage.coverageReports[0].branches = 0;
+  fixture.evidence.coverage.coverageReports[0].branchTotal = 0;
+  fixture.evidence.coverage.overall.branches = 0;
+  fixture.evidence.coverage.overall.branchTotal = 0;
+  fixture.evidence.coverage.branchless = [{
+    component: 'consumer-app',
+    head: HEAD,
+    reviewedBy: 'Branchless-Owner',
+    reason: 'Component contains no executable branch paths'
+  }];
+  const result = evaluateAutonomousStage0(fixture);
+  assert.equal(result.valid, true, result.reason);
+  assert.equal(result.readinessReport.coverage.branch, 100);
+
+  const weakLines = stage0Fixture();
+  weakLines.evidence.coverage.coverageReports[0].lines = 94;
+  weakLines.evidence.coverage.overall.lines = 94;
+  weakLines.evidence.coverage.coverageReports[0].branches = 0;
+  weakLines.evidence.coverage.coverageReports[0].branchTotal = 0;
+  weakLines.evidence.coverage.overall.branches = 0;
+  weakLines.evidence.coverage.overall.branchTotal = 0;
+  weakLines.evidence.coverage.branchless = structuredClone(
+    fixture.evidence.coverage.branchless
+  );
+  assert.equal(evaluateAutonomousStage0(weakLines).reason, 'COVERAGE_GATE_WEAKENED');
+
+  for (const invalid of [
+    {...fixture.evidence.coverage.branchless[0], reason: 'short'},
+    {...fixture.evidence.coverage.branchless[0], head: 'b'.repeat(40)},
+    {...fixture.evidence.coverage.branchless[0], reviewedBy: 'outside-reviewer'},
+    {...fixture.evidence.coverage.branchless[0], reviewedBy: 'branchless-owner[bot]'}
+  ]) {
+    const badReview = stage0Fixture();
+    badReview.evidence.ruleset.reviewers.push('branchless-owner');
+    badReview.evidence.coverage.coverageReports[0].branches = 0;
+    badReview.evidence.coverage.coverageReports[0].branchTotal = 0;
+    badReview.evidence.coverage.overall.branches = 0;
+    badReview.evidence.coverage.overall.branchTotal = 0;
+    badReview.evidence.coverage.branchless = [invalid];
+    assert.notEqual(evaluateAutonomousStage0(badReview).valid, true);
+  }
+});
+
 test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-file conflicts', () => {
   assert.equal(
     evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {
@@ -775,6 +1024,65 @@ test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-fil
   const conflict = stage0Fixture();
   conflict.discovery.discoveredRepository.existingFiles = ['.github/softwarefactory-policy.json'];
   assert.equal(evaluateAutonomousStage0(conflict).reason, 'EXISTING_FILE_CONFLICT');
+});
+
+function attachReadyBacklog(fixture) {
+  fixture.discovery.backlogDiscovery = {
+    inventoryComplete: true,
+    enforceIssueMilestoneReadiness: true,
+    workQueueLeases: {
+      repository: REPOSITORY,
+      repositoryId: REPOSITORY_ID,
+      state: 'absent'
+    },
+    milestones: fixture.evidence.issues.milestones.map(item => structuredClone(item)),
+    issues: fixture.evidence.issues.issues.map(item => ({
+      ...structuredClone(item),
+      priorityRank: 0,
+      assignees: [],
+      labels: ['priority:P0'],
+      hasOpenLinkedPr: false,
+      boundedScope: true,
+      touchesProtectedControlPlane: false,
+      unacceptedDependencyIssues: []
+    })),
+    userAgreedPriorityIssueNumbers: [42]
+  };
+  return fixture.discovery.backlogDiscovery;
+}
+
+test('Stage 0 binds backlog discovery to the exact audited inventory and ready priorities', () => {
+  const fixture = stage0Fixture();
+  attachReadyBacklog(fixture);
+  const accepted = evaluateAutonomousStage0(fixture);
+  assert.equal(accepted.valid, true, accepted.reason);
+  assert.equal(accepted.discoveryPlan.backlogPlan.eligibleIssues[0].number, 42);
+  assert.equal(accepted.discoveryPlan.backlogPlan.planApprovalReady, true);
+
+  const mismatch = stage0Fixture();
+  const mismatchBacklog = attachReadyBacklog(mismatch);
+  mismatchBacklog.issues[0].title = 'Unbound backlog issue';
+  assert.equal(
+    evaluateAutonomousStage0(mismatch).reason,
+    'BACKLOG_DISCOVERY_INVENTORY_MISMATCH'
+  );
+
+  const unready = stage0Fixture();
+  attachReadyBacklog(unready);
+  unready.discovery.backlogDiscovery.issues[0].body = `## Entry Criteria
+- inventory is complete
+
+## Exit Criteria
+- pending...
+
+## What Success Looks Like
+- no unauthorized mutations
+`;
+  unready.evidence.issues.issues[0].body =
+    unready.discovery.backlogDiscovery.issues[0].body;
+  const unreadyResult = evaluateAutonomousStage0(unready);
+  assert.equal(unreadyResult.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+  assert.equal(unreadyResult.repositoryIssueReadiness.ready, false);
 });
 
 test('Stage 0 and Stage 1 preserve finite fractional coverage floors without rounding', () => {
@@ -861,6 +1169,44 @@ test('Stage 1 requires caller time and rechecks evidence freshness at that time'
     planAutonomousStage1Wiring({
       ...stage1Input(staleReceiptStage0),
       evaluationNowMs: NOW + 1
+    }).reason,
+    'STALE_HARD_STOP_RECEIPT'
+  );
+
+  const shortMaxAgeFixture = stage0Fixture('baseline-95-90', {
+    maxAgeMs: 1_000,
+    'discovery.observedAtMs': NOW - 100,
+    'evidence.repository.observedAtMs': NOW - 100,
+    'evidence.ruleset.observedAtMs': NOW - 100,
+    'evidence.issues.observedAtMs': NOW - 100,
+    'evidence.coverage.observedAtMs': NOW - 100,
+    'evidence.budget.observedAtMs': NOW - 100,
+    'evidence.privacy.observedAtMs': NOW - 100,
+    'evidence.budget.hardStopReceipt.observedMs': NOW - 1_001
+  });
+  assert.equal(
+    evaluateAutonomousStage0(shortMaxAgeFixture).reason,
+    'STALE_HARD_STOP_RECEIPT'
+  );
+  const stage1ShortMaxAge = evaluateAutonomousStage0(stage0Fixture(
+    'baseline-95-90',
+    {
+      maxAgeMs: 1_000,
+      'discovery.observedAtMs': NOW - 100,
+      'evidence.repository.observedAtMs': NOW - 100,
+      'evidence.ruleset.observedAtMs': NOW - 100,
+      'evidence.issues.observedAtMs': NOW - 100,
+      'evidence.coverage.observedAtMs': NOW - 100,
+      'evidence.budget.observedAtMs': NOW - 100,
+      'evidence.privacy.observedAtMs': NOW - 100,
+      'evidence.budget.hardStopReceipt.observedMs': NOW - 999
+    }
+  ));
+  assert.equal(stage1ShortMaxAge.valid, true);
+  assert.equal(
+    planAutonomousStage1Wiring({
+      ...stage1Input(stage1ShortMaxAge),
+      evaluationNowMs: NOW + 2
     }).reason,
     'STALE_HARD_STOP_RECEIPT'
   );
@@ -1095,12 +1441,17 @@ test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue
 
 test('gh-aw contract is verified only when disabled, staged, separated, capped, and isolated', () => {
   assert.equal(verifyGhAwOnboardingContract(GHAW_ONBOARDING_WORKFLOW_CONTRACT).valid, true);
+  assert.ok(verifyGhAwOnboardingContract(GHAW_ONBOARDING_WORKFLOW_CONTRACT).maxAiCredits > 0);
   const clone = () => JSON.parse(JSON.stringify(GHAW_ONBOARDING_WORKFLOW_CONTRACT));
   const cases = [
     [c => { c.enabled = true; }, 'GHAW_WORKFLOW_MUST_DEFAULT_OFF'],
     [c => { c.safeOutputs.staged = false; }, 'SAFE_OUTPUTS_STAGING_REQUIRED'],
-    [c => { c.safeOutputs.maxAiCredits = 1; }, 'ZERO_DOLLAR_AI_CREDIT_CAP_REQUIRED'],
-    [c => { c.safeOutputs.maxDailyAiCredits = 1; }, 'ZERO_DOLLAR_AI_CREDIT_CAP_REQUIRED'],
+    [c => { c.safeOutputs.maxAiCredits = 0; }, 'GHAW_SOFT_CAPS_INVALID'],
+    [c => { c.safeOutputs.maxDailyAiCredits = 0; }, 'GHAW_SOFT_CAPS_INVALID'],
+    [c => { c.safeOutputs.maxDailyAiCredits = c.safeOutputs.maxAiCredits - 1; }, 'GHAW_SOFT_CAPS_INVALID'],
+    [c => { c.safeOutputs.maxAiCredits = 1_000_000_001; }, 'GHAW_SOFT_CAPS_INVALID'],
+    [c => { c.discoveryJob.name = 'other-discovery'; }, 'GHAW_DISCOVERY_JOB_NAME_INVALID'],
+    [c => { c.writeJob.name = c.discoveryJob.name; }, 'SAFE_OUTPUT_WRITE_JOB_SEPARATION_REQUIRED'],
     [c => { c.discoveryJob.permissions.contents = 'write'; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { delete c.discoveryJob.permissions.issues; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { c.discoveryJob.mutations = true; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
