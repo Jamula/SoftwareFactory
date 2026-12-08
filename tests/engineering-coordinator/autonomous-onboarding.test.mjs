@@ -627,7 +627,14 @@ test('Stage 0 reuses both onboarding and issue-readiness audits and rejects gaps
   assert.equal(evaluateAutonomousStage0(historicalMilestone).valid, true);
 });
 
-test('Stage 0 rejects placeholder-only open milestone readiness sections', () => {
+test('Stage 0 rejects absent or placeholder-only open milestone readiness sections', () => {
+  const absent = stage0Fixture();
+  absent.evidence.issues.milestones[0].description = null;
+  assert.equal(
+    evaluateAutonomousStage0(absent).reason,
+    'MILESTONE_READINESS_DESCRIPTION_INVALID'
+  );
+
   const placeholder = stage0Fixture();
   placeholder.evidence.issues.milestones[0].description = `## Entry Criteria
 - TBD.
@@ -640,6 +647,77 @@ test('Stage 0 rejects placeholder-only open milestone readiness sections', () =>
 `;
   assert.equal(
     evaluateAutonomousStage0(placeholder).reason,
+    'MILESTONE_READINESS_DESCRIPTION_INVALID'
+  );
+});
+
+test('Stage 0 strips multiline comments without hiding visible section boundaries', () => {
+  const completeComments = stage0Fixture();
+  completeComments.evidence.issues.milestones[0].description = `## Entry Criteria
+- visible entry<!--
+## Exit Criteria
+- hidden exit
+-->## Exit Criteria
+- visible exit<!--
+## What Success Looks Like
+- hidden success
+-->## What Success Looks Like
+- visible success
+`;
+  assert.equal(evaluateAutonomousStage0(completeComments).valid, true);
+
+  const hiddenSections = stage0Fixture();
+  hiddenSections.evidence.issues.milestones[0].description = `## Entry Criteria
+- visible entry
+<!--
+## Exit Criteria
+- hidden exit
+## What Success Looks Like
+- hidden success
+-->
+`;
+  assert.equal(
+    evaluateAutonomousStage0(hiddenSections).reason,
+    'MILESTONE_READINESS_DESCRIPTION_INVALID'
+  );
+});
+
+test('Stage 0 strips inline comments and resumes after delimiter-like text', () => {
+  const inlineComments = stage0Fixture();
+  inlineComments.evidence.issues.milestones[0].description = `## Entry<!-- template --> Criteria
+- Metadata <!-- first --><!-- second --> inventory is complete
+
+## Exit<!-- template --> Criteria
+- Reviewed <!-- hidden --> wiring exists with --> delimiter text
+
+## What Success<!-- template --> Looks Like
+- Zero unauthorized <!-- hidden --> mutations and spend
+`;
+  assert.equal(evaluateAutonomousStage0(inlineComments).valid, true);
+});
+
+test('Stage 0 strips unclosed comments and still requires every visible section', () => {
+  const trailingComment = stage0Fixture();
+  trailingComment.evidence.issues.milestones[0].description = `${READY_BODY}
+<!-- unclosed
+## What Success Looks Like
+- hidden duplicate success
+`;
+  assert.equal(evaluateAutonomousStage0(trailingComment).valid, true);
+
+  const hiddenSuccess = stage0Fixture();
+  hiddenSuccess.evidence.issues.milestones[0].description = `## Entry Criteria
+- visible entry
+
+## Exit Criteria
+- visible exit
+
+<!-- unclosed
+## What Success Looks Like
+- hidden success
+`;
+  assert.equal(
+    evaluateAutonomousStage0(hiddenSuccess).reason,
     'MILESTONE_READINESS_DESCRIPTION_INVALID'
   );
 });

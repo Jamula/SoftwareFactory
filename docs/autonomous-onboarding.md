@@ -116,7 +116,10 @@ enforced. Existing-file inventories are path-only metadata and reject content
 objects. Closed historical issues and unreferenced closed milestones are
 skipped by the reused audits; open issues still must reference an open ready
 milestone, contain substantive entry, exit, and success sections, and reject
-placeholder-only values.
+placeholder-only values. Stage 0 milestone descriptions are bounded and parsed
+after a linear, read-only HTML-comment pass removes complete and unclosed
+comments while retaining newline boundaries; every required section must remain
+visible outside comments.
 
 Budget evidence must bind to the repository and repository ID, identify the
 trusted consumer owner account scope, preserve repository-level attribution

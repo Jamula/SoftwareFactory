@@ -532,15 +532,47 @@ const readinessHeadingMap = new Map([
   ['success criteria', 'success metrics']
 ]);
 
+const MAX_MILESTONE_DESCRIPTION_LENGTH = 65_536;
+
+function stripHtmlComments(description) {
+  if (typeof description !== 'string' ||
+      description.length > MAX_MILESTONE_DESCRIPTION_LENGTH) {
+    return null;
+  }
+  const visible = [];
+  let inComment = false;
+  for (let index = 0; index < description.length;) {
+    if (inComment) {
+      if (description.startsWith('-->', index)) {
+        inComment = false;
+        index += 3;
+      } else {
+        if (description[index] === '\r' || description[index] === '\n') {
+          visible.push(description[index]);
+        }
+        index += 1;
+      }
+    } else if (description.startsWith('<!--', index)) {
+      inComment = true;
+      index += 4;
+    } else {
+      visible.push(description[index]);
+      index += 1;
+    }
+  }
+  return visible.join('');
+}
+
 function substantiveMilestoneDescription(description) {
-  if (typeof description !== 'string') return false;
+  const visibleDescription = stripHtmlComments(description);
+  if (visibleDescription === null) return false;
   const sections = new Map([
     ['entry criteria', false],
     ['exit criteria', false],
     ['success metrics', false]
   ]);
   let active = null;
-  for (const rawLine of description.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)) {
+  for (const rawLine of visibleDescription.split(/\r\n?|\n/)) {
     const heading = /^ {0,3}#{1,4}\s+(.+?)\s*$/.exec(rawLine)?.[1]?.trim().toLowerCase();
     if (heading) {
       active = readinessHeadingMap.get(heading) ?? null;
