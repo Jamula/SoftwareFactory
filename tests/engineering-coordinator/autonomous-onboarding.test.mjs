@@ -109,8 +109,24 @@ function stage0Fixture(profileName = 'baseline-95-90', overrides = {}) {
         repository: REPOSITORY,
         repositoryId: REPOSITORY_ID,
         headSha: HEAD,
-        line: profile.coverage.line,
-        branch: profile.coverage.branch,
+        expectedComponents: ['consumer-app'],
+        coverageReports: [{
+          component: 'consumer-app',
+          head: HEAD,
+          lines: profile.coverage.line,
+          lineTotal: 100,
+          branches: profile.coverage.branch,
+          branchTotal: 100
+        }],
+        overall: {
+          repository: REPOSITORY,
+          repositoryId: REPOSITORY_ID,
+          headSha: HEAD,
+          lines: profile.coverage.line,
+          lineTotal: 100,
+          branches: profile.coverage.branch,
+          branchTotal: 100
+        },
         observedAtMs: NOW - 700
       },
       budget: {
@@ -183,8 +199,16 @@ function readyStage0(profile = 'baseline-95-90') {
   return evaluateAutonomousStage0(stage0Fixture(profile));
 }
 
+function stage1Input(stage0, extra = {}) {
+  return {
+    stage0,
+    evaluationNowMs: NOW,
+    ...extra
+  };
+}
+
 function readyStage1(profile = 'baseline-95-90') {
-  return planAutonomousStage1Wiring({stage0: readyStage0(profile)});
+  return planAutonomousStage1Wiring(stage1Input(readyStage0(profile)));
 }
 
 function stage2Fixture() {
@@ -243,6 +267,32 @@ test('Stage 0 deterministically evaluates metadata, readiness, zero spend, and p
   }
 });
 
+test('Stage 0 canonical snapshot preserves completed shared acyclic objects', () => {
+  const fixture = stage0Fixture();
+  fixture.evidence.ruleset.requiredChecks = fixture.discovery.discoveredRepository.checks;
+  const result = evaluateAutonomousStage0(fixture);
+  assert.equal(result.valid, true);
+  assert.equal(
+    result.evaluationInput.evidence.ruleset.requiredChecks,
+    result.evaluationInput.discovery.discoveredRepository.checks
+  );
+});
+
+test('Stage 0 fails closed on cyclic or over-depth snapshot graphs', () => {
+  const cyclic = stage0Fixture();
+  cyclic.discovery.discoveredRepository.checks[0].cycle =
+    cyclic.discovery.discoveredRepository.checks;
+  assert.equal(evaluateAutonomousStage0(cyclic).reason, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
+
+  const deep = stage0Fixture();
+  let cursor = deep.discovery.discoveredRepository.owners[0];
+  for (let index = 0; index < 20; index += 1) {
+    cursor.next = {};
+    cursor = cursor.next;
+  }
+  assert.equal(evaluateAutonomousStage0(deep).reason, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
+});
+
 test('Stage 0 rejects malformed, proxy, getter, and stale evidence at the boundary', () => {
   assert.equal(evaluateAutonomousStage0(null).reason, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
   const proxy = new Proxy({}, {getPrototypeOf() { throw new Error('trap'); }});
@@ -277,6 +327,27 @@ test('Stage 0 rejects malformed, proxy, getter, and stale evidence at the bounda
   delete greenfield.discovery.discoveredRepository;
   greenfield.discovery.existingFiles = [];
   assert.equal(evaluateAutonomousStage0(greenfield).reason, 'DISCOVERED_REPOSITORY_REQUIRED');
+});
+
+test('Stage 0 rejects content-bearing existing-file inventories at the boundary', () => {
+  for (const [path, inventory] of [
+    ['discovery.discoveredRepository.existingFiles', [{path: 'README.md', content: 'private'}]],
+    ['discovery.existingFiles', [{path: 'README.md', content: 'private'}]]
+  ]) {
+    const fixture = stage0Fixture();
+    if (path === 'discovery.existingFiles') {
+      delete fixture.discovery.mode;
+      delete fixture.discovery.discoveredRepository;
+    }
+    fixture.discovery[path.split('.').at(-1)] =
+      path === 'discovery.existingFiles' ? inventory : fixture.discovery.discoveredRepository.existingFiles;
+    if (path.includes('discoveredRepository')) {
+      fixture.discovery.discoveredRepository.existingFiles = inventory;
+    }
+    assert.equal(evaluateAutonomousStage0(fixture).reason,
+      path === 'discovery.existingFiles' ? 'EXISTING_FILES_INVALID' : 'DISCOVERED_REPOSITORY_INVALID',
+      path);
+  }
 });
 
 test('Stage 0 safely denies malformed discovery repository identity without invoking hooks', () => {
@@ -549,10 +620,64 @@ test('Stage 0 reuses both onboarding and issue-readiness audits and rejects gaps
   assert.equal(evaluateAutonomousStage0(historicalMilestone).valid, true);
 });
 
+test('Stage 0 rejects placeholder-only open milestone readiness sections', () => {
+  const placeholder = stage0Fixture();
+  placeholder.evidence.issues.milestones[0].description = `## Entry Criteria
+- TBD.
+
+## Exit Criteria
+- N/A
+
+## What Success Looks Like
+- pending...
+`;
+  assert.equal(
+    evaluateAutonomousStage0(placeholder).reason,
+    'MILESTONE_READINESS_DESCRIPTION_INVALID'
+  );
+});
+
+test('Stage 0 requires coherent count-based repository coverage evidence', () => {
+  const malformed = stage0Fixture();
+  malformed.evidence.coverage.coverageReports[0].lines = 95.5;
+  assert.equal(
+    evaluateAutonomousStage0(malformed).reason,
+    'AUTONOMOUS_STAGE0_INPUT_INVALID'
+  );
+
+  for (const field of ['lines', 'branches']) {
+    const weak = stage0Fixture();
+    weak.evidence.coverage.coverageReports[0][field] =
+      field === 'lines' ? 94 : 89;
+    weak.evidence.coverage.overall[field] =
+      field === 'lines' ? 94 : 89;
+    assert.equal(
+      evaluateAutonomousStage0(weak).reason,
+      'COVERAGE_GATE_WEAKENED',
+      field
+    );
+  }
+
+  const inconsistentOverall = stage0Fixture();
+  inconsistentOverall.evidence.coverage.overall.lines -= 1;
+  assert.equal(
+    evaluateAutonomousStage0(inconsistentOverall).reason,
+    'COVERAGE_GATE_WEAKENED'
+  );
+
+  assert.equal(
+    evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {
+      'evidence.coverage.overall.repositoryId': REPOSITORY_ID + 1
+    })).reason,
+    'COVERAGE_REPOSITORY_EVIDENCE_MISMATCH'
+  );
+});
+
 test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-file conflicts', () => {
   assert.equal(
     evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {
-      'evidence.coverage.line': 94
+      'evidence.coverage.coverageReports.0.lines': 94,
+      'evidence.coverage.overall.lines': 94
     })).reason,
     'COVERAGE_GATE_WEAKENED'
   );
@@ -571,14 +696,22 @@ test('Stage 0 and Stage 1 preserve finite fractional coverage floors without rou
   const fixture = stage0Fixture('baseline-95-90', {
     'discovery.discoveredRepository.coverage.line': 95.25,
     'discovery.discoveredRepository.coverage.branch': 90.75,
-    'evidence.coverage.line': 95.5,
-    'evidence.coverage.branch': 91.125
+    'evidence.coverage.coverageReports.0.lines': 95_500,
+    'evidence.coverage.coverageReports.0.lineTotal': 100_000,
+    'evidence.coverage.coverageReports.0.branches': 91_125,
+    'evidence.coverage.coverageReports.0.branchTotal': 100_000,
+    'evidence.coverage.overall.lines': 95_500,
+    'evidence.coverage.overall.lineTotal': 100_000,
+    'evidence.coverage.overall.branches': 91_125,
+    'evidence.coverage.overall.branchTotal': 100_000
   });
   const stage0 = evaluateAutonomousStage0(fixture);
   assert.equal(stage0.valid, true);
   assert.equal(stage0.discoveryPlan.policy.coverage.line, 95.25);
   assert.equal(stage0.discoveryPlan.policy.coverage.branch, 90.75);
-  const stage1 = planAutonomousStage1Wiring({stage0});
+  assert.equal(stage0.readinessReport.coverage.line, 95.5);
+  assert.equal(stage0.readinessReport.coverage.branch, 91.125);
+  const stage1 = planAutonomousStage1Wiring(stage1Input(stage0));
   assert.equal(stage1.valid, true);
   assert.equal(stage1.policy.coverage.line, 95.25);
   assert.equal(stage1.policy.coverage.branch, 90.75);
@@ -603,6 +736,51 @@ test('Stage 1 creates a disabled-at-rest zero-copy plan with one-commit rollback
   }
 });
 
+test('Stage 1 requires caller time and rechecks evidence freshness at that time', () => {
+  const stage0 = readyStage0();
+  assert.equal(
+    planAutonomousStage1Wiring({stage0}).reason,
+    'AUTONOMOUS_STAGE1_INPUT_INVALID'
+  );
+  assert.equal(
+    planAutonomousStage1Wiring({...stage1Input(stage0), evaluationNowMs: NOW - 1}).reason,
+    'AUTONOMOUS_STAGE1_EVALUATION_TIME_INVALID'
+  );
+  assert.equal(
+    planAutonomousStage1Wiring({
+      ...stage1Input(stage0),
+      evaluationNowMs: NOW + 60_001
+    }).reason,
+    'AUTONOMOUS_STAGE1_EVALUATION_TIME_INVALID'
+  );
+
+  const staleEvidenceSource = stage0Fixture('baseline-95-90', {
+    'evidence.privacy.observedAtMs': NOW - 300_000
+  });
+  const staleEvidenceStage0 = evaluateAutonomousStage0(staleEvidenceSource);
+  assert.equal(staleEvidenceStage0.valid, true);
+  assert.equal(
+    planAutonomousStage1Wiring({
+      ...stage1Input(staleEvidenceStage0),
+      evaluationNowMs: NOW + 1
+    }).reason,
+    'STALE_ONBOARDING_EVIDENCE'
+  );
+
+  const staleReceiptSource = stage0Fixture('baseline-95-90', {
+    'evidence.budget.hardStopReceipt.observedMs': NOW - 60_000
+  });
+  const staleReceiptStage0 = evaluateAutonomousStage0(staleReceiptSource);
+  assert.equal(staleReceiptStage0.valid, true);
+  assert.equal(
+    planAutonomousStage1Wiring({
+      ...stage1Input(staleReceiptStage0),
+      evaluationNowMs: NOW + 1
+    }).reason,
+    'STALE_HARD_STOP_RECEIPT'
+  );
+});
+
 test('Stage 1 reuses a deep accepted Stage 0 snapshot after source input mutation', () => {
   const source = stage0Fixture();
   const stage0 = evaluateAutonomousStage0(source);
@@ -617,7 +795,7 @@ test('Stage 1 reuses a deep accepted Stage 0 snapshot after source input mutatio
     stage0.evaluationInput.discovery.discoveredRepository.checks[0].appId,
     source.discovery.discoveredRepository.checks[0].appId
   );
-  const result = planAutonomousStage1Wiring({stage0});
+  const result = planAutonomousStage1Wiring(stage1Input(stage0));
   assert.equal(result.valid, true);
   assert.equal(result.reason, 'AUTONOMOUS_STAGE1_DISABLED_PLAN_READY');
 });
@@ -659,13 +837,13 @@ test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', (
     const stage0 = JSON.parse(JSON.stringify(readyStage0()));
     mutate(stage0.discoveryPlan);
     mutate(stage0.acceptedSnapshot.discoveryPlan);
-    assert.equal(planAutonomousStage1Wiring({stage0}).reason, reason);
+    assert.equal(planAutonomousStage1Wiring(stage1Input(stage0)).reason, reason);
   }
 
   const missingAccepted = JSON.parse(JSON.stringify(readyStage0()));
   delete missingAccepted.acceptedSnapshot;
   assert.equal(
-    planAutonomousStage1Wiring({stage0: missingAccepted}).reason,
+    planAutonomousStage1Wiring(stage1Input(missingAccepted)).reason,
     'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
   );
 
@@ -673,7 +851,7 @@ test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', (
   tamperedReport.readinessReport.openIssuesAudited += 1;
   tamperedReport.acceptedSnapshot.readinessReport.openIssuesAudited += 1;
   assert.equal(
-    planAutonomousStage1Wiring({stage0: tamperedReport}).reason,
+    planAutonomousStage1Wiring(stage1Input(tamperedReport)).reason,
     'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
   );
 
@@ -681,7 +859,7 @@ test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', (
   delete missingLocalGates.discoveryPlan.localGates;
   delete missingLocalGates.acceptedSnapshot.discoveryPlan.localGates;
   assert.equal(
-    planAutonomousStage1Wiring({stage0: missingLocalGates}).reason,
+    planAutonomousStage1Wiring(stage1Input(missingLocalGates)).reason,
     'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
   );
 });
@@ -697,7 +875,7 @@ test('Stage 1 rejects non-primitive policy scalars without invoking proxy or get
     revoked.revoke();
     setScalar(stage0.discoveryPlan.policy, field, revoked.proxy);
     assert.equal(
-      planAutonomousStage1Wiring({stage0}).reason,
+      planAutonomousStage1Wiring(stage1Input(stage0)).reason,
       'STAGE0_SNAPSHOT_INVALID',
       field
     );
@@ -717,7 +895,7 @@ test('Stage 1 rejects non-primitive policy scalars without invoking proxy or get
       }
     });
     assert.equal(
-      planAutonomousStage1Wiring({stage0}).reason,
+      planAutonomousStage1Wiring(stage1Input(stage0)).reason,
       'STAGE0_SNAPSHOT_INVALID',
       field
     );
@@ -728,27 +906,31 @@ test('Stage 1 rejects non-primitive policy scalars without invoking proxy or get
 test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue-template conflicts', () => {
   const stage0 = readyStage0();
   assert.equal(
-    planAutonomousStage1Wiring({stage0, proposedMutations: ['.github/workflows/live.yml']}).reason,
+    planAutonomousStage1Wiring(stage1Input(stage0, {
+      proposedMutations: ['.github/workflows/live.yml']
+    })).reason,
     'PROTECTED_PATH_MUTATION_FORBIDDEN'
   );
   assert.equal(
-    planAutonomousStage1Wiring({stage0, proposedMutations: ['docs/live.md']}).reason,
+    planAutonomousStage1Wiring(stage1Input(stage0, {
+      proposedMutations: ['docs/live.md']
+    })).reason,
     'AUTONOMOUS_STAGE1_MUTATION_FORBIDDEN'
   );
   assert.equal(
-    planAutonomousStage1Wiring({stage0, rollbackCommits: 2}).reason,
+    planAutonomousStage1Wiring(stage1Input(stage0, {rollbackCommits: 2})).reason,
     'ONE_COMMIT_ROLLBACK_REQUIRED'
   );
   assert.equal(planAutonomousStage1Wiring(null).reason, 'AUTONOMOUS_STAGE1_INPUT_INVALID');
   assert.equal(
-    planAutonomousStage1Wiring({stage0: {valid: false}}).reason,
+    planAutonomousStage1Wiring(stage1Input({valid: false})).reason,
     'STAGE0_REQUIRED'
   );
 
   const missingSnapshot = {...readyStage0()};
   delete missingSnapshot.discoveryPlan;
   assert.equal(
-    planAutonomousStage1Wiring({stage0: missingSnapshot}).reason,
+    planAutonomousStage1Wiring(stage1Input(missingSnapshot)).reason,
     'STAGE0_SNAPSHOT_INVALID'
   );
   const invalidSnapshot = {...readyStage0()};
@@ -760,7 +942,7 @@ test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue
     }
   };
   assert.equal(
-    planAutonomousStage1Wiring({stage0: invalidSnapshot}).reason,
+    planAutonomousStage1Wiring(stage1Input(invalidSnapshot)).reason,
     'STAGE0_SNAPSHOT_INVALID'
   );
   const copiedEngine = {...readyStage0()};
@@ -772,7 +954,7 @@ test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue
     ]
   };
   assert.equal(
-    planAutonomousStage1Wiring({stage0: copiedEngine}).reason,
+    planAutonomousStage1Wiring(stage1Input(copiedEngine)).reason,
     'COPIED_ENGINE_FILE_FORBIDDEN'
   );
   const weakenedSnapshot = {...readyStage0()};
@@ -781,21 +963,21 @@ test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue
     policy: {...weakenedSnapshot.discoveryPlan.policy, mode: 'shadow'}
   };
   assert.equal(
-    planAutonomousStage1Wiring({stage0: weakenedSnapshot}).reason,
+    planAutonomousStage1Wiring(stage1Input(weakenedSnapshot)).reason,
     'LOCAL_GATE_WEAKENED'
   );
 
   const incomplete = stage0Fixture();
   incomplete.discovery.optInComponents = ['copilot-setup-steps'];
   assert.equal(
-    planAutonomousStage1Wiring({stage0: evaluateAutonomousStage0(incomplete)}).reason,
+    planAutonomousStage1Wiring(stage1Input(evaluateAutonomousStage0(incomplete))).reason,
     'STAGE1_COMPONENT_SELECTION_INCOMPLETE'
   );
 
   const remote = stage0Fixture();
   remote.discovery.optInComponents.push('remote-mcp');
   assert.equal(
-    planAutonomousStage1Wiring({stage0: evaluateAutonomousStage0(remote)}).reason,
+    planAutonomousStage1Wiring(stage1Input(evaluateAutonomousStage0(remote))).reason,
     'REMOTE_MCP_OUTSIDE_STAGE1_SCOPE'
   );
 
@@ -809,7 +991,9 @@ test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue
     const templateConflict = stage0Fixture();
     templateConflict.discovery.discoveredRepository.existingFiles = [existingPath];
     assert.equal(
-      planAutonomousStage1Wiring({stage0: evaluateAutonomousStage0(templateConflict)}).reason,
+      planAutonomousStage1Wiring(
+        stage1Input(evaluateAutonomousStage0(templateConflict))
+      ).reason,
       'EXISTING_FILE_CONFLICT',
       existingPath
     );

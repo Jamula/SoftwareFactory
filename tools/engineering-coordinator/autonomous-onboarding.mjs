@@ -5,6 +5,7 @@ import {
   evaluateConsumerGoApproval
 } from '../engineering-factory/consumer-onboarding.mjs';
 import {verifyHardStopReceipt} from '../engineering-factory/budget.mjs';
+import {coverageEvidence} from '../engineering-factory/coverage-evidence.mjs';
 import {auditRepositoryIssueReadiness} from '../engineering-factory/issue-event.mjs';
 
 export const AUTONOMOUS_ONBOARDING_CONTRACT_VERSION = 1;
@@ -47,6 +48,12 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
 });
 
 const MAX_EVIDENCE_AGE_MS = 300_000;
+const MAX_STAGE1_CLOCK_SKEW_MS = 60_000;
+const MAX_SNAPSHOT_DEPTH = 16;
+const MAX_COVERAGE_REPORTS = 250;
+const MAX_COMPONENT_COVERAGE_COUNT = 100_000_000;
+const MAX_REPOSITORY_COVERAGE_COUNT =
+  MAX_COVERAGE_REPORTS * MAX_COMPONENT_COVERAGE_COUNT;
 const TRUSTED_BILLED_ACCOUNT_SCOPE = 'consumer-repo-owner-account';
 const PROTECTED_PREFIXES = Object.freeze([
   '.github/workflows',
@@ -94,59 +101,108 @@ const denseArray = (value, max = 256) => {
 
 const INVALID_SNAPSHOT = Symbol('invalid-snapshot');
 
-function canonicalSnapshot(value, ancestors = new Set(), depth = 0) {
-  if (depth > 16 || ancestors.has(value)) return INVALID_SNAPSHOT;
+function canonicalSnapshot(value) {
+  const memo = new WeakMap();
+  const snapshot = canonicalSnapshotValue(value, new Set(), 0, memo);
+  return snapshot === INVALID_SNAPSHOT ? INVALID_SNAPSHOT : snapshot.value;
+}
+
+function canonicalSnapshotValue(value, ancestors, depth, memo) {
+  if (depth > MAX_SNAPSHOT_DEPTH) return INVALID_SNAPSHOT;
   if (value === null || ['string', 'boolean', 'number', 'undefined'].includes(typeof value)) {
-    return typeof value === 'number' && !Number.isFinite(value) ? INVALID_SNAPSHOT : value;
+    return typeof value === 'number' && !Number.isFinite(value)
+      ? INVALID_SNAPSHOT
+      : {value, height: 0};
   }
   if (typeof value !== 'object' || types.isProxy(value)) return INVALID_SNAPSHOT;
+  if (ancestors.has(value)) return INVALID_SNAPSHOT;
+  const memoized = memo.get(value);
+  if (memoized !== undefined) {
+    return depth + memoized.height <= MAX_SNAPSHOT_DEPTH ? memoized : INVALID_SNAPSHOT;
+  }
 
   const nextAncestors = new Set(ancestors);
   nextAncestors.add(value);
+  let height = 0;
   if (Array.isArray(value)) {
     if (!denseArray(value, 512)) return INVALID_SNAPSHOT;
     const copy = [];
     for (let index = 0; index < value.length; index += 1) {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
-      const item = canonicalSnapshot(descriptor.value, nextAncestors, depth + 1);
+      const item = canonicalSnapshotValue(descriptor.value, nextAncestors, depth + 1, memo);
       if (item === INVALID_SNAPSHOT) return INVALID_SNAPSHOT;
-      copy.push(item);
+      copy.push(item.value);
+      height = Math.max(height, item.height + 1);
     }
-    return Object.freeze(copy);
+    const frozen = Object.freeze(copy);
+    const snapshot = {value: frozen, height};
+    memo.set(value, snapshot);
+    return snapshot;
   }
   if (!dataObject(value, 512)) return INVALID_SNAPSHOT;
   const copy = {};
   for (const key of Reflect.ownKeys(value).sort()) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    const item = canonicalSnapshot(descriptor.value, nextAncestors, depth + 1);
+    const item = canonicalSnapshotValue(descriptor.value, nextAncestors, depth + 1, memo);
     if (item === INVALID_SNAPSHOT) return INVALID_SNAPSHOT;
     Object.defineProperty(copy, key, {
-      value: item,
+      value: item.value,
       enumerable: true,
       configurable: false,
       writable: false
     });
+    height = Math.max(height, item.height + 1);
   }
-  return Object.freeze(copy);
+  const frozen = Object.freeze(copy);
+  const snapshot = {value: frozen, height};
+  memo.set(value, snapshot);
+  return snapshot;
 }
 
-function exactDataEqual(left, right, depth = 0) {
-  if (depth > 16) return false;
+function exactDataEqual(left, right, depth = 0, state = undefined) {
+  if (depth > MAX_SNAPSHOT_DEPTH) return false;
   if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
     return Object.is(left, right);
   }
   if (types.isProxy(left) || types.isProxy(right)) return false;
+  state ??= {
+    leftToRight: new WeakMap(),
+    rightToLeft: new WeakMap(),
+    active: new WeakMap(),
+    memo: new WeakMap()
+  };
+  const mappedRight = state.leftToRight.get(left);
+  if (mappedRight !== undefined && mappedRight !== right) return false;
+  const mappedLeft = state.rightToLeft.get(right);
+  if (mappedLeft !== undefined && mappedLeft !== left) return false;
+  const rightDepths = state.memo.get(left)?.get(right);
+  if (rightDepths?.has(depth)) return rightDepths.get(depth);
+  const activeRights = state.active.get(left);
+  if (activeRights?.has(right)) return false;
+  state.leftToRight.set(left, right);
+  state.rightToLeft.set(right, left);
+  const active = activeRights ?? new WeakSet();
+  active.add(right);
+  state.active.set(left, active);
+  let equal = false;
   if (Array.isArray(left) || Array.isArray(right)) {
-    return denseArray(left, 512) && denseArray(right, 512) &&
+    equal = denseArray(left, 512) && denseArray(right, 512) &&
       left.length === right.length &&
-      left.every((item, index) => exactDataEqual(item, right[index], depth + 1));
+      left.every((item, index) => exactDataEqual(item, right[index], depth + 1, state));
+  } else if (dataObject(left, 512) && dataObject(right, 512)) {
+    const leftKeys = Reflect.ownKeys(left);
+    const rightKeys = Reflect.ownKeys(right);
+    equal = leftKeys.length === rightKeys.length &&
+      leftKeys.every(key => Object.hasOwn(right, key) &&
+        exactDataEqual(left[key], right[key], depth + 1, state));
   }
-  if (!dataObject(left, 512) || !dataObject(right, 512)) return false;
-  const leftKeys = Reflect.ownKeys(left);
-  const rightKeys = Reflect.ownKeys(right);
-  return leftKeys.length === rightKeys.length &&
-    leftKeys.every(key => Object.hasOwn(right, key) &&
-      exactDataEqual(left[key], right[key], depth + 1));
+  active.delete(right);
+  const rightMemo = state.memo.get(left) ?? new WeakMap();
+  const depths = rightMemo.get(right) ?? new Map();
+  depths.set(depth, equal);
+  rightMemo.set(right, depths);
+  state.memo.set(left, rightMemo);
+  return equal;
 }
 
 const exact = (value, required, optional = []) => {
@@ -174,6 +230,9 @@ const isFresh = (observedAtMs, nowMs, maxAgeMs) =>
   time(observedAtMs) && observedAtMs <= nowMs && nowMs - observedAtMs <= maxAgeMs;
 const isProtectedPath = path => PROTECTED_PREFIXES.some(prefix =>
   identity(path) === prefix || identity(path).startsWith(`${prefix}/`));
+const pathInventory = value => denseArray(value, 256) &&
+  value.every(entry => repoPath(entry)) &&
+  new Set(value.map(identity)).size === value.length;
 const pathsCollide = (left, right) => {
   const normalizedLeft = identity(left);
   const normalizedRight = identity(right);
@@ -257,6 +316,49 @@ function validHardStopReceipt(value) {
     time(value.observedMs);
 }
 
+function validCoverageReport(value) {
+  return exact(value, [
+    'component', 'head', 'lines', 'lineTotal', 'branches', 'branchTotal'
+  ]) &&
+    token(value.component, 80) &&
+    sha40(value.head) &&
+    nonNegative(value.lines) && positive(value.lineTotal) &&
+    value.lines <= value.lineTotal && value.lineTotal <= MAX_COMPONENT_COVERAGE_COUNT &&
+    nonNegative(value.branches) && nonNegative(value.branchTotal) &&
+    value.branches <= value.branchTotal &&
+    value.branchTotal <= MAX_COMPONENT_COVERAGE_COUNT;
+}
+
+function validOverallCoverage(value) {
+  return exact(value, [
+    'repository', 'repositoryId', 'headSha', 'lines',
+    'lineTotal', 'branches', 'branchTotal'
+  ]) &&
+    repoSlug(value.repository) && positive(value.repositoryId) &&
+    sha40(value.headSha) &&
+    nonNegative(value.lines) && positive(value.lineTotal) &&
+    value.lines <= value.lineTotal && value.lineTotal <= MAX_REPOSITORY_COVERAGE_COUNT &&
+    nonNegative(value.branches) && nonNegative(value.branchTotal) &&
+    value.branches <= value.branchTotal &&
+    value.branchTotal <= MAX_REPOSITORY_COVERAGE_COUNT;
+}
+
+function validCoverageEvidence(value) {
+  return exact(value, [
+    'repository', 'repositoryId', 'headSha', 'expectedComponents',
+    'coverageReports', 'overall', 'observedAtMs'
+  ]) &&
+    repoSlug(value.repository) && positive(value.repositoryId) && sha40(value.headSha) &&
+    denseArray(value.expectedComponents, MAX_COVERAGE_REPORTS) &&
+    value.expectedComponents.length > 0 &&
+    value.expectedComponents.every(component => token(component, 80)) &&
+    new Set(value.expectedComponents).size === value.expectedComponents.length &&
+    denseArray(value.coverageReports, MAX_COVERAGE_REPORTS) &&
+    value.coverageReports.every(validCoverageReport) &&
+    validOverallCoverage(value.overall) &&
+    time(value.observedAtMs);
+}
+
 function validEvidence(stage0) {
   const evidence = stage0.evidence;
   if (!exact(evidence, [
@@ -298,15 +400,7 @@ function validEvidence(stage0) {
       !denseArray(evidence.issues.milestones, 64) ||
       !denseArray(evidence.issues.issues, 256) ||
       !time(evidence.issues.observedAtMs) ||
-      !exact(evidence.coverage, [
-        'repository', 'repositoryId', 'headSha', 'line', 'branch', 'observedAtMs'
-      ]) ||
-      !repoSlug(evidence.coverage.repository) ||
-      !positive(evidence.coverage.repositoryId) ||
-      !sha40(evidence.coverage.headSha) ||
-      !percent(evidence.coverage.line) ||
-      !percent(evidence.coverage.branch) ||
-      !time(evidence.coverage.observedAtMs) ||
+      !validCoverageEvidence(evidence.coverage) ||
       !exact(evidence.budget, [
         'repository', 'repositoryId', 'headSha', 'billedAccountScope',
         'perProductAttribution', 'billingAttribution', 'hardStopReceipt',
@@ -362,7 +456,9 @@ function firstEvidenceFailure(stage0) {
     return 'ISSUE_INVENTORY_REPOSITORY_EVIDENCE_MISMATCH';
   }
   if (identity(coverage.repository) !== identity(stage0.repository) ||
-      coverage.repositoryId !== stage0.repositoryId) {
+      coverage.repositoryId !== stage0.repositoryId ||
+      identity(coverage.overall.repository) !== identity(stage0.repository) ||
+      coverage.overall.repositoryId !== stage0.repositoryId) {
     return 'COVERAGE_REPOSITORY_EVIDENCE_MISMATCH';
   }
   if (identity(budget.repository) !== identity(stage0.repository) ||
@@ -386,6 +482,7 @@ function firstEvidenceFailure(stage0) {
   for (const sha of [coverage.headSha, budget.headSha]) {
     if (sha !== repo.headSha) return 'STALE_ONBOARDING_EVIDENCE';
   }
+  if (coverage.overall.headSha !== repo.headSha) return 'STALE_ONBOARDING_EVIDENCE';
   if (budget.billedAccountScope !== TRUSTED_BILLED_ACCOUNT_SCOPE) {
     return 'BUDGET_ACCOUNT_EVIDENCE_MISMATCH';
   }
@@ -430,6 +527,48 @@ function validIssueAuditShape(issue) {
     (!Object.hasOwn(issue, 'body') || issue.body === null || typeof issue.body === 'string');
 }
 
+const placeholderReadiness =
+  /^(?:no response|n\/a|na|none|tbd|to be determined|todo|pending|pending review|placeholder|not provided|not yet defined|coming soon|fill in(?: later)?|add details later|\.{2,}|-+)(?:\s*\([^)]*\))?[.!:;,]*$/i;
+const readinessHeadingMap = new Map([
+  ['entry criteria', 'entry criteria'],
+  ['exit criteria', 'exit criteria'],
+  ['acceptance criteria', 'exit criteria'],
+  ['exit / acceptance criteria', 'exit criteria'],
+  ['exit & acceptance criteria', 'exit criteria'],
+  ['success metrics', 'success metrics'],
+  ['what success looks like', 'success metrics'],
+  ['what success looks like / success metrics', 'success metrics'],
+  ['success criteria', 'success metrics']
+]);
+
+function substantiveMilestoneDescription(description) {
+  if (typeof description !== 'string') return false;
+  const sections = new Map([
+    ['entry criteria', false],
+    ['exit criteria', false],
+    ['success metrics', false]
+  ]);
+  let active = null;
+  for (const rawLine of description.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)) {
+    const heading = /^ {0,3}#{1,4}\s+(.+?)\s*$/.exec(rawLine)?.[1]?.trim().toLowerCase();
+    if (heading) {
+      active = readinessHeadingMap.get(heading) ?? null;
+      continue;
+    }
+    if (active === null) continue;
+    const content = rawLine.trim()
+      .replace(/^(?:>\s*)+/, '')
+      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+      .replace(/^\[[ xX]\]\s*/, '')
+      .replace(/^[*_~`]+|[*_~`]+$/g, '')
+      .trim();
+    if (/[\p{L}\p{N}]/u.test(content) && !placeholderReadiness.test(content)) {
+      sections.set(active, true);
+    }
+  }
+  return [...sections.values()].every(Boolean);
+}
+
 function issueReadinessInput(issues, milestones) {
   const milestonesByNumber = new Map(milestones.map(item => [item.number, item]));
   return issues.map(issue => ({
@@ -469,6 +608,16 @@ export function evaluateAutonomousStage0(input) {
   if (!positive(input.discovery.repositoryId)) {
     return denied(stage, 'DISCOVERY_REPOSITORY_ID_INVALID');
   }
+  if (Object.hasOwn(input.discovery, 'existingFiles') &&
+      !pathInventory(input.discovery.existingFiles)) {
+    return denied(stage, 'EXISTING_FILES_INVALID');
+  }
+  if (Object.hasOwn(input.discovery, 'discoveredRepository')) {
+    const discovered = input.discovery.discoveredRepository;
+    if (!dataObject(discovered, 32) || !pathInventory(discovered.existingFiles)) {
+      return denied(stage, 'DISCOVERED_REPOSITORY_INVALID');
+    }
+  }
   input = canonicalSnapshot(input);
   if (input === INVALID_SNAPSHOT) {
     return denied(stage, 'AUTONOMOUS_STAGE0_INPUT_INVALID');
@@ -487,6 +636,10 @@ export function evaluateAutonomousStage0(input) {
   if (!milestoneAudit.valid) return denied(stage, milestoneAudit.reason);
   if (!auditInput.issues.every(validIssueAuditShape)) {
     return denied(stage, 'ISSUE_MILESTONE_AUDIT_INVALID');
+  }
+  if (auditInput.milestones.some(milestone =>
+    milestone.state === 'open' && !substantiveMilestoneDescription(milestone.description))) {
+    return denied(stage, 'MILESTONE_READINESS_DESCRIPTION_INVALID');
   }
   const readiness = auditRepositoryIssueReadiness(
     issueReadinessInput(
@@ -510,10 +663,18 @@ export function evaluateAutonomousStage0(input) {
   if (!dataObject(input.discovery.discoveredRepository)) {
     return denied(stage, 'DISCOVERED_REPOSITORY_REQUIRED');
   }
-  if (plan.policy.coverage.line > input.evidence.coverage.line ||
-      plan.policy.coverage.branch > input.evidence.coverage.branch ||
-      input.evidence.coverage.line < input.discovery.discoveredRepository.coverage.line ||
-      input.evidence.coverage.branch < input.discovery.discoveredRepository.coverage.branch) {
+  const coverage = input.evidence.coverage;
+  const coverageResult = coverageEvidence(coverage.headSha, coverage.expectedComponents,
+    coverage.coverageReports, {
+      repository: input.repository,
+      lineMin: plan.policy.coverage.line,
+      branchMin: plan.policy.coverage.branch
+    });
+  if (!coverageResult.valid ||
+      coverageResult.lines !== coverage.overall.lines ||
+      coverageResult.lineTotal !== coverage.overall.lineTotal ||
+      coverageResult.branches !== coverage.overall.branches ||
+      coverageResult.branchTotal !== coverage.overall.branchTotal) {
     return denied(stage, 'COVERAGE_GATE_WEAKENED');
   }
   if (rulesetChecksMissing(input.evidence.ruleset.requiredChecks, plan.policy.checks)) {
@@ -531,8 +692,10 @@ export function evaluateAutonomousStage0(input) {
     openIssuesAudited: milestoneAudit.summary.totalOpenIssues,
     openMilestonesAudited: milestoneAudit.summary.totalOpenMilestones,
     coverage: {
-      line: input.evidence.coverage.line,
-      branch: input.evidence.coverage.branch
+      line: coverageResult.lines * 100 / coverageResult.lineTotal,
+      branch: coverageResult.branches === 0 && coverageResult.branchTotal === 0
+        ? 100
+        : coverageResult.branches * 100 / coverageResult.branchTotal
     },
     budget: {
       incrementalUsdCents: 0,
@@ -579,8 +742,9 @@ function selectedStage1Components(plan) {
 }
 
 function validStage1Input(input) {
-  return exact(input, ['stage0'], ['proposedMutations', 'rollbackCommits']) &&
+  return exact(input, ['stage0', 'evaluationNowMs'], ['proposedMutations', 'rollbackCommits']) &&
     dataObject(input.stage0) &&
+    time(input.evaluationNowMs) &&
     (!Object.hasOwn(input, 'proposedMutations') ||
       (denseArray(input.proposedMutations, 64) &&
         input.proposedMutations.every(repoPath))) &&
@@ -650,6 +814,25 @@ export function planAutonomousStage1Wiring(input) {
   }
   const replay = evaluateAutonomousStage0(original.evaluationInput);
   if (!replay.valid) return denied(stage, replay.reason);
+  const evaluationNowMs = input.evaluationNowMs;
+  const stage0NowMs = replay.evaluationInput.nowMs;
+  if (evaluationNowMs < stage0NowMs ||
+      evaluationNowMs - stage0NowMs > MAX_STAGE1_CLOCK_SKEW_MS) {
+    return denied(stage, 'AUTONOMOUS_STAGE1_EVALUATION_TIME_INVALID');
+  }
+  const replayEvidence = replay.evaluationInput.evidence;
+  for (const record of [
+    replayEvidence.repository, replayEvidence.ruleset, replayEvidence.issues,
+    replayEvidence.coverage, replayEvidence.budget, replayEvidence.privacy
+  ]) {
+    if (!isFresh(record.observedAtMs, evaluationNowMs, replay.evaluationInput.maxAgeMs)) {
+      return denied(stage, 'STALE_ONBOARDING_EVIDENCE');
+    }
+  }
+  const currentHardStop = verifyHardStopReceipt(
+    replayEvidence.budget.hardStopReceipt, evaluationNowMs
+  );
+  if (!currentHardStop.valid) return denied(stage, currentHardStop.reason);
   const suppliedPlan = canonicalSnapshot(original.discoveryPlan);
   if (suppliedPlan === INVALID_SNAPSHOT ||
       !dataObject(suppliedPlan) ||
@@ -718,8 +901,7 @@ export function planAutonomousStage1Wiring(input) {
   }
   if (selected.includes('remote-mcp')) return denied(stage, 'REMOTE_MCP_OUTSIDE_STAGE1_SCOPE');
   const discovery = replay.evaluationInput.discovery;
-  const existingFiles = discovery.discoveredRepository.existingFiles;
-  const existingPaths = existingFiles.map(item => typeof item === 'string' ? item : item.path);
+  const existingPaths = discovery.discoveredRepository.existingFiles;
   const issueTemplatePaths = [
     STAGE1_ISSUE_TEMPLATE_PATH,
     STAGE1_ISSUE_TEMPLATE_PATH.replace(/\.yml$/, '.yaml')

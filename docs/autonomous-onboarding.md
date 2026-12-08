@@ -58,6 +58,7 @@ evidence is denied with a stable reason code.
       owners: [{prefix: "src/", owner: "example-owner"}],
       coverage: {line: 95, branch: 90},
       maxConcurrency: 1,
+      // Path strings only; file contents are not accepted.
       existingFiles: []
     },
     optInComponents: [
@@ -70,7 +71,30 @@ evidence is denied with a stable reason code.
     repository: {/* identity, head, owner authorization, freshness */},
     ruleset: {/* same repository and ID, checks, approval, freshness */},
     issues: {/* same repository and ID, complete issue/milestone inventory */},
-    coverage: {/* repository identity, exact-head line and branch floors */},
+    coverage: {
+      repository: "example/consumer",
+      repositoryId: 123,
+      headSha: "<same exact 40-hex head>",
+      expectedComponents: ["consumer-app"],
+      coverageReports: [{
+        component: "consumer-app",
+        head: "<same exact 40-hex head>",
+        lines: 9550,
+        lineTotal: 10000,
+        branches: 9075,
+        branchTotal: 10000
+      }],
+      overall: {
+        repository: "example/consumer",
+        repositoryId: 123,
+        headSha: "<same exact 40-hex head>",
+        lines: 9550,
+        lineTotal: 10000,
+        branches: 9075,
+        branchTotal: 10000
+      },
+      observedAtMs: 1799999999000
+    },
     budget: {/* repository/account identity, meter attribution, verified $0 hard stop */},
     privacy: {/* metadata-only, isolated, no export evidence */}
   }
@@ -85,10 +109,14 @@ on missing inventory, stale evidence, discovered-branch divergence from
 verified repository/ruleset branch evidence, ruleset weakening, unready
 open-work records, cross-repository ruleset, issue, coverage, or budget
 records, missing readiness sections, inadequate coverage, and privacy leakage.
-Coverage may be finite fractional percentages in `[0, 100]` and is preserved
-without rounding. Closed historical issues and unreferenced closed milestones
-are skipped by the reused audits; open issues still must reference an open
-ready milestone and satisfy all readiness sections.
+Coverage evidence is count-based: the complete component inventory and
+overall repository totals must match, and component and aggregate percentages
+are derived without rounding before the finite fractional policy floors are
+enforced. Existing-file inventories are path-only metadata and reject content
+objects. Closed historical issues and unreferenced closed milestones are
+skipped by the reused audits; open issues still must reference an open ready
+milestone, contain substantive entry, exit, and success sections, and reject
+placeholder-only values.
 
 Budget evidence must bind to the repository and repository ID, identify the
 trusted consumer owner account scope, preserve repository-level attribution
@@ -102,8 +130,12 @@ proxied, or accessor-backed values are denied without invoking hooks.
 ## Stage 1 disabled-at-rest plan
 
 `planAutonomousStage1Wiring` replays Stage 0 from the source snapshot before
-accepting the result. Stage 0 captures a deep-frozen, hook-free canonical
-snapshot of the accepted evaluation and plan. Stage 1 canonicalizes the
+accepting the result. The caller must provide `evaluationNowMs`; it cannot
+precede Stage 0 or exceed one minute of clock skew, and all evidence plus the
+hard-stop receipt is rechecked for freshness at that timestamp. Stage 0
+captures a deep-frozen, hook-free canonical snapshot of the accepted
+evaluation and plan. Canonicalization memoizes shared acyclic data while
+still rejecting cycles and depth-limit bypasses. Stage 1 canonicalizes the
 supplied plan again and requires coverage and concurrency values to be
 hook-free primitive numbers before comparing them. It also requires exact
 bidirectional equality of the replayed policy, checks, planned files,
