@@ -5231,6 +5231,31 @@ test('readiness prose ignores code and formatted placeholders without hiding rea
   const longHeading = `## Entry Criteria${':'.repeat(16_000)}\nReady\n## ${' '.repeat(16_000)}\n`;
   assert.equal(audit(longHeading).issueFindings[0].ready, false);
 
+  for (const placeholder of [
+    '[TBD](https://example.invalid/entry)',
+    '![***Pending***](<https://example.invalid/image> "status")',
+    '[**No _response_**](https://example.invalid/a_(b) \'status\')',
+    '[N\\/A\\!](https://example.invalid/escaped (status))'
+  ]) {
+    const linkedPlaceholder = audit(sections(placeholder, placeholder, placeholder));
+    assert.deepEqual(linkedPlaceholder.milestoneFindings[0].reasons, [
+      'MILESTONE_MISSING_ENTRY_CRITERIA',
+      'MILESTONE_MISSING_EXIT_CRITERIA',
+      'MILESTONE_MISSING_SUCCESS_METRICS'
+    ], placeholder);
+    assert.deepEqual(linkedPlaceholder.issueFindings[0].reasons, allMissing, placeholder);
+  }
+  assert.equal(audit(sections(
+    '[**Inventory _complete_**](https://example.invalid/inventory "inventory")',
+    '![`Tests` pass at **98%**](<https://example.invalid/tests> "tests")',
+    'Coverage evidence remains available at https://example.invalid/evidence'
+  )).ready, true);
+  assert.equal(audit(sections(
+    '[TBD](https://example.invalid/entry) with named owner',
+    'See [the release criteria](https://example.invalid/release) before merge',
+    'Zero regressions are documented at https://example.invalid/results'
+  )).ready, true);
+
   for (const tag of ['script', 'style', 'template']) {
     const hidden = `<${tag} data-kind="template">
 ${sections('Hidden entry', 'Hidden exit', 'Hidden success')}

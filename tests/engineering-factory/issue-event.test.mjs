@@ -14,6 +14,7 @@ import {
   buildIssueClaimStampPayload,
   evaluateIssueReadiness,
   evaluateUniversalIssueClaim,
+  normalizeIssueReadinessMarkup,
   readAutonomousIssueIdentity,
   readIssueIdentity,
   reconcileAutonomousIssueTrigger,
@@ -1051,9 +1052,96 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
  assert.deepEqual(renderedFormBlankMetrics.reasons, ['MISSING_SUCCESS_METRICS']);
 });
 
+test('issue readiness evaluates rendered inline-link labels instead of destinations', () => {
+ const issue = {
+  number: 302,
+  state: 'open',
+  milestone: {number: 1, title: 'M01', state: 'open'}
+ };
+ const placeholders = [
+  '[TBD](https://example.invalid/placeholder)',
+  '![***Pending***](<https://example.invalid/image> "status")',
+  '[**No _response_**](https://example.invalid/a_(b) \'status\')',
+  '[N\\/A\\!](https://example.invalid/escaped (status))'
+ ];
+ for (const placeholder of placeholders) {
+  const result = evaluateIssueReadiness({
+   ...issue,
+   body: `## Entry Criteria\n${placeholder}\n## Exit Criteria\n${placeholder}\n## Success Metrics\n${placeholder}`
+  });
+  assert.deepEqual(
+   result.reasons,
+   ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'],
+   placeholder
+  );
+ }
+
+ const linkedCriteria = evaluateIssueReadiness({
+  ...issue,
+  body: [
+   '## Entry Criteria',
+   '- [**Inventory _complete_**](https://example.invalid/inventory "inventory")',
+   '## Exit Criteria',
+   '- ![`Tests` pass at **98%**](<https://example.invalid/tests> "tests")',
+   '## Success Metrics',
+   '- Coverage evidence remains available at https://example.invalid/evidence'
+  ].join('\n')
+ });
+ assert.equal(linkedCriteria.ready, true);
+ assert.equal(evaluateIssueReadiness({
+  ...issue,
+  body: [
+   '## Entry Criteria',
+   '- [TBD](https://example.invalid/entry) with named owner and due date',
+   '## Exit Criteria',
+   '- See [the release criteria](https://example.invalid/release) before merge',
+   '## Success Metrics',
+   '- Zero regressions are documented at https://example.invalid/results'
+  ].join('\n')
+ }).ready, true);
+
+ assert.equal(
+  normalizeIssueReadinessMarkup('[TBD](<https://example.invalid/a\\>b>)'),
+  'TBD'
+ );
+ assert.equal(
+  normalizeIssueReadinessMarkup('[TBD](https://example.invalid/a\\)b)'),
+  'TBD'
+ );
+ assert.equal(
+  normalizeIssueReadinessMarkup('[TBD](https://example.invalid "status \\"quoted\\"")'),
+  'TBD'
+ );
+ assert.equal(
+  normalizeIssueReadinessMarkup('[TBD](https://example.invalid (status \\(quoted\\)))'),
+  'TBD'
+ );
+ for (const malformed of [
+  '[TBD](<https://example.invalid/bad url>)',
+  '[TBD](<https://example.invalid/unclosed)',
+  '[TBD](https://example.invalid/unclosed',
+  '[TBD](https://example.invalid title)',
+  '[TBD](https://example.invalid "unclosed)',
+  '[TBD](https://example.invalid (nested(title)))',
+  '[TBD](https://example.invalid "title" trailing)',
+  '[TBD(https://example.invalid)'
+ ]) {
+  const normalized = normalizeIssueReadinessMarkup(malformed);
+  assert.notEqual(normalized, '', malformed);
+  if (!malformed.startsWith('[TBD](<')) {
+   assert.match(normalized, /https:\/\/example\.invalid/u, malformed);
+  }
+ }
+ let deeplyNested = 'TBD';
+ for (let depth = 0; depth < 17; depth++) {
+  deeplyNested = `![${deeplyNested}](https://example.invalid/image)`;
+ }
+ assert.equal(normalizeIssueReadinessMarkup(deeplyNested), '');
+});
+
 test('issue readiness handles nested and unclosed hidden HTML elements', () => {
  const readyIssue = {
-  number: 302,
+  number: 303,
   state: 'open',
   milestone: {number: 1, title: 'M01', state: 'open'}
  };

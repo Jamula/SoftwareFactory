@@ -605,10 +605,159 @@ function decodeReadinessEntity(match, body) {
   return /[\u0000-\u001f\u007f-\u009f]/u.test(decoded) ? ' ' : decoded;
 }
 
+const MARKDOWN_ASCII_PUNCTUATION_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
+const MARKDOWN_LABEL_FORMATTING_MARKS = new Set(['*', '_', '~', '`']);
+
+function isMarkdownEscapedAt(value, pos) {
+  let slashes = 0;
+  for (let index = pos - 1; index >= 0 && value[index] === '\\'; index -= 1) slashes += 1;
+  return slashes % 2 === 1;
+}
+
+function markdownInlineLinkBracketEnds(value) {
+  const stack = [];
+  const ends = new Map();
+  for (let pos = 0; pos < value.length; pos++) {
+    const char = value[pos];
+    if (char === '\\' && MARKDOWN_ASCII_PUNCTUATION_RE.test(value[pos + 1] ?? '')) {
+      pos += 1;
+    } else if (char === '[') {
+      stack.push(pos);
+    } else if (char === ']' && stack.length > 0) {
+      ends.set(stack.pop(), pos);
+    }
+  }
+  return ends;
+}
+
+function consumeMarkdownInlineLinkDestination(value, start) {
+  if (value[start] !== '(') return -1;
+  let pos = start + 1;
+  while (value[pos] === ' ' || value[pos] === '\t') pos += 1;
+  if (value[pos] === '<') {
+    pos += 1;
+    let closed = false;
+    while (pos < value.length) {
+      const char = value[pos];
+      if (char === '\\' && MARKDOWN_ASCII_PUNCTUATION_RE.test(value[pos + 1] ?? '')) {
+        pos += 2;
+      } else if (char === '>') {
+        pos += 1;
+        closed = true;
+        break;
+      } else if (char === '<' || char === ' ' || char === '\t') {
+        return -1;
+      } else {
+        pos += 1;
+      }
+    }
+    if (!closed) return -1;
+  } else {
+    let depth = 0;
+    while (pos < value.length) {
+      const char = value[pos];
+      if (char === '\\' && MARKDOWN_ASCII_PUNCTUATION_RE.test(value[pos + 1] ?? '')) {
+        pos += 2;
+      } else if (char === '(') {
+        depth += 1;
+        pos += 1;
+      } else if (char === ')') {
+        if (depth === 0) break;
+        depth -= 1;
+        pos += 1;
+      } else if (char === ' ' || char === '\t') {
+        break;
+      } else {
+        pos += 1;
+      }
+    }
+    if (depth !== 0) return -1;
+  }
+  const afterDestination = pos;
+  while (value[pos] === ' ' || value[pos] === '\t') pos += 1;
+  if (value[pos] === ')') return pos;
+  if (pos === afterDestination) return -1;
+  const opener = value[pos];
+  const closer = opener === '(' ? ')' : opener;
+  if (opener !== '"' && opener !== "'" && opener !== '(') return -1;
+  pos += 1;
+  let titleClosed = false;
+  while (pos < value.length) {
+    const char = value[pos];
+    if (char === '\\' && MARKDOWN_ASCII_PUNCTUATION_RE.test(value[pos + 1] ?? '')) {
+      pos += 2;
+    } else if (char === closer) {
+      pos += 1;
+      titleClosed = true;
+      break;
+    } else if (opener === '(' && char === '(') {
+      return -1;
+    } else {
+      pos += 1;
+    }
+  }
+  if (!titleClosed) return -1;
+  while (value[pos] === ' ' || value[pos] === '\t') pos += 1;
+  return value[pos] === ')' ? pos : -1;
+}
+
+function renderMarkdownInlineLabel(value, depth) {
+  if (depth > ISSUE_READINESS_MAX_HIDDEN_TAG_DEPTH) return '';
+  const renderedLinks = normalizeIssueReadinessInlineLinks(value, depth);
+  let rendered = '';
+  for (let pos = 0; pos < renderedLinks.length; pos++) {
+    const char = renderedLinks[pos];
+    if (char === '\\' && MARKDOWN_ASCII_PUNCTUATION_RE.test(renderedLinks[pos + 1] ?? '')) {
+      rendered += renderedLinks[pos + 1];
+      pos += 1;
+    } else if (!MARKDOWN_LABEL_FORMATTING_MARKS.has(char)) {
+      rendered += char;
+    }
+  }
+  return rendered;
+}
+
+function normalizeIssueReadinessInlineLinks(value, depth = 0) {
+  const bracketEnds = markdownInlineLinkBracketEnds(value);
+  let output = '';
+  let copiedThrough = 0;
+  let pos = 0;
+  while (pos < value.length) {
+    if (value[pos] === '\\' && MARKDOWN_ASCII_PUNCTUATION_RE.test(value[pos + 1] ?? '')) {
+      pos += 2;
+      continue;
+    }
+    let labelOpen = pos;
+    const startsAt = pos;
+    if (value[pos] === '!' && value[pos + 1] === '[' && !isMarkdownEscapedAt(value, pos)) {
+      labelOpen = pos + 1;
+    } else if (value[pos] !== '[' ||
+        (pos > 0 && value[pos - 1] === '!' && !isMarkdownEscapedAt(value, pos - 1))) {
+      pos += 1;
+      continue;
+    }
+    const labelEnd = bracketEnds.get(labelOpen);
+    if (labelEnd === undefined) {
+      pos += 1;
+      continue;
+    }
+    const linkEnd = consumeMarkdownInlineLinkDestination(value, labelEnd + 1);
+    if (linkEnd < 0) {
+      pos += 1;
+      continue;
+    }
+    output += value.slice(copiedThrough, startsAt);
+    output += renderMarkdownInlineLabel(value.slice(labelOpen + 1, labelEnd), depth + 1);
+    copiedThrough = linkEnd + 1;
+    pos = copiedThrough;
+  }
+  return output + value.slice(copiedThrough);
+}
+
 export function normalizeIssueReadinessMarkup(value) {
   if (typeof value !== 'string') return '';
   const stripped = stripIssueReadinessHiddenMarkupLine(value);
-  return stripped.line
+  return normalizeIssueReadinessInlineLinks(stripped.line)
     .replace(/<[^<>]*>/g, tag =>
       /^<[a-z][a-z0-9+.-]{1,31}:[^<>\s]*>$/i.test(tag) ||
       /^<[^<>\s@]+@[^<>\s@]+>$/.test(tag) ? tag : ' ')

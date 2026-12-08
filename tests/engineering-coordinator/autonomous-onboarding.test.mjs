@@ -747,6 +747,37 @@ test('Stage 0 reuses both onboarding and issue-readiness audits and rejects gaps
     state: 'closed'
   });
   assert.equal(evaluateAutonomousStage0(historicalMilestone).valid, true);
+
+  const linkedPlaceholders = stage0Fixture();
+  const linkedPlaceholderBody = `## Entry Criteria
+- [TBD](https://example.invalid/entry)
+
+## Exit Criteria
+- ![***Pending***](<https://example.invalid/image> "status")
+
+## What Success Looks Like
+- [**No _response_**](https://example.invalid/success)
+`;
+  linkedPlaceholders.evidence.issues.milestones[0].description = linkedPlaceholderBody;
+  linkedPlaceholders.evidence.issues.issues[0].body = linkedPlaceholderBody;
+  const linkedPlaceholderResult = evaluateAutonomousStage0(linkedPlaceholders);
+  assert.equal(linkedPlaceholderResult.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+  assert.equal(linkedPlaceholderResult.issueMilestoneAudit.milestoneFindings[0].ready, false);
+  assert.equal(linkedPlaceholderResult.repositoryIssueReadiness.results[0].ready, false);
+
+  const linkedCriteria = stage0Fixture();
+  const linkedCriteriaBody = `## Entry Criteria
+- [**Inventory _complete_**](https://example.invalid/inventory "inventory")
+
+## Exit Criteria
+- ![\`Tests\` pass at **98%**](<https://example.invalid/tests> "tests")
+
+## What Success Looks Like
+- Coverage evidence remains available at https://example.invalid/evidence
+`;
+  linkedCriteria.evidence.issues.milestones[0].description = linkedCriteriaBody;
+  linkedCriteria.evidence.issues.issues[0].body = linkedCriteriaBody;
+  assert.equal(evaluateAutonomousStage0(linkedCriteria).valid, true);
 });
 
 test('Stage 0 preserves complete milestone audit findings and exact failing IDs', () => {
