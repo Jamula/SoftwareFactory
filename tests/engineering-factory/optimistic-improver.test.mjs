@@ -4803,6 +4803,13 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
     artifactProvenanceAuthenticated: false,
     runnerProvenanceAuthenticated: false
   });
+  assert.equal(Object.isFrozen(OFFLINE_PROVENANCE_AUTHENTICATION), true);
+  assert.throws(
+    () => {
+      OFFLINE_PROVENANCE_AUTHENTICATION.authenticated = true;
+    },
+    TypeError
+  );
 
   const makeSpanId = idx => Number(idx).toString(16).padStart(16, '0');
   const makeTraceparent = idx => `00-${TRACE_ID}-${makeSpanId(idx)}-01`;
@@ -4982,7 +4989,10 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
       }
     ]
   });
-  assert.equal(authenticationClaimRun.acceptedVerified.length, 1);
+  assert.deepEqual(
+    authenticationClaimRun.acceptedVerified.map(r => r.receiptId),
+    [`harden-${REPO_A}-4`]
+  );
   assert.deepEqual(
     authenticationClaimRun.provenanceAuthentication,
     OFFLINE_PROVENANCE_AUTHENTICATION
@@ -4992,8 +5002,11 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
     OFFLINE_PROVENANCE_AUTHENTICATION
   );
   assert.deepEqual(
-    authenticationClaimRun.quarantinedRejected.map(r => r.quarantineReason),
-    ['INVALID_RECEIPT_SCHEMA', 'INVALID_RECEIPT_SCHEMA']
+    authenticationClaimRun.quarantinedRejected.map(r => [r.receiptId, r.quarantineReason]),
+    [
+      [`harden-${REPO_A}-5`, 'INVALID_RECEIPT_SCHEMA'],
+      [`harden-${REPO_A}-6`, 'INVALID_RECEIPT_SCHEMA']
+    ]
   );
 
   // 3. Strict runnerEnvironment === executionReceipt.source and evidenceClass alignment (SOURCE_PROVENANCE_MISMATCH)
