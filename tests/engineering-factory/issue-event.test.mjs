@@ -1077,6 +1077,25 @@ test('issue readiness handles nested and unclosed hidden HTML elements', () => {
  for (const tag of ['script', 'style', 'template']) {
   const closedHidden = `<${tag} data-kind="template">\n${hiddenSections}\n</${tag}>\n${visibleSections}`;
   assert.equal(evaluateIssueReadiness({...readyIssue, body: closedHidden}).ready, true, tag);
+  const splitOpening = `<${tag}
+ data-kind="template">
+${hiddenSections}
+</${tag}>
+${visibleSections}`;
+  assert.equal(
+   evaluateIssueReadiness({...readyIssue, body: splitOpening}).ready,
+   true,
+   `split ${tag} opening`
+  );
+  assert.deepEqual(
+   evaluateIssueReadiness({
+    ...readyIssue,
+    body: `<${tag}
+${hiddenSections}`
+   }).reasons,
+   ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'],
+   `incomplete ${tag} opening`
+  );
   assert.deepEqual(
    evaluateIssueReadiness({...readyIssue, body: `<${tag}>\n${hiddenSections}\n</${tag}>`}).reasons,
    ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'],
@@ -1131,6 +1150,35 @@ ${visibleSections}`;
 ## What Success <template>hidden</template> Looks Like
 - Visible success`;
  assert.equal(evaluateIssueReadiness({...readyIssue, body: inlineHidden}).ready, true);
+
+ const inlineCodeMarkup = `## Entry Criteria
+- Literal \`<script>\` and \`<style>\` opening tags are visible documentation
+\`multiline code span
+<template>
+## Exit Criteria
+- fake exit inside the inline span
+\`
+- Visible entry continuation
+## Exit Criteria
+- Visible exit
+## Success Metrics
+- Visible success`;
+ assert.equal(evaluateIssueReadiness({...readyIssue, body: inlineCodeMarkup}).ready, true);
+
+ const hiddenMarkupFence = `## Entry Criteria
+- Visible entry
+<template>hidden wrapper</template>\`\`\`markdown
+## Exit Criteria
+- Fake exit inside fenced code
+## Success Metrics
+- Fake success inside fenced code
+\`\`\`
+## Exit Criteria
+- Visible exit`;
+ assert.deepEqual(
+  evaluateIssueReadiness({...readyIssue, body: hiddenMarkupFence}).reasons,
+  ['MISSING_SUCCESS_METRICS']
+ );
 
  const fencedHiddenLikeText = `## Entry Criteria
 \`\`\`html

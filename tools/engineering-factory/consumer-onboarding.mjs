@@ -2230,6 +2230,8 @@ const parseReadinessSections = markdown => {
   let inFence = false;
   let inComment = false;
   let hiddenTags = [];
+  let pendingHiddenTag = '';
+  let inlineCodeDelimiter = 0;
   let fenceChar = '';
   let fenceLength = 0;
   let activeSection = null;
@@ -2243,12 +2245,14 @@ const parseReadinessSections = markdown => {
       if (indent >= 4) break;
     }
     if (indent >= 4 && !inComment && hiddenTags.length === 0 &&
+        pendingHiddenTag === '' && inlineCodeDelimiter === 0 &&
         !rawLine.trimStart().startsWith('<!--')) continue;
 
     const fenceLine = rawLine.trim();
     const markerChar = fenceLine[0];
     let markerLength = 0;
-    if (((!inComment && hiddenTags.length === 0) || inFence) &&
+    if (((!inComment && hiddenTags.length === 0 &&
+          pendingHiddenTag === '' && inlineCodeDelimiter === 0) || inFence) &&
         (markerChar === '`' || markerChar === '~')) {
       while (fenceLine[markerLength] === markerChar) markerLength += 1;
     }
@@ -2272,11 +2276,39 @@ const parseReadinessSections = markdown => {
     }
     if (inFence) continue;
 
-    const stripped = stripIssueReadinessHiddenMarkupLine(rawLine, inComment, hiddenTags);
+    const stripped = stripIssueReadinessHiddenMarkupLine(
+      rawLine,
+      inComment,
+      hiddenTags,
+      pendingHiddenTag,
+      inlineCodeDelimiter
+    );
     inComment = stripped.inComment;
     hiddenTags = stripped.hiddenTags;
+    pendingHiddenTag = stripped.pendingHiddenTag;
+    inlineCodeDelimiter = stripped.inlineCodeDelimiter;
+    if (!inComment && hiddenTags.length === 0 && pendingHiddenTag === '') {
+      const strippedFenceLine = stripped.structuralLine.trim();
+      const strippedMarkerChar = strippedFenceLine[0];
+      let strippedMarkerLength = 0;
+      if (strippedMarkerChar === '`' || strippedMarkerChar === '~') {
+        while (strippedFenceLine[strippedMarkerLength] === strippedMarkerChar) {
+          strippedMarkerLength += 1;
+        }
+      }
+      if (strippedMarkerLength >= 3) {
+        const rest = strippedFenceLine.slice(strippedMarkerLength);
+        if (strippedMarkerChar !== '`' || !rest.includes('`')) {
+          inFence = true;
+          fenceChar = strippedMarkerChar;
+          fenceLength = strippedMarkerLength;
+          inlineCodeDelimiter = 0;
+          continue;
+        }
+      }
+    }
     if (indent >= 4) continue;
-    const trimmed = stripped.line.trim();
+    const trimmed = stripped.structuralLine.trim();
     const markdownHeading = /^ {0,3}(#{1,6})[ \t]+/.exec(trimmed);
     const htmlHeading = /^ {0,3}<h([1-6])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>\s*:?\s*$/i
       .exec(trimmed);
@@ -2304,6 +2336,9 @@ const parseReadinessSections = markdown => {
       continue;
     }
     collected[activeSection].push(trimmed);
+  }
+  if (inlineCodeDelimiter !== 0) {
+    for (const section of Object.values(collected)) section.length = 0;
   }
   found.entry = hasSubstantiveIssueReadinessContent(collected.entry);
   found.exit = hasSubstantiveIssueReadinessContent(collected.exit);

@@ -947,6 +947,67 @@ test('Stage 0 strips unclosed comments and still requires every visible section'
   );
 });
 
+test('Stage 0 couples hidden markup, inline code, and post-strip fence readiness', () => {
+  const inlineCodeReady = stage0Fixture();
+  inlineCodeReady.evidence.issues.milestones[0].description = `## Entry Criteria
+- Literal \`<script>\` markup is documentation
+\`multiline code span
+<style>
+## Exit Criteria
+- fake exit inside the inline span
+\`
+- Visible entry continuation
+## Exit Criteria
+- Visible exit
+## Success Metrics
+- Visible success`;
+  inlineCodeReady.evidence.issues.issues[0].body =
+    inlineCodeReady.evidence.issues.milestones[0].description;
+  assert.equal(evaluateAutonomousStage0(inlineCodeReady).valid, true);
+
+  for (const tag of ['script', 'style', 'template']) {
+    const splitOpening = stage0Fixture();
+    const body = `<${tag}
+ data-kind="template">
+## Entry Criteria
+- hidden entry
+## Exit Criteria
+- hidden exit
+## Success Metrics
+- hidden success
+</${tag}>`;
+    splitOpening.evidence.issues.milestones[0].description = body;
+    splitOpening.evidence.issues.issues[0].body = body;
+    const result = evaluateAutonomousStage0(splitOpening);
+    assert.equal(result.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND', tag);
+    assert.equal(result.repositoryIssueReadiness.results[0].reasons.length, 3, tag);
+  }
+
+  const hiddenMarkupFence = stage0Fixture();
+  const fencedBody = `## Entry Criteria
+- Visible entry
+<template>hidden wrapper</template>\`\`\`markdown
+## Exit Criteria
+- fake exit inside fenced code
+## Success Metrics
+- fake success inside fenced code
+\`\`\`
+## Exit Criteria
+- visible exit`;
+  hiddenMarkupFence.evidence.issues.milestones[0].description = fencedBody;
+  hiddenMarkupFence.evidence.issues.issues[0].body = fencedBody;
+  const fencedResult = evaluateAutonomousStage0(hiddenMarkupFence);
+  assert.equal(fencedResult.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+  assert.deepEqual(
+    fencedResult.issueMilestoneAudit.milestoneFindings[0].reasons,
+    ['MILESTONE_MISSING_SUCCESS_METRICS']
+  );
+  assert.deepEqual(
+    fencedResult.repositoryIssueReadiness.results[0].reasons,
+    ['MISSING_SUCCESS_METRICS']
+  );
+});
+
 test('Stage 0 requires coherent count-based repository coverage evidence', () => {
   const malformed = stage0Fixture();
   malformed.evidence.coverage.coverageReports[0].lines = 95.5;

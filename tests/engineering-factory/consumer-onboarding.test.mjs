@@ -5249,6 +5249,18 @@ ${sections('Hidden entry', 'Hidden exit', 'Hidden success')}`).ready,
       false,
       tag
     );
+    const splitOpening = `<${tag}
+ data-kind="template">
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}
+</${tag}>
+${sections('Ready', 'Done', 'Success')}`;
+    assert.equal(audit(splitOpening).ready, true, `split ${tag} opening`);
+    assert.deepEqual(
+      audit(`<${tag}
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}`).issueFindings[0].reasons,
+      allMissing,
+      `incomplete ${tag} opening`
+    );
   }
   const nestedTemplateAudit = audit(`<template>
 <template>Hidden wrapper</template>
@@ -5266,6 +5278,36 @@ ${sections('Hidden entry', 'Hidden exit', 'Hidden success')}
 - Visible exit
 ## What Success <template>hidden</template> Looks Like
 - Visible success`).ready, true);
+
+  assert.equal(audit(`## Entry Criteria
+- Literal \`<script>\` and \`<style>\` markup is documentation
+\`multiline code span
+<template>
+## Exit Criteria
+- fake exit inside the inline span
+\`
+- Visible entry continuation
+## Exit Criteria
+- Visible exit
+## Success Metrics
+- Visible success`).ready, true);
+
+  const hiddenMarkupFence = audit(`## Entry Criteria
+- Visible entry
+<template>hidden wrapper</template>\`\`\`markdown
+## Exit Criteria
+- fake exit inside fenced code
+## Success Metrics
+- fake success inside fenced code
+\`\`\`
+## Exit Criteria
+- visible exit`);
+  assert.deepEqual(hiddenMarkupFence.milestoneFindings[0].reasons, [
+    'MILESTONE_MISSING_SUCCESS_METRICS'
+  ]);
+  assert.deepEqual(hiddenMarkupFence.issueFindings[0].reasons, [
+    'MISSING_SUCCESS_METRICS'
+  ]);
 });
 
 test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and entry/exit/success criteria fail-closed without mutating GitHub state', () => {
