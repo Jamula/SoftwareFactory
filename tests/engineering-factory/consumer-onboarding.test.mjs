@@ -36,6 +36,7 @@ import {
   evaluateValueMilestonePlan,
   planConsumerBootstrap,
   prioritizeConsumerOnboardingBacklog,
+  validGitBranchName,
   verifyConsumerOnboardingPackage,
   verifyIndependentRollback,
   verifyWorkflowPin
@@ -1736,6 +1737,8 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
   );
 
   // Discovered repository and existing files structural validation
+  assert.equal(validGitBranchName('release/v1./patch'), true);
+
   const getterDiscovered = { ...completeDiscovered };
   Object.defineProperty(getterDiscovered, 'defaultBranch', { enumerable: true, get: failTrap });
   for (const badDiscovered of [
@@ -5224,6 +5227,15 @@ test('readiness prose ignores code and formatted placeholders without hiding rea
   assert.equal(audit(realAfterFence).ready, true);
   assert.equal(audit(`<!--\n~~~\n-->\n${sections('Ready', 'Done', 'Success')}`).ready, true);
   assert.equal(audit(`<!-- hidden\n--> ${sections('Ready', 'Done', 'Success')}`).ready, true);
+    const multilineInlineCode = audit(`\`
+  ${sections('Fake', 'Fake', 'Fake')}
+  \``);
+    assert.deepEqual(multilineInlineCode.milestoneFindings[0].reasons, [
+      'MILESTONE_MISSING_ENTRY_CRITERIA',
+      'MILESTONE_MISSING_EXIT_CRITERIA',
+      'MILESTONE_MISSING_SUCCESS_METRICS'
+    ]);
+    assert.deepEqual(multilineInlineCode.issueFindings[0].reasons, allMissing);
   const acceptance = sections('Ready', 'Done', 'Success', 'Acceptance Criteria');
   const aliasAudit = audit(acceptance);
   assert.equal(aliasAudit.milestoneFindings[0].ready, true);
@@ -5297,6 +5309,18 @@ ${sections('Hidden entry', 'Hidden exit', 'Hidden success')}
     'MILESTONE_MISSING_SUCCESS_METRICS'
   ]);
   assert.deepEqual(nestedTemplateAudit.issueFindings[0].reasons, allMissing);
+  for (const entity of [
+    'NegativeThickSpace',
+    'NegativeThinSpace',
+    'InvisibleComma',
+    'ApplyFunction',
+    'NoBreak'
+  ]) {
+    const hiddenEntity = `T&${entity};BD`;
+    const entityAudit = audit(sections(hiddenEntity, hiddenEntity, hiddenEntity));
+    assert.equal(entityAudit.milestoneFindings[0].ready, false, entity);
+    assert.deepEqual(entityAudit.issueFindings[0].reasons, allMissing, entity);
+  }
   assert.equal(audit(`## Entry <template>hidden</template> Criteria
 - Visible <script>hidden</script> entry
 ## Exit <style>hidden</style> Criteria

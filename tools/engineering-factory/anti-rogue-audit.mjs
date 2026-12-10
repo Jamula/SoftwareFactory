@@ -269,10 +269,10 @@ function validBranchName(value) {
     value !== 'HEAD' &&
     /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
     !value.includes('..') && !value.includes('//') &&
+    !value.endsWith('.') &&
     value.split('/').every(component =>
       component.length > 0 &&
       !component.startsWith('.') &&
-      !component.endsWith('.') &&
       !component.endsWith('.lock')
     );
 }

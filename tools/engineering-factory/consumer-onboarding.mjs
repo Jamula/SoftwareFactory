@@ -1,11 +1,7 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
 import { evaluate, validPolicy } from './core.mjs';
-import {
-  hasSubstantiveIssueReadinessContent,
-  normalizeIssueReadinessHeading,
-  stripIssueReadinessHiddenMarkupLine
-} from './issue-event.mjs';
+import { parseIssueReadinessSections } from './issue-event.mjs';
 
 export const CONSUMER_CONTRACT_VERSION = 1;
 export const FACTORY_REPOSITORY = 'Jamula/SoftwareFactory';
@@ -828,10 +824,10 @@ export const validGitBranchName = value =>
   /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
   !value.includes('..') &&
   !value.includes('//') &&
+  !value.endsWith('.') &&
   value.split('/').every(component =>
     component.length > 0 &&
     !component.startsWith('.') &&
-    !component.endsWith('.') &&
     !component.endsWith('.lock')
   );
 const branchName = validGitBranchName;
@@ -2210,140 +2206,13 @@ export const ISSUE_MILESTONE_READINESS_REASONS = Object.freeze({
   MILESTONE_MISSING_SUCCESS_METRICS: 'MILESTONE_MISSING_SUCCESS_METRICS'
 });
 
-const READINESS_HEADING_MAP = Object.freeze(
-  Object.assign(Object.create(null), {
-    'entry criteria': 'entry',
-    'exit criteria': 'exit',
-    'acceptance criteria': 'exit',
-    'exit / acceptance criteria': 'exit',
-    'exit & acceptance criteria': 'exit',
-    'what success looks like': 'success',
-    'success metrics': 'success',
-    'what success looks like / success metrics': 'success',
-    'success criteria': 'success'
-  })
-);
 const parseReadinessSections = markdown => {
-  const found = { entry: false, exit: false, success: false };
-  const collected = { entry: [], exit: [], success: [] };
-  if (typeof markdown !== 'string' || markdown.length === 0) return found;
-  let inFence = false;
-  let inComment = false;
-  let hiddenTags = [];
-  let pendingHiddenTag = '';
-  let inlineCodeDelimiter = 0;
-  let fenceChar = '';
-  let fenceLength = 0;
-  let activeSection = null;
-  let activeLevel = 0;
-  for (const rawLine of markdown.split(/\r?\n/)) {
-    let indent = 0;
-    for (const char of rawLine) {
-      if (char === ' ') indent += 1;
-      else if (char === '\t') indent += 4 - indent % 4;
-      else break;
-      if (indent >= 4) break;
-    }
-    if (indent >= 4 && !inComment && hiddenTags.length === 0 &&
-        pendingHiddenTag === '' && inlineCodeDelimiter === 0 &&
-        !rawLine.trimStart().startsWith('<!--')) continue;
-
-    const fenceLine = rawLine.trim();
-    const markerChar = fenceLine[0];
-    let markerLength = 0;
-    if (((!inComment && hiddenTags.length === 0 &&
-          pendingHiddenTag === '' && inlineCodeDelimiter === 0) || inFence) &&
-        (markerChar === '`' || markerChar === '~')) {
-      while (fenceLine[markerLength] === markerChar) markerLength += 1;
-    }
-    if (markerLength >= 3) {
-      const rest = fenceLine.slice(markerLength);
-      if (!inFence) {
-        if (markerChar !== '`' || !rest.includes('`')) {
-          inFence = true;
-          fenceChar = markerChar;
-          fenceLength = markerLength;
-          continue;
-        }
-      } else {
-        if (markerChar === fenceChar && markerLength >= fenceLength && rest.trim().length === 0) {
-          inFence = false;
-          fenceChar = '';
-          fenceLength = 0;
-        }
-        continue;
-      }
-    }
-    if (inFence) continue;
-
-    const stripped = stripIssueReadinessHiddenMarkupLine(
-      rawLine,
-      inComment,
-      hiddenTags,
-      pendingHiddenTag,
-      inlineCodeDelimiter
-    );
-    inComment = stripped.inComment;
-    hiddenTags = stripped.hiddenTags;
-    pendingHiddenTag = stripped.pendingHiddenTag;
-    inlineCodeDelimiter = stripped.inlineCodeDelimiter;
-    if (!inComment && hiddenTags.length === 0 && pendingHiddenTag === '') {
-      const strippedFenceLine = stripped.structuralLine.trim();
-      const strippedMarkerChar = strippedFenceLine[0];
-      let strippedMarkerLength = 0;
-      if (strippedMarkerChar === '`' || strippedMarkerChar === '~') {
-        while (strippedFenceLine[strippedMarkerLength] === strippedMarkerChar) {
-          strippedMarkerLength += 1;
-        }
-      }
-      if (strippedMarkerLength >= 3) {
-        const rest = strippedFenceLine.slice(strippedMarkerLength);
-        if (strippedMarkerChar !== '`' || !rest.includes('`')) {
-          inFence = true;
-          fenceChar = strippedMarkerChar;
-          fenceLength = strippedMarkerLength;
-          inlineCodeDelimiter = 0;
-          continue;
-        }
-      }
-    }
-    if (indent >= 4) continue;
-    const trimmed = stripped.structuralLine.trim();
-    const markdownHeading = /^ {0,3}(#{1,6})[ \t]+/.exec(trimmed);
-    const htmlHeading = /^ {0,3}<h([1-6])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>\s*:?\s*$/i
-      .exec(trimmed);
-    if (markdownHeading || htmlHeading) {
-      const level = markdownHeading ? markdownHeading[1].length : Number(htmlHeading[1]);
-      let heading = markdownHeading
-        ? trimmed.slice(markdownHeading[0].length).trimEnd()
-        : htmlHeading[2];
-      let end = heading.length;
-      while (end > 0 && heading[end - 1] === '#') end -= 1;
-      while (end > 0 && /\s/.test(heading[end - 1])) end -= 1;
-      while (end > 0 && heading[end - 1] === ':') end -= 1;
-      const key = normalizeIssueReadinessHeading(heading.slice(0, end)).toLowerCase();
-      const matched = READINESS_HEADING_MAP[key];
-      if (matched !== undefined) {
-        activeSection = matched;
-        activeLevel = level;
-      } else if (activeSection !== null && level <= activeLevel) {
-        activeSection = null;
-        activeLevel = 0;
-      }
-      continue;
-    }
-    if (activeSection === null || trimmed.length === 0 || /^[-*_]{3,}$/.test(trimmed)) {
-      continue;
-    }
-    collected[activeSection].push(trimmed);
-  }
-  if (inlineCodeDelimiter !== 0) {
-    for (const section of Object.values(collected)) section.length = 0;
-  }
-  found.entry = hasSubstantiveIssueReadinessContent(collected.entry);
-  found.exit = hasSubstantiveIssueReadinessContent(collected.exit);
-  found.success = hasSubstantiveIssueReadinessContent(collected.success);
-  return found;
+  const sections = parseIssueReadinessSections(markdown);
+  return {
+    entry: sections.entryCriteria,
+    exit: sections.exitCriteria,
+    success: sections.successMetrics
+  };
 };
 
 const AUDIT_INPUT_KEYS = new Set([

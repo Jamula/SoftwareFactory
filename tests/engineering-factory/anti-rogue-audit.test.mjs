@@ -985,6 +985,10 @@ test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fai
   };
   const compactRes = validateRepositoryGatePolicy(consumerCompact);
   assert.equal(compactRes.valid, true);
+  assert.equal(
+    validateRepositoryGatePolicy({...consumerCompact, baseBranch: 'release/v1./patch'}).valid,
+    true
+  );
   assert.equal(compactRes.policy.effectivelyDisabled, false);
   assert.deepEqual(compactRes.policy.telemetry, {enabled: true, shareSanitizedMetadataWithFactory: true});
   assert.equal(isProtectedPathForPolicy('db/migrations/001_init.sql', compactRes.policy), true);
@@ -1022,7 +1026,8 @@ test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fai
     {...consumerCompact, baseBranch: 'bad..branch'},
     {...consumerCompact, baseBranch: 'main/'},
     {...consumerCompact, baseBranch: 'release/.hidden'},
-    {...consumerCompact, baseBranch: 'release/trailing.'},
+    {...consumerCompact, baseBranch: 'release/v1.'},
+    {...consumerCompact, baseBranch: 'release/v1.lock/patch'},
     {...consumerCompact, baseBranch: 'release/config.lock'},
     {...consumerCompact, mode: 'live'},
     {...consumerCompact, killSwitch: 'true'},

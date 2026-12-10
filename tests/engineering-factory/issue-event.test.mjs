@@ -14,11 +14,18 @@ import {
   buildIssueClaimStampPayload,
   evaluateIssueReadiness,
   evaluateUniversalIssueClaim,
+  hasSubstantiveIssueReadinessContent,
+  isIssueReadinessPlaceholder,
+  normalizeIssueReadinessHeading,
   normalizeIssueReadinessMarkup,
+  parseIssueReadinessSections,
   readAutonomousIssueIdentity,
   readIssueIdentity,
   reconcileAutonomousIssueTrigger,
-  reconcileIssueTrigger
+  reconcileIssueTrigger,
+  stripIssueReadinessHiddenMarkupLine,
+  stripReadinessHtmlTags,
+  updateReadinessRawHtmlBlocks
 } from '../../tools/engineering-factory/issue-event.mjs';
 
 const workflowSha = 'a'.repeat(40);
@@ -802,12 +809,12 @@ test('deterministic issue readiness gate validates milestone, entry/exit criteri
    '- Verified after fenced html snippet'
   ].join('\n')
  });
- assert.equal(inlineAndFencedCommentRes.ready, true);
- assert.equal(inlineAndFencedCommentRes.reason, 'ISSUE_READY');
+ assert.equal(inlineAndFencedCommentRes.ready, false);
+ assert.equal(inlineAndFencedCommentRes.reason, 'MISSING_EXIT_CRITERIA');
  assert.deepEqual(inlineAndFencedCommentRes.checks, {
   milestone: true,
   entryCriteria: true,
-  exitCriteria: true,
+  exitCriteria: false,
   successMetrics: true
  });
 
@@ -1278,5 +1285,386 @@ Visible fenced evidence
 - Visible exit
 ## Success Metrics
 - Visible success`;
- assert.equal(evaluateIssueReadiness({...readyIssue, body: fencedHiddenLikeText}).ready, true);
+ assert.deepEqual(
+  evaluateIssueReadiness({...readyIssue, body: fencedHiddenLikeText}).reasons,
+  ['MISSING_ENTRY_CRITERIA']
+ );
+});
+
+test('issue readiness rejects parser ambiguities and placeholder encodings (#236)', () => {
+ const issue = {
+  number: 304,
+  state: 'open',
+  milestone: {number: 1, title: 'M01', state: 'open'}
+ };
+ const evaluateBody = body => evaluateIssueReadiness({...issue, body});
+ const allMissing = [
+  'MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'
+ ];
+ const sections = (entry, exit = entry, success = entry) =>
+  `## Entry Criteria\n${entry}\n## Exit Criteria\n${exit}\n## Success Metrics\n${success}`;
+
+ for (const placeholder of [
+  '&nbsp;',
+  '- &nbsp;',
+  '<em>TBD</em>.',
+  '<strong>TBD</strong>.',
+  'TBD.',
+  'N/A.',
+  'pending...',
+  'TBD (owner pending).',
+  'T&ZeroWidthSpace;BD',
+  'T&zwj;BD',
+  'T&NegativeThickSpace;BD',
+  'T&NegativeThinSpace;BD',
+  'T&InvisibleComma;BD',
+  'T&ApplyFunction;BD',
+  'T&NoBreak;BD',
+  'T<span>B</span>D'
+ ]) {
+  assert.deepEqual(evaluateBody(sections(placeholder)).reasons, allMissing, placeholder);
+ }
+ assert.deepEqual(
+  evaluateBody([
+   '## Entry Criteria',
+   'TBD',
+   '```text',
+   '',
+   '```',
+   '## Exit Criteria',
+   '<em>TBD</em>',
+   '```text',
+   'still empty',
+   '```',
+   '## Success Metrics',
+   '```text',
+   '- fake metric',
+   '```'
+  ].join('\n')).reasons,
+  allMissing
+ );
+ assert.deepEqual(
+  evaluateBody([
+   '## Entry Criteria',
+   '- genuine entry',
+   '###### Notes',
+   '- text below an unrelated h6 must not extend the entry section',
+   '## Exit Criteria',
+   'N/A',
+   '##### Notes',
+   '- fake exit',
+   '## Success Metrics',
+   'pending',
+   '###### Notes',
+   '- fake success'
+  ].join('\n')).reasons,
+  ['MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']
+ );
+
+ for (const spoof of [
+  `<pre>\n${sections('Fake', 'Fake', 'Fake')}\n</pre>`,
+  `<template data-suffix=">">\n${sections('Fake', 'Fake', 'Fake')}\n</template>`,
+  `<template data-close="</template>">\n${sections('Fake', 'Fake', 'Fake')}\n</template>`,
+  `<div data-note="\n  > quoted">\n${sections('Fake', 'Fake', 'Fake')}\n</div>`
+ ]) {
+  assert.deepEqual(evaluateBody(spoof).reasons, allMissing, spoof.slice(0, 60));
+ }
+ assert.equal(
+  evaluateBody(`\`unclosed inline\n\n${sections('Fake', 'Fake', 'Fake')}`).ready,
+  true,
+  'unmatched inline code is literal after a block boundary'
+ );
+ assert.deepEqual(
+  evaluateBody(`\`\n${sections('Fake', 'Fake', 'Fake')}\n\``).reasons,
+  allMissing,
+  'matched multiline inline code cannot define readiness sections'
+ );
+ assert.equal(
+  evaluateBody(`    <!-- hidden-looking indented code\n${sections('Fake', 'Fake', 'Fake')}`).ready,
+  true,
+  'indented code cannot open an HTML comment'
+ );
+
+ assert.equal(evaluateBody([
+  '<h2 data-note=">">Entry Criteria</h2>:',
+  '- real entry',
+  '<h5>Exit / Acceptance Criteria</h5>',
+  '- real exit (TBD reference is merely context)',
+  '<h6 data-note=">">What Success Looks Like</h6>:',
+  '- real success'
+ ].join('\n')).ready, true);
+ assert.equal(evaluateBody(sections(
+  '- [**Owner approved**](https://example.invalid/entry) (TBD details elsewhere)',
+  '- [Tests pass](https://example.invalid/exit) by merge',
+  '- <strong>98% line coverage</strong> at exact head'
+ )).ready, true);
+});
+
+test('issue readiness public helpers cover malformed markup and bounded parser states (#236)', () => {
+ assert.equal(normalizeIssueReadinessMarkup('&gt; &colon; &sol; &amp; &lt;'), '> : / & <');
+ assert.equal(normalizeIssueReadinessMarkup('A&unknown;B'), 'A B');
+ assert.equal(normalizeIssueReadinessMarkup('&#x110000;'), '');
+ assert.equal(normalizeIssueReadinessMarkup('&#0;'), '');
+ assert.equal(normalizeIssueReadinessMarkup('&#1;'), '');
+ assert.equal(normalizeIssueReadinessMarkup(null), '');
+ assert.equal(normalizeIssueReadinessMarkup('<span title=">">T</span>B'), 'TB');
+ assert.equal(normalizeIssueReadinessMarkup('<header>A</header><header>B</header>'), 'A B');
+ assert.equal(normalizeIssueReadinessMarkup('<9not-a-tag> literal'), '<9not-a-tag> literal');
+ assert.equal(normalizeIssueReadinessMarkup('<https:example.invalid>'), '<https:example.invalid>');
+ assert.equal(stripReadinessHtmlTags('<strong'), '<strong');
+ assert.equal(stripReadinessHtmlTags('<'), '<');
+ assert.equal(
+  stripReadinessHtmlTags('<strong data-note="unfinished'),
+  '<strong data-note="unfinished'
+ );
+ assert.equal(stripReadinessHtmlTags('<strong!bad>'), '<strong!bad>');
+ assert.equal(stripReadinessHtmlTags('<https:example.invalid>'), '<https:example.invalid>');
+ assert.equal(stripReadinessHtmlTags('<strong title=">">T</strong>B'), 'TB');
+ assert.equal(normalizeIssueReadinessMarkup(String.raw`- ready with \`literal\``),
+  String.raw`- ready with \`literal\``);
+
+ assert.equal(normalizeIssueReadinessHeading(' **_Entry Criteria_** '), 'Entry Criteria');
+ assert.equal(normalizeIssueReadinessHeading('Entry Criteria :::  '), 'Entry Criteria');
+ assert.equal(isIssueReadinessPlaceholder('   '), true);
+ assert.equal(isIssueReadinessPlaceholder('....'), true);
+ assert.equal(isIssueReadinessPlaceholder('---'), true);
+ assert.equal(isIssueReadinessPlaceholder(' TBD (owner) ... '), true);
+ assert.equal(hasSubstantiveIssueReadinessContent(null), false);
+ assert.equal(hasSubstantiveIssueReadinessContent([null]), false);
+ assert.equal(hasSubstantiveIssueReadinessContent(['---', '....', 'TBD (owner pending) .!!']), false);
+ assert.equal(hasSubstantiveIssueReadinessContent(['TBD (owner pending']), true);
+ assert.equal(hasSubstantiveIssueReadinessContent(['TBD (owner (nested))']), true);
+
+ const hiddenOpen = stripIssueReadinessHiddenMarkupLine('<template data-note="');
+ assert.equal(hiddenOpen.hiddenTags.length, 0);
+ assert.notEqual(hiddenOpen.pendingHiddenTag, '');
+ const hiddenStarted = stripIssueReadinessHiddenMarkupLine(
+  'continued">',
+  hiddenOpen.inComment,
+  hiddenOpen.hiddenTags,
+  hiddenOpen.pendingHiddenTag
+ );
+ assert.deepEqual(hiddenStarted.hiddenTags, ['template']);
+ const hiddenPendingClose = stripIssueReadinessHiddenMarkupLine(
+  '</template data-note="',
+  hiddenStarted.inComment,
+  hiddenStarted.hiddenTags
+ );
+ assert.notEqual(hiddenPendingClose.pendingHiddenTag, '');
+ const hiddenClosed = stripIssueReadinessHiddenMarkupLine(
+  'continued">',
+  hiddenPendingClose.inComment,
+  hiddenPendingClose.hiddenTags,
+  hiddenPendingClose.pendingHiddenTag
+ );
+ assert.deepEqual(hiddenClosed.hiddenTags, []);
+ const malformedInsideHidden = stripIssueReadinessHiddenMarkupLine(
+  '<custom data-note="',
+  false,
+  ['template']
+ );
+ assert.notEqual(malformedInsideHidden.pendingHiddenTag, '');
+ assert.deepEqual(
+  stripIssueReadinessHiddenMarkupLine('</template>').hiddenTags,
+  []
+ );
+ assert.deepEqual(
+  stripIssueReadinessHiddenMarkupLine('</template>', false, ['template']).hiddenTags,
+  []
+ );
+ assert.deepEqual(
+  stripIssueReadinessHiddenMarkupLine('<custom>', false, ['template']).hiddenTags,
+  ['template']
+ );
+ assert.deepEqual(
+  stripIssueReadinessHiddenMarkupLine('</custom data-note="').pendingHiddenTag,
+  '\u0000h:/custom:"'
+ );
+ assert.deepEqual(
+  stripIssueReadinessHiddenMarkupLine('>', false, [], '\u0000h:custom:').hiddenTags,
+  []
+ );
+ assert.deepEqual(
+  stripIssueReadinessHiddenMarkupLine('>', false, [], '\u0000h:bad name:').hiddenTags,
+  ['*']
+ );
+ assert.deepEqual(
+  stripIssueReadinessHiddenMarkupLine(
+    '>',
+    false,
+    Array(16).fill('template'),
+    '\u0000h:template:'
+  ).hiddenTags,
+  ['*']
+ );
+ assert.deepEqual(
+  stripIssueReadinessHiddenMarkupLine(
+    '<template>',
+    false,
+    Array(16).fill('template')
+  ).hiddenTags,
+  ['*']
+ );
+
+ const repeatedMalformedLinks = `${'[x]('.repeat(10_000)}[TBD](\t`;
+ assert.equal(
+  normalizeIssueReadinessMarkup(repeatedMalformedLinks).includes('https://'),
+  false,
+  'malformed links remain literal while destination scanning stays bounded'
+ );
+ assert.equal(normalizeIssueReadinessMarkup('[TBD]( \t)'), 'TBD');
+ assert.ok(normalizeIssueReadinessMarkup(
+  `${'[x]('.repeat(10_000)}[TBD](<https://example.invalid)`
+ ).length > 0);
+
+ const invalidBacktickInfoFence = [
+  '```markdown`invalid',
+  '## Entry Criteria',
+  '- real entry',
+  '## Exit Criteria',
+  '- real exit',
+  '## Success Metrics',
+  '- real success'
+ ].join('\n');
+ assert.deepEqual(parseIssueReadinessSections(invalidBacktickInfoFence), {
+  entryCriteria: true,
+  exitCriteria: true,
+  successMetrics: true
+ });
+ assert.deepEqual(parseIssueReadinessSections([
+  '````markdown',
+  '## Entry Criteria',
+  '- hidden entry',
+  '```',
+  '## Exit Criteria',
+  '- hidden exit',
+  '```` trailing',
+  '## Success Metrics',
+  '- hidden success',
+  '````'
+ ].join('\n')), {
+  entryCriteria: false,
+  exitCriteria: false,
+  successMetrics: false
+ });
+
+ assert.deepEqual(parseIssueReadinessSections([
+  '<!-- template -->```markdown',
+  '## Entry Criteria',
+  '- hidden entry',
+  '```',
+  '## Exit Criteria',
+  '- real exit',
+  '## Success Metrics',
+  '- real success'
+ ].join('\n')), {
+  entryCriteria: false,
+  exitCriteria: true,
+  successMetrics: true
+ });
+  assert.deepEqual(parseIssueReadinessSections([
+   '####### Entry Criteria',
+   '##Entry Criteria',
+   '- fake entry',
+   '## Exit Criteria',
+   '- real exit',
+   '## Success Metrics',
+   '- real success'
+  ].join('\n')), {
+   entryCriteria: false,
+   exitCriteria: true,
+   successMetrics: true
+  });
+  assert.deepEqual(parseIssueReadinessSections([
+   '<h7>Entry Criteria</h7>',
+   '<h2x>Entry Criteria</h2x>',
+   '<h2>Entry Criteria',
+   '<h2>Entry Criteria</h2> trailing',
+   '## Exit Criteria',
+   '- real exit',
+   '## Success Metrics',
+   '- real success'
+  ].join('\n')), {
+   entryCriteria: false,
+   exitCriteria: true,
+   successMetrics: true
+  });
+  assert.deepEqual(parseIssueReadinessSections([
+   '## `Entry Criteria`',
+   '- real entry',
+   '## `Exit Criteria`',
+   '- real exit',
+   '## `What Success Looks Like`',
+   '- real success'
+  ].join('\n')), {
+   entryCriteria: true,
+   exitCriteria: true,
+   successMetrics: true
+  });
+
+ const rawHeader = [
+  '<header data-kind="template">',
+  '## Entry Criteria',
+  '- hidden fake entry',
+  '## Exit Criteria',
+  '- hidden fake exit',
+  '## Success Metrics',
+  '- hidden fake success',
+  '</header>',
+  '## Entry Criteria',
+  '- real entry',
+  '## Exit Criteria',
+  '- real exit',
+  '## Success Metrics',
+  '- real success'
+ ].join('\n');
+ assert.deepEqual(parseIssueReadinessSections(rawHeader), {
+  entryCriteria: true,
+  exitCriteria: true,
+  successMetrics: true
+ });
+ const overflowingRawHeaders = `${'<header>'.repeat(17)}\n` +
+  '## Entry Criteria\nFake\n## Exit Criteria\nFake\n## Success Metrics\nFake';
+ assert.deepEqual(parseIssueReadinessSections(overflowingRawHeaders), {
+  entryCriteria: false,
+  exitCriteria: false,
+  successMetrics: false
+ });
+ assert.deepEqual(parseIssueReadinessSections([
+  '<header>',
+  '</header><footer>',
+  '## Entry Criteria',
+  'Fake entry',
+  '## Exit Criteria',
+  'Fake exit',
+  '## Success Metrics',
+  'Fake success',
+  '</footer>',
+  '## Entry Criteria',
+  'Real entry',
+  '## Exit Criteria',
+  'Real exit',
+  '## Success Metrics',
+  'Real success'
+ ].join('\n')), {
+  entryCriteria: true,
+  exitCriteria: true,
+  successMetrics: true
+ });
+
+ const rawHtmlStack = [];
+ assert.equal(updateReadinessRawHtmlBlocks('<header data-note="', rawHtmlStack), false);
+ assert.deepEqual(rawHtmlStack, []);
+ assert.equal(updateReadinessRawHtmlBlocks('<header>', rawHtmlStack), true);
+ assert.deepEqual(rawHtmlStack, ['header']);
+ assert.equal(updateReadinessRawHtmlBlocks('</main>', rawHtmlStack), true);
+ assert.deepEqual(rawHtmlStack, ['header']);
+ assert.equal(updateReadinessRawHtmlBlocks('</header>', rawHtmlStack), true);
+ assert.deepEqual(rawHtmlStack, []);
+ for (let index = 0; index < 17; index += 1) {
+  updateReadinessRawHtmlBlocks('<header>', rawHtmlStack);
+ }
+ assert.equal(rawHtmlStack.length, 17);
+ assert.equal(updateReadinessRawHtmlBlocks('</article>', rawHtmlStack), true);
+ assert.equal(Object.hasOwn(rawHtmlStack, 16), false);
 });

@@ -111,16 +111,25 @@ on missing inventory, stale evidence, discovered-branch divergence from
 verified repository/ruleset branch evidence, ruleset weakening, unready
 open-work records, cross-repository ruleset, issue, coverage, or budget
 records, missing readiness sections, inadequate coverage, and privacy leakage.
+The planned branch must match both verified repository and ruleset evidence,
+and a discovered `squash` merge method is required before Squash Merge Queue
+readiness can be accepted. Required checks are compared bidirectionally:
+neither discovery nor verified ruleset evidence may contain an extra check.
 Coverage evidence is count-based: the complete component inventory and
 overall repository totals must match, and component and aggregate percentages
 are derived without rounding before the finite fractional policy floors are
-enforced. Existing-file inventories are path-only metadata and reject content
+enforced. Coverage-gate denials retain the shared verifier's reason and
+details while preserving the stable top-level `COVERAGE_GATE_WEAKENED` reason.
+Existing-file inventories are path-only metadata and reject content
 objects. The discovery inventory observation must be fresh and no older than
 the verified repository-head observation, preventing a newer head from being
 paired with stale zero-overwrite path evidence. Optional documented branchless
 components use the shared `coverage-evidence` shape: each exact-head `0/0`
 report requires a substantive justification reviewed by an authorized
 non-bot reviewer, while line counts and repository totals remain enforced.
+An explicitly present `branchless` field must be a dense array; the canonical
+bot classifier also rejects connector logins such as
+`chatgpt-codex-connector` as reviewers.
 
 Closed historical issues and unreferenced closed milestones are skipped by
 the reused audits. Every open issue and milestone must be substantive:
@@ -128,7 +137,10 @@ placeholder, HTML-entity-only, markup-only, `TBD.`, `N/A.`, and pending values
 do not count. Markdown and visible HTML headings, inline-fence formatting,
 trailing colons, aliases, comments, and nested heading sections are normalized
 by the shared readiness parsers. Denials retain every open-milestone finding,
-remediation item, and failing milestone ID. When `backlogDiscovery` is present,
+remediation item, and failing milestone ID. When milestone open-issue metadata
+is lower than the listed open-issue inventory it is denied. Where the two
+issue-readiness audits disagree, their per-issue reasons are merged and
+deduplicated. When `backlogDiscovery` is present,
 its milestones and issues must exactly match the audited inventory and every
 prioritized issue must remain ready.
 
@@ -139,6 +151,9 @@ account-level hard-stop evidence and a fresh hard-stop receipt. Included usage
 may be non-zero, but incremental billed usage must remain zero. Positive
 `gh-aw` soft caps alone are not billing proof, and both the fixed verifier
 window and caller-supplied `maxAgeMs` apply to the hard-stop observation.
+The receipt itself must repeat the billed account scope and cover Actions
+compute, artifact storage, Cloud Sandbox, and AI-credit product scopes. Its
+binding is replayed at Stage 1.
 Nested discovery identity and budget values are canonicalized as hook-free
 data before normalization, so malformed, proxied, or accessor-backed values
 are denied without invoking hooks.
@@ -175,6 +190,8 @@ permission to write. Existing policy, workflow, issue-template, or alias
 conflicts fail closed, including existing paths that are ancestors or
 descendants of a generated path. The appended issue template rejects both
 case-insensitive `.yml` and `.yaml` spellings, including directory collisions.
+Stage 1 also carries the accepted `maxAiCredits` and `maxDailyAiCredits` into
+the disabled `gh-aw` contract instead of replacing stricter caps with defaults.
 
 ## Default-off `gh-aw` onboarding contract
 
@@ -184,7 +201,9 @@ case-insensitive `.yml` and `.yaml` spellings, including directory collisions.
 - `safeOutputs.staged: true`.
 - positive, bounded `maxAiCredits: 100` and
   `maxDailyAiCredits: 1000` soft caps accepted by cloud-agent admission.
-- Read-only `contents: read` and `issues: read` discovery.
+- Read-only `contents: read`, `issues: read`, `pull-requests: read`,
+  `checks: read`, and `actions: read` discovery for private-consumer metadata;
+  any write scope is rejected.
 - A distinct write/PR job, disabled by default, owner-approved, and gated
   after threat scanning.
 - Metadata-only untrusted input, never executed in a shell and never

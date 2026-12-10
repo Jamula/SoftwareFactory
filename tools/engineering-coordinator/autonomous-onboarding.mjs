@@ -27,7 +27,13 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
   }),
   discoveryJob: Object.freeze({
     name: 'stage-0-discovery',
-    permissions: Object.freeze({contents: 'read', issues: 'read'}),
+    permissions: Object.freeze({
+      contents: 'read',
+      issues: 'read',
+      pullRequests: 'read',
+      checks: 'read',
+      actions: 'read'
+    }),
     mutations: false,
     receivesUntrustedInput: true
   }),
@@ -58,6 +64,12 @@ const MAX_REPOSITORY_COVERAGE_COUNT =
   MAX_COVERAGE_REPORTS * MAX_COMPONENT_COVERAGE_COUNT;
 const MAX_GHAW_SOFT_CAP_CREDITS = MAX_CREDIT_COUNT;
 const TRUSTED_BILLED_ACCOUNT_SCOPE = 'consumer-repo-owner-account';
+const HARD_STOP_PRODUCT_SCOPES = Object.freeze([
+  'actions-compute',
+  'artifact-storage',
+  'cloud-sandbox',
+  'ai-credits'
+]);
 const PROTECTED_PREFIXES = Object.freeze([
   '.github/workflows',
   '.github/softwarefactory-policy.json',
@@ -73,6 +85,7 @@ const KNOWN_BOT_BASE_LOGINS = new Set([
   'copilot-pull-request-reviewer',
   'anthropic-code-agent',
   'openai-code-agent',
+  'chatgpt-codex-connector',
   'github-actions'
 ]);
 
@@ -246,6 +259,13 @@ const reviewerSetsMatch = (left, right) => {
   const rightSet = new Set(right.map(identity));
   return leftSet.size === rightSet.size && [...leftSet].every(value => rightSet.has(value));
 };
+const checkListsMatch = (left, right) => {
+  if (left.length !== right.length) return false;
+  const leftSet = new Set(left.map(item => `${item.appId}\0${item.name}`));
+  const rightSet = new Set(right.map(item => `${item.appId}\0${item.name}`));
+  return leftSet.size === left.length && rightSet.size === right.length &&
+    [...leftSet].every(item => rightSet.has(item));
+};
 const isFresh = (observedAtMs, nowMs, maxAgeMs) =>
   time(observedAtMs) && observedAtMs <= nowMs && nowMs - observedAtMs <= maxAgeMs;
 const isProtectedPath = path => PROTECTED_PREFIXES.some(prefix =>
@@ -326,14 +346,33 @@ function validBillingAttribution(value) {
 function validHardStopReceipt(value) {
   return exact(value, [
     'receiptId', 'provider', 'includedOnly', 'overageDisabled',
-    'hardStopEnforced', 'paidUsageMicros', 'observedMs'
+    'hardStopEnforced', 'paidUsageMicros', 'billedAccountScope',
+    'coveredProductScopes', 'observedMs'
   ]) &&
     token(value.receiptId, 120) &&
     token(value.provider, 64) &&
     ['includedOnly', 'overageDisabled', 'hardStopEnforced']
       .every(key => typeof value[key] === 'boolean') &&
     nonNegative(value.paidUsageMicros) &&
+    token(value.billedAccountScope, 64) &&
+    denseArray(value.coveredProductScopes, 8) &&
+    value.coveredProductScopes.length > 0 &&
+    value.coveredProductScopes.every(scope => token(scope, 64)) &&
+    new Set(value.coveredProductScopes).size === value.coveredProductScopes.length &&
     time(value.observedMs);
+}
+
+function hardStopReceiptBindingFailure(budget) {
+  const receipt = budget.hardStopReceipt;
+  if (receipt.billedAccountScope !== budget.billedAccountScope) {
+    return 'HARD_STOP_ACCOUNT_SCOPE_MISMATCH';
+  }
+  if (receipt.coveredProductScopes.length !== HARD_STOP_PRODUCT_SCOPES.length ||
+      !HARD_STOP_PRODUCT_SCOPES.every(scope =>
+        receipt.coveredProductScopes.includes(scope))) {
+    return 'HARD_STOP_PRODUCT_SCOPE_MISMATCH';
+  }
+  return null;
 }
 
 function validCoverageReport(value) {
@@ -376,6 +415,8 @@ function validCoverageEvidence(value) {
     denseArray(value.coverageReports, MAX_COVERAGE_REPORTS) &&
     value.coverageReports.every(validCoverageReport) &&
     validOverallCoverage(value.overall) &&
+    (!Object.hasOwn(value, 'branchless') ||
+      denseArray(value.branchless, MAX_COVERAGE_REPORTS)) &&
     time(value.observedAtMs);
 }
 
@@ -509,6 +550,11 @@ function firstEvidenceFailure(stage0) {
   if (!ruleset.formalApprovedReview || !ruleset.strictUpToDate || !ruleset.squashMergeQueue) {
     return 'RULESET_HARDENING_REQUIRED';
   }
+  if (dataObject(stage0.discovery.discoveredRepository) &&
+      ruleset.squashMergeQueue &&
+      stage0.discovery.discoveredRepository.mergeMethod !== 'squash') {
+    return 'SQUASH_MERGE_QUEUE_METHOD_MISMATCH';
+  }
   for (const sha of [coverage.headSha, budget.headSha]) {
     if (sha !== repo.headSha) return 'STALE_ONBOARDING_EVIDENCE';
   }
@@ -541,6 +587,8 @@ function firstEvidenceFailure(stage0) {
   if (!isFresh(budget.hardStopReceipt.observedMs, stage0.nowMs, stage0.maxAgeMs)) {
     return 'STALE_HARD_STOP_RECEIPT';
   }
+  const receiptBindingFailure = hardStopReceiptBindingFailure(budget);
+  if (receiptBindingFailure !== null) return receiptBindingFailure;
   const hardStop = verifyHardStopReceipt(budget.hardStopReceipt, stage0.nowMs);
   if (!hardStop.valid) return hardStop.reason;
   if (!privacy.metadataOnly || privacy.privateDataExported ||
@@ -590,6 +638,92 @@ function auditedIssueProjection(item) {
     if (Object.hasOwn(item, field)) projected[field] = item[field];
   }
   return projected;
+}
+
+function milestoneOpenIssueCountFailure(milestones, issues) {
+  const listedOpenIssues = new Map();
+  for (const issue of issues) {
+    if (issue.state !== 'open' || issue.milestoneNumber === undefined ||
+        issue.milestoneNumber === null) {
+      continue;
+    }
+    listedOpenIssues.set(
+      issue.milestoneNumber,
+      (listedOpenIssues.get(issue.milestoneNumber) ?? 0) + 1
+    );
+  }
+  return milestones.some(milestone =>
+    milestone.state === 'open' &&
+    (!Object.hasOwn(milestone, 'openIssues') ||
+      milestone.openIssues !== (listedOpenIssues.get(milestone.number) ?? 0)))
+    ? 'MILESTONE_OPEN_ISSUE_COUNT_MISMATCH'
+    : null;
+}
+
+const ISSUE_REASON_ORDER = new Map([
+  ['MISSING_MILESTONE', 0],
+  ['MILESTONE_NOT_OPEN', 1],
+  ['MISSING_ENTRY_CRITERIA', 2],
+  ['MISSING_EXIT_CRITERIA', 3],
+  ['MISSING_SUCCESS_METRICS', 4]
+]);
+
+function mergedIssueReasons(left, right) {
+  return Object.freeze([...new Set([...left, ...right])].sort((a, b) => {
+    const leftRank = ISSUE_REASON_ORDER.get(a) ?? Number.MAX_SAFE_INTEGER;
+    const rightRank = ISSUE_REASON_ORDER.get(b) ?? Number.MAX_SAFE_INTEGER;
+    return leftRank - rightRank || a.localeCompare(b);
+  }));
+}
+
+export function reconcileIssueAudits(milestoneAudit, readiness, issues) {
+  const readinessByNumber = new Map(
+    readiness.results.map(result => [result.number, result])
+  );
+  const mergedIssueFindings = milestoneAudit.issueFindings.map(finding => {
+    const canonical = readinessByNumber.get(finding.number);
+    if (canonical === undefined) return finding;
+    const reasons = mergedIssueReasons(finding.reasons, canonical.reasons);
+    return Object.freeze({
+      ...finding,
+      ready: reasons.length === 0,
+      reasons
+    });
+  });
+  const issueByNumber = new Map(issues.map(issue => [issue.number, issue]));
+  const nonIssueRemediations = milestoneAudit.remediationItems
+    .filter(item => item.targetType !== 'issue');
+  const issueRemediations = mergedIssueFindings
+    .filter(finding => !finding.ready)
+    .map(finding => Object.freeze({
+      targetType: 'issue',
+      number: finding.number,
+      title: issueByNumber.get(finding.number)?.title ?? finding.title,
+      reasons: finding.reasons,
+      ownerApprovalRequired: true
+    }));
+  const remediationItems = Object.freeze([
+    ...nonIssueRemediations,
+    ...issueRemediations
+  ]);
+  const readyOpenIssues = mergedIssueFindings.filter(finding => finding.ready).length;
+  const ready = milestoneAudit.milestoneFindings.every(finding => finding.ready) &&
+    mergedIssueFindings.every(finding => finding.ready);
+  return Object.freeze({
+    ...milestoneAudit,
+    ready,
+    reason: ready
+      ? 'ISSUE_MILESTONE_AUDIT_READY'
+      : 'ISSUE_MILESTONE_READINESS_GAPS_FOUND',
+    ownerConfirmationRequired: !ready,
+    issueFindings: Object.freeze(mergedIssueFindings),
+    remediationItems,
+    summary: Object.freeze({
+      ...milestoneAudit.summary,
+      readyOpenIssues,
+      nonCompliantOpenIssues: mergedIssueFindings.length - readyOpenIssues
+    })
+  });
 }
 
 function compareAuditedInventory(left, right, project) {
@@ -677,13 +811,20 @@ export function evaluateAutonomousStage0(input) {
   if (evidenceFailure !== null) return denied(stage, evidenceFailure);
 
   const auditInput = input.evidence.issues;
-  const milestoneAudit = auditOnboardingIssuesAndMilestones({
+  const parsedMilestoneAudit = auditOnboardingIssuesAndMilestones({
     inventoryComplete: auditInput.inventoryComplete,
     milestones: auditInput.milestones,
     issues: auditInput.issues,
     mutateConsumerMilestones: false
   });
-  if (!milestoneAudit.valid) return denied(stage, milestoneAudit.reason);
+  if (!parsedMilestoneAudit.valid) {
+    return denied(stage, parsedMilestoneAudit.reason);
+  }
+  const countFailure = milestoneOpenIssueCountFailure(
+    auditInput.milestones,
+    auditInput.issues
+  );
+  if (countFailure !== null) return denied(stage, countFailure);
   const readiness = auditRepositoryIssueReadiness(
     issueReadinessInput(
       auditInput.issues.filter(issue => issue.state === 'open'),
@@ -691,6 +832,11 @@ export function evaluateAutonomousStage0(input) {
     )
   );
   if (!readiness.valid) return denied(stage, readiness.reason);
+  const milestoneAudit = reconcileIssueAudits(
+    parsedMilestoneAudit,
+    readiness,
+    auditInput.issues.filter(issue => issue.state === 'open')
+  );
   if (!milestoneAudit.ready || !readiness.ready) {
     const failingMilestoneIds = milestoneAudit.milestoneFindings
       .filter(finding => !finding.ready)
@@ -711,6 +857,10 @@ export function evaluateAutonomousStage0(input) {
     discoveryBlockers: plan.blockers,
     conflicts: plan.conflicts
   });
+  if (plan.policy.defaultBranch !== input.evidence.repository.defaultBranch ||
+      plan.policy.defaultBranch !== input.evidence.ruleset.defaultBranch) {
+    return denied(stage, 'DISCOVERY_BRANCH_MISMATCH');
+  }
   if (!dataObject(input.discovery.discoveredRepository)) {
     return denied(stage, 'DISCOVERED_REPOSITORY_REQUIRED');
   }
@@ -740,7 +890,15 @@ export function evaluateAutonomousStage0(input) {
       coverageResult.lineTotal !== coverage.overall.lineTotal ||
       coverageResult.branches !== coverage.overall.branches ||
       coverageResult.branchTotal !== coverage.overall.branchTotal) {
-    return denied(stage, 'COVERAGE_GATE_WEAKENED');
+    const coverageEvidenceDetails = canonicalSnapshot(coverageResult);
+    return denied(stage, 'COVERAGE_GATE_WEAKENED', {
+      coverageEvidenceReason: coverageResult.reason,
+      coverageEvidenceDetails,
+      coverageEvidence: canonicalSnapshot({
+        reason: coverageResult.reason,
+        details: coverageEvidenceDetails
+      })
+    });
   }
   if (Object.hasOwn(coverage, 'branchless') &&
       coverage.branchless.some(entry => {
@@ -751,7 +909,11 @@ export function evaluateAutonomousStage0(input) {
       })) {
     return denied(stage, 'BRANCHLESS_REVIEW_UNVERIFIED');
   }
-  if (rulesetChecksMissing(input.evidence.ruleset.requiredChecks, plan.policy.checks)) {
+  if (!checkListsMatch(input.evidence.ruleset.requiredChecks, plan.policy.checks) ||
+      !checkListsMatch(
+        input.discovery.discoveredRepository.checks,
+        input.evidence.ruleset.requiredChecks
+      )) {
     return denied(stage, 'REQUIRED_CHECK_GATE_WEAKENED');
   }
   if (!reviewerSetsMatch(
@@ -917,6 +1079,12 @@ export function planAutonomousStage1Wiring(input) {
     replayEvidence.budget.hardStopReceipt, evaluationNowMs
   );
   if (!currentHardStop.valid) return denied(stage, currentHardStop.reason);
+  const receiptBindingFailure = hardStopReceiptBindingFailure(
+    replayEvidence.budget
+  );
+  if (receiptBindingFailure !== null) {
+    return denied(stage, receiptBindingFailure);
+  }
   const suppliedPlan = canonicalSnapshot(original.discoveryPlan);
   if (suppliedPlan === INVALID_SNAPSHOT ||
       !dataObject(suppliedPlan) ||
@@ -939,6 +1107,11 @@ export function planAutonomousStage1Wiring(input) {
   }
   const snapshotPolicy = suppliedPlan.policy;
   const discoveredSnapshot = replay.evaluationInput.discovery.discoveredRepository;
+  if (snapshotPolicy.defaultBranch !== discoveredSnapshot.defaultBranch ||
+      snapshotPolicy.defaultBranch !== replay.evaluationInput.evidence.repository.defaultBranch ||
+      snapshotPolicy.defaultBranch !== replay.evaluationInput.evidence.ruleset.defaultBranch) {
+    return denied(stage, 'DISCOVERY_BRANCH_MISMATCH');
+  }
   if (snapshotPolicy.mode !== 'disabled' || snapshotPolicy.killSwitch !== true ||
       snapshotPolicy.coverage.line < discoveredSnapshot.coverage.line ||
       snapshotPolicy.coverage.branch < discoveredSnapshot.coverage.branch ||
@@ -1000,6 +1173,14 @@ export function planAutonomousStage1Wiring(input) {
   ];
   const policy = replay.discoveryPlan.policy;
   const budget = replay.evaluationInput.evidence.budget;
+  const ghAwContract = canonicalSnapshot({
+    ...GHAW_ONBOARDING_WORKFLOW_CONTRACT,
+    safeOutputs: {
+      ...GHAW_ONBOARDING_WORKFLOW_CONTRACT.safeOutputs,
+      maxAiCredits: budget.maxAiCredits,
+      maxDailyAiCredits: budget.maxDailyAiCredits
+    }
+  });
   return Object.freeze({
     valid: true,
     ready: true,
@@ -1028,7 +1209,7 @@ export function planAutonomousStage1Wiring(input) {
       killSwitch: true
     }),
     selectedComponents: Object.freeze([...selected]),
-    ghAwContract: GHAW_ONBOARDING_WORKFLOW_CONTRACT
+    ghAwContract
   });
 }
 

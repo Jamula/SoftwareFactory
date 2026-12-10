@@ -8,6 +8,7 @@ import {
   evaluateAutonomousStage0,
   evaluateAutonomousStage2Go,
   planAutonomousStage1Wiring,
+  reconcileIssueAudits,
   verifyGhAwOnboardingContract
 } from '../../tools/engineering-coordinator/autonomous-onboarding.mjs';
 import {
@@ -167,6 +168,13 @@ function stage0Fixture(profileName = 'baseline-95-90', overrides = {}) {
           overageDisabled: true,
           hardStopEnforced: true,
           paidUsageMicros: 0,
+          billedAccountScope: 'consumer-repo-owner-account',
+          coveredProductScopes: [
+            'actions-compute',
+            'artifact-storage',
+            'cloud-sandbox',
+            'ai-credits'
+          ],
           observedMs: NOW - 600
         },
         includedOnly: true,
@@ -393,6 +401,30 @@ test('Stage 0 safely denies malformed discovery repository identity without invo
   assert.equal(hookCalls, 0);
 });
 
+test('Stage 0 rejects non-primitive policy scalars before coercion or comparison', () => {
+  let hookCalls = 0;
+  for (const field of ['line', 'branch', 'maxActive']) {
+    const fixture = stage0Fixture();
+    const value = {
+      valueOf() {
+        hookCalls += 1;
+        throw new Error('coercion');
+      }
+    };
+    if (field === 'maxActive') {
+      fixture.discovery.discoveredRepository.maxConcurrency = value;
+    } else {
+      fixture.discovery.discoveredRepository.coverage[field] = value;
+    }
+    assert.equal(
+      evaluateAutonomousStage0(fixture).reason,
+      'AUTONOMOUS_STAGE0_INPUT_INVALID',
+      field
+    );
+  }
+  assert.equal(hookCalls, 0);
+});
+
 test('Stage 0 rejects repository identity, inventory, and branch evidence mismatches', () => {
   const cases = [
     ['evidence.repository.repository', 'synthetic/other', 'REPOSITORY_EVIDENCE_MISMATCH'],
@@ -465,6 +497,23 @@ test('Stage 0 binds discovered default branch to verified repository and ruleset
       label
     );
   }
+});
+
+test('Stage 0 requires the planned branch and Squash Merge Queue method to agree', () => {
+  const branchMismatch = stage0Fixture();
+  branchMismatch.discovery.discoveredRepository.defaultBranch = 'release';
+  branchMismatch.evidence.repository.defaultBranch = 'release';
+  branchMismatch.evidence.ruleset.defaultBranch = 'release';
+  const accepted = evaluateAutonomousStage0(branchMismatch);
+  assert.equal(accepted.valid, true);
+  assert.equal(accepted.discoveryPlan.policy.defaultBranch, 'release');
+
+  const mergeConflict = stage0Fixture();
+  mergeConflict.discovery.discoveredRepository.mergeMethod = 'merge';
+  assert.equal(
+    evaluateAutonomousStage0(mergeConflict).reason,
+    'SQUASH_MERGE_QUEUE_METHOD_MISMATCH'
+  );
 });
 
 test('Stage 0 binds fresh exact-head discovery and zero-overwrite inventory observations', () => {
@@ -675,6 +724,29 @@ test('Stage 0 requires trusted account attribution and account-level zero-overag
   assert.equal(evaluateAutonomousStage0(includedUsage).valid, true);
 });
 
+test('Stage 0 binds hard-stop receipts to the billed account and all covered products', () => {
+  const accountMismatch = stage0Fixture();
+  accountMismatch.evidence.budget.hardStopReceipt.billedAccountScope = 'other-account';
+  assert.equal(
+    evaluateAutonomousStage0(accountMismatch).reason,
+    'HARD_STOP_ACCOUNT_SCOPE_MISMATCH'
+  );
+
+  const missingScope = stage0Fixture();
+  missingScope.evidence.budget.hardStopReceipt.coveredProductScopes.pop();
+  assert.equal(
+    evaluateAutonomousStage0(missingScope).reason,
+    'HARD_STOP_PRODUCT_SCOPE_MISMATCH'
+  );
+
+  const malformedScopes = stage0Fixture();
+  delete malformedScopes.evidence.budget.hardStopReceipt.coveredProductScopes;
+  assert.equal(
+    evaluateAutonomousStage0(malformedScopes).reason,
+    'AUTONOMOUS_STAGE0_INPUT_INVALID'
+  );
+});
+
 test('Stage 0 rejects weak privacy boundaries and stale issue audit records', () => {
   for (const [path, value] of [
     ['evidence.privacy.metadataOnly', false],
@@ -726,6 +798,7 @@ test('Stage 0 reuses both onboarding and issue-readiness audits and rejects gaps
   closedIssue.evidence.issues.issues[0].state = 'closed';
   delete closedIssue.evidence.issues.issues[0].body;
   delete closedIssue.evidence.issues.issues[0].milestoneNumber;
+  closedIssue.evidence.issues.milestones[0].openIssues = 0;
   assert.equal(evaluateAutonomousStage0(closedIssue).valid, true);
 
   const closedMilestone = stage0Fixture();
@@ -778,6 +851,113 @@ test('Stage 0 reuses both onboarding and issue-readiness audits and rejects gaps
   linkedCriteria.evidence.issues.milestones[0].description = linkedCriteriaBody;
   linkedCriteria.evidence.issues.issues[0].body = linkedCriteriaBody;
   assert.equal(evaluateAutonomousStage0(linkedCriteria).valid, true);
+});
+
+test('Stage 0 rejects underreported milestone open-issue counts', () => {
+  const fixture = stage0Fixture();
+  fixture.evidence.issues.milestones[0].openIssues = 0;
+  assert.equal(
+    evaluateAutonomousStage0(fixture).reason,
+    'MILESTONE_OPEN_ISSUE_COUNT_MISMATCH'
+  );
+  fixture.evidence.issues.milestones[0].openIssues = 2;
+  assert.equal(
+    evaluateAutonomousStage0(fixture).reason,
+    'MILESTONE_OPEN_ISSUE_COUNT_MISMATCH'
+  );
+  delete fixture.evidence.issues.milestones[0].openIssues;
+  assert.equal(
+    evaluateAutonomousStage0(fixture).reason,
+    'MILESTONE_OPEN_ISSUE_COUNT_MISMATCH'
+  );
+});
+
+test('Stage 0 merges and deduplicates disagreement between issue audits', () => {
+  const fixture = stage0Fixture();
+  fixture.evidence.issues.issues[0].body = `##### Entry Criteria
+- The shared audit accepts this heading
+
+## Exit Criteria
+- A reviewed disabled plan exists
+
+## What Success Looks Like
+- Zero unauthorized mutations
+`;
+  const result = evaluateAutonomousStage0(fixture);
+  assert.equal(result.reason, 'ISSUE_MILESTONE_READINESS_GAPS_FOUND');
+  assert.deepEqual(
+    result.issueMilestoneAudit.issueFindings[0].reasons,
+    ['MISSING_ENTRY_CRITERIA']
+  );
+  assert.deepEqual(
+    result.remediationItems.map(item => item.reasons),
+    [['MISSING_ENTRY_CRITERIA']]
+  );
+});
+
+test('Issue audit reconciliation uses merged asymmetric findings', () => {
+  const issue = {number: 42, title: 'Work'};
+  const baseAudit = {
+    valid: true,
+    ready: true,
+    reason: 'ISSUE_MILESTONE_AUDIT_READY',
+    milestoneFindings: [],
+    issueFindings: [{
+      number: 42,
+      title: 'Work',
+      ready: true,
+      reasons: []
+    }],
+    remediationItems: [],
+    summary: {
+      readyOpenIssues: 1,
+      nonCompliantOpenIssues: 0
+    }
+  };
+  const readinessOnlyFailure = reconcileIssueAudits(
+    baseAudit,
+    {
+      ready: false,
+      results: [{
+        number: 42,
+        ready: false,
+        reasons: ['MISSING_EXIT_CRITERIA']
+      }]
+    },
+    [issue]
+  );
+  assert.equal(readinessOnlyFailure.ready, false);
+  assert.deepEqual(
+    readinessOnlyFailure.issueFindings[0].reasons,
+    ['MISSING_EXIT_CRITERIA']
+  );
+
+  const auditOnlyFailure = reconcileIssueAudits(
+    {
+      ...baseAudit,
+      ready: false,
+      issueFindings: [{
+        ...baseAudit.issueFindings[0],
+        ready: false,
+        reasons: ['MISSING_ENTRY_CRITERIA']
+      }],
+      remediationItems: []
+    },
+    {
+      ready: true,
+      results: [{
+        number: 42,
+        ready: true,
+        reasons: []
+      }]
+    },
+    [issue]
+  );
+  assert.equal(auditOnlyFailure.ready, false);
+  assert.deepEqual(
+    auditOnlyFailure.issueFindings[0].reasons,
+    ['MISSING_ENTRY_CRITERIA']
+  );
 });
 
 test('Stage 0 preserves complete milestone audit findings and exact failing IDs', () => {
@@ -904,7 +1084,8 @@ test('Stage 0 accepts shared normalized heading, entity, fence, and nesting form
 ## **What Success Looks Like / Success Metrics:**
 - Zero unauthorized mutations
 `;
-  assert.equal(evaluateAutonomousStage0(fixture).valid, true);
+  const normalizedResult = evaluateAutonomousStage0(fixture);
+  assert.equal(normalizedResult.valid, true);
 });
 
 test('Stage 0 strips multiline comments without hiding visible section boundaries', () => {
@@ -1053,19 +1234,18 @@ test('Stage 0 requires coherent count-based repository coverage evidence', () =>
       field === 'lines' ? 94 : 89;
     weak.evidence.coverage.overall[field] =
       field === 'lines' ? 94 : 89;
-    assert.equal(
-      evaluateAutonomousStage0(weak).reason,
-      'COVERAGE_GATE_WEAKENED',
-      field
-    );
+    const result = evaluateAutonomousStage0(weak);
+    assert.equal(result.reason, 'COVERAGE_GATE_WEAKENED', field);
+    assert.equal(result.coverageEvidenceReason, 'COMPONENT_BELOW_TARGET', field);
+    assert.equal(result.coverageEvidenceDetails.reason, 'COMPONENT_BELOW_TARGET', field);
   }
 
   const inconsistentOverall = stage0Fixture();
   inconsistentOverall.evidence.coverage.overall.lines -= 1;
-  assert.equal(
-    evaluateAutonomousStage0(inconsistentOverall).reason,
-    'COVERAGE_GATE_WEAKENED'
-  );
+  const inconsistentResult = evaluateAutonomousStage0(inconsistentOverall);
+  assert.equal(inconsistentResult.reason, 'COVERAGE_GATE_WEAKENED');
+  assert.equal(inconsistentResult.coverageEvidenceReason, 'COUNTS_ONLY');
+  assert.equal(inconsistentResult.coverageEvidenceDetails.lines, 95);
 
   assert.equal(
     evaluateAutonomousStage0(stage0Fixture('baseline-95-90', {
@@ -1126,7 +1306,8 @@ test('Stage 0 supports reviewed branchless components without weakening line gat
     'copilot-swe-agent',
     'copilot-pull-request-reviewer',
     'anthropic-code-agent',
-    'openai-code-agent'
+    'openai-code-agent',
+    'chatgpt-codex-connector'
   ]) {
     const badBotReview = stage0Fixture();
     badBotReview.discovery.discoveredRepository.reviewers.push(bot);
@@ -1145,6 +1326,19 @@ test('Stage 0 supports reviewed branchless components without weakening line gat
       bot
     );
   }
+
+  const undefinedBranchless = stage0Fixture();
+  undefinedBranchless.evidence.coverage.branchless = undefined;
+  assert.equal(
+    evaluateAutonomousStage0(undefinedBranchless).reason,
+    'AUTONOMOUS_STAGE0_INPUT_INVALID'
+  );
+  const sparseBranchless = stage0Fixture();
+  sparseBranchless.evidence.coverage.branchless = new Array(1);
+  assert.equal(
+    evaluateAutonomousStage0(sparseBranchless).reason,
+    'AUTONOMOUS_STAGE0_INPUT_INVALID'
+  );
 });
 
 test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-file conflicts', () => {
@@ -1158,6 +1352,15 @@ test('Stage 0 preserves discovered coverage, checks, reviewers, and existing-fil
   const weakChecks = stage0Fixture();
   weakChecks.evidence.ruleset.requiredChecks.push({name: 'private-gate', appId: 7788});
   assert.equal(evaluateAutonomousStage0(weakChecks).reason, 'REQUIRED_CHECK_GATE_WEAKENED');
+  const extraDiscoveredCheck = stage0Fixture();
+  extraDiscoveredCheck.discovery.discoveredRepository.checks.push({
+    name: 'discovered-only-gate',
+    appId: 7799
+  });
+  assert.equal(
+    evaluateAutonomousStage0(extraDiscoveredCheck).reason,
+    'REQUIRED_CHECK_GATE_WEAKENED'
+  );
   const weakReviewers = stage0Fixture();
   weakReviewers.evidence.ruleset.reviewers.push('required-owner');
   assert.equal(evaluateAutonomousStage0(weakReviewers).reason, 'REVIEW_GATE_WEAKENED');
@@ -1279,6 +1482,18 @@ test('Stage 1 creates a disabled-at-rest zero-copy plan with one-commit rollback
     assert.ok(result.plannedFiles.every(file => !/\.(?:mjs|cs)$/i.test(file.path)));
     assert.deepEqual([...result.selectedComponents], [...REQUIRED_STAGE1_COMPONENTS, 'copilot-setup-steps']);
   }
+});
+
+test('Stage 1 preserves accepted stricter AI-credit caps in the workflow contract', () => {
+  const source = stage0Fixture();
+  source.evidence.budget.maxAiCredits = 50;
+  source.evidence.budget.maxDailyAiCredits = 250;
+  const result = planAutonomousStage1Wiring(
+    stage1Input(evaluateAutonomousStage0(source))
+  );
+  assert.equal(result.valid, true, result.reason);
+  assert.equal(result.ghAwContract.safeOutputs.maxAiCredits, 50);
+  assert.equal(result.ghAwContract.safeOutputs.maxDailyAiCredits, 250);
 });
 
 test('Stage 1 requires caller time and rechecks evidence freshness at that time', () => {
@@ -1604,8 +1819,15 @@ test('gh-aw contract is verified only when disabled, staged, separated, capped, 
     [c => { c.safeOutputs.maxAiCredits = 1_000_000_001; }, 'GHAW_SOFT_CAPS_INVALID'],
     [c => { c.discoveryJob.name = 'other-discovery'; }, 'GHAW_DISCOVERY_JOB_NAME_INVALID'],
     [c => { c.writeJob.name = c.discoveryJob.name; }, 'SAFE_OUTPUT_WRITE_JOB_SEPARATION_REQUIRED'],
-    [c => { c.discoveryJob.permissions.contents = 'write'; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { delete c.discoveryJob.permissions.issues; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { delete c.discoveryJob.permissions.pullRequests; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { delete c.discoveryJob.permissions.checks; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { delete c.discoveryJob.permissions.actions; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { c.discoveryJob.permissions.contents = 'write'; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { c.discoveryJob.permissions.contents = 'write'; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { c.discoveryJob.permissions.pullRequests = 'write'; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { c.discoveryJob.permissions.checks = 'write'; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
+    [c => { c.discoveryJob.permissions.actions = 'write'; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { c.discoveryJob.mutations = true; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { c.discoveryJob.receivesUntrustedInput = false; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
     [c => { c.writeJob.separateFromDiscovery = false; }, 'SAFE_OUTPUT_WRITE_JOB_SEPARATION_REQUIRED'],
