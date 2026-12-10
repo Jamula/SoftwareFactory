@@ -36,6 +36,7 @@ import {
   evaluateValueMilestonePlan,
   planConsumerBootstrap,
   prioritizeConsumerOnboardingBacklog,
+  validGitBranchName,
   verifyConsumerOnboardingPackage,
   verifyIndependentRollback,
   verifyWorkflowPin
@@ -1736,6 +1737,8 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
   );
 
   // Discovered repository and existing files structural validation
+  assert.equal(validGitBranchName('release/v1./patch'), true);
+
   const getterDiscovered = { ...completeDiscovered };
   Object.defineProperty(getterDiscovered, 'defaultBranch', { enumerable: true, get: failTrap });
   for (const badDiscovered of [
@@ -1754,8 +1757,20 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     { ...completeDiscovered, maxConcurrency: 13 },
     { ...completeDiscovered, visibility: 'invalid' },
     { ...completeDiscovered, defaultBranch: 'bad..branch' },
+    { ...completeDiscovered, defaultBranch: 'HEAD' },
     { ...completeDiscovered, defaultBranch: 'bad//branch' },
     { ...completeDiscovered, defaultBranch: 'bad/' },
+    { ...completeDiscovered, defaultBranch: 'feature/.hidden' },
+    { ...completeDiscovered, defaultBranch: 'feature/trailing.' },
+    { ...completeDiscovered, defaultBranch: 'feature/config.lock' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad@{name}' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad~name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad^name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad:name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad?name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad*name' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad[name]' },
+    { ...completeDiscovered, defaultBranch: 'feature/bad\\name' },
     { ...completeDiscovered, mergeMethod: 'fast-forward' },
     { ...completeDiscovered, checks: [] },
     { ...completeDiscovered, reviewers: [] },
@@ -5205,19 +5220,143 @@ test('readiness prose ignores code and formatted placeholders without hiding rea
     `${'~'.repeat(16_000)}\u2028example\n${sections('Fake', 'Fake', 'Fake')}`
   ]) {
     const result = audit(body);
-    assert.deepEqual(result.issueFindings[0].reasons, allMissing);
+    assert.deepEqual(result.issueFindings[0].reasons, allMissing, body.slice(0, 80));
     assert.equal(result.milestoneFindings[0].reasons.length, 3);
   }
   const realAfterFence = `~~~html <!--\n<!--\n~~~\n${sections('Ready', 'Done', 'Success')}`;
   assert.equal(audit(realAfterFence).ready, true);
   assert.equal(audit(`<!--\n~~~\n-->\n${sections('Ready', 'Done', 'Success')}`).ready, true);
   assert.equal(audit(`<!-- hidden\n--> ${sections('Ready', 'Done', 'Success')}`).ready, true);
+    const multilineInlineCode = audit(`\`
+  ${sections('Fake', 'Fake', 'Fake')}
+  \``);
+    assert.deepEqual(multilineInlineCode.milestoneFindings[0].reasons, [
+      'MILESTONE_MISSING_ENTRY_CRITERIA',
+      'MILESTONE_MISSING_EXIT_CRITERIA',
+      'MILESTONE_MISSING_SUCCESS_METRICS'
+    ]);
+    assert.deepEqual(multilineInlineCode.issueFindings[0].reasons, allMissing);
   const acceptance = sections('Ready', 'Done', 'Success', 'Acceptance Criteria');
   const aliasAudit = audit(acceptance);
-  assert.deepEqual(aliasAudit.milestoneFindings[0].reasons, ['MILESTONE_MISSING_EXIT_CRITERIA']);
+  assert.equal(aliasAudit.milestoneFindings[0].ready, true);
   assert.equal(aliasAudit.issueFindings[0].ready, true);
   const longHeading = `## Entry Criteria${':'.repeat(16_000)}\nReady\n## ${' '.repeat(16_000)}\n`;
   assert.equal(audit(longHeading).issueFindings[0].ready, false);
+
+  for (const placeholder of [
+    '[TBD](https://example.invalid/entry)',
+    '![***Pending***](<https://example.invalid/image> "status")',
+    '[**No _response_**](https://example.invalid/a_(b) \'status\')',
+    '[N\\/A\\!](https://example.invalid/escaped (status))'
+  ]) {
+    const linkedPlaceholder = audit(sections(placeholder, placeholder, placeholder));
+    assert.deepEqual(linkedPlaceholder.milestoneFindings[0].reasons, [
+      'MILESTONE_MISSING_ENTRY_CRITERIA',
+      'MILESTONE_MISSING_EXIT_CRITERIA',
+      'MILESTONE_MISSING_SUCCESS_METRICS'
+    ], placeholder);
+    assert.deepEqual(linkedPlaceholder.issueFindings[0].reasons, allMissing, placeholder);
+  }
+  assert.equal(audit(sections(
+    '[**Inventory _complete_**](https://example.invalid/inventory "inventory")',
+    '![`Tests` pass at **98%**](<https://example.invalid/tests> "tests")',
+    'Coverage evidence remains available at https://example.invalid/evidence'
+  )).ready, true);
+  assert.equal(audit(sections(
+    '[TBD](https://example.invalid/entry) with named owner',
+    'See [the release criteria](https://example.invalid/release) before merge',
+    'Zero regressions are documented at https://example.invalid/results'
+  )).ready, true);
+
+  for (const tag of ['script', 'style', 'template']) {
+    const hidden = `<${tag} data-kind="template">
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}
+</${tag}>`;
+    const hiddenAudit = audit(hidden);
+    assert.deepEqual(hiddenAudit.milestoneFindings[0].reasons, [
+      'MILESTONE_MISSING_ENTRY_CRITERIA',
+      'MILESTONE_MISSING_EXIT_CRITERIA',
+      'MILESTONE_MISSING_SUCCESS_METRICS'
+    ], tag);
+    assert.deepEqual(hiddenAudit.issueFindings[0].reasons, allMissing, tag);
+    assert.equal(audit(`${hidden}\n${sections('Ready', 'Done', 'Success')}`).ready, true, tag);
+    assert.equal(
+      audit(`<${tag}>
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}`).ready,
+      false,
+      tag
+    );
+    const splitOpening = `<${tag}
+ data-kind="template">
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}
+</${tag}>
+${sections('Ready', 'Done', 'Success')}`;
+    assert.equal(audit(splitOpening).ready, true, `split ${tag} opening`);
+    assert.deepEqual(
+      audit(`<${tag}
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}`).issueFindings[0].reasons,
+      allMissing,
+      `incomplete ${tag} opening`
+    );
+  }
+  const nestedTemplateAudit = audit(`<template>
+<template>Hidden wrapper</template>
+${sections('Hidden entry', 'Hidden exit', 'Hidden success')}
+</template>`);
+  assert.deepEqual(nestedTemplateAudit.milestoneFindings[0].reasons, [
+    'MILESTONE_MISSING_ENTRY_CRITERIA',
+    'MILESTONE_MISSING_EXIT_CRITERIA',
+    'MILESTONE_MISSING_SUCCESS_METRICS'
+  ]);
+  assert.deepEqual(nestedTemplateAudit.issueFindings[0].reasons, allMissing);
+  for (const entity of [
+    'NegativeThickSpace',
+    'NegativeThinSpace',
+    'InvisibleComma',
+    'ApplyFunction',
+    'NoBreak'
+  ]) {
+    const hiddenEntity = `T&${entity};BD`;
+    const entityAudit = audit(sections(hiddenEntity, hiddenEntity, hiddenEntity));
+    assert.equal(entityAudit.milestoneFindings[0].ready, false, entity);
+    assert.deepEqual(entityAudit.issueFindings[0].reasons, allMissing, entity);
+  }
+  assert.equal(audit(`## Entry <template>hidden</template> Criteria
+- Visible <script>hidden</script> entry
+## Exit <style>hidden</style> Criteria
+- Visible exit
+## What Success <template>hidden</template> Looks Like
+- Visible success`).ready, true);
+
+  assert.equal(audit(`## Entry Criteria
+- Literal \`<script>\` and \`<style>\` markup is documentation
+\`multiline code span
+<template>
+## Exit Criteria
+- fake exit inside the inline span
+\`
+- Visible entry continuation
+## Exit Criteria
+- Visible exit
+## Success Metrics
+- Visible success`).ready, true);
+
+  const hiddenMarkupFence = audit(`## Entry Criteria
+- Visible entry
+<template>hidden wrapper</template>\`\`\`markdown
+## Exit Criteria
+- fake exit inside fenced code
+## Success Metrics
+- fake success inside fenced code
+\`\`\`
+## Exit Criteria
+- visible exit`);
+  assert.deepEqual(hiddenMarkupFence.milestoneFindings[0].reasons, [
+    'MILESTONE_MISSING_SUCCESS_METRICS'
+  ]);
+  assert.deepEqual(hiddenMarkupFence.issueFindings[0].reasons, [
+    'MISSING_SUCCESS_METRICS'
+  ]);
 });
 
 test('auditOnboardingIssuesAndMilestones enforces open milestone assignment and entry/exit/success criteria fail-closed without mutating GitHub state', () => {

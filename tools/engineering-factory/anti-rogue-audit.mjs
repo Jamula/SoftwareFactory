@@ -266,8 +266,15 @@ function validRepoSlug(value) {
 
 function validBranchName(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 120 &&
+    value !== 'HEAD' &&
     /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
-    !value.includes('..') && !value.includes('//') && !value.endsWith('/');
+    !value.includes('..') && !value.includes('//') &&
+    !value.endsWith('.') &&
+    value.split('/').every(component =>
+      component.length > 0 &&
+      !component.startsWith('.') &&
+      !component.endsWith('.lock')
+    );
 }
 
 function validCheckSpecList(list) {

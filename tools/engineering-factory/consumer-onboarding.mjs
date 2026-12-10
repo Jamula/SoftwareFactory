@@ -1,6 +1,7 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
 import { evaluate, validPolicy } from './core.mjs';
+import { parseIssueReadinessSections } from './issue-event.mjs';
 
 export const CONSUMER_CONTRACT_VERSION = 1;
 export const FACTORY_REPOSITORY = 'Jamula/SoftwareFactory';
@@ -817,12 +818,19 @@ const repoSlug = value => {
   return owner !== '.' && owner !== '..' && repo !== '.' && repo !== '..';
 };
 
-const branchName = value =>
+export const validGitBranchName = value =>
   text(value, 120) &&
+  value !== 'HEAD' &&
   /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
   !value.includes('..') &&
   !value.includes('//') &&
-  !value.endsWith('/');
+  !value.endsWith('.') &&
+  value.split('/').every(component =>
+    component.length > 0 &&
+    !component.startsWith('.') &&
+    !component.endsWith('.lock')
+  );
+const branchName = validGitBranchName;
 
 const renderShadowReplayWorkflow = pinnedWorkflowSha => [
   'name: SoftwareFactory synthetic replay',
@@ -2198,128 +2206,13 @@ export const ISSUE_MILESTONE_READINESS_REASONS = Object.freeze({
   MILESTONE_MISSING_SUCCESS_METRICS: 'MILESTONE_MISSING_SUCCESS_METRICS'
 });
 
-const READINESS_HEADING_MAP = Object.freeze(
-  Object.assign(Object.create(null), {
-    'entry criteria': 'entry',
-    'exit criteria': 'exit',
-    'acceptance criteria': 'exit',
-    'exit / acceptance criteria': 'exit',
-    'exit & acceptance criteria': 'exit',
-    'what success looks like': 'success',
-    'success metrics': 'success',
-    'what success looks like / success metrics': 'success',
-    'success criteria': 'success'
-  })
-);
-const PLACEHOLDER_CRITERIA = /^(?:tbd|todo|n\/a|none|pending|no response|\.{2,}|-+)$/i;
-
-const parseReadinessSections = (markdown, allowAcceptance = true) => {
-  const found = { entry: false, exit: false, success: false };
-  if (typeof markdown !== 'string' || markdown.length === 0) return found;
-  let inFence = false;
-  let inComment = false;
-  let fenceChar = '';
-  let fenceLength = 0;
-  let activeSection = null;
-  let activeLevel = 0;
-  for (const rawLine of markdown.split(/\r?\n/)) {
-    let indent = 0;
-    for (const char of rawLine) {
-      if (char === ' ') indent += 1;
-      else if (char === '\t') indent += 4 - indent % 4;
-      else break;
-      if (indent >= 4) break;
-    }
-    if (indent >= 4 && !inComment) continue;
-
-    const fenceLine = rawLine.trim();
-    const markerChar = fenceLine[0];
-    let markerLength = 0;
-    if ((!inComment || inFence) && (markerChar === '`' || markerChar === '~')) {
-      while (fenceLine[markerLength] === markerChar) markerLength += 1;
-    }
-    if (markerLength >= 3) {
-      const rest = fenceLine.slice(markerLength);
-      if (!inFence) {
-        if (markerChar !== '`' || !rest.includes('`')) {
-          inFence = true;
-          fenceChar = markerChar;
-          fenceLength = markerLength;
-          continue;
-        }
-      } else {
-        if (markerChar === fenceChar && markerLength >= fenceLength && rest.trim().length === 0) {
-          inFence = false;
-          fenceChar = '';
-          fenceLength = 0;
-        }
-        continue;
-      }
-    }
-    if (inFence) continue;
-
-    let line = '';
-    let pos = 0;
-    while (pos < rawLine.length) {
-      if (inComment) {
-        const end = rawLine.indexOf('-->', pos);
-        if (end === -1) break;
-        inComment = false;
-        pos = end + 3;
-      } else {
-        const start = rawLine.indexOf('<!--', pos);
-        if (start === -1) {
-          line += rawLine.slice(pos);
-          break;
-        }
-        line += rawLine.slice(pos, start);
-        inComment = true;
-        pos = start + 4;
-      }
-    }
-    if (indent >= 4) continue;
-    const trimmed = line.trim();
-    if (/^<(?:[a-zA-Z/?!])/.test(trimmed)) {
-      return { entry: false, exit: false, success: false };
-    }
-    let level = 0;
-    while (level < trimmed.length && trimmed[level] === '#') level += 1;
-    if (level > 0 && level <= 6 && /\s/.test(trimmed[level] ?? '')) {
-      let end = trimmed.length;
-      while (end > level && trimmed[end - 1] === '#') end -= 1;
-      while (end > level && /\s/.test(trimmed[end - 1])) end -= 1;
-      while (end > level && trimmed[end - 1] === ':') end -= 1;
-      const key = trimmed.slice(level, end).trim().replace(/\s+/g, ' ').toLowerCase();
-      const matched = !allowAcceptance && key.includes('acceptance')
-        ? undefined
-        : READINESS_HEADING_MAP[key];
-      if (matched !== undefined) {
-        activeSection = matched;
-        activeLevel = level;
-      } else if (activeSection !== null && level <= activeLevel) {
-        activeSection = null;
-        activeLevel = 0;
-      }
-      continue;
-    }
-    if (activeSection === null || trimmed.length === 0 || /^[-*_]{3,}$/.test(trimmed)) {
-      continue;
-    }
-    const content = trimmed
-      .replace(/^(?:>\s*)+/, '')
-      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
-      .replace(/^\[[ xX]\]\s*/, '')
-      .trim();
-    let start = 0;
-    let end = content.length;
-    while (start < end && '*_~` '.includes(content[start])) start += 1;
-    while (end > start && '*_~` '.includes(content[end - 1])) end -= 1;
-    const normalized = content.slice(start, end).trim();
-    if (normalized.length > 0 && !PLACEHOLDER_CRITERIA.test(normalized)) {
-      found[activeSection] = true;
-    }
-  }
-  return found;
+const parseReadinessSections = markdown => {
+  const sections = parseIssueReadinessSections(markdown);
+  return {
+    entry: sections.entryCriteria,
+    exit: sections.exitCriteria,
+    success: sections.successMetrics
+  };
 };
 
 const AUDIT_INPUT_KEYS = new Set([
@@ -2411,7 +2304,7 @@ export function auditOnboardingIssuesAndMilestones(auditInput) {
       closedMilestonesSkipped += 1;
       continue;
     }
-    const sections = parseReadinessSections(Object.hasOwn(m, 'description') ? m.description : null, false);
+    const sections = parseReadinessSections(Object.hasOwn(m, 'description') ? m.description : null);
     const reasons = [];
     if (!sections.entry) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_ENTRY_CRITERIA);
     if (!sections.exit) reasons.push(ISSUE_MILESTONE_READINESS_REASONS.MILESTONE_MISSING_EXIT_CRITERIA);
