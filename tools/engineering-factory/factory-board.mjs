@@ -5,11 +5,12 @@ import {
   constants,
   fstatSync,
   ftruncateSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readlinkSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -153,6 +154,65 @@ function assertTrustedDirectoryAncestors(
     }
     current = parent;
   }
+}
+
+function assertTrustedRequestedPath(
+  directory,
+  { platform, getEffectiveUid, statDirectory = lstatSync, windowsSecurityRunner },
+) {
+  if (platform !== "win32") {
+    const visitedLinks = new Set();
+    const inspectPath = (path) => {
+      const ancestors = [];
+      let current = path;
+      for (;;) {
+        ancestors.push(current);
+        const parent = dirname(current);
+        if (parent === current) break;
+        current = parent;
+      }
+      ancestors.reverse();
+      for (const ancestor of ancestors) {
+        const stat = statDirectory(ancestor);
+        const isTrustedOwner = stat.uid === 0 || stat.uid === getEffectiveUid();
+        if (ancestor === directory && stat.isSymbolicLink()) {
+          throw new Error("UNSAFE_OUTPUT_DIR");
+        }
+        if (
+          !isTrustedOwner ||
+          (!stat.isDirectory() && !stat.isSymbolicLink()) ||
+          (ancestor !== directory &&
+            stat.isDirectory() &&
+            (stat.mode & 0o022) !== 0 &&
+            (stat.mode & 0o1000) === 0)
+        ) {
+          throw new Error("UNSAFE_OUTPUT_DIR_ANCESTOR");
+        }
+        if (stat.isSymbolicLink()) {
+          if (visitedLinks.has(ancestor)) {
+            throw new Error("UNSAFE_OUTPUT_DIR_ANCESTOR");
+          }
+          visitedLinks.add(ancestor);
+          inspectPath(resolve(dirname(ancestor), readlinkSync(ancestor)));
+        }
+      }
+    };
+    inspectPath(directory);
+    return;
+  }
+
+  const paths = [];
+  let current = directory;
+  for (;;) {
+    paths.push(current);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  verifyWindowsSecurity(paths, "trusted-ancestor", {
+    platform,
+    runner: windowsSecurityRunner,
+  });
 }
 
 export const CANONICAL_MILESTONES = Object.freeze([
@@ -7592,6 +7652,12 @@ export function buildStaticBoardPagesBundle({
   if (!requestedDirStat.isDirectory() || requestedDirStat.isSymbolicLink()) {
     throw new Error("UNSAFE_OUTPUT_DIR");
   }
+  assertTrustedRequestedPath(requestedDir, {
+    platform,
+    getEffectiveUid,
+    statDirectory,
+    windowsSecurityRunner,
+  });
   const resolvedDir = realpathSync.native(requestedDir);
   const outputDirStat = lstatSync(resolvedDir);
   if (!outputDirStat.isDirectory() || outputDirStat.isSymbolicLink()) {
@@ -7740,7 +7806,8 @@ export function buildStaticBoardPagesBundle({
     ) {
       throw new Error("UNSAFE_STAGING_DIR");
     }
-    for (const [fileName, content, _destination, mode] of stagedFiles) {
+    for (const [fileName, content, _destination, mode, exists] of stagedFiles) {
+      if (exists) continue;
       writeFileSync(join(stagingDir, fileName), content, {
         encoding: "utf8",
         flag: "wx",
@@ -7749,11 +7816,18 @@ export function buildStaticBoardPagesBundle({
     }
     for (const [fileName, content, destination, _mode, exists] of stagedFiles) {
       if (!exists) {
-        renameSync(join(stagingDir, fileName), destination);
-        verifyWindowsSecurity([destination], "inherit-file", {
-          platform,
-          runner: windowsSecurityRunner,
-        });
+        const stagedPath = join(stagingDir, fileName);
+        linkSync(stagedPath, destination);
+        rmSync(stagedPath, { force: true });
+        try {
+          verifyWindowsSecurity([destination], "inherit-file", {
+            platform,
+            runner: windowsSecurityRunner,
+          });
+        } catch (error) {
+          rmSync(destination, { force: true });
+          throw error;
+        }
         continue;
       }
       const destinationFd = openSync(

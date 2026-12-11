@@ -3992,13 +3992,50 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       }
 
       const aliasTargetDir = mkdtempSync(join(tmpdir(), "sf-pages-alias-target-"));
+      const nestedAliasParent = mkdtempSync(
+        join(tmpdir(), "sf-pages-nested-alias-parent-"),
+      );
+      const nestedAliasDir = join(nestedAliasParent, "alias");
       const aliasDir = join(tmpdir(), `sf-pages-alias-${process.pid}-${Date.now()}`);
       try {
-        mkdirSync(join(aliasTargetDir, "bundle"));
-        fs.symlinkSync(aliasTargetDir, aliasDir, "dir");
+        mkdirSync(join(aliasTargetDir, "bundle"), { mode: 0o755 });
+        fs.symlinkSync(aliasTargetDir, nestedAliasDir, "dir");
+        fs.symlinkSync(nestedAliasDir, aliasDir, "dir");
         buildStaticBoardPagesBundle({ outputDir: join(aliasDir, "bundle") });
+        const nestedAliasUid = lstatSync(nestedAliasDir).uid;
+        assert.throws(
+          () => buildStaticBoardPagesBundle({
+            outputDir: join(aliasDir, "bundle"),
+            statDirectory: (path) => {
+              const stat = lstatSync(path);
+              if (path === nestedAliasDir) {
+                Object.defineProperty(stat, "uid", { value: nestedAliasUid + 1 });
+              }
+              return stat;
+            },
+            getEffectiveUid: () => nestedAliasUid,
+          }),
+          /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+        );
+        assert.throws(
+          () => buildStaticBoardPagesBundle({
+            outputDir: join(aliasDir, "bundle"),
+            statDirectory: (path) => {
+              const stat = lstatSync(path);
+              if (path === nestedAliasParent) {
+                Object.defineProperty(stat, "mode", {
+                  value: (stat.mode & ~0o777) | 0o777,
+                });
+              }
+              return stat;
+            },
+            getEffectiveUid: () => nestedAliasUid,
+          }),
+          /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+        );
       } finally {
         rmSync(aliasDir, { force: true });
+        rmSync(nestedAliasParent, { recursive: true, force: true });
         rmSync(aliasTargetDir, { recursive: true, force: true });
       }
 
@@ -4101,6 +4138,70 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       );
     } finally {
       rmSync(simulatedWindowsDir, { recursive: true, force: true });
+    }
+
+    const failedInheritanceDir = mkdtempSync(join(tmpdir(), "sf-pages-inherit-fail-"));
+    try {
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: failedInheritanceDir,
+          platform: "win32",
+          windowsSecurityRunner: (paths, operation) => {
+            if (operation === "private-staging") {
+              mkdirSync(paths[0], { recursive: false });
+            } else if (operation === "inherit-file") {
+              throw new Error("inherit denied");
+            }
+          },
+        }),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.equal(existsSync(join(failedInheritanceDir, "index.html")), false);
+      assert.equal(
+        readdirSync(failedInheritanceDir).some(name => name.startsWith(".sf-board-bundle-")),
+        false,
+      );
+    } finally {
+      rmSync(failedInheritanceDir, { recursive: true, force: true });
+    }
+
+    const originalWriteFile = fs.writeFileSync;
+    let stagedWrites = 0;
+    try {
+      fs.writeFileSync = (target, ...args) => {
+        if (typeof target === "string" && target.includes(".sf-board-bundle-")) {
+          stagedWrites += 1;
+        }
+        return originalWriteFile(target, ...args);
+      };
+      syncBuiltinESMExports();
+      buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 30 });
+      assert.equal(stagedWrites, 0);
+    } finally {
+      fs.writeFileSync = originalWriteFile;
+      syncBuiltinESMExports();
+    }
+
+    const racedDir = mkdtempSync(join(tmpdir(), "sf-pages-race-"));
+    const originalLink = fs.linkSync;
+    try {
+      fs.linkSync = (stagedPath, destination) => {
+        fs.writeFileSync(destination, "concurrent", { flag: "wx", mode: 0o600 });
+        return originalLink(stagedPath, destination);
+      };
+      syncBuiltinESMExports();
+      assert.throws(
+        () => buildStaticBoardPagesBundle({ outputDir: racedDir }),
+        /EEXIST/,
+      );
+      assert.equal(readFileSync(join(racedDir, "index.html"), "utf8"), "concurrent");
+      if (process.platform !== "win32") {
+        assert.equal(statSync(join(racedDir, "index.html")).mode & 0o777, 0o600);
+      }
+    } finally {
+      fs.linkSync = originalLink;
+      syncBuiltinESMExports();
+      rmSync(racedDir, { recursive: true, force: true });
     }
 
     const originalIndex = readFileSync(join(outDir, "index.html"), "utf8");

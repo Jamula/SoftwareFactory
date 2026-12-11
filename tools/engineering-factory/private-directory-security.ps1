@@ -18,7 +18,9 @@ $dangerousRights =
 $entryRights =
   [System.Security.AccessControl.FileSystemRights]::WriteData -bor
   [System.Security.AccessControl.FileSystemRights]::AppendData -bor
-  [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+  [System.Security.AccessControl.FileSystemRights]::CreateDirectories -bor
+  [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+  0xF0000000
 
 foreach ($path in $paths) {
   if ($operation -eq 'private-staging') {
@@ -90,6 +92,10 @@ foreach ($path in $paths) {
       if ($operation -eq 'trusted-directory') {
         $hasDangerousRights = $hasDangerousRights -or (
           [int64]$rule.FileSystemRights -band [int64]$entryRights
+        ) -ne 0
+      } elseif ($operation -eq 'trusted-ancestor') {
+        $hasDangerousRights = $hasDangerousRights -or (
+          [int64]$rule.FileSystemRights -band [int64]0xF0000000
         ) -ne 0
       }
       if (
