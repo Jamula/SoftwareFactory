@@ -67,6 +67,7 @@ import {
   sortMilestones,
   summarizeSnapshot,
   validateIntervalSeconds,
+  verifyWindowsSecurity,
 } from "../../tools/engineering-factory/factory-board.mjs";
 import {
   CANVAS_DESCRIPTION,
@@ -3931,11 +3932,15 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     if (process.platform !== "win32") {
       chmodSync(join(outDir, "snapshot.json"), 0o600);
     }
+    const snapshotIdentity = statSync(join(outDir, "snapshot.json"));
     buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 45 });
     const rebuiltEnvelope = JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8"));
     assert.equal(rebuiltEnvelope.config.intervalSeconds, 45);
     if (process.platform !== "win32") {
       assert.equal(statSync(join(outDir, "snapshot.json")).mode & 0o777, 0o600);
+      const rebuiltIdentity = statSync(join(outDir, "snapshot.json"));
+      assert.equal(rebuiltIdentity.ino, snapshotIdentity.ino);
+      assert.equal(rebuiltIdentity.gid, snapshotIdentity.gid);
     }
     const cyclicSnapshot = {};
     cyclicSnapshot.self = cyclicSnapshot;
@@ -3984,6 +3989,17 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         rmSync(symlinkTargetDir, { recursive: true, force: true });
       }
 
+      const aliasTargetDir = mkdtempSync(join(tmpdir(), "sf-pages-alias-target-"));
+      const aliasDir = join(tmpdir(), `sf-pages-alias-${process.pid}-${Date.now()}`);
+      try {
+        mkdirSync(join(aliasTargetDir, "bundle"));
+        fs.symlinkSync(aliasTargetDir, aliasDir, "dir");
+        buildStaticBoardPagesBundle({ outputDir: join(aliasDir, "bundle") });
+      } finally {
+        rmSync(aliasDir, { force: true });
+        rmSync(aliasTargetDir, { recursive: true, force: true });
+      }
+
       const symlinkFileDir = mkdtempSync(join(tmpdir(), "sf-pages-file-link-"));
       try {
         fs.writeFileSync(join(symlinkFileDir, "target.json"), "{}", "utf8");
@@ -4011,15 +4027,60 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       }
     }
 
-    const originalIndex = readFileSync(join(outDir, "index.html"), "utf8");
-    const originalRename = fs.renameSync;
+    if (process.platform !== "win32") {
+      const trustedOutputUid = statSync(outDir).uid;
+      let uidCalls = 0;
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: outDir,
+          getEffectiveUid: () => (uidCalls++ === 0 ? trustedOutputUid : trustedOutputUid + 1),
+        }),
+        /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+      );
+    }
+
+    const simulatedWindowsCalls = [];
+    const simulatedWindowsDir = mkdtempSync(join(tmpdir(), "sf-pages-win-sim-"));
     try {
-      fs.renameSync = () => { throw new Error("rename failed"); };
+      buildStaticBoardPagesBundle({
+        outputDir: simulatedWindowsDir,
+        platform: "win32",
+        windowsSecurityRunner: (paths, operation) =>
+          simulatedWindowsCalls.push({ paths, operation }),
+      });
+      assert.ok(simulatedWindowsCalls.some(call => call.operation === "trusted-directory"));
+      assert.ok(simulatedWindowsCalls.some(call => call.operation === "private-staging"));
+      assert.equal(
+        simulatedWindowsCalls.filter(call => call.operation === "inherit-file").length,
+        4,
+      );
+      assert.throws(
+        () => verifyWindowsSecurity(
+          [simulatedWindowsDir],
+          "private-staging",
+          {
+            platform: "win32",
+            runner: () => { throw new Error("spawn failed"); },
+          },
+        ),
+        /UNSAFE_STAGING_DIR/,
+      );
+    } finally {
+      rmSync(simulatedWindowsDir, { recursive: true, force: true });
+    }
+
+    const originalIndex = readFileSync(join(outDir, "index.html"), "utf8");
+    const originalWriteFileSync = fs.writeFileSync;
+    try {
+      fs.writeFileSync = (target, ...args) => {
+        if (typeof target === "number") throw new Error("publish failed");
+        return originalWriteFileSync(target, ...args);
+      };
       syncBuiltinESMExports();
-      assert.throws(() => buildStaticBoardPagesBundle({ outputDir: outDir }), /rename failed/);
+      assert.throws(() => buildStaticBoardPagesBundle({ outputDir: outDir }), /publish failed/);
       assert.equal(readFileSync(join(outDir, "index.html"), "utf8"), originalIndex);
     } finally {
-      fs.renameSync = originalRename;
+      fs.writeFileSync = originalWriteFileSync;
       syncBuiltinESMExports();
     }
     buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 30 });
@@ -7389,7 +7450,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   assert.match(uiEls.get("attention-wrap").innerHTML, /Live GitHub metadata unavailable/);
 
   // Verify static GitHub Pages client.mjs bundle AND loopback Canvas /client.mjs both execute computeBoardAttentionSummary cleanly
-  const pagesDir = mkdtempSync(join(process.cwd(), ".sf-attention-pages-"));
+  const pagesDir = mkdtempSync(join(tmpdir(), ".sf-attention-pages-"));
   try {
     buildStaticBoardPagesBundle({ outputDir: pagesDir, snapshot: clearSnap });
     const pagesClientJs = readFileSync(join(pagesDir, "client.mjs"), "utf8");
