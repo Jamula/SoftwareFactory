@@ -195,12 +195,84 @@ the disabled `gh-aw` contract instead of replacing stricter caps with defaults.
 
 ## Default-off `gh-aw` onboarding contract
 
+`.github/workflows/autonomous-onboarding.md` and its compiler-generated
+`.lock.yml` implement this workflow as a manual dispatch behind both
+`FACTORY_GHAW_ENABLED` and `FACTORY_GHAW_ONBOARDING_ENABLED`, plus a literal
+`owner_authorized == true` activation condition. Recompile only against the
+pinned `github/gh-aw` `v1.2.2` commit:
+
+```sh
+gh aw compile autonomous-onboarding --staged --no-check-update \
+  --gh-aw-ref 399a445fe2d8926c616b54b1b82a16b5b2be4445
+```
+
+The dispatch accepts exactly the target repository, immutable numeric ID,
+verified factory workflow SHA, one of the three collector-supported
+squash profiles (`baseline-95-90`, `ios-webkit-97-90`, or
+`web-genealogy-95-90`), and separate owner authorization. The cataloged
+`strict-up-to-date-migration-gated` profile remains available to the
+standalone onboarding evaluator as a synthetic/offline contract, but is not a
+workflow dispatch option until the collector and Stage 0 can satisfy its
+locked `trunk` + `merge` requirements. Dispatch inputs stay in the trusted
+event-file boundary and are never interpolated into the model prompt or a
+shell. The compiled model job remains explicitly non-executing
+(`jobs.agent.if: false`); the deterministic
+custom jobs own collection and evaluation. The disabled model job has no bash
+or edit tool, exposes only an allowlisted metadata subset of local GitHub
+tools, and has read-only repository, issue, pull-request, check, and Actions
+scopes.
+GitHub-managed
+`copilot-requests: write` is the inference identity; no personal Copilot PAT is
+referenced. Threat scanning and the staged `noop` safe output are separate
+compiler-managed jobs, and automatic issue/failed/missing/incomplete reports
+are disabled. The sparse checkout is bound to the exact workflow SHA, PR
+checkout is disabled, and it never checks out the consumer. The workflow does
+not expose a PR, approval, dispatch, merge, deployment, or credential action.
+
+The `stage-0-discovery` custom job is independent of model authority. It runs
+`autonomous-onboarding-collector.mjs` with a fixed public-REST endpoint list,
+bounded pagination and response size, exact-head re-read, and fail-closed
+`DISCOVERY_INVENTORY_INCOMPLETE` handling. It combines only collected metadata
+with owner-supplied reviewers, ownership, coverage, budget, and privacy
+evidence from `FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE`, then invokes both
+Stage 0 and Stage 1 evaluators. The job uploads a sanitized report and exact
+`plannedFiles` JSON for one day. Raw issue and milestone bodies are retained
+only in memory for deterministic auditing and are never written to the
+artifact. Private consumers remain unsupported here and must use a separate
+consumer-scoped private execution boundary. Classic target-branch protection
+and ruleset-bypass metadata that requires Administration read access also must
+come from that owner-approved target-scoped boundary; an absent or unauthorized
+token is a fail-closed blocker rather than a reason to broaden this workflow's
+SoftwareFactory token.
+
+Before the agent or detection job is schedulable, the custom
+`pre-inference-admission` prerequisite requires the owner-managed
+`FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE` repository secret. Its compact
+JSON form binds `Jamula/SoftwareFactory` (`1471342715`), a billed account
+scope, affirmative authority and entitlement verification, a
+`source: "verified"` / `isEstimated: false` accounting record, positive net
+remaining included AI credits after authoritative reserved and active
+commitments, and the combined 200-credit agent-plus-detection run allowance to
+a fresh enforceable hard-stop receipt. The reservation records must name the
+same billed account and a verified reservation ID. The same owner-managed
+evidence must bind a fresh, explicitly authorized public target repository and
+ID, preventing private-consumer content from entering the public runner
+boundary. The receipt must repeat the billed account, enumerate the Actions
+compute, artifact storage, Cloud Sandbox, and AI-credit product scopes, retain
+included-only billing, disable overage, enforce the hard stop, and record
+`paidUsageMicros: 0`. Missing, malformed, stale, estimated, mismatched, private,
+paid, or exhausted evidence fails the prerequisite before inference and skips
+both agent and detection jobs. The main and detection `100`-credit caps remain
+runtime limits, with a separate `1000` daily guardrail. The daily guardrail is
+not admission evidence. Accounting and hard-stop evidence must both be no
+older than 60 seconds at admission.
+
 `GHAW_ONBOARDING_WORKFLOW_CONTRACT` is the canonical verifier input:
 
 - `enabled: false`.
 - `safeOutputs.staged: true`.
 - positive, bounded `maxAiCredits: 100` and
-  `maxDailyAiCredits: 1000` soft caps accepted by cloud-agent admission.
+  `maxDailyAiCredits: 1000`; the daily cap is not admission evidence.
 - Read-only `contents: read`, `issues: read`, `pull-requests: read`,
   `checks: read`, and `actions: read` discovery for private-consumer metadata;
   any write scope is rejected.
@@ -212,8 +284,10 @@ the disabled `gh-aw` contract instead of replacing stricter caps with defaults.
 `verifyGhAwOnboardingContract` rejects any deviation. It verifies a contract;
 it requires the distinct canonical `stage-0-discovery` and
 `stage-1-reviewable-pr` job names and does not create, compile, enable, or
-dispatch a workflow. Soft caps are not proof of billing safety; the separate
-verified account-level `$0` overage hard stop remains mandatory.
+dispatch a workflow. The executable workflow remains discovery-only: its Stage
+1 patch and disabled policy are report data, and its future abstract write job
+is absent rather than enabled. Soft caps are not proof of billing safety; the
+separate verified account-level `$0` overage hard stop remains mandatory.
 
 ## Stage 2 remains an offline owner gate
 

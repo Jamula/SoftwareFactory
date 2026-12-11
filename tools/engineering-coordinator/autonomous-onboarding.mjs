@@ -3,9 +3,10 @@ import {
   auditOnboardingIssuesAndMilestones,
   buildReadOnlyOnboardingPlan,
   evaluateConsumerGoApproval,
+  PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
   validGitBranchName
 } from '../engineering-factory/consumer-onboarding.mjs';
-import {verifyHardStopReceipt} from '../engineering-factory/budget.mjs';
+import {budgetDecision, verifyHardStopReceipt} from '../engineering-factory/budget.mjs';
 import {MAX_CREDIT_COUNT} from '../engineering-factory/cloud-agent-admission.mjs';
 import {coverageEvidence} from '../engineering-factory/coverage-evidence.mjs';
 import {auditRepositoryIssueReadiness} from '../engineering-factory/issue-event.mjs';
@@ -20,6 +21,16 @@ export const STAGE1_ISSUE_TEMPLATE_PATH = '.github/ISSUE_TEMPLATE/factory-task.y
 export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
   version: 1,
   enabled: false,
+  preInferenceAdmission: Object.freeze({
+    name: 'pre-inference-admission',
+    evidenceVariable: 'FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE',
+    evaluator: 'evaluateGhAwPreInferenceAdmission',
+    runsBeforeAgent: true,
+    requiresVerifiedAccounting: true,
+    rejectsEstimatedAccounting: true,
+    requiresIncludedCapacity: true,
+    requiresZeroDollarHardStop: true
+  }),
   safeOutputs: Object.freeze({
     staged: true,
     maxAiCredits: 100,
@@ -56,10 +67,12 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
 });
 
 const MAX_EVIDENCE_AGE_MS = 300_000;
+const MAX_PRE_INFERENCE_ACCOUNTING_AGE_MS = 60_000;
 const MAX_STAGE1_CLOCK_SKEW_MS = 60_000;
 const MAX_SNAPSHOT_DEPTH = 16;
 const MAX_COVERAGE_REPORTS = 250;
 const MAX_COMPONENT_COVERAGE_COUNT = 100_000_000;
+const MAX_ONBOARDING_RUN_AI_CREDITS = 200;
 const MAX_REPOSITORY_COVERAGE_COUNT =
   MAX_COVERAGE_REPORTS * MAX_COMPONENT_COVERAGE_COUNT;
 const MAX_GHAW_SOFT_CAP_CREDITS = MAX_CREDIT_COUNT;
@@ -1218,13 +1231,198 @@ function permissionsMatch(value, expected) {
     Object.entries(expected).every(([key, mode]) => value[key] === mode);
 }
 
+export function evaluateGhAwPreInferenceAdmission(input) {
+  const stage = 'gh-aw-pre-inference-admission';
+  const denyAdmission = reason => denied(stage, reason, {admitted: false});
+  if (!exact(input, [
+    'schemaVersion', 'repository', 'repositoryId', 'nowMs', 'evidenceJson',
+    'targetRepository', 'targetRepositoryId', 'ownerAuthorized',
+    'repositoryEvidenceJson', 'pinnedFactorySha'
+  ]) ||
+      input.schemaVersion !== AUTONOMOUS_ONBOARDING_CONTRACT_VERSION ||
+      input.repository !== 'Jamula/SoftwareFactory' ||
+      input.repositoryId !== 1471342715 || !time(input.nowMs) ||
+      !repoSlug(input.targetRepository) || !positive(input.targetRepositoryId) ||
+      input.targetRepository === 'Jamula/SoftwareFactory' ||
+      input.targetRepositoryId === 1471342715 ||
+      typeof input.ownerAuthorized !== 'boolean' ||
+      typeof input.evidenceJson !== 'string' ||
+      input.evidenceJson.length === 0 || input.evidenceJson.length > 16_384 ||
+      typeof input.repositoryEvidenceJson !== 'string' ||
+      input.repositoryEvidenceJson.length === 0 ||
+      input.repositoryEvidenceJson.length > 16_384 ||
+      !sha40(input.pinnedFactorySha)) {
+    return denyAdmission('GHAW_PRE_INFERENCE_INPUT_INVALID');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(input.evidenceJson);
+  } catch {
+    return denyAdmission('GHAW_PRE_INFERENCE_EVIDENCE_INVALID');
+  }
+  const evidence = canonicalSnapshot(parsed);
+  let repositoryEvidenceParsed;
+  try {
+    repositoryEvidenceParsed = JSON.parse(input.repositoryEvidenceJson);
+  } catch {
+    return denyAdmission('GHAW_PRE_INFERENCE_REPOSITORY_EVIDENCE_INVALID');
+  }
+  const repositoryEvidence = canonicalSnapshot(repositoryEvidenceParsed);
+  if (evidence === INVALID_SNAPSHOT || !exact(evidence, [
+    'schemaVersion', 'repository', 'repositoryId', 'billedAccountScope',
+    'authorityVerified', 'entitlementVerified', 'accounting', 'hardStopReceipt',
+    'ownerAuthorization'
+  ]) ||
+      evidence.schemaVersion !== AUTONOMOUS_ONBOARDING_CONTRACT_VERSION ||
+      !exact(evidence.accounting, [
+        'source', 'isEstimated', 'observedAtMs',
+        'remainingIncludedAiCredits', 'runAiCreditsRequired',
+        'reservedIncludedAiCredits', 'activeIncludedAiCredits',
+        'reservationId', 'reservationScope'
+      ]) ||
+      !exact(evidence.hardStopReceipt, [
+        'receiptId', 'provider', 'includedOnly', 'overageDisabled',
+        'hardStopEnforced', 'paidUsageMicros', 'observedMs',
+        'billedAccountScope', 'productScopes'
+      ]) ||
+      !exact(evidence.ownerAuthorization, [
+        'repository', 'repositoryId', 'authorized', 'visibility', 'observedMs'
+      ]) || repositoryEvidence === INVALID_SNAPSHOT ||
+      !exact(repositoryEvidence, [
+        'repository', 'repositoryId', 'visibility', 'defaultBranch', 'observedMs'
+      ])) {
+    return denyAdmission('GHAW_PRE_INFERENCE_EVIDENCE_INVALID');
+  }
+  if (evidence.repository !== input.repository ||
+      evidence.repositoryId !== input.repositoryId ||
+      evidence.repository !== 'Jamula/SoftwareFactory' ||
+      evidence.repositoryId !== 1471342715) {
+    return denyAdmission('GHAW_PRE_INFERENCE_REPOSITORY_MISMATCH');
+  }
+  if (input.pinnedFactorySha !== PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA) {
+    return denyAdmission('GHAW_PRE_INFERENCE_FACTORY_PIN_UNVERIFIED');
+  }
+  if (input.ownerAuthorized !== true ||
+      evidence.ownerAuthorization.repository !== input.targetRepository ||
+      evidence.ownerAuthorization.repositoryId !== input.targetRepositoryId ||
+      evidence.ownerAuthorization.authorized !== true ||
+      evidence.ownerAuthorization.visibility !== 'public' ||
+      repositoryEvidence.repository !== input.targetRepository ||
+      repositoryEvidence.repositoryId !== input.targetRepositoryId ||
+      repositoryEvidence.visibility !== 'public' ||
+      !branchName(repositoryEvidence.defaultBranch) ||
+      !isFresh(
+        evidence.ownerAuthorization.observedMs,
+        input.nowMs,
+        MAX_EVIDENCE_AGE_MS
+      ) ||
+      !isFresh(
+        repositoryEvidence.observedMs,
+        input.nowMs,
+        MAX_EVIDENCE_AGE_MS
+      )) {
+    return denyAdmission('GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED');
+  }
+  if (!token(evidence.billedAccountScope, 200) ||
+      evidence.authorityVerified !== true ||
+      evidence.entitlementVerified !== true ||
+      evidence.accounting.source !== 'verified' ||
+      evidence.accounting.isEstimated !== false ||
+      !isFresh(
+        evidence.accounting.observedAtMs,
+        input.nowMs,
+        MAX_PRE_INFERENCE_ACCOUNTING_AGE_MS
+      ) ||
+      !positive(evidence.accounting.remainingIncludedAiCredits) ||
+      !positive(evidence.accounting.runAiCreditsRequired) ||
+      !nonNegative(evidence.accounting.reservedIncludedAiCredits) ||
+      !nonNegative(evidence.accounting.activeIncludedAiCredits) ||
+      !token(evidence.accounting.reservationId) ||
+      evidence.accounting.reservationScope !== evidence.billedAccountScope ||
+      evidence.accounting.remainingIncludedAiCredits > MAX_CREDIT_COUNT ||
+      evidence.accounting.runAiCreditsRequired > MAX_CREDIT_COUNT ||
+      evidence.accounting.runAiCreditsRequired < MAX_ONBOARDING_RUN_AI_CREDITS ||
+      evidence.accounting.reservedIncludedAiCredits >
+        evidence.accounting.remainingIncludedAiCredits ||
+      evidence.accounting.activeIncludedAiCredits >
+        evidence.accounting.remainingIncludedAiCredits -
+          evidence.accounting.reservedIncludedAiCredits ||
+      evidence.hardStopReceipt.billedAccountScope !== evidence.billedAccountScope ||
+      !exactDataEqual(
+        evidence.hardStopReceipt.productScopes,
+        HARD_STOP_PRODUCT_SCOPES
+      )) {
+    return denyAdmission('GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED');
+  }
+  const netIncludedAiCredits =
+    evidence.accounting.remainingIncludedAiCredits -
+    evidence.accounting.reservedIncludedAiCredits -
+    evidence.accounting.activeIncludedAiCredits;
+  if (evidence.accounting.runAiCreditsRequired > netIncludedAiCredits) {
+    return denyAdmission('GHAW_PRE_INFERENCE_CAPACITY_EXHAUSTED');
+  }
+
+  const hardStop = verifyHardStopReceipt(evidence.hardStopReceipt, input.nowMs);
+  if (!hardStop.valid) {
+    return denyAdmission(`GHAW_PRE_INFERENCE_${hardStop.reason}`);
+  }
+  const budget = budgetDecision({
+    stop: false,
+    includedOnly: evidence.hardStopReceipt.includedOnly,
+    overageDisabled: evidence.hardStopReceipt.overageDisabled,
+    authorityVerified: evidence.authorityVerified,
+    nowMs: input.nowMs,
+    observedMs: evidence.accounting.observedAtMs,
+    remaining: evidence.accounting.remainingIncludedAiCredits,
+    reserved: evidence.accounting.reservedIncludedAiCredits +
+      evidence.accounting.activeIncludedAiCredits,
+    active: 0,
+    maxActive: 1,
+    unitsPerRun: evidence.accounting.runAiCreditsRequired,
+    hardStopReceipt: evidence.hardStopReceipt
+  });
+  if (budget.reason !== 'SHADOW_CAPACITY' || budget.available < 1) {
+    return denyAdmission(`GHAW_PRE_INFERENCE_${budget.reason}`);
+  }
+  return Object.freeze({
+    valid: true,
+    ready: true,
+    admitted: true,
+    stage,
+    reason: 'GHAW_PRE_INFERENCE_ADMITTED',
+    readOnly: true,
+    offline: true,
+    mutatesGitHub: false,
+    liveTransitionImplemented: false,
+    billedAccountScope: evidence.billedAccountScope,
+    accountingObservedAtMs: evidence.accounting.observedAtMs,
+    hardStopReceiptId: evidence.hardStopReceipt.receiptId,
+    targetRepository: evidence.ownerAuthorization.repository,
+    targetRepositoryId: evidence.ownerAuthorization.repositoryId,
+    targetDefaultBranch: repositoryEvidence.defaultBranch,
+    pinnedFactorySha: input.pinnedFactorySha,
+    remainingIncludedAiCredits: evidence.accounting.remainingIncludedAiCredits,
+    runAiCreditsRequired: evidence.accounting.runAiCreditsRequired,
+    reservationId: evidence.accounting.reservationId,
+    reservationScope: evidence.accounting.reservationScope,
+    reservedIncludedAiCredits: evidence.accounting.reservedIncludedAiCredits,
+    activeIncludedAiCredits: evidence.accounting.activeIncludedAiCredits
+  });
+}
+
 export function verifyGhAwOnboardingContract(input) {
   const stage = 'gh-aw-onboarding-contract';
   const expected = GHAW_ONBOARDING_WORKFLOW_CONTRACT;
   if (!exact(input, [
-    'version', 'enabled', 'safeOutputs', 'discoveryJob', 'writeJob', 'untrustedInput'
+    'version', 'enabled', 'preInferenceAdmission', 'safeOutputs',
+    'discoveryJob', 'writeJob', 'untrustedInput'
   ]) ||
       input.version !== 1 || typeof input.enabled !== 'boolean' ||
+      !exact(input.preInferenceAdmission, Object.keys(expected.preInferenceAdmission)) ||
+      !['runsBeforeAgent', 'requiresVerifiedAccounting', 'rejectsEstimatedAccounting',
+        'requiresIncludedCapacity', 'requiresZeroDollarHardStop']
+        .every(key => typeof input.preInferenceAdmission[key] === 'boolean') ||
       !exact(input.safeOutputs, ['staged', 'maxAiCredits', 'maxDailyAiCredits']) ||
       !['staged'].every(key => typeof input.safeOutputs[key] === 'boolean') ||
       !Number.isSafeInteger(input.safeOutputs.maxAiCredits) ||
@@ -1249,6 +1447,17 @@ export function verifyGhAwOnboardingContract(input) {
     return denied(stage, 'GHAW_CONTRACT_INPUT_INVALID');
   }
   if (input.enabled) return denied(stage, 'GHAW_WORKFLOW_MUST_DEFAULT_OFF');
+  if (input.preInferenceAdmission.name !== expected.preInferenceAdmission.name ||
+      input.preInferenceAdmission.evidenceVariable !==
+        expected.preInferenceAdmission.evidenceVariable ||
+      input.preInferenceAdmission.evaluator !== expected.preInferenceAdmission.evaluator ||
+      !input.preInferenceAdmission.runsBeforeAgent ||
+      !input.preInferenceAdmission.requiresVerifiedAccounting ||
+      !input.preInferenceAdmission.rejectsEstimatedAccounting ||
+      !input.preInferenceAdmission.requiresIncludedCapacity ||
+      !input.preInferenceAdmission.requiresZeroDollarHardStop) {
+    return denied(stage, 'PRE_INFERENCE_ADMISSION_REQUIRED');
+  }
   if (!input.safeOutputs.staged) return denied(stage, 'SAFE_OUTPUTS_STAGING_REQUIRED');
   if (input.safeOutputs.maxAiCredits <= 0 ||
       input.safeOutputs.maxAiCredits > MAX_GHAW_SOFT_CAP_CREDITS ||
