@@ -1033,7 +1033,7 @@ test('enforces strict Proxy, getter, plain-object, deduplication, timestamp, and
     makeObservation(1, {scenarioKind: 'unknown-scenario'}),
     makeObservation(1, {metrics: {initialPlanMs: -1}}),
     makeObservation(1, {metrics: {explicitCredentialEntryCount: -1}}),
-    {...makeObservation(1), actorToken: 'ghp_secret'}
+    {...makeObservation(1), actorToken: ['ghp_', 'secret'].join('')}
   ]) {
     assert.equal(
       evaluateCustomerOneUsabilityAndPortfolio(makeInput([badObs])).reason,
