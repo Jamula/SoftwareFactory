@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { types } from "node:util";
@@ -7468,6 +7468,17 @@ export function buildStaticBoardPagesBundle({
   }
   const resolvedDir = resolve(outputDir);
   mkdirSync(resolvedDir, { recursive: true });
+  const outputDirStat = lstatSync(resolvedDir);
+  if (!outputDirStat.isDirectory() || outputDirStat.isSymbolicLink()) {
+    throw new Error("UNSAFE_OUTPUT_DIR");
+  }
+  if (
+    process.platform !== "win32" &&
+    ((outputDirStat.mode & 0o022) !== 0 && (outputDirStat.mode & 0o1000) === 0 ||
+      outputDirStat.uid !== process.geteuid())
+  ) {
+    throw new Error("UNSAFE_OUTPUT_DIR");
+  }
 
   const effectiveSnapshot =
     snapshot ??
@@ -7551,23 +7562,47 @@ export function buildStaticBoardPagesBundle({
   const snapshotPath = join(resolvedDir, "snapshot.json");
   const nojekyllPath = join(resolvedDir, ".nojekyll");
 
-  const stagingDir = mkdtempSync(join(resolvedDir, ".sf-board-bundle-"));
+  const serializedSnapshot = `${JSON.stringify(envelope, null, 2)}\n`;
   const stagedFiles = [
-    ["index.html", indexHtml],
-    ["client.mjs", clientJs],
-    ["snapshot.json", `${JSON.stringify(envelope, null, 2)}\n`],
-    [".nojekyll", ""],
-  ];
+    ["index.html", indexHtml, indexPath],
+    ["client.mjs", clientJs, clientPath],
+    ["snapshot.json", serializedSnapshot, snapshotPath],
+    [".nojekyll", "", nojekyllPath],
+  ].map(([fileName, content, destination]) => {
+    let mode = 0o644;
+    try {
+      const destinationStat = lstatSync(destination);
+      if (!destinationStat.isFile() || destinationStat.isSymbolicLink()) {
+        throw new Error("UNSAFE_OUTPUT_FILE");
+      }
+      mode = destinationStat.mode & 0o777;
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        throw error;
+      }
+    }
+    return [fileName, content, destination, mode];
+  });
+  const stagingDir = mkdtempSync(join(resolvedDir, ".sf-board-bundle-"));
   try {
-    for (const [fileName, content] of stagedFiles) {
+    const stagingDirStat = lstatSync(stagingDir);
+    if (
+      !stagingDirStat.isDirectory() ||
+      stagingDirStat.isSymbolicLink() ||
+      process.platform !== "win32" &&
+        ((stagingDirStat.mode & 0o077) !== 0 || stagingDirStat.uid !== process.geteuid())
+    ) {
+      throw new Error("UNSAFE_STAGING_DIR");
+    }
+    for (const [fileName, content, _destination, mode] of stagedFiles) {
       writeFileSync(join(stagingDir, fileName), content, {
         encoding: "utf8",
         flag: "wx",
-        mode: 0o644,
+        mode,
       });
     }
-    for (const [fileName] of stagedFiles) {
-      renameSync(join(stagingDir, fileName), join(resolvedDir, fileName));
+    for (const [fileName, _content, destination] of stagedFiles) {
+      renameSync(join(stagingDir, fileName), destination);
     }
   } finally {
     rmSync(stagingDir, { recursive: true, force: true });

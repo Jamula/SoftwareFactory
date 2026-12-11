@@ -1,7 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile as execFileCb } from "node:child_process";
-import fs, { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import fs, {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -3919,9 +3927,61 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       }
     }
 
+    if (process.platform !== "win32") {
+      chmodSync(join(outDir, "snapshot.json"), 0o600);
+    }
     buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 45 });
     const rebuiltEnvelope = JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8"));
     assert.equal(rebuiltEnvelope.config.intervalSeconds, 45);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(join(outDir, "snapshot.json")).mode & 0o777, 0o600);
+    }
+    const cyclicSnapshot = {};
+    cyclicSnapshot.self = cyclicSnapshot;
+    assert.throws(
+      () => buildStaticBoardPagesBundle({ outputDir: outDir, snapshot: cyclicSnapshot }),
+      /circular structure/i,
+    );
+    assert.equal(readdirSync(outDir).some((name) => name.startsWith(".sf-board-bundle-")), false);
+    if (process.platform !== "win32") {
+      const unsafeDir = mkdtempSync(join(tmpdir(), "sf-pages-unsafe-"));
+      try {
+        chmodSync(unsafeDir, 0o777);
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: unsafeDir }),
+          /UNSAFE_OUTPUT_DIR/,
+        );
+      } finally {
+        chmodSync(unsafeDir, 0o700);
+        rmSync(unsafeDir, { recursive: true, force: true });
+      }
+
+      const symlinkTargetDir = mkdtempSync(join(tmpdir(), "sf-pages-target-"));
+      const symlinkDir = join(tmpdir(), `sf-pages-link-${process.pid}-${Date.now()}`);
+      try {
+        fs.symlinkSync(symlinkTargetDir, symlinkDir, "dir");
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: symlinkDir }),
+          /UNSAFE_OUTPUT_DIR/,
+        );
+      } finally {
+        rmSync(symlinkDir, { force: true });
+        rmSync(symlinkTargetDir, { recursive: true, force: true });
+      }
+
+      const symlinkFileDir = mkdtempSync(join(tmpdir(), "sf-pages-file-link-"));
+      try {
+        fs.writeFileSync(join(symlinkFileDir, "target.json"), "{}", "utf8");
+        fs.symlinkSync("target.json", join(symlinkFileDir, "snapshot.json"));
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: symlinkFileDir }),
+          /UNSAFE_OUTPUT_FILE/,
+        );
+      } finally {
+        rmSync(symlinkFileDir, { recursive: true, force: true });
+      }
+    }
+
     const originalIndex = readFileSync(join(outDir, "index.html"), "utf8");
     const originalRename = fs.renameSync;
     try {
