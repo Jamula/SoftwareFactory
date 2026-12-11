@@ -171,6 +171,30 @@ test("snapshot freshness contract is boundary-inclusive and fail-closed on unkno
     }).state,
     "stale",
   );
+  const nullPaused = classifyBoardSnapshotFreshness(snapshot, {
+    evalNowMs: generatedAtMs,
+    paused: null,
+  });
+  assert.equal(nullPaused.state, "unverified");
+  assert.match(nullPaused.reason, /options are invalid/);
+
+  const receiptLimited = classifyBoardSnapshotFreshness(snapshot, {
+    evalNowMs: generatedAtMs + 10_001,
+    maxSnapshotAgeMs: 30_000,
+    maxReceiptAgeMs: 10_000,
+  });
+  assert.equal(receiptLimited.state, "stale");
+  assert.equal(receiptLimited.maxAgeMs, 10_000);
+  assert.match(receiptLimited.reason, /configured receipt freshness limit \(10s\)/);
+
+  const explicitLimited = classifyBoardSnapshotFreshness(snapshot, {
+    evalNowMs: generatedAtMs + 5_001,
+    maxSnapshotAgeMs: 5_000,
+    maxReceiptAgeMs: 10_000,
+  });
+  assert.equal(explicitLimited.state, "stale");
+  assert.equal(explicitLimited.maxAgeMs, 5_000);
+  assert.match(explicitLimited.reason, /freshness limit \(5s\)/);
 
   const boardSnapshot = buildFactoryBoardSnapshot(
     {
@@ -188,6 +212,30 @@ test("snapshot freshness contract is boundary-inclusive and fail-closed on unkno
       BOARD_KPI_SLOS,
       generatedAtMs + boundaryMs + 1,
     ).every((card) => card.statusLabel === "STALE" && card.value !== "0.0 PRs/d"),
+    true,
+  );
+  assert.equal(
+    computeBoardKpiCards(
+      boardSnapshot,
+      "7d",
+      BOARD_KPI_SLOS,
+      generatedAtMs,
+      { paused: null },
+    ).every((card) => card.statusLabel === "UNVERIFIED"),
+    true,
+  );
+  const stricterReceiptSlos = { ...BOARD_KPI_SLOS, maxReceiptAgeMs: 10_000 };
+  const receiptLimitedCards = computeBoardKpiCards(
+    boardSnapshot,
+    "7d",
+    stricterReceiptSlos,
+    generatedAtMs + 10_001,
+  );
+  assert.equal(receiptLimitedCards.every((card) => card.statusLabel === "STALE"), true);
+  assert.equal(
+    receiptLimitedCards.every(
+      (card) => card.sub.includes("configured receipt freshness limit (10s)"),
+    ),
     true,
   );
   assert.equal(
@@ -3588,6 +3636,32 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("kpi-grid").innerHTML, /0 merged PRs in This week \(7d\) · SLO: p50 &lt;= 10m/);
   assert.match(elements.get("milestones-grid").innerHTML, /role="progressbar" aria-label="M01 - Auto closed issue activity proxy" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"/);
 
+  fakeNowMs = Date.parse(completeSnap.generatedAt) + BOARD_SNAPSHOT_FRESHNESS.activeMaxAgeMs + 1;
+  client.render();
+  assert.match(
+    elements.get("kpi-grid").innerHTML,
+    /exceeded maximum board refresh window \(300s\)/,
+  );
+  assert.doesNotMatch(elements.get("kpi-grid").innerHTML, /degraded refresh/);
+
+  const malformedStaleSnap = { ...completeSnap, stale: "false" };
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: malformedStaleSnap,
+    }),
+  });
+  assert.equal(elements.get("freshness-pill").textContent, "UNVERIFIED");
+  assert.match(elements.get("source-text").textContent, /freshness unverified/);
+  assert.match(
+    elements.get("milestones-grid").innerHTML,
+    /Showing milestone inventory with unverified freshness/,
+  );
+  assert.match(
+    elements.get("open-prs-wrap").innerHTML,
+    /freshness-unverified snapshot/,
+  );
+
   sseHandlers.get("state")({ data: "{invalid-running" });
   assert.equal(elements.get("toggle-pause").textContent, "Pause auto-refresh");
   await elements.get("toggle-pause").trigger("click");
@@ -4006,7 +4080,9 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     const host = createStaticPagesHost(fakeHostWin, { defaultIntervalSeconds: 20 });
     const es = new host.EventSource("/events");
     const events = [];
-    es.addEventListener("open", () => events.push("open"));
+    es.addEventListener("open", (event) =>
+      events.push(event?.restPollSucceeded === true ? "rest-healthy" : "open"),
+    );
     es.addEventListener("error", () => events.push("error"));
     es.addEventListener("state", (ev) => events.push(JSON.parse(ev.data)));
 
@@ -4024,6 +4100,7 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(coalescedRes.status, 200);
     const refJson = await refRes.json();
     assert.equal(refJson.snapshot.source, "github-rest");
+    assert.equal(events.includes("rest-healthy"), true);
     assert.equal(refJson.snapshot.partial, false);
     assert.equal(refJson.snapshot.totals.issuesOpen, 2);
     assert.equal(refJson.snapshot.totals.issuesClosed, 2);
@@ -7788,11 +7865,15 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
 
   // (4) Elapsed-time snapshot freshness & paused re-evaluation (fail closed on missing/invalid/skewed/paused clocks)
   assert.equal(computeBoardAttentionSummary(healthyBase, { paused: "yes" }).statusLabel, "UNAVAILABLE");
+  assert.equal(computeBoardAttentionSummary(healthyBase, { paused: null }).statusLabel, "UNAVAILABLE");
   assert.equal(computeBoardAttentionSummary(healthyBase, { intervalSeconds: 5 }).statusLabel, "UNAVAILABLE");
   assert.equal(computeBoardAttentionSummary(healthyBase, { maxSnapshotAgeMs: 0 }).statusLabel, "UNAVAILABLE");
   assert.equal(
-    computeBoardAttentionSummary(healthyBase, { maxSnapshotAgeMs: BOARD_KPI_SLOS.maxReceiptAgeMs + 1 }).statusLabel,
-    "UNAVAILABLE",
+    computeBoardAttentionSummary(healthyBase, {
+      evalNowMs: refMs + BOARD_KPI_SLOS.maxReceiptAgeMs + 1,
+      maxSnapshotAgeMs: BOARD_KPI_SLOS.maxReceiptAgeMs + 1,
+    }).status,
+    "stale",
   );
 
   // Missing generatedAt, invalid evalNowMs, or clock skew fail closed (never VERIFIED CLEAR)
@@ -7817,6 +7898,31 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.equal(explicitAgeStale.status, "stale");
   assert.equal(explicitAgeStale.stale, true);
   assert.match(explicitAgeStale.missingSignals.join(" | "), /exceeded freshness limit \(30s\)/);
+
+  const stricterSnapshotSlos = {
+    ...BOARD_KPI_SLOS,
+    maxReceiptAgeMs: 10_000,
+  };
+  const receiptAgeStale = computeBoardAttentionSummary(healthyBase, {
+    slos: stricterSnapshotSlos,
+    evalNowMs: refMs + 10_001,
+    maxSnapshotAgeMs: 30_000,
+  });
+  assert.equal(receiptAgeStale.status, "stale");
+  assert.match(
+    receiptAgeStale.missingSignals.join(" | "),
+    /configured receipt freshness limit \(10s\)/,
+  );
+  const explicitSnapshotAgeStale = computeBoardAttentionSummary(healthyBase, {
+    slos: stricterSnapshotSlos,
+    evalNowMs: refMs + 5_001,
+    maxSnapshotAgeMs: 5_000,
+  });
+  assert.equal(explicitSnapshotAgeStale.status, "stale");
+  assert.match(
+    explicitSnapshotAgeStale.missingSignals.join(" | "),
+    /exceeded freshness limit \(5s\)/,
+  );
 
   // Paused refresh with configured interval -> STALE once interval elapses
   const pausedIntervalStale = computeBoardAttentionSummary(healthyBase, {
@@ -9541,6 +9647,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: bakedIso },
   );
   const deployedEls = new Map([...pausedNoReceiptEls.keys()].map((id) => [id, makeStubEl()]));
+  let deployedRestFailure = false;
   const deployedHost = createStaticPagesHost({
     Date: { now: () => deployedClockMs },
     setInterval: () => 1,
@@ -9565,6 +9672,9 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
           }),
           { status: 200 },
         );
+      }
+      if (deployedRestFailure && String(url).startsWith("https://api.github.com/")) {
+        return new Response("REST unavailable", { status: 503 });
       }
       if (url.includes("/milestones")) {
         return new Response(JSON.stringify([{ number: 1, title: "M02 - Fast SoftwareFactory", state: "open" }]), { status: 200 });
@@ -9614,6 +9724,22 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
     /No open pull requests in stale snapshot from 2026-12-05 21:17:23 UTC — live open PRs are unverified/,
   );
   assert.match(deployedEls.get("merged-prs-summary").textContent, /· stale/);
+  assert.match(
+    deployedEls.get("kpi-grid").innerHTML,
+    /Snapshot age exceeded maximum board refresh window \(300s\)/,
+  );
+
+  deployedRestFailure = true;
+  await deployedHost.fetch("/api/refresh");
+  assert.equal(deployedEls.get("sse-text").textContent, "REST refresh degraded");
+  assert.equal(deployedEls.get("sse-dot").className, "dot error");
+  assert.match(deployedEls.get("source-text").textContent, /baked static · stale/);
+  await deployedHost.fetch("/api/control", { body: JSON.stringify({ paused: true }) });
+  assert.equal(deployedEls.get("sse-text").textContent, "REST refresh degraded");
+  assert.equal(deployedEls.get("sse-dot").className, "dot error");
+  await deployedHost.fetch("/api/state");
+  assert.equal(deployedEls.get("sse-text").textContent, "REST refresh degraded");
+  deployedRestFailure = false;
 
   // After live browser REST refresh succeeds, header honestly reports Browser REST polling & shows PRs #228 and #229
   await deployedHost.fetch("/api/refresh");
@@ -9668,11 +9794,21 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
       snapshot: bakedEmptyPrSnap,
     }),
   });
-  assert.equal(freshBakedEls.get("sse-text").textContent, "Static snapshot");
+  assert.equal(freshBakedEls.get("sse-text").textContent, "REST refresh degraded");
   assert.equal(freshBakedEls.get("source-text").textContent, "Source: gh-graphql (baked static)");
   onFreshBakedState({
     data: JSON.stringify({
       seq: 2,
+      config: { repo: DEFAULT_REPO, intervalSeconds: 60, paused: false, status: "Auto-refreshing (60s)" },
+      snapshot: { ...bakedEmptyPrSnap, source: "github-rest", generatedAt: bakedIso },
+    }),
+  });
+  assert.equal(freshBakedEls.get("sse-text").textContent, "REST refresh degraded");
+  onFreshBakedOpen({ restPollSucceeded: true });
+  assert.equal(freshBakedEls.get("sse-text").textContent, "Browser REST polling");
+  onFreshBakedState({
+    data: JSON.stringify({
+      seq: 3,
       config: { repo: DEFAULT_REPO, intervalSeconds: 60, paused: false, status: "Auto-refreshing (60s)" },
       snapshot: buildUnavailableSnapshot({
         repo: DEFAULT_REPO,
