@@ -394,6 +394,17 @@ test('resumeChiefOfStaffSession fails closed on repo auth, tampering, stale fenc
   const missingObs = resumeChiefOfStaffSession({...base, observations: base.observations.slice(1)});
   assert.equal(missingObs.reason, 'EVIDENCE_MISSING');
   assert.equal(missingObs.ownerDecisionRequests[0].code, 'EVIDENCE_MISSING');
+  const replacing = change => resumeChiefOfStaffSession({
+    ...base,
+    observations: [{...base.observations[0], ...change}, ...base.observations.slice(1)]
+  });
+  assert.equal(replacing({digest: 'c'.repeat(64)}).reason, 'EVIDENCE_CONFLICT');
+  assert.equal(replacing({state: 'revoked'}).reason, 'EVIDENCE_REVOKED');
+  assert.equal(replacing({repositoryId: 8}).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(replacing({observedAtMs: 949}).reason, 'STALE_OBSERVATION');
+  assert.equal(resumeChiefOfStaffSession({
+    ...base, observations: [base.observations[0], ...base.observations]
+  }).reason, 'DUPLICATE_OBSERVATION');
 });
 
 test('coordinateChiefOfStaff plans bounded non-overlapping work with deduplicated deliveries', () => {
@@ -673,6 +684,11 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
     'REPOSITORY_MISMATCH');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approvedAtMs: 1001})]}).reason,
     'FUTURE_APPROVAL_TIMESTAMP');
+  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approvedAtMs: 899})]}).reason,
+    'STALE_APPROVAL');
+  assert.equal(coordinateChiefOfStaff({
+    ...base, approvals: [makeApproval({approvedAtMs: 900})]
+  }).accepted, true);
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({actorType: 'agent'})]}).reason,
     'NON_HUMAN_APPROVAL_FORBIDDEN');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'stranger'})]}).reason,
@@ -693,6 +709,16 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
   }).reason, 'APPROVAL_AUTHOR_MISMATCH');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({headSha: altHead})]}).reason,
     'STALE_APPROVAL_HEAD');
+  const wrongSubject = coordinateChiefOfStaff({
+    ...base,
+    approvals: [makeApproval({subjectId: 102, headSha: head})],
+    workItems: [{...base.workItems[1], dependencies: [], requiresOwnerApproval: true}]
+  });
+  assert.equal(wrongSubject.accepted, true);
+  assert.deepEqual(wrongSubject.scheduled, []);
+  assert.deepEqual(wrongSubject.blockedItems, [
+    {id: 2, issueNumber: 101, reason: 'APPROVAL_REQUIRED'}
+  ]);
 
   // Conflicting approved records fail closed regardless of array order (headSha, approver, authorLogin),
   // while matching duplicates are idempotent and revocation still dominates in either order.
@@ -999,7 +1025,12 @@ test('evaluateChiefOfStaffMilestones fails closed on mutation, isolation, ungrou
 
 test('named chief-of-staff role definition documents authoritative reconstruction and non-authorization', () => {
   const roleDoc = readFileSync(new URL('../../agents/chief-of-staff.md', import.meta.url), 'utf8');
+  const contractDoc = readFileSync(new URL('../../docs/chief-of-staff.md', import.meta.url), 'utf8');
   assert.match(roleDoc, /chief-of-staff/);
+  assert.match(roleDoc, /Reproducible hosted-persistence proof contract/);
+  assert.match(roleDoc, /OWNER ACTION REQUIRED — BLOCKED/);
+  assert.match(contractDoc, /synthetic serialized handoff or a restart from a local SQLite database is not/i);
+  assert.match(contractDoc, /hosted persistence remains unproven/i);
   assert.match(roleDoc, /Copilot Memory/);
   assert.match(roleDoc, /#211/);
   assert.match(roleDoc, /#205/);
