@@ -170,6 +170,8 @@ export async function collectPublicOnboardingMetadata({
   repository,
   repositoryId,
   request = fetch,
+  classicProtectionEvidence,
+  classicProtectionReaderApproved = false,
   nowMs = Date.now()
 }) {
   if (!repoSlug(repository) || !positive(repositoryId) || !Number.isSafeInteger(nowMs)) {
@@ -185,14 +187,39 @@ export async function collectPublicOnboardingMetadata({
       return incomplete('DISCOVERY_REPOSITORY_ID_MISMATCH');
     }
     const branch = encodeURIComponent(identity.default_branch);
-    const [branchResult, rules, classic, milestones, issues, pulls] = await Promise.all([
+    let classicProtection;
+    if (classicProtectionEvidence !== undefined) {
+      const supplied = classicProtectionEvidence;
+      if (!plain(supplied) ||
+          supplied.verified !== true ||
+          supplied.repository !== repository ||
+          supplied.repositoryId !== repositoryId ||
+          supplied.defaultBranch !== identity.default_branch ||
+          !Number.isSafeInteger(supplied.observedAtMs) ||
+          supplied.observedAtMs > nowMs ||
+          nowMs - supplied.observedAtMs > 300_000 ||
+          !['absent', 'present'].includes(supplied.state) ||
+          (supplied.state === 'absent' && supplied.protection !== null) ||
+          (supplied.state === 'present' && !plain(supplied.protection))) {
+        return incomplete('CLASSIC_PROTECTION_EVIDENCE_INVALID');
+      }
+      classicProtection = supplied.state === 'absent'
+        ? {present: false, value: null}
+        : {present: true, value: supplied.protection};
+    } else if (!classicProtectionReaderApproved) {
+      return incomplete('CLASSIC_PROTECTION_EVIDENCE_REQUIRED');
+    }
+    const [branchResult, rules, liveClassicProtection, milestones, issues, pulls] = await Promise.all([
       getJson(request, `${root}/branches/${branch}`),
       getStablePages(request, `${root}/rules/branches/${branch}`),
-      getJson(request, `${root}/branches/${branch}/protection`, true),
+      classicProtection
+        ? Promise.resolve(classicProtection)
+        : getJson(request, `${root}/branches/${branch}/protection`, true),
       getStablePages(request, `${root}/milestones?state=open`),
       getStablePages(request, `${root}/issues?state=open`),
       getStablePages(request, `${root}/pulls?state=open`)
     ]);
+    const classic = liveClassicProtection;
     if (!classic.present && classic.reason) return incomplete();
     const headSha = branchResult.value?.commit?.sha;
     if (!sha40(headSha) || branchResult.value?.name !== identity.default_branch) {
@@ -451,18 +478,32 @@ export async function runCollector({
       'user-agent': 'softwarefactory-onboarding-collector'
     }
   });
+  const evaluationEvidenceJson =
+    environment.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE ?? '';
+  let classicProtectionEvidence;
+  try {
+    classicProtectionEvidence =
+      JSON.parse(evaluationEvidenceJson)?.evidence?.classicProtection;
+  } catch {
+    classicProtectionEvidence = undefined;
+  }
   const collected = await collectPublicOnboardingMetadata({
     repository: environment.TARGET_REPOSITORY ?? eventInputs.target_repository,
     repositoryId: Number(
       environment.TARGET_REPOSITORY_ID ?? eventInputs.target_repository_id
     ),
     request: authenticatedRequest,
+    classicProtectionEvidence,
+    classicProtectionReaderApproved:
+      environment.TARGET_REPOSITORY_PROTECTION_READER_APPROVED === 'true' &&
+        typeof environment.TARGET_REPOSITORY_READ_TOKEN === 'string' &&
+        environment.TARGET_REPOSITORY_READ_TOKEN.length > 0,
     nowMs: nowMs ?? Date.now()
   });
   const evaluationNowMs = nowMs ?? Date.now();
   const result = evaluateCollectedOnboarding({
     collected,
-    evidenceJson: environment.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE ?? '',
+    evidenceJson: evaluationEvidenceJson,
     pinnedFactorySha:
       environment.PINNED_FACTORY_SHA ?? eventInputs.pinned_factory_sha,
     stackProfile: environment.STACK_PROFILE ?? eventInputs.stack_profile,

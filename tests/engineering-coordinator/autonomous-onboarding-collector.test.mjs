@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {
-  collectPublicOnboardingMetadata,
+  collectPublicOnboardingMetadata as collectPublicOnboardingMetadataImpl,
   evaluateCollectedOnboarding,
   main,
   runCollector,
@@ -15,6 +15,12 @@ import {
   PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
 } from '../../tools/engineering-factory/consumer-onboarding.mjs';
 
+const collectPublicOnboardingMetadata = input =>
+  collectPublicOnboardingMetadataImpl({
+    ...input,
+    classicProtectionReaderApproved:
+      input.classicProtectionReaderApproved ?? true
+  });
 const HEAD = 'a'.repeat(40);
 const NOW = 1_800_000_000_000;
 const REPOSITORY = 'synthetic/public-consumer';
@@ -238,6 +244,15 @@ function ownerEvidence(collected) {
         externalTelemetryEnabled: false,
         untrustedInputIsolated: true,
         observedAtMs: NOW - 1_000
+      },
+      classicProtection: {
+        verified: true,
+        repository: REPOSITORY,
+        repositoryId: REPOSITORY_ID,
+        defaultBranch: 'main',
+        state: 'absent',
+        protection: null,
+        observedAtMs: NOW - 1_000
       }
     }
   });
@@ -449,6 +464,70 @@ test('collector handles absent classic protection and rejects incomplete endpoin
     nowMs: NOW
   });
   assert.equal(tooMany.reason, 'DISCOVERY_INVENTORY_INCOMPLETE');
+});
+
+test('collector requires verified target-scoped classic protection evidence or an approved reader', async () => {
+  const base = collectorRequest();
+  const evidence = {
+    verified: true,
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    defaultBranch: 'main',
+    state: 'present',
+    protection: {
+      enforce_admins: {enabled: true},
+      required_status_checks: {
+        strict: true,
+        checks: [{context: 'legacy-check', app_id: 9}]
+      },
+      required_pull_request_reviews: {
+        required_approving_review_count: 1,
+        bypass_pull_request_allowances: {users: [], teams: [], apps: []}
+      }
+    },
+    observedAtMs: NOW - 1_000
+  };
+  const fromEvidence = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    classicProtectionEvidence: evidence,
+    classicProtectionReaderApproved: false,
+    request: async url => url.includes('/branches/main/protection')
+      ? assert.fail('verified evidence must not use the workflow token')
+      : base(url),
+    nowMs: NOW
+  });
+  assert.equal(fromEvidence.valid, true, fromEvidence.reason);
+  assert.ok(fromEvidence.metadata.protection.requiredChecks
+    .some(check => check.name === 'legacy-check'));
+
+  const missingReader = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    classicProtectionReaderApproved: false,
+    request: base,
+    nowMs: NOW
+  });
+  assert.equal(missingReader.reason, 'CLASSIC_PROTECTION_EVIDENCE_REQUIRED');
+
+  for (const mutate of [
+    item => { item.verified = false; },
+    item => { item.repositoryId = REPOSITORY_ID + 1; },
+    item => { item.defaultBranch = 'other'; },
+    item => { item.observedAtMs = NOW - 300_001; },
+    item => { item.state = 'unknown'; }
+  ]) {
+    const invalid = structuredClone(evidence);
+    mutate(invalid);
+    const result = await collectPublicOnboardingMetadata({
+      repository: REPOSITORY,
+      repositoryId: REPOSITORY_ID,
+      classicProtectionEvidence: invalid,
+      request: base,
+      nowMs: NOW
+    });
+    assert.equal(result.reason, 'CLASSIC_PROTECTION_EVIDENCE_INVALID');
+  }
 });
 
 test('collector rejects malformed rules and response bodies fail closed', async () => {

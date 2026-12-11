@@ -2032,6 +2032,62 @@ test('pre-inference admission requires verified fresh included capacity and a ze
     }).reason,
     'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED'
   );
+  for (const target of [
+    {targetRepository: 'Jamula/SoftwareFactory'},
+    {targetRepositoryId: 1471342715}
+  ]) {
+    const result = evaluateGhAwPreInferenceAdmission({
+      ...admissionInput(fixture()),
+      ...target
+    });
+    assert.equal(result.reason, 'GHAW_PRE_INFERENCE_INPUT_INVALID');
+    assert.equal(result.admitted, false);
+  }
+  for (const [repositoryEvidenceJson, reason] of [
+    ['', 'GHAW_PRE_INFERENCE_INPUT_INVALID'],
+    ['{', 'GHAW_PRE_INFERENCE_REPOSITORY_EVIDENCE_INVALID'],
+    ['[]', 'GHAW_PRE_INFERENCE_EVIDENCE_INVALID'],
+    [JSON.stringify({
+      repository: 'other/consumer',
+      repositoryId: 123,
+      visibility: 'public',
+      defaultBranch: 'main',
+      observedMs: NOW
+    }), 'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED'],
+    [JSON.stringify({
+      repository: 'owner/consumer',
+      repositoryId: 124,
+      visibility: 'public',
+      defaultBranch: 'main',
+      observedMs: NOW
+    }), 'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED'],
+    [JSON.stringify({
+      repository: 'owner/consumer',
+      repositoryId: 123,
+      visibility: 'public',
+      defaultBranch: 'main',
+      observedMs: NOW - 300_001
+    }), 'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED']
+  ]) {
+    const result = evaluateGhAwPreInferenceAdmission({
+      ...admissionInput(fixture()),
+      repositoryEvidenceJson
+    });
+    assert.equal(result.reason, reason);
+    assert.equal(result.admitted, false);
+  }
+  for (const [field, value] of [
+    ['reservedIncludedAiCredits', -1],
+    ['reservedIncludedAiCredits', 251],
+    ['activeIncludedAiCredits', -1],
+    ['activeIncludedAiCredits', 251]
+  ]) {
+    const evidence = fixture();
+    evidence.accounting[field] = value;
+    const result = evaluateGhAwPreInferenceAdmission(admissionInput(evidence));
+    assert.equal(result.reason, 'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED');
+    assert.equal(result.admitted, false);
+  }
   assert.equal(
     evaluateGhAwPreInferenceAdmission({
       ...admissionInput(fixture()),
@@ -2114,6 +2170,10 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   assert.match(discoveryJob, /^    needs: pre-inference-admission$/m);
   assert.match(evaluationJob, /^    needs: stage-0-discovery$/m);
   assert.match(discoveryJob, /autonomous-onboarding-collector\.mjs/);
+  assert.match(discoveryJob,
+    /name: autonomous-onboarding-review[\s\S]+retention-days: 1(?:\r?\n|$)/);
+  assert.doesNotMatch(discoveryJob,
+    /name: autonomous-onboarding-review[\s\S]+retention-days:.*GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS/);
   assert.match(evaluationJob, /planned-files\.json/);
   assert.match(detectionJob,
     /needs:\n      - activation\n      - agent\n    if: always\(\) && needs\.agent\.result != 'skipped'/);
@@ -2133,6 +2193,8 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   }
   assert.match(lockYaml, /OTEL_EXPORTER_OTLP_ENDPOINT: http:\/\/127\.0\.0\.1:4318/);
   assert.match(lockYaml, /GH_AW_OTLP_LOGS_ENABLED: "false"/);
+  assert.match(markdown,
+  /name: autonomous-onboarding-review[\s\S]+retention-days: 1(?:\s*#.*)?(?:\r?\n|$)/);
   assert.doesNotMatch(lockYaml,
     /GH_AW_DEFAULT_OTLP_(?:ENDPOINT|HEADERS): \$\{\{ (?:secrets|vars)\./);
   assert.doesNotMatch(lockYaml,
@@ -2184,7 +2246,7 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   assert.match(conclusionJob, /GH_AW_MISSING_TOOL_CREATE_ISSUE: "false"/);
   assert.match(conclusionJob, /GH_AW_MISSING_DATA_REPORT_AS_FAILURE: "true"/);
   assert.match(conclusionJob, /GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"/);
-  for (const use of lockYaml.matchAll(/^\s+uses:\s+([^\s#]+)/gm)) {
+  for (const use of lockYaml.matchAll(/^\s*(?:-\s+)?uses:\s+([^\s#]+)/gm)) {
     assert.match(use[1], /@[a-f0-9]{40}$/);
   }
 }
@@ -2401,6 +2463,45 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
   });
   assert.equal(skippedAgentVerdict.valid, false);
   assert.equal(skippedAgentVerdict.reason, 'ONBOARDING_SKIPPED_AGENT_GATE_INVALID');
+
+  for (const [name, search, replacement, reason] of [
+    ['activation operator', "vars.FACTORY_GHAW_ENABLED == 'true' &&",
+      "vars.FACTORY_GHAW_ENABLED == 'true' ||",
+      'ONBOARDING_ACTIVATION_GUARD_INVALID'],
+    ['agent trailing false', " != 'true') && (false)",
+      " != 'true') || (false)",
+      'ONBOARDING_AGENT_ISOLATION_INVALID'],
+    ['target id env input',
+      'GH_AW_RUNTIME_FEATURES: ${{ vars.GH_AW_RUNTIME_FEATURES }}',
+      'ONBOARDING_TARGET_COPY: ${{ github.event.inputs.target_repository_id }}',
+      'ONBOARDING_PUBLIC_INPUT_ISOLATION_INVALID'],
+    ['unnamed unpinned step',
+      '      - name: Configure GH_HOST for enterprise compatibility',
+      '      - uses: actions/checkout@main\n      - name: Configure GH_HOST for enterprise compatibility',
+      'UNPINNED_ACTION_REFERENCE'],
+    ['unknown job',
+      '\n  conclusion:',
+      '\n  unexpected-write:\n    runs-on: ubuntu-latest\n    permissions: write-all\n    steps:\n      - run: echo no\n  conclusion:',
+      'ONBOARDING_REQUIRED_JOB_MISSING'],
+    ['top-level write permission',
+      'permissions: {}',
+      'permissions: write-all',
+      'INVALID_LOCK_YAML'],
+    ['persisted checkout credentials',
+      'persist-credentials: false',
+      'persist-credentials: true',
+      'CHECKOUT_CREDENTIALS_PERSISTED'],
+    ['gh-aw release pin',
+      'uses: github/gh-aw/actions/setup@399a445fe2d8926c616b54b1b82a16b5b2be4445',
+      `uses: github/gh-aw/actions/setup@${'0'.repeat(40)}`,
+      'PINNED_RELEASE_MISMATCH']
+  ]) {
+    const tampered = normalizedLockYamlSource.replace(search, replacement);
+    assert.notEqual(tampered, normalizedLockYamlSource, `${name} fixture mutation failed`);
+    const verdict = verifyGhAwWorkflowLock({markdownSource, lockYamlSource: tampered});
+    assert.equal(verdict.valid, false, `${name} tampering passed production verification`);
+    assert.equal(verdict.reason, reason, `${name} tampering reached the wrong production deny path`);
+  }
 });
 
 test('Stage 2 is explicit-owner-gated, offline, and remains unimplemented for live transition', () => {

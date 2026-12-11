@@ -2369,7 +2369,7 @@ jobs:
           name: autonomous-onboarding-review
           overwrite: true
           path: ${{ runner.temp }}/softwarefactory-onboarding-review
-          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}
+          retention-days: 1
 
   stage-0-evaluate:
     name: stage-0-evaluate
