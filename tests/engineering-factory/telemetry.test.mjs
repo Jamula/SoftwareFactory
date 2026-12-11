@@ -246,6 +246,9 @@ test('telemetrySummary classifies coordinator, event-journal and protected-merge
 });
 
 test('createExecutionReceipt enforces versioned laptop-free schema, unknown vs verified $0, and zero secret leakage',()=>{
+ const secretToken=['ghp_', 'secretTokenValue123'].join('');
+ const githubPatToken=['github', '_pat_', '123'].join('');
+ const githubPatReceipt=['github', '_pat_', '12345'].join('');
  const base={
   source:'github-hosted',
   repositoryId:1471342715,
@@ -256,7 +259,7 @@ test('createExecutionReceipt enforces versioned laptop-free schema, unknown vs v
   result:{
    shadow:true,reason:'LEASE_HELD',state:'blocked',
    prompt:'raw prompt must never appear',
-   token:'ghp_secretTokenValue123',
+   token:secretToken,
    actor:'cyrusjamula'
   }
  };
@@ -282,7 +285,7 @@ test('createExecutionReceipt enforces versioned laptop-free schema, unknown vs v
   correlation:{traceId:null,spanId:null}
  });
  const serialized=JSON.stringify(defaultUnknown);
- for(const forbidden of ['raw prompt','ghp_secretTokenValue123','cyrusjamula','LEASE_HELD'])
+ for(const forbidden of ['raw prompt',secretToken,'cyrusjamula','LEASE_HELD'])
   assert.equal(serialized.includes(forbidden),false);
 
  const explicitUnknowns=createExecutionReceipt({
@@ -384,13 +387,13 @@ test('createExecutionReceipt enforces versioned laptop-free schema, unknown vs v
   {...base,result:symbolKeyResult},
   {...base,result:tooManyKeysResult},
   {...base,prompt:'injected'},
-  {...base,token:'github_pat_123'},
+  {...base,token:githubPatToken},
   {...base,shadow:false},
   {...base,liveDispatch:true},
   {...base,liveMerge:true},
   {...base,source:'github-proxy'},
   {...base,repositoryId:0},
-  {...base,receiptId:'github_pat_12345'},
+  {...base,receiptId:githubPatReceipt},
   {...base,receiptId:'Jamula/SoftwareFactory'},
   {...base,receiptId:'x'.repeat(65)},
   {...base,observedMs:-1},

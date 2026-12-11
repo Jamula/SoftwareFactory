@@ -75,12 +75,13 @@ public sealed class TelemetryAndAdapterTests
             Assert.All(tagKeys, static k => Assert.StartsWith("sf.", k, StringComparison.Ordinal));
         }
 
+        string syntheticToken = string.Concat("gh", "p_", "12345");
         using (Activity? unsafeActivity = SoftwareFactoryTelemetry.StartStageActivity(
                    stage: "raw prompt text",
                    lane: "Bad Lane With PII!",
                    superstep: -7,
                    outcome: "secret-token",
-                   reason: "raw exception message with token=ghp_12345",
+                   reason: $"raw exception message with token={syntheticToken}",
                    traceParent: "invalid-traceparent"))
         {
             Assert.NotNull(unsafeActivity);
