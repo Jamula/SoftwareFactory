@@ -1416,9 +1416,9 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     assert.match(wf, /enabled:\n[\s\S]*?default: false/, `${name} must default enabled to false`);
     assert.match(wf, /repository: Jamula\/SoftwareFactory/, name);
     assert.match(wf, /persist-credentials: false/, name);
-    assert.match(wf, /JOB_WORKFLOW_SHA: \$\{\{ github\.job_workflow_sha \}\}/, name);
+    assert.match(wf, /JOB_WORKFLOW_SHA: \$\{\{ job\.workflow_sha \}\}/, name);
     assert.match(wf, /test "\$FACTORY_REF" = "\$JOB_WORKFLOW_SHA"/, name);
-    assert.match(wf, /ref: \$\{\{ github\.job_workflow_sha \}\}/, name);
+    assert.match(wf, /ref: \$\{\{ job\.workflow_sha \}\}/, name);
     assert.doesNotMatch(wf, /ref: \$\{\{ inputs\.factory_ref \}\}/, name);
     assert.match(wf, /test "\$\(git -C softwarefactory rev-parse HEAD\)" = "\$FACTORY_REF"/, name);
     assert.match(wf, /\?ref=\$\{defaultBranchOid\}/, `${name} must read policy at immutable defaultBranchOid`);

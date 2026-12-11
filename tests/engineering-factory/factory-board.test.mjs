@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile as execFileCb } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -3913,11 +3914,25 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(built.files.length, 4);
     for (const filePath of built.files) {
       assert.equal(existsSync(filePath), true);
+      if (process.platform !== "win32") {
+        assert.equal(statSync(filePath).mode & 0o777, 0o644 & ~process.umask());
+      }
     }
 
     buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 45 });
     const rebuiltEnvelope = JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8"));
     assert.equal(rebuiltEnvelope.config.intervalSeconds, 45);
+    const originalIndex = readFileSync(join(outDir, "index.html"), "utf8");
+    const originalRename = fs.renameSync;
+    try {
+      fs.renameSync = () => { throw new Error("rename failed"); };
+      syncBuiltinESMExports();
+      assert.throws(() => buildStaticBoardPagesBundle({ outputDir: outDir }), /rename failed/);
+      assert.equal(readFileSync(join(outDir, "index.html"), "utf8"), originalIndex);
+    } finally {
+      fs.renameSync = originalRename;
+      syncBuiltinESMExports();
+    }
     buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 30 });
 
     const html = readFileSync(join(outDir, "index.html"), "utf8");

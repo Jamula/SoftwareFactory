@@ -187,6 +187,7 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (l
       '- ```mermaid\n  flowchart LR\n  ```',
       '1. ~~~mermaid\n   flowchart LR\n   ~~~',
       '  * 2) ```` mermaid\n    flowchart LR\n    ````',
+      '1. > ~~~mermaid\n',
       '```mermaid{init: {"theme": "neutral"}}\nflowchart LR\n  A --> B\n```'
     ]) {
       assert.equal(RAW_MERMAID_FENCE_RE.test(fenceVariant), true, `expected regex match for:\n${fenceVariant}`);
@@ -203,6 +204,12 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (l
       RAW_MERMAID_FENCE_RE.test(`${adversarialPrefix}\n> - 2) \`\`\`mermaid`),
       true
     );
+    for (const prefix of ['1.>', '2)>', '->', '+>', '*>', '- >2)>']) {
+      const text = `${prefix}~~~mermaid`;
+      assert.equal(RAW_MERMAID_FENCE_RE.test(text), false, text);
+      writeFileSync(join(tempRoot, 'docs/guide.md'), `# Guide\n\n${text}\n`, 'utf8');
+      assert.equal(verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).valid, true);
+    }
 
     // Broken relative SVG links (both bare and with optional Markdown titles / angle brackets) fail closed
     for (const brokenEmbed of [

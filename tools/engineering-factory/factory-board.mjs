@@ -7563,13 +7563,11 @@ export function buildStaticBoardPagesBundle({
       writeFileSync(join(stagingDir, fileName), content, {
         encoding: "utf8",
         flag: "wx",
-        mode: 0o600,
+        mode: 0o644,
       });
     }
     for (const [fileName] of stagedFiles) {
-      const destination = join(resolvedDir, fileName);
-      rmSync(destination, { force: true });
-      renameSync(join(stagingDir, fileName), destination);
+      renameSync(join(stagingDir, fileName), join(resolvedDir, fileName));
     }
   } finally {
     rmSync(stagingDir, { recursive: true, force: true });

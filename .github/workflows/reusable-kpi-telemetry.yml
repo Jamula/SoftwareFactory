@@ -81,7 +81,7 @@ jobs:
         shell: bash
         env:
           FACTORY_REF: ${{ inputs.factory_ref }}
-          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
           POLICY_PATH: ${{ inputs.policy_path }}
           WINDOW_DAYS: ${{ inputs.window_days }}
           MILESTONE_BUCKET: ${{ inputs.milestone_bucket }}
@@ -101,7 +101,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Jamula/SoftwareFactory
-          ref: ${{ github.job_workflow_sha }}
+          ref: ${{ job.workflow_sha }}
           path: softwarefactory
           persist-credentials: false
 
