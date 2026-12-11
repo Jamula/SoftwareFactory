@@ -21,6 +21,11 @@ $entryRights =
   [System.Security.AccessControl.FileSystemRights]::CreateDirectories -bor
   [System.Security.AccessControl.FileSystemRights]::WriteData -bor
   0xF0000000
+$fileChangeRights =
+  $dangerousRights -bor
+  [System.Security.AccessControl.FileSystemRights]::Write -bor
+  0x10000000 -bor
+  0x40000000
 
 foreach ($path in $paths) {
   if ($operation -eq 'private-staging') {
@@ -64,7 +69,10 @@ foreach ($path in $paths) {
   ) {
     throw 'UNSAFE_OUTPUT_DIR'
   }
-  if ($operation -eq 'inherit-file' -and $item.PSIsContainer) {
+  if (
+    ($operation -eq 'inherit-file' -or $operation -eq 'trusted-existing-file') -and
+    $item.PSIsContainer
+  ) {
     throw 'UNSAFE_OUTPUT_FILE'
   }
   $acl = $item.GetAccessControl()
@@ -103,6 +111,27 @@ foreach ($path in $paths) {
         $hasDangerousRights -and
         -not $isTrusted
       ) { throw 'UNSAFE_OUTPUT_DIR_ANCESTOR' }
+    }
+  } elseif ($operation -eq 'trusted-existing-file') {
+    $owner = $acl.Owner
+    $ownerSid = (New-Object System.Security.Principal.NTAccount($owner)).
+      Translate([System.Security.Principal.SecurityIdentifier]).Value
+    if ($trustedSids -notcontains $ownerSid) {
+      throw 'UNSAFE_OUTPUT_FILE'
+    }
+    $rules = @($acl.GetAccessRules($true, $true,
+      [System.Security.Principal.SecurityIdentifier]))
+    foreach ($rule in $rules) {
+      $ruleSid = $rule.IdentityReference.Value
+      $isTrusted = $trustedSids -contains $ruleSid
+      $hasDangerousRights = (
+        [int64]$rule.FileSystemRights -band [int64]$fileChangeRights
+      ) -ne 0
+      if (
+        $rule.AccessControlType -eq 'Allow' -and
+        $hasDangerousRights -and
+        -not $isTrusted
+      ) { throw 'UNSAFE_OUTPUT_FILE' }
     }
   } elseif ($operation -eq 'inherit-file') {
     $acl.SetAccessRuleProtection($false, $false)

@@ -88,7 +88,7 @@ function defaultWindowsSecurityRunner(paths, operation) {
     const prefix =
       operation === "private-staging"
         ? "UNSAFE_STAGING_DIR"
-        : operation === "inherit-file"
+        : operation === "inherit-file" || operation === "trusted-existing-file"
           ? "UNSAFE_OUTPUT_FILE"
           : "UNSAFE_OUTPUT_DIR";
     throw new Error(prefix, { cause: error });
@@ -110,7 +110,7 @@ export function verifyWindowsSecurity(
     const reason =
       operation === "private-staging"
         ? "UNSAFE_STAGING_DIR"
-        : operation === "inherit-file"
+        : operation === "inherit-file" || operation === "trusted-existing-file"
           ? "UNSAFE_OUTPUT_FILE"
           : operation === "trusted-ancestor"
             ? "UNSAFE_OUTPUT_DIR_ANCESTOR"
@@ -7646,6 +7646,7 @@ export function buildStaticBoardPagesBundle({
   platform = process.platform,
   getEffectiveUid = process.geteuid,
   statDirectory = lstatSync,
+  statFile = lstatSync,
   windowsSecurityRunner = defaultWindowsSecurityRunner,
 } = {}) {
   if (typeof outputDir !== "string" || outputDir.trim().length === 0 || outputDir.includes("\0")) {
@@ -7781,8 +7782,15 @@ export function buildStaticBoardPagesBundle({
     let mode = 0o644;
     let exists = false;
     try {
-      const destinationStat = lstatSync(destination);
+      const destinationStat = statFile(destination);
       if (!destinationStat.isFile() || destinationStat.isSymbolicLink()) {
+        throw new Error("UNSAFE_OUTPUT_FILE");
+      }
+      if (
+        platform !== "win32" &&
+        (destinationStat.uid !== getEffectiveUid() ||
+          (destinationStat.mode & 0o022) !== 0)
+      ) {
         throw new Error("UNSAFE_OUTPUT_FILE");
       }
       mode = destinationStat.mode & 0o777;
@@ -7794,6 +7802,15 @@ export function buildStaticBoardPagesBundle({
     }
     return [fileName, content, destination, mode, exists];
   });
+  const existingDestinations = stagedFiles
+    .filter(([_fileName, _content, _destination, _mode, exists]) => exists)
+    .map(([_fileName, _content, destination]) => destination);
+  if (existingDestinations.length > 0) {
+    verifyWindowsSecurity(existingDestinations, "trusted-existing-file", {
+      platform,
+      runner: windowsSecurityRunner,
+    });
+  }
   const stagingDir = join(
     resolvedDir,
     `.sf-board-bundle-${randomBytes(12).toString("hex")}`,
@@ -7847,7 +7864,12 @@ export function buildStaticBoardPagesBundle({
       );
       try {
         const destinationStat = fstatSync(destinationFd);
-        if (!destinationStat.isFile()) {
+        if (
+          !destinationStat.isFile() ||
+          (platform !== "win32" &&
+            (destinationStat.uid !== getEffectiveUid() ||
+              (destinationStat.mode & 0o022) !== 0))
+        ) {
           throw new Error("UNSAFE_OUTPUT_FILE");
         }
         const bytes = Buffer.from(content, "utf8");

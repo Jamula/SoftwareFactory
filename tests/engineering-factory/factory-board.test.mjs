@@ -4036,6 +4036,40 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       const rebuiltIdentity = statSync(join(outDir, "snapshot.json"));
       assert.equal(rebuiltIdentity.ino, snapshotIdentity.ino);
       assert.equal(rebuiltIdentity.gid, snapshotIdentity.gid);
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: outDir,
+          intervalSeconds: 50,
+          statFile: (path) => {
+            const stat = lstatSync(path);
+            if (path === join(outDir, "snapshot.json")) {
+              Object.defineProperty(stat, "mode", {
+                value: (stat.mode & ~0o777) | 0o666,
+              });
+            }
+            return stat;
+          },
+        }),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: outDir,
+          intervalSeconds: 50,
+          statFile: (path) => {
+            const stat = lstatSync(path);
+            if (path === join(outDir, "snapshot.json")) {
+              Object.defineProperty(stat, "uid", { value: stat.uid + 1 });
+            }
+            return stat;
+          },
+        }),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.equal(
+        JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8")).config.intervalSeconds,
+        45,
+      );
     }
     const cyclicSnapshot = {};
     cyclicSnapshot.self = cyclicSnapshot;
@@ -4196,6 +4230,32 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         simulatedWindowsCalls.filter(call => call.operation === "inherit-file").length,
         4,
       );
+      buildStaticBoardPagesBundle({
+        outputDir: simulatedWindowsDir,
+        intervalSeconds: 45,
+        platform: "win32",
+        windowsSecurityRunner: (paths, operation) => {
+          simulatedWindowsCalls.push({ paths, operation });
+          if (operation === "private-staging") mkdirSync(paths[0], { recursive: false });
+        },
+      });
+      const existingFileCalls = simulatedWindowsCalls.filter(
+        call => call.operation === "trusted-existing-file",
+      );
+      assert.equal(existingFileCalls.length, 1);
+      assert.equal(existingFileCalls[0].paths.length, 4);
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: simulatedWindowsDir,
+          platform: "win32",
+          windowsSecurityRunner: (_paths, operation) => {
+            if (operation === "trusted-existing-file") {
+              throw new Error("existing file denied");
+            }
+          },
+        }),
+        /UNSAFE_OUTPUT_FILE/,
+      );
       assert.throws(
         () => verifyWindowsSecurity(
           [simulatedWindowsDir],
@@ -4225,6 +4285,17 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           {
             platform: "win32",
             runner: () => { throw new Error("file denied"); },
+          },
+        ),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.throws(
+        () => verifyWindowsSecurity(
+          [join(simulatedWindowsDir, "snapshot.json")],
+          "trusted-existing-file",
+          {
+            platform: "win32",
+            runner: () => { throw new Error("existing file denied"); },
           },
         ),
         /UNSAFE_OUTPUT_FILE/,
