@@ -1880,14 +1880,20 @@ export function filterMergedPullsByTimeframe(
   if (Number.isNaN(refMs)) return [];
   const windowDays = timeframe === "30d" ? 30 : timeframe === "90d" ? 90 : 7;
   const cutoffMs = refMs - windowDays * DAY_MS;
-  return mergedPulls.filter((pr) => {
+  const filtered = [];
+  for (let index = 0; index < mergedPulls.length; index += 1) {
+    const pr = readOwnPlainProp(mergedPulls, String(index));
+    if (pr === undefined) return [];
     const mergedMs = parseStrictIsoMs(readOwnPlainProp(pr, "mergedAt"));
-    return (
+    if (
       !Number.isNaN(mergedMs) &&
       mergedMs <= refMs &&
       (timeframe === "all" || mergedMs >= cutoffMs)
-    );
-  });
+    ) {
+      filtered.push(pr);
+    }
+  }
+  return filtered;
 }
 
 function parseAggregateCheckState(raw) {
@@ -5909,7 +5915,9 @@ export function initFactoryBoardClient(win) {
     const openPullsValid =
       Array.isArray(snap.openPulls) && snap.openPulls.every(isRenderableOpenPr);
     const mergedPullsValid =
-      Array.isArray(snap.mergedPulls) && snap.mergedPulls.every(isRenderableMergedPr);
+      snapRefValid &&
+      Array.isArray(snap.mergedPulls) &&
+      snap.mergedPulls.every(isRenderableMergedPr);
     const inventoryMalformed =
       Boolean(snap.verified && t) &&
       (!milestonesValid || !unassignedValid || !openPullsValid || !mergedPullsValid);

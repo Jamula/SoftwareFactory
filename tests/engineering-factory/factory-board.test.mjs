@@ -1515,6 +1515,33 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
     filterMergedPullsByTimeframe([proxyMergedEntry], "7d", "2026-11-27T00:00:00Z"),
     [],
   );
+  let indexedGetterReads = 0;
+  const accessorMerged = [];
+  Object.defineProperty(accessorMerged, 0, {
+    enumerable: true,
+    get() {
+      indexedGetterReads += 1;
+      throw new Error("merged PR index getter must not execute");
+    },
+  });
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(accessorMerged, "7d", "2026-11-27T00:00:00Z"),
+    [],
+  );
+  assert.equal(indexedGetterReads, 0);
+  const overriddenFilterMerged = [
+    { number: 13, mergedAt: "2026-11-26T00:00:00Z" },
+  ];
+  Object.defineProperty(overriddenFilterMerged, "filter", {
+    enumerable: false,
+    value() {
+      throw new Error("mergedPulls.filter must not execute");
+    },
+  });
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(overriddenFilterMerged, "7d", "2026-11-27T00:00:00Z"),
+    overriddenFilterMerged,
+  );
   const sortedIssuesSample = sortMilestoneIssues([
     { number: 3, state: "CLOSED", priority: "P0", labels: [], assignees: [], linkedPullNumbers: [] },
     { number: 2, state: "OPEN", priority: "P2", labels: [], assignees: [], linkedPullNumbers: [] },
@@ -3545,6 +3572,20 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
       "2026-11-27T00:00:00Z",
     ),
     [],
+  );
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: { ...timeframeSnap, generatedAt: "invalid" },
+    }),
+  });
+  assert.match(
+    elements.get("merged-prs-summary").textContent,
+    /Recently Updated Merged Pull Requests \(unverified\)/,
+  );
+  assert.match(
+    elements.get("merged-prs-wrap").innerHTML,
+    /Merged pull request inventory unavailable or malformed/,
   );
 
   // Consumer repo with 0 milestones and 0 issues renders empty-state without SoftwareFactory placeholders
