@@ -2166,6 +2166,7 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
     '../../.github/workflows/autonomous-onboarding.lock.yml',
     import.meta.url
   ), 'utf8');
+  const normalizedLockYamlSource = lockYamlSource.replace(/\r\n/g, '\n');
   const frontmatterHash = computeFrontmatterSha256(markdownSource);
   const bodyHash = computeBodySha256(markdownSource);
   const markdown = markdownSource.replace(/\r\n/g, '\n');
@@ -2247,6 +2248,7 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
     '../../.github/workflows/autonomous-onboarding.lock.yml',
     import.meta.url
   ), 'utf8');
+  const normalizedLockYamlSource = lockYamlSource.replace(/\r\n/g, '\n');
 
   const replacements = [
     ['body hash', /"body_hash":"[a-f0-9]{64}"/,
@@ -2270,12 +2272,16 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
   ];
   for (const [name, search, replacement] of replacements) {
     const tampered = name === 'detection budget'
-      ? `${lockYamlSource.slice(0, lockYamlSource.lastIndexOf(search))}` +
-        `${replacement}${lockYamlSource.slice(
-          lockYamlSource.lastIndexOf(search) + search.length
+      ? `${normalizedLockYamlSource.slice(0, normalizedLockYamlSource.lastIndexOf(search))}` +
+        `${replacement}${normalizedLockYamlSource.slice(
+          normalizedLockYamlSource.lastIndexOf(search) + search.length
         )}`
-      : lockYamlSource.replace(search, replacement);
-    assert.notEqual(tampered, lockYamlSource, `${name} fixture mutation failed`);
+      : normalizedLockYamlSource.replace(search, replacement);
+    assert.notEqual(
+      tampered,
+      normalizedLockYamlSource,
+      `${name} fixture mutation failed`
+    );
     assert.throws(
       () => assertExecutableOnboardingLock(markdownSource, tampered),
       {name: 'AssertionError'},
