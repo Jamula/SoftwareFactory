@@ -1928,6 +1928,13 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
   }).reason, 'PERSISTENCE_PROOF_REJECTION_MISMATCH');
   assert.equal(verifyMilestoneForecastPersistenceProof({
     ...input,
+    rejectedSnapshots: input.rejectedSnapshots.map(rejection =>
+      rejection.record === otherRepository
+        ? {...rejection, record: createValidRecord({milestoneId: 212})}
+        : rejection)
+  }).reason, 'INCOMPLETE_PERSISTENCE_PROOF_EVIDENCE');
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
     rejectedSnapshots: input.rejectedSnapshots.slice(0, 3)
   }).reason, 'INVALID_PERSISTENCE_PROOF_INPUT');
 });

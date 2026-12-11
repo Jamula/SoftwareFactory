@@ -1376,7 +1376,10 @@ export function verifyMilestoneForecastPersistenceProof(input) {
     if (result.reason === 'STALE_WRITE_CONFLICT') evidence.staleWriteRejected = true;
     if (result.reason === 'CONFLICTING_HISTORY_FORK') evidence.conflictingForkRejected = true;
     if (result.reason.startsWith('TAMPERED_')) evidence.tamperedRecordRejected = true;
-    if (result.reason === 'IDENTITY_MISMATCH') evidence.repositoryIsolationRejected = true;
+    if (result.reason === 'IDENTITY_MISMATCH' &&
+        rejection.record.repositoryId !== input.repositoryId) {
+      evidence.repositoryIsolationRejected = true;
+    }
     rejected.push(Object.freeze({
       expectedReason: rejection.expectedReason,
       reason: result.reason
