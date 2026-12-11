@@ -1412,13 +1412,25 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     assert.match(wf, /technical availability dependency/, name);
     assert.match(wf, /\non:\n  workflow_call:\n/, name);
     assert.match(wf, /\npermissions:\n  contents: read\n/, name);
+    assert.equal([...wf.matchAll(/^ +actions: read$/gm)].length, 2, `${name} must grant actions: read at workflow and job scope`);
     assert.doesNotMatch(wf, /:\s*write\b/, `${name} must not declare any write permission`);
     assert.match(wf, /enabled:\n[\s\S]*?default: false/, `${name} must default enabled to false`);
     assert.match(wf, /repository: Jamula\/SoftwareFactory/, name);
     assert.match(wf, /persist-credentials: false/, name);
-    assert.match(wf, /JOB_WORKFLOW_SHA: \$\{\{ job\.workflow_sha \}\}/, name);
-    assert.match(wf, /test "\$FACTORY_REF" = "\$JOB_WORKFLOW_SHA"/, name);
-    assert.match(wf, /ref: \$\{\{ job\.workflow_sha \}\}/, name);
+    assert.doesNotMatch(wf, /github\.job_workflow_sha/, name);
+    assert.ok(
+      wf.includes(`EXPECTED_WORKFLOW_PATH: Jamula/SoftwareFactory/.github/workflows/${name}`),
+      `${name} must resolve only its exact reusable workflow path`
+    );
+    assert.match(wf, /gh api "repos\/\$REPO_SLUG\/actions\/runs\/\$RUN_ID"/, name);
+    assert.match(wf, /\.referenced_workflows\[\]\?/, name);
+    assert.match(wf, /select\(\.path == env\.EXPECTED_WORKFLOW_PATH \+ "@" \+ \.sha\)/, name);
+    assert.match(wf, /if \(\$matches \| length\) == 1 then \$matches\[0\]\.sha else empty end/, name);
+    assert.match(wf, /select\(\.sha \| test\("\^\[0-9a-f\]\{40\}\$"\)\)/, name);
+    assert.match(wf, /select\(\(\.sha\? \| type\) == "string"\)/, name);
+    assert.match(wf, /test "\$FACTORY_REF" = "\$FACTORY_WORKFLOW_SHA"/, name);
+    assert.match(wf, /printf 'sha=%s\\n' "\$FACTORY_WORKFLOW_SHA" >> "\$GITHUB_OUTPUT"/, name);
+    assert.match(wf, /ref: \$\{\{ steps\.resolve_factory_ref\.outputs\.sha \}\}/, name);
     assert.doesNotMatch(wf, /ref: \$\{\{ inputs\.factory_ref \}\}/, name);
     assert.match(wf, /test "\$\(git -C softwarefactory rev-parse HEAD\)" = "\$FACTORY_REF"/, name);
     assert.match(wf, /\?ref=\$\{defaultBranchOid\}/, `${name} must read policy at immutable defaultBranchOid`);

@@ -49,6 +49,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   evaluate-shadow:
@@ -57,6 +58,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
       pull-requests: read
       checks: read
     outputs:
@@ -68,23 +70,50 @@ jobs:
         shell: bash
         env:
           FACTORY_REF: ${{ inputs.factory_ref }}
-          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
           POLICY_PATH: ${{ inputs.policy_path }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
         run: |
           set -euo pipefail
           [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$JOB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$FACTORY_REF" = "$JOB_WORKFLOW_SHA"
           [[ "$POLICY_PATH" =~ ^[A-Za-z0-9_./-]{1,240}$ ]]
           [[ "$POLICY_PATH" != /* && "$POLICY_PATH" != */ && "$POLICY_PATH" != *..* && "$POLICY_PATH" != *//* ]]
           [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9_.-]{1,120}$ ]]
+
+      - name: Resolve immutable SoftwareFactory workflow SHA from run metadata
+        id: resolve_factory_ref
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          EXPECTED_WORKFLOW_PATH: Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml
+        run: |
+          set -euo pipefail
+          [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$REPO_SLUG" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          FACTORY_WORKFLOW_SHA="$(
+            gh api "repos/$REPO_SLUG/actions/runs/$RUN_ID" --jq '
+              [
+                .referenced_workflows[]?
+                | select(type == "object")
+                | select((.path? | type) == "string")
+                | select((.sha? | type) == "string")
+                | select(.sha | test("^[0-9a-f]{40}$"))
+                | select(.path == env.EXPECTED_WORKFLOW_PATH + "@" + .sha)
+              ] as $matches
+              | if ($matches | length) == 1 then $matches[0].sha else empty end
+            '
+          )"
+          test "$FACTORY_REF" = "$FACTORY_WORKFLOW_SHA"
+          printf 'sha=%s\n' "$FACTORY_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pinned SoftwareFactory evaluators only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Jamula/SoftwareFactory
-          ref: ${{ job.workflow_sha }}
+          ref: ${{ steps.resolve_factory_ref.outputs.sha }}
           path: softwarefactory
           persist-credentials: false
 
