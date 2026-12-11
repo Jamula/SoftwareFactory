@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {evaluateUniversalIssueClaim} from '../../tools/engineering-coordinator/work-queue-cas.mjs';
 
 const apiRoot='https://api.github.com/repos/Jamula/SoftwareFactory';
+const proofPath='tests/engineering-factory/issue-194-live-linked-pr.test.mjs';
 async function readJson(path) {
   const response=await fetch(path,{redirect:'error',signal:AbortSignal.timeout(10_000),headers:{
     accept:'application/vnd.github+json',
@@ -30,7 +31,7 @@ test('live hosted proof rejects an open PR linked to issue 194', {timeout:30_000
   const result=evaluateUniversalIssueClaim({
     repository:'Jamula/SoftwareFactory',
     repositoryId:1471342715,
-    candidate:{issueNumber:194,lane:'live-proof-194',ownedPaths:[path],generation:1},
+    candidate:{issueNumber:194,lane:'live-proof-194',ownedPaths:[proofPath],generation:1},
     githubIssue:{
       number:194,
       state:issue.state,
