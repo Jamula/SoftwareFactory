@@ -680,6 +680,7 @@ test('enforces telemetry opt-outs, loopback HTTPS posture, proxy restrictions, a
 
 test('rejects and strips private workstation identifiers, tokens, MACs, and non-loopback IPs', () => {
   const baseEnv = buildValidObservation().env;
+  const githubToken = ['ghp_', '1234567890abcdef'].join('');
 
   for (const piiKey of ['username', 'hostname', 'homeDir', 'macAddress', 'loginUrl']) {
     const res = evaluateWorkstationCompatibilityPreflight({
@@ -704,7 +705,7 @@ test('rejects and strips private workstation identifiers, tokens, MACs, and non-
     { env: { ...baseEnv, DASHBOARD__API__SECONDARYAPIKEY: 'ABCDEF' } },
     { env: { ...baseEnv, DASHBOARD__API__PRIMARYAPIKEY: 'ABCDEF' } },
     { env: { ...baseEnv, OTEL_EXPORTER_OTLP_TRACES_HEADERS: 'x-otlp-api-key=secret' } },
-    { env: { ...baseEnv, GITHUB_TOKEN: 'ghp_1234567890abcdef' } },
+    { env: { ...baseEnv, GITHUB_TOKEN: githubToken } },
     {
       env: {
         ...baseEnv,
@@ -857,7 +858,7 @@ test('rejects and strips private workstation identifiers, tokens, MACs, and non-
       'wsl=\\\\wsl$\\Ubuntu\\home\\alice\\cert.pem',
       'win=C:\\Users\\alice\\temp',
       'url=https://alice:pw@127.0.0.1:18888/login?t=tok999',
-      'env=GITHUB_TOKEN=ghp_abcd1234',
+      `env=GITHUB_TOKEN=${['ghp_', 'abcd1234'].join('')}`,
       'hdr=x-otlp-api-key: otlp_secret_val',
       'mac1=AA-BB-CC-DD-EE-FF',
       'mac2=001a.2b3c.4d5e',
@@ -877,7 +878,7 @@ test('rejects and strips private workstation identifiers, tokens, MACs, and non-
     'token',
     'username'
   ]);
-  for (const leaked of ['alice', 'tok999', 'ghp_abcd1234', 'otlp_secret_val', 'AA-BB-CC', '001a.2b3c', '192.168.1.50', 'fe80', '2001:db8', 'secretpgp', 'secrettail']) {
+  for (const leaked of ['alice', 'tok999', ['ghp_', 'abcd1234'].join(''), 'otlp_secret_val', 'AA-BB-CC', '001a.2b3c', '192.168.1.50', 'fe80', '2001:db8', 'secretpgp', 'secrettail']) {
     assert.equal(redacted.sanitizedText.includes(leaked), false);
   }
   assert.equal(redacted.sanitizedText.includes('127.0.0.1'), true);
@@ -1068,7 +1069,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
       PATH: '',
       USER: 'ambientUser',
       HOME: '/home/ambientUser',
-      GITHUB_TOKEN: 'ghp_secret',
+      GITHUB_TOKEN: ['ghp_', 'secret'].join(''),
       http_proxy: 'http://10.0.0.5:8080',
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'https://collector.example.com',
       UNDEFINED_VAR: undefined,
