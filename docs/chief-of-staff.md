@@ -134,6 +134,46 @@ hosted persistence or complete `#214` end-to-end. Every runtime output lists
    telemetry transport and aggregation remain owned by open `#205` (local
    telemetry remains loopback-only).
 
+### Reproducible hosted-persistence proof
+
+A synthetic serialized handoff or a restart from a local SQLite database is not
+hosted-persistence evidence. A future owner-approved verification must prove two
+distinct fresh GitHub-hosted executions from verified trusted default-branch
+code:
+
+1. The first run writes only a sanitized repository-scoped handoff to an
+   approved protected ref with non-force compare-and-swap. The proof retains
+   the verified numeric repository identity, repository name, workflow source
+   head, distinct run ID/attempt, authorized actor, ref/ruleset identity,
+   pre-write and post-write object IDs, `sequence`, `generation`,
+   `handoffDigest`, creation time, retention policy, and least-privilege writer
+   boundary.
+2. The second fresh run fetches that exact committed record without depending on
+   a laptop, open chat, runner-local file, workflow artifact, cache, or optional
+   Copilot Memory. It verifies writer/source allowlisting, repository identity,
+   digest, exact source head, freshness, monotonic fences, and fresh
+   authoritative GitHub observations before calling
+   `resumeChiefOfStaffSession`.
+3. The evidence demonstrates deterministic rejection and owner-visible
+   decisions for missing, malformed, stale, conflicting, duplicate, revoked,
+   cross-repository, superseded, or inaccessible records. It also records the
+   no-dispatch/no-merge/no-credential/no-telemetry outcomes.
+
+An unkeyed handoff digest checks payload integrity; it does not authenticate the
+writer or prove the record true. Local SQLite, runner temporary storage,
+one-day artifacts, caches, chat summaries, and session checkpoints remain
+non-authoritative restart aids.
+
+**OWNER ACTION REQUIRED — BLOCKED:** The owner must separately approve the
+bounded hosted verification and its least-privilege access. Until protected-ref
+availability, a supported fresh-run host, non-force CAS writer, ruleset,
+retention, actor provenance, and permissions are independently verified,
+hosted persistence remains unproven and
+`SUPPORTED_HOSTED_EXECUTION_UNVERIFIED` and
+`DURABLE_CAS_WRITER_UNVERIFIED` remain exact blockers. Do not enable workflows,
+grant credentials, dispatch agents, merge, export telemetry, deploy, or incur
+paid usage to make this proof pass.
+
 ## Historical readiness inventory
 
 The readiness audit identifies commit

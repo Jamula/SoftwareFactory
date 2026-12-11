@@ -557,6 +557,7 @@ export function coordinateChiefOfStaff(input) {
       return fail('INVALID_APPROVAL');
     if (approval.repositoryId !== repositoryId) return fail('REPOSITORY_MISMATCH');
     if (approval.approvedAtMs > nowMs) return fail('FUTURE_APPROVAL_TIMESTAMP');
+    if (!fresh(approval.approvedAtMs, nowMs, maxAgeMs)) return fail('STALE_APPROVAL');
     if (approval.actorType !== 'human') return fail('NON_HUMAN_APPROVAL_FORBIDDEN');
     if (!allowedApprovers.has(approval.approver.toLowerCase())) return fail('UNAUTHORIZED_APPROVER');
     if (approval.approver.toLowerCase() === approval.authorLogin.toLowerCase())
