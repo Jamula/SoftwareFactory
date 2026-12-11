@@ -34,7 +34,7 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
   safeOutputs: Object.freeze({
     staged: true,
     maxAiCredits: 100,
-    maxDailyAiCredits: -1
+    maxDailyAiCredits: 1_000
   }),
   discoveryJob: Object.freeze({
     name: 'stage-0-discovery',
@@ -1461,11 +1461,9 @@ export function verifyGhAwOnboardingContract(input) {
   if (!input.safeOutputs.staged) return denied(stage, 'SAFE_OUTPUTS_STAGING_REQUIRED');
   if (input.safeOutputs.maxAiCredits <= 0 ||
       input.safeOutputs.maxAiCredits > MAX_GHAW_SOFT_CAP_CREDITS ||
-      input.safeOutputs.maxDailyAiCredits === 0 ||
-      input.safeOutputs.maxDailyAiCredits < -1 ||
+      input.safeOutputs.maxDailyAiCredits <= 0 ||
       input.safeOutputs.maxDailyAiCredits > MAX_GHAW_SOFT_CAP_CREDITS ||
-      (input.safeOutputs.maxDailyAiCredits !== -1 &&
-        input.safeOutputs.maxDailyAiCredits < input.safeOutputs.maxAiCredits)) {
+      input.safeOutputs.maxDailyAiCredits < input.safeOutputs.maxAiCredits) {
     return denied(stage, 'GHAW_SOFT_CAPS_INVALID');
   }
   if (!permissionsMatch(input.discoveryJob.permissions, expected.discoveryJob.permissions) ||

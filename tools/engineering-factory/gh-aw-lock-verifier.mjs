@@ -1411,6 +1411,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
       !Array.isArray(frontmatter.tools?.bash) ||
       frontmatter.tools.bash.length !== 0 ||
       frontmatter['max-ai-credits'] !== 100 ||
+      frontmatter['max-daily-ai-credits'] !== 1_000 ||
       frontmatter['safe-outputs']?.staged !== true ||
       frontmatter['safe-outputs']?.['create-issue'] !== false ||
       frontmatter['safe-outputs']?.['report-failed-jobs'] !== false) {
@@ -1445,7 +1446,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
       /issues: write/.test(jobs.activation)) {
     return deny('ONBOARDING_ACTIVATION_GUARD_INVALID');
   }
-  if (!/^    if: false$/m.test(jobs.agent) ||
+  if (!/^    if: .*\(false\)$/m.test(jobs.agent) ||
       !/      - activation\n      - pre-inference-admission/.test(jobs.agent) ||
       /--allow-all-tools|--allow-all-paths|--allow-tool ['"]?(?:write|edit|execute)/i
         .test(jobs.agent) ||
@@ -1454,6 +1455,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
     return deny('ONBOARDING_AGENT_ISOLATION_INVALID');
   }
   if (!/^    needs: activation$/m.test(jobs['pre-inference-admission']) ||
+      !/^    timeout-minutes: 5$/m.test(jobs['pre-inference-admission']) ||
       !/evaluateGhAwPreInferenceAdmission/.test(jobs['pre-inference-admission']) ||
       !/FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE/.test(
         jobs['pre-inference-admission']
@@ -1473,11 +1475,22 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
       creditCounts.some(value => value !== 100)) {
     return deny('ONBOARDING_RUNTIME_BUDGET_INVALID');
   }
+  if (!/GH_AW_MAX_DAILY_AI_CREDITS: "1000"/.test(jobs.activation)) {
+    return deny('ONBOARDING_RUNTIME_BUDGET_INVALID');
+  }
   if (/COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./.test(jobs.agent) ||
       /COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./.test(jobs.detection) ||
       !/COPILOT_GITHUB_TOKEN: \$\{\{ github\.token \}\}/.test(jobs.agent) ||
       !/COPILOT_GITHUB_TOKEN: \$\{\{ github\.token \}\}/.test(jobs.detection)) {
     return deny('ONBOARDING_MANAGED_IDENTITY_REQUIRED');
+  }
+  if (!/OTEL_EXPORTER_OTLP_ENDPOINT: http:\/\/127\.0\.0\.1:4318/.test(lock) ||
+      !/GH_AW_OTLP_LOGS_ENABLED: "false"/.test(lock) ||
+      /GH_AW_DEFAULT_OTLP_(?:ENDPOINT|HEADERS): \$\{\{ (?:secrets|vars)\./.test(lock) ||
+      /OTEL_EXPORTER_OTLP_HEADERS: \$\{\{ (?:secrets|vars)\./.test(lock) ||
+      /TARGET_REPOSITORY: \$\{\{ inputs\.target_repository \}\}/.test(lock) ||
+      !/GITHUB_EVENT_PATH/.test(jobs['pre-inference-admission'])) {
+    return deny('ONBOARDING_PUBLIC_INPUT_ISOLATION_INVALID');
   }
   const reportFlags = [
     'GH_AW_BLOCKED_VERSION_REPORT_AS_ISSUE: "false"',

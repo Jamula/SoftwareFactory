@@ -2090,13 +2090,14 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   const conclusionJob = lockJob(lockYaml, 'conclusion');
   const safeOutputsJob = lockJob(lockYaml, 'safe_outputs');
 
-  assert.match(agentJob, /^    if: false$/m);
+  assert.match(agentJob, /^    if: .*\(false\)$/m);
   assert.match(agentJob, /needs:\n      - activation\n      - pre-inference-admission/);
   assert.match(admissionJob, /^    needs: activation$/m);
   assert.match(detectionJob,
     /needs:\n      - activation\n      - agent\n    if: always\(\) && needs\.agent\.result != 'skipped'/);
   assert.match(agentJob, /GH_AW_MAX_AI_CREDITS="100"/);
   assert.match(detectionJob, /GH_AW_MAX_AI_CREDITS="100"/);
+  assert.match(activationJob, /GH_AW_MAX_DAILY_AI_CREDITS: "1000"/);
   for (const job of [agentJob, detectionJob]) {
     const creditAssignments = job.match(/GH_AW_MAX_AI_CREDITS="(\d+)"/g) ?? [];
     assert.ok(creditAssignments.length > 0);
@@ -2186,12 +2187,27 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
     assert.match(markdown,
       new RegExp(`${output}:\\n    create-issue: false`));
   }
-  assert.match(markdown, /max-ai-credits: 100\nmax-daily-ai-credits: -1/);
+  assert.match(markdown, /max-ai-credits: 100\nmax-daily-ai-credits: 1000/);
   assert.match(markdown,
     /jobs:[\s\S]+pre-inference-admission:[\s\S]+evaluateGhAwPreInferenceAdmission/);
   assert.match(markdown, /jobs:\n  agent:\n    if: "false"/);
   assert.match(markdown,
-    /FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE: \$\{\{ vars\.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE \}\}/);
+    /OTEL_EXPORTER_OTLP_ENDPOINT: "http:\/\/127\.0\.0\.1:4318"/);
+  assert.match(markdown, /GH_AW_OTLP_LOGS_ENABLED: "false"/);
+  assert.match(markdown, /OTEL_EXPORTER_OTLP_HEADERS: ""/);
+  assert.match(markdown,
+    /pre-inference-admission:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5/);
+  assert.match(markdown,
+    /FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE: \$\{\{ secrets\.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE \}\}/);
+  assert.match(markdown,
+    /FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: \$\{\{ secrets\.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE \}\}/);
+  assert.doesNotMatch(markdown,
+    /TARGET_REPOSITORY: \$\{\{ inputs\.target_repository \}\}/);
+  assert.doesNotMatch(markdown,
+    /TARGET_REPOSITORY_ID: \$\{\{ inputs\.target_repository_id \}\}/);
+  assert.match(markdown, /process\.env\.GITHUB_EVENT_PATH/);
+  assert.match(markdown, /AbortSignal\.timeout\(5000\)/);
+  assert.match(markdown, /process\.exit\(1\)/);
   assert.doesNotMatch(promptBody,
     /\$\{\{ inputs\.(?:target_repository|target_repository_id|owner_authorized) \}\}/m);
   assert.match(markdown,
@@ -2255,8 +2271,8 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
       `"body_hash":"${'0'.repeat(64)}"`],
     ['trigger', /\non:\n  workflow_dispatch:/,
       '\non:\n  push:\n  workflow_dispatch:'],
-    ['agent guard', '\n    if: false\n    runs-on:',
-      '\n    if: true\n    runs-on:'],
+    ['agent guard', / && \(false\)\n    runs-on:/,
+      ' && (true)\n    runs-on:'],
     ['admission dependency', '\n      - pre-inference-admission\n',
       '\n'],
     ['agent budget', 'GH_AW_MAX_AI_CREDITS="100"',

@@ -3,6 +3,13 @@ name: Autonomous zero-copy onboarding
 description: Default-off read-only consumer Stage 0 audit and disabled-at-rest Stage 1 plan
 engine: copilot
 if: "vars.FACTORY_GHAW_ENABLED == 'true' && vars.FACTORY_GHAW_ONBOARDING_ENABLED == 'true' && inputs.owner_authorized == true && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715' && github.ref == 'refs/heads/main' && github.ref_protected == true && !endsWith(github.actor, '[bot]')"
+env:
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318"
+  GH_AW_DEFAULT_OTLP_ENDPOINT: ""
+  GH_AW_DEFAULT_OTLP_HEADERS: ""
+  GH_AW_OTLP_ENDPOINTS: "[]"
+  GH_AW_OTLP_LOGS_ENABLED: "false"
+  OTEL_EXPORTER_OTLP_HEADERS: ""
 on:
   workflow_dispatch:
     inputs:
@@ -46,6 +53,7 @@ jobs:
     if: "false"
   pre-inference-admission:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -57,15 +65,16 @@ jobs:
           sparse-checkout: |
             tools/engineering-coordinator
             tools/engineering-factory
+      - name: Setup pinned Node runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
       - name: Require fresh included-capacity and zero-dollar admission
         env:
-          FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE: ${{ vars.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE }}
+          FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE: ${{ secrets.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE }}
           FACTORY_GHAW_EXECUTION_REPOSITORY: ${{ github.repository }}
           FACTORY_GHAW_EXECUTION_REPOSITORY_ID: ${{ github.repository_id }}
-          TARGET_REPOSITORY: ${{ inputs.target_repository }}
-          TARGET_REPOSITORY_ID: ${{ inputs.target_repository_id }}
-          OWNER_AUTHORIZED: ${{ inputs.owner_authorized }}
-          PINNED_FACTORY_SHA: ${{ inputs.pinned_factory_sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           node --input-type=module -e '
@@ -73,56 +82,64 @@ jobs:
               evaluateGhAwPreInferenceAdmission
             } from "./tools/engineering-coordinator/autonomous-onboarding.mjs";
             const {execFileSync} = await import("node:child_process");
+            const {readFileSync} = await import("node:fs");
             const workflowSha =
               process.env.GITHUB_WORKFLOW_SHA ?? "";
+            const stop = reason => {
+              console.log(JSON.stringify({
+                admitted: false,
+                reason
+              }));
+              process.exit(1);
+            };
+            const event = JSON.parse(readFileSync(
+              process.env.GITHUB_EVENT_PATH ?? "", "utf8"
+            ));
+            const inputs = event.inputs ?? {};
             if (execFileSync("git", ["rev-parse", "HEAD"], {
               encoding: "utf8"
             }).trim() !== workflowSha) {
-              console.log(JSON.stringify({
-                admitted: false,
-                reason: "GHAW_PRE_INFERENCE_CHECKOUT_SHA_MISMATCH"
-              }));
-              process.exitCode = 1;
+              stop("GHAW_PRE_INFERENCE_CHECKOUT_SHA_MISMATCH");
             }
-            const slug = process.env.TARGET_REPOSITORY ?? "";
+            const slug = typeof inputs.target_repository === "string"
+              ? inputs.target_repository : "";
             const slugParts = slug.split("/");
             const slugValid = slugParts.length === 2 &&
               slugParts.every(part => /^[A-Za-z0-9_.-]+$/.test(part));
             if (!slugValid) {
-              console.log(JSON.stringify({
-                admitted: false,
-                reason: "GHAW_PRE_INFERENCE_TARGET_INVALID"
-              }));
-              process.exitCode = 1;
+              stop("GHAW_PRE_INFERENCE_TARGET_INVALID");
             }
-            const response = slugValid ? await fetch(
-              `https://api.github.com/repos/${slugParts.map(
-                encodeURIComponent
-              ).join("/")}`,
-              {
-                headers: {
-                  Accept: "application/vnd.github+json",
-                  Authorization: `Bearer ${process.env.GITHUB_TOKEN ?? ""}`,
-                  "X-GitHub-Api-Version": "2022-11-28",
-                  "User-Agent": "softwarefactory-onboarding-admission"
+            let response;
+            let repository;
+            try {
+              response = await fetch(
+                `https://api.github.com/repos/${slugParts.map(
+                  encodeURIComponent
+                ).join("/")}`,
+                {
+                  signal: AbortSignal.timeout(5000),
+                  headers: {
+                    Accept: "application/vnd.github+json",
+                    Authorization: `Bearer ${process.env.GITHUB_TOKEN ?? ""}`,
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "User-Agent": "softwarefactory-onboarding-admission"
+                  }
                 }
+              );
+              if (!response.ok) {
+                stop("GHAW_PRE_INFERENCE_REPOSITORY_LOOKUP_FAILED");
               }
-            ) : {ok: false};
-            if (!response.ok || process.exitCode === 1) {
-              console.log(JSON.stringify({
-                admitted: false,
-                reason: "GHAW_PRE_INFERENCE_REPOSITORY_LOOKUP_FAILED"
-              }));
-              process.exitCode = 1;
+              repository = await response.json();
+            } catch {
+              stop("GHAW_PRE_INFERENCE_REPOSITORY_LOOKUP_FAILED");
             }
-            const repository = response.ok ? await response.json() : {};
-            const repositoryEvidenceJson = response.ok ? JSON.stringify({
+            const repositoryEvidenceJson = JSON.stringify({
               repository: repository.full_name,
               repositoryId: repository.id,
               visibility: repository.visibility,
               defaultBranch: repository.default_branch,
               observedMs: Date.now()
-            }) : "";
+            });
             const result = evaluateGhAwPreInferenceAdmission({
               schemaVersion: 1,
               repository: process.env.FACTORY_GHAW_EXECUTION_REPOSITORY,
@@ -130,11 +147,12 @@ jobs:
               nowMs: Date.now(),
               evidenceJson:
                 process.env.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE ?? "",
-              targetRepository: process.env.TARGET_REPOSITORY,
-              targetRepositoryId: Number(process.env.TARGET_REPOSITORY_ID),
-              ownerAuthorized: process.env.OWNER_AUTHORIZED === "true",
+              targetRepository: slug,
+              targetRepositoryId: Number(inputs.target_repository_id),
+              ownerAuthorized: inputs.owner_authorized === true ||
+                inputs.owner_authorized === "true",
               repositoryEvidenceJson,
-              pinnedFactorySha: process.env.PINNED_FACTORY_SHA
+              pinnedFactorySha: inputs.pinned_factory_sha
             });
             console.log(JSON.stringify({
               admitted: result.valid && result.ready && result.admitted === true,
@@ -166,11 +184,7 @@ jobs:
       - name: Collect and evaluate the public consumer snapshot
         id: evaluate
         env:
-          TARGET_REPOSITORY: ${{ inputs.target_repository }}
-          TARGET_REPOSITORY_ID: ${{ inputs.target_repository_id }}
-          PINNED_FACTORY_SHA: ${{ inputs.pinned_factory_sha }}
-          STACK_PROFILE: ${{ inputs.stack_profile }}
-          FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ${{ vars.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE }}
+          FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ${{ secrets.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE }}
           GITHUB_TOKEN: ${{ github.token }}
           ONBOARDING_REPORT_PATH: ${{ runner.temp }}/softwarefactory-onboarding-review/report.json
           ONBOARDING_PLAN_PATH: ${{ runner.temp }}/softwarefactory-onboarding-review/planned-files.json
@@ -251,7 +265,7 @@ safe-outputs:
   threat-detection:
     max-ai-credits: 100
 max-ai-credits: 100
-max-daily-ai-credits: -1
+max-daily-ai-credits: 1000
 ---
 
 # Autonomous zero-copy onboarding (`github/gh-aw`)

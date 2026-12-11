@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync, rmSync} from 'node:fs';
+import {mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {
   collectPublicOnboardingMetadata,
@@ -603,13 +603,20 @@ test('CLI collector runner writes deterministic artifacts and output state', asy
     return baseRequest(url);
   };
   try {
+    mkdirSync(directory, {recursive: true});
+    const eventPath = `${directory}/event.json`;
+    writeFileSync(eventPath, JSON.stringify({
+      inputs: {
+        target_repository: REPOSITORY,
+        target_repository_id: String(REPOSITORY_ID),
+        pinned_factory_sha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        stack_profile: 'baseline-95-90'
+      }
+    }), 'utf8');
     const ready = await runCollector({
       environment: {
-        TARGET_REPOSITORY: REPOSITORY,
-        TARGET_REPOSITORY_ID: String(REPOSITORY_ID),
+        GITHUB_EVENT_PATH: eventPath,
         FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ownerEvidence(collected),
-        PINNED_FACTORY_SHA: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
-        STACK_PROFILE: 'baseline-95-90',
         GITHUB_TOKEN: 'synthetic-token',
         RUNNER_TEMP: directory,
         GITHUB_OUTPUT: output

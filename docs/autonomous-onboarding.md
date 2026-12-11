@@ -236,7 +236,7 @@ consumer-scoped private execution boundary.
 
 Before the agent or detection job is schedulable, the custom
 `pre-inference-admission` prerequisite requires the owner-managed
-`FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE` repository variable. Its compact
+`FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE` repository secret. Its compact
 JSON form binds `Jamula/SoftwareFactory` (`1471342715`), a billed account
 scope, affirmative authority and entitlement verification, a
 `source: "verified"` / `isEstimated: false` accounting record, positive net
@@ -252,16 +252,16 @@ included-only billing, disable overage, enforce the hard stop, and record
 `paidUsageMicros: 0`. Missing, malformed, stale, estimated, mismatched, private,
 paid, or exhausted evidence fails the prerequisite before inference and skips
 both agent and detection jobs. The main and detection `100`-credit caps remain
-runtime limits, and the daily guardrail is disabled because it is historical,
-not proof of current included capacity. Accounting and hard-stop evidence must
-both be no older than 60 seconds at admission.
+runtime limits, with a separate `1000` daily guardrail. The daily guardrail is
+not admission evidence. Accounting and hard-stop evidence must both be no
+older than 60 seconds at admission.
 
 `GHAW_ONBOARDING_WORKFLOW_CONTRACT` is the canonical verifier input:
 
 - `enabled: false`.
 - `safeOutputs.staged: true`.
-- positive, bounded `maxAiCredits: 100`; `maxDailyAiCredits: -1` records that
-  daily accounting is not admission evidence.
+- positive, bounded `maxAiCredits: 100` and
+  `maxDailyAiCredits: 1000`; the daily cap is not admission evidence.
 - Read-only `contents: read`, `issues: read`, `pull-requests: read`,
   `checks: read`, and `actions: read` discovery for private-consumer metadata;
   any write scope is rejected.

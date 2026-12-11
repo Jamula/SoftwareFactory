@@ -1,4 +1,4 @@
-import {appendFileSync, mkdirSync, writeFileSync} from 'node:fs';
+import {appendFileSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {
@@ -368,6 +368,15 @@ export async function runCollector({
   request = fetch,
   nowMs = Date.now()
 } = {}) {
+  let eventInputs = {};
+  if (environment.GITHUB_EVENT_PATH) {
+    try {
+      const event = JSON.parse(readFileSync(environment.GITHUB_EVENT_PATH, 'utf8'));
+      eventInputs = plain(event?.inputs) ? event.inputs : {};
+    } catch {
+      return false;
+    }
+  }
   const authenticatedRequest = (url, options) => request(url, {
     ...options,
     headers: {
@@ -379,16 +388,19 @@ export async function runCollector({
     }
   });
   const collected = await collectPublicOnboardingMetadata({
-    repository: environment.TARGET_REPOSITORY,
-    repositoryId: Number(environment.TARGET_REPOSITORY_ID),
+    repository: environment.TARGET_REPOSITORY ?? eventInputs.target_repository,
+    repositoryId: Number(
+      environment.TARGET_REPOSITORY_ID ?? eventInputs.target_repository_id
+    ),
     request: authenticatedRequest,
     nowMs
   });
   const result = evaluateCollectedOnboarding({
     collected,
     evidenceJson: environment.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE ?? '',
-    pinnedFactorySha: environment.PINNED_FACTORY_SHA,
-    stackProfile: environment.STACK_PROFILE,
+    pinnedFactorySha:
+      environment.PINNED_FACTORY_SHA ?? eventInputs.pinned_factory_sha,
+    stackProfile: environment.STACK_PROFILE ?? eventInputs.stack_profile,
     nowMs
   });
   const directory = join(environment.RUNNER_TEMP ?? '.', 'softwarefactory-onboarding-review');
