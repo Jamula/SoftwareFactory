@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { types } from "node:util";
@@ -7551,10 +7551,29 @@ export function buildStaticBoardPagesBundle({
   const snapshotPath = join(resolvedDir, "snapshot.json");
   const nojekyllPath = join(resolvedDir, ".nojekyll");
 
-  writeFileSync(indexPath, indexHtml, "utf8");
-  writeFileSync(clientPath, clientJs, "utf8");
-  writeFileSync(snapshotPath, `${JSON.stringify(envelope, null, 2)}\n`, "utf8");
-  writeFileSync(nojekyllPath, "", "utf8");
+  const stagingDir = mkdtempSync(join(resolvedDir, ".sf-board-bundle-"));
+  const stagedFiles = [
+    ["index.html", indexHtml],
+    ["client.mjs", clientJs],
+    ["snapshot.json", `${JSON.stringify(envelope, null, 2)}\n`],
+    [".nojekyll", ""],
+  ];
+  try {
+    for (const [fileName, content] of stagedFiles) {
+      writeFileSync(join(stagingDir, fileName), content, {
+        encoding: "utf8",
+        flag: "wx",
+        mode: 0o600,
+      });
+    }
+    for (const [fileName] of stagedFiles) {
+      const destination = join(resolvedDir, fileName);
+      rmSync(destination, { force: true });
+      renameSync(join(stagingDir, fileName), destination);
+    }
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
 
   return {
     outputDir: resolvedDir,

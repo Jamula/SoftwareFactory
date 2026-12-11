@@ -67,6 +67,7 @@ jobs:
         shell: bash
         env:
           FACTORY_REF: ${{ inputs.factory_ref }}
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
           TARGET_REPO: ${{ inputs.target_repo }}
           CALLER_REPO: ${{ github.repository }}
           POLICY_PATH: ${{ inputs.policy_path }}
@@ -74,6 +75,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$JOB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$FACTORY_REF" = "$JOB_WORKFLOW_SHA"
           if [ -n "$TARGET_REPO" ]; then
             test "$TARGET_REPO" = "$CALLER_REPO"
           fi
@@ -85,7 +88,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Jamula/SoftwareFactory
-          ref: ${{ inputs.factory_ref }}
+          ref: ${{ github.job_workflow_sha }}
           path: softwarefactory
           persist-credentials: false
 

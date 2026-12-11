@@ -197,6 +197,13 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (l
       );
     }
 
+    const adversarialPrefix = `${'0)\t\t'.repeat(128)}!`;
+    assert.equal(RAW_MERMAID_FENCE_RE.test(adversarialPrefix), false);
+    assert.equal(
+      RAW_MERMAID_FENCE_RE.test(`${adversarialPrefix}\n> - 2) \`\`\`mermaid`),
+      true
+    );
+
     // Broken relative SVG links (both bare and with optional Markdown titles / angle brackets) fail closed
     for (const brokenEmbed of [
       '![Missing](images/diagrams/does-not-exist.svg)',

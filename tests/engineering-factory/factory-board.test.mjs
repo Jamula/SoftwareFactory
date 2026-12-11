@@ -3915,6 +3915,11 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       assert.equal(existsSync(filePath), true);
     }
 
+    buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 45 });
+    const rebuiltEnvelope = JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8"));
+    assert.equal(rebuiltEnvelope.config.intervalSeconds, 45);
+    buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 30 });
+
     const html = readFileSync(join(outDir, "index.html"), "utf8");
     assert.match(html, /http-equiv="Content-Security-Policy"/);
     assert.match(html, /connect-src 'self' https:\/\/api\.github\.com/);
