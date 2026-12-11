@@ -2167,11 +2167,9 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
     '../../.github/workflows/autonomous-onboarding.lock.yml',
     import.meta.url
   ), 'utf8');
-  const normalizedLockYamlSource = lockYamlSource.replace(/\r\n/g, '\n');
   const frontmatterHash = computeFrontmatterSha256(markdownSource);
   const bodyHash = computeBodySha256(markdownSource);
   const markdown = markdownSource.replace(/\r\n/g, '\n');
-  const lockYaml = lockYamlSource.replace(/\r\n/g, '\n');
   const promptBody = markdown.slice(markdown.indexOf('\n---\n', 4) + 5);
 
   assert.match(frontmatterHash, /^[a-f0-9]{64}$/);
