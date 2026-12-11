@@ -628,6 +628,13 @@ test('CLI collector runner writes deterministic artifacts and output state', asy
     assert.equal(sawAuthorization, true);
     assert.match(readFileSync(output, 'utf8'), /ready=true/);
 
+    writeFileSync(eventPath, '{', 'utf8');
+    assert.equal(await runCollector({
+      environment: {GITHUB_EVENT_PATH: eventPath},
+      request: async () => assert.fail('malformed event metadata must not be collected'),
+      nowMs: NOW
+    }), false);
+
     const blocked = await runCollector({
       environment: {
         TARGET_REPOSITORY: REPOSITORY,
