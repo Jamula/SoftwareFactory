@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { types } from "node:util";
 import { verifyHardStopReceipt } from "./budget.mjs";
 import {
@@ -38,6 +38,79 @@ export const CANVAS_DESCRIPTION =
 const MAX_POST_BYTES = 4096;
 const SSE_KEEPALIVE_MS = 15_000;
 const noopObserve = (_stage, work) => work();
+
+function assertTrustedDirectoryAncestors(directory) {
+  if (process.platform === "win32") return;
+  let current = dirname(directory);
+  for (;;) {
+    const stat = lstatSync(current);
+    if (
+      !stat.isDirectory() ||
+      stat.isSymbolicLink() ||
+      ((stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0)
+    ) {
+      throw new Error("UNSAFE_OUTPUT_DIR_ANCESTOR");
+    }
+    const parent = dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+
+function hardenPrivateStagingDirectory(directory) {
+  if (process.platform !== "win32") return;
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    Import-Module Microsoft.PowerShell.Security
+    $directory = $env:SOFTWAREFACTORY_PRIVATE_DIR
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $identity = [System.Security.Principal.SecurityIdentifier]::new($sid)
+    $acl = Get-Acl -LiteralPath $directory
+    $acl.SetAccessRuleProtection($true, $false)
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+      $identity,
+      [System.Security.AccessControl.FileSystemRights]::FullControl,
+      [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
+      [System.Security.AccessControl.PropagationFlags]::None,
+      [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    $acl.SetAccessRule($rule)
+    Set-Acl -LiteralPath $directory -AclObject $acl
+    $verified = Get-Acl -LiteralPath $directory
+    $entries = @($verified.Access)
+    if ($entries.Count -ne 1) { throw 'UNSAFE_STAGING_DIR' }
+    $entry = $entries[0]
+    $entrySid = $entry.IdentityReference.Translate(
+      [System.Security.Principal.SecurityIdentifier]
+    ).Value
+    if (
+      $entry.IsInherited -or
+      $entrySid -ne $sid -or
+      $entry.AccessControlType -ne 'Allow' -or
+      $entry.FileSystemRights -ne 'FullControl' -or
+      -not $entry.InheritanceFlags.HasFlag(
+        [System.Security.AccessControl.InheritanceFlags]::ContainerInherit
+      ) -or
+      -not $entry.InheritanceFlags.HasFlag(
+        [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+      ) -or
+      $entry.PropagationFlags -ne 'None'
+    ) { throw 'UNSAFE_STAGING_DIR' }
+  `;
+  try {
+    execFileSync(
+      "pwsh.exe",
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+      {
+        env: { ...process.env, SOFTWAREFACTORY_PRIVATE_DIR: directory },
+        stdio: "pipe",
+        windowsHide: true,
+      },
+    );
+  } catch (error) {
+    throw new Error("UNSAFE_STAGING_DIR", { cause: error });
+  }
+}
 
 export const CANONICAL_MILESTONES = Object.freeze([
   Object.freeze({ id: "M01", defaultTitle: "M01 - Autonomous SoftwareFactory" }),
@@ -7467,7 +7540,7 @@ export function buildStaticBoardPagesBundle({
     throw new Error(validatedInterval.message);
   }
   const resolvedDir = resolve(outputDir);
-  mkdirSync(resolvedDir, { recursive: true });
+  mkdirSync(resolvedDir, { recursive: true, mode: 0o755 });
   const outputDirStat = lstatSync(resolvedDir);
   if (!outputDirStat.isDirectory() || outputDirStat.isSymbolicLink()) {
     throw new Error("UNSAFE_OUTPUT_DIR");
@@ -7479,6 +7552,7 @@ export function buildStaticBoardPagesBundle({
   ) {
     throw new Error("UNSAFE_OUTPUT_DIR");
   }
+  assertTrustedDirectoryAncestors(resolvedDir);
 
   const effectiveSnapshot =
     snapshot ??
@@ -7585,6 +7659,7 @@ export function buildStaticBoardPagesBundle({
   });
   const stagingDir = mkdtempSync(join(resolvedDir, ".sf-board-bundle-"));
   try {
+    hardenPrivateStagingDirectory(stagingDir);
     const stagingDirStat = lstatSync(stagingDir);
     if (
       !stagingDirStat.isDirectory() ||

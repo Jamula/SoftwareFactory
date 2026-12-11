@@ -4,6 +4,7 @@ import { execFile as execFileCb } from "node:child_process";
 import fs, {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -3956,6 +3957,20 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         rmSync(unsafeDir, { recursive: true, force: true });
       }
 
+      const unsafeParent = mkdtempSync(join(tmpdir(), "sf-pages-unsafe-parent-"));
+      const unsafeChild = join(unsafeParent, "bundle");
+      try {
+        chmodSync(unsafeParent, 0o777);
+        mkdirSync(unsafeChild, { mode: 0o700 });
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: unsafeChild }),
+          /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+        );
+      } finally {
+        chmodSync(unsafeParent, 0o700);
+        rmSync(unsafeParent, { recursive: true, force: true });
+      }
+
       const symlinkTargetDir = mkdtempSync(join(tmpdir(), "sf-pages-target-"));
       const symlinkDir = join(tmpdir(), `sf-pages-link-${process.pid}-${Date.now()}`);
       try {
@@ -3979,6 +3994,20 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         );
       } finally {
         rmSync(symlinkFileDir, { recursive: true, force: true });
+      }
+
+      const freshParent = mkdtempSync(join(tmpdir(), "sf-pages-fresh-parent-"));
+      try {
+        const oldUmask = process.umask(0o002);
+        try {
+          const freshOutput = join(freshParent, "bundle");
+          buildStaticBoardPagesBundle({ outputDir: freshOutput });
+          assert.equal(statSync(freshOutput).mode & 0o777, 0o755);
+        } finally {
+          process.umask(oldUmask);
+        }
+      } finally {
+        rmSync(freshParent, { recursive: true, force: true });
       }
     }
 
