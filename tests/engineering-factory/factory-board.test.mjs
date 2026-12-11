@@ -1478,11 +1478,82 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
     filterMergedPullsByTimeframe(sampleMerged, "90d", "2026-11-27T00:00:00Z").map((p) => p.number),
     [1, 2, 3],
   );
-  assert.equal(filterMergedPullsByTimeframe(sampleMerged, "all", "2026-11-27T00:00:00Z").length, 4);
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(sampleMerged, "all", "2026-11-27T00:00:00Z").map((p) => p.number),
+    [1, 2, 3],
+  );
   assert.deepEqual(filterMergedPullsByTimeframe(null, "7d"), []);
-  assert.equal(
-    Array.isArray(filterMergedPullsByTimeframe([{ number: 9, mergedAt: new Date().toISOString() }], "7d", "bad")),
-    true,
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(
+      [{ number: 9, mergedAt: "2026-11-27T00:00:00Z" }],
+      "7d",
+      "bad",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(
+      [
+        { number: 10, mergedAt: "2026-11-28T00:00:00Z" },
+        { number: 11, mergedAt: "2026-11-26T00:00:00" },
+        { number: 12, mergedAt: "2026-02-30T00:00:00Z" },
+      ],
+      "7d",
+      "2026-11-27T00:00:00Z",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(sampleMerged, "invalid", "2026-11-27T00:00:00Z"),
+    [],
+  );
+  const revokedMerged = Proxy.revocable([], {});
+  revokedMerged.revoke();
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(revokedMerged.proxy, "7d", "2026-11-27T00:00:00Z"),
+    [],
+  );
+  const proxyMergedEntry = new Proxy(
+    {},
+    {
+      get() {
+        throw new Error("merged PR proxy must not be read");
+      },
+      getOwnPropertyDescriptor() {
+        throw new Error("merged PR proxy descriptor must not be read");
+      },
+    },
+  );
+  assert.deepEqual(
+    filterMergedPullsByTimeframe([proxyMergedEntry], "7d", "2026-11-27T00:00:00Z"),
+    [],
+  );
+  let indexedGetterReads = 0;
+  const accessorMerged = [];
+  Object.defineProperty(accessorMerged, 0, {
+    enumerable: true,
+    get() {
+      indexedGetterReads += 1;
+      throw new Error("merged PR index getter must not execute");
+    },
+  });
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(accessorMerged, "7d", "2026-11-27T00:00:00Z"),
+    [],
+  );
+  assert.equal(indexedGetterReads, 0);
+  const overriddenFilterMerged = [
+    { number: 13, mergedAt: "2026-11-26T00:00:00Z" },
+  ];
+  Object.defineProperty(overriddenFilterMerged, "filter", {
+    enumerable: false,
+    value() {
+      throw new Error("mergedPulls.filter must not execute");
+    },
+  });
+  assert.deepEqual(
+    filterMergedPullsByTimeframe(overriddenFilterMerged, "7d", "2026-11-27T00:00:00Z"),
+    overriddenFilterMerged,
   );
   const sortedIssuesSample = sortMilestoneIssues([
     { number: 3, state: "CLOSED", priority: "P0", labels: [], assignees: [], linkedPullNumbers: [] },
@@ -3507,6 +3578,28 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   await elements.get("pr-timeframe-select").trigger("change", { target: { value: "invalid" } });
   assert.equal(client.state.prTimeframe, "7d");
   assert.deepEqual(client.filterMergedByTimeframe([{ mergedAt: null }], "7d", null), []);
+  assert.deepEqual(
+    client.filterMergedByTimeframe(
+      [{ mergedAt: "2026-11-28T00:00:00Z" }],
+      "7d",
+      "2026-11-27T00:00:00Z",
+    ),
+    [],
+  );
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: { ...timeframeSnap, generatedAt: "invalid" },
+    }),
+  });
+  assert.match(
+    elements.get("merged-prs-summary").textContent,
+    /Recently Updated Merged Pull Requests \(unverified\)/,
+  );
+  assert.match(
+    elements.get("merged-prs-wrap").innerHTML,
+    /Merged pull request inventory unavailable or malformed/,
+  );
 
   // Consumer repo with 0 milestones and 0 issues renders empty-state without SoftwareFactory placeholders
   const emptyConsumerSnap = buildFactoryBoardSnapshot(
