@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {
   AUTONOMOUS_ONBOARDING_CONTRACT_VERSION,
   GHAW_ONBOARDING_WORKFLOW_CONTRACT,
@@ -15,6 +16,11 @@ import {
   ONBOARDING_STACK_PROFILES,
   PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
 } from '../../tools/engineering-factory/consumer-onboarding.mjs';
+import {
+  computeBodySha256,
+  computeFrontmatterSha256,
+  PINNED_GHAW_RELEASE
+} from '../../tools/engineering-factory/gh-aw-lock-verifier.mjs';
 
 const HEAD = 'a'.repeat(40);
 const NOW = 1_800_000_000_000;
@@ -1845,6 +1851,71 @@ test('gh-aw contract is verified only when disabled, staged, separated, capped, 
     assert.equal(verifyGhAwOnboardingContract(contract).reason, reason);
   }
   assert.equal(verifyGhAwOnboardingContract(null).reason, 'GHAW_CONTRACT_INPUT_INVALID');
+});
+
+test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and default-off', () => {
+  const markdownSource = readFileSync(new URL(
+    '../../.github/workflows/autonomous-onboarding.md',
+    import.meta.url
+  ), 'utf8');
+  const lockYamlSource = readFileSync(new URL(
+    '../../.github/workflows/autonomous-onboarding.lock.yml',
+    import.meta.url
+  ), 'utf8');
+  const frontmatterHash = computeFrontmatterSha256(markdownSource);
+  const bodyHash = computeBodySha256(markdownSource);
+  const markdown = markdownSource.replace(/\r\n/g, '\n');
+  const lockYaml = lockYamlSource.replace(/\r\n/g, '\n');
+
+  assert.match(frontmatterHash, /^[a-f0-9]{64}$/);
+  assert.match(bodyHash, /^[a-f0-9]{64}$/);
+  assert.match(markdown,
+    /vars\.FACTORY_GHAW_ENABLED == 'true'[\s\S]+vars\.FACTORY_GHAW_ONBOARDING_ENABLED == 'true'/);
+  assert.match(markdown, /safe-outputs:\n  staged: true\n  noop:/);
+  assert.match(markdown, /max-ai-credits: 100\nmax-daily-ai-credits: 1000/);
+  const onSection = markdown.slice(
+    markdown.indexOf('\non:'),
+    markdown.indexOf('\nconcurrency:')
+  );
+  assert.deepEqual(
+    [...onSection.matchAll(/^  ([a-z_-]+):$/gm)].map(match => match[1]),
+    ['workflow_dispatch']
+  );
+  assert.match(markdown,
+    /checkout:\n  ref: "\$\{\{ github\.workflow_sha \}\}"\n  sparse-checkout: \|\n    \.github\n    tools\/engineering-coordinator\n    tools\/engineering-factory/);
+  assert.match(markdown, /owner_authorized:[\s\S]*?default: false/);
+  for (const permission of [
+    'contents', 'issues', 'pull-requests', 'checks', 'actions'
+  ]) {
+    assert.match(markdown, new RegExp(`^  ${permission}: read$`, 'm'));
+  }
+  assert.doesNotMatch(markdown, /:\s+write(?:\s+#.*)?$/m);
+  assert.match(markdown,
+    /keep `\.github\/softwarefactory-policy\.json` at `mode: "disabled"` and\s+`killSwitch: true`/);
+  assert.match(markdown, /Never apply the patch, open a pull request/);
+  assert.match(markdown, /LIVE_GO_TRANSITION_UNIMPLEMENTED/);
+  assert.match(markdown,
+    /Never interpolate inputs into shell\s+commands/);
+
+  assert.ok(lockYaml.includes(`"frontmatter_hash":"${frontmatterHash}"`));
+  assert.ok(lockYaml.includes(`"body_hash":"${bodyHash}"`));
+  assert.ok(lockYaml.includes(`"compiler_version":"${PINNED_GHAW_RELEASE.version}"`));
+  assert.ok(lockYaml.includes(
+    `"sha":"${PINNED_GHAW_RELEASE.commit}"`
+  ));
+  const agentJob = lockYaml.slice(
+    lockYaml.indexOf('\n  agent:'),
+    lockYaml.indexOf('\n  conclusion:')
+  );
+  assert.notEqual(agentJob, '');
+  assert.doesNotMatch(agentJob, /^\s+(?:contents|issues|pull-requests|checks|actions): write/m);
+  assert.match(agentJob, /^\s+contents: read$/m);
+  assert.match(agentJob, /^\s+issues: read/m);
+  assert.match(agentJob, /^\s+pull-requests: read/m);
+  assert.doesNotMatch(lockYaml, /merge-pull-request:\s*(?!false)/);
+  for (const use of lockYaml.matchAll(/^\s+uses:\s+([^\s#]+)/gm)) {
+    assert.match(use[1], /@[a-f0-9]{40}$/);
+  }
 });
 
 test('Stage 2 is explicit-owner-gated, offline, and remains unimplemented for live transition', () => {

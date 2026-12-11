@@ -195,6 +195,27 @@ the disabled `gh-aw` contract instead of replacing stricter caps with defaults.
 
 ## Default-off `gh-aw` onboarding contract
 
+`.github/workflows/autonomous-onboarding.md` and its compiler-generated
+`.lock.yml` implement this workflow as a manual dispatch behind both
+`FACTORY_GHAW_ENABLED` and `FACTORY_GHAW_ONBOARDING_ENABLED`. Recompile only
+against the pinned `github/gh-aw` `v1.2.2` commit:
+
+```sh
+gh aw compile autonomous-onboarding --staged --no-check-update \
+  --gh-aw-ref 399a445fe2d8926c616b54b1b82a16b5b2be4445
+```
+
+The dispatch accepts exactly the target repository, immutable numeric ID,
+verified factory workflow SHA, cataloged stack profile, and separate owner
+authorization. Input values are interpolated into the agent prompt as
+untrusted metadata, never into a shell. The agent job has read-only repository,
+issue, pull-request, check, and Actions scopes; threat scanning and the staged
+`noop` safe output are separate compiler-managed jobs. Its sparse checkout is
+bound to the exact workflow SHA and contains only `.github` plus the two
+onboarding evaluator directories; it never checks out the consumer. The
+workflow does not expose a PR, approval, dispatch, merge, deployment, or
+credential action.
+
 `GHAW_ONBOARDING_WORKFLOW_CONTRACT` is the canonical verifier input:
 
 - `enabled: false`.
@@ -212,7 +233,9 @@ the disabled `gh-aw` contract instead of replacing stricter caps with defaults.
 `verifyGhAwOnboardingContract` rejects any deviation. It verifies a contract;
 it requires the distinct canonical `stage-0-discovery` and
 `stage-1-reviewable-pr` job names and does not create, compile, enable, or
-dispatch a workflow. Soft caps are not proof of billing safety; the separate
+dispatch a workflow. The executable workflow remains discovery-only: its Stage
+1 patch and disabled policy are report data, and its future abstract write job
+is absent rather than enabled. Soft caps are not proof of billing safety; the separate
 verified account-level `$0` overage hard stop remains mandatory.
 
 ## Stage 2 remains an offline owner gate
