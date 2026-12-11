@@ -15,7 +15,7 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import {
   ATTENTION_ISSUE_LABEL_PATTERN,
@@ -4123,12 +4123,40 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
         join(tmpdir(), "sf-pages-nested-alias-parent-"),
       );
       const nestedAliasDir = join(nestedAliasParent, "alias");
+      const relativeAliasParent = join(aliasTargetDir, "relative-alias-parent");
+      const relativeTargetDir = join(aliasTargetDir, "relative-target");
+      const relativeAliasDir = join(relativeAliasParent, "relative-alias");
+      const relativeParentAliasDir = join(nestedAliasParent, "relative-parent-alias");
+      const reusedAliasParent = join(aliasTargetDir, "reused-alias-parent");
+      const reusedAliasDir = join(reusedAliasParent, "reused-alias");
+      const reusedOuterAliasDir = join(nestedAliasParent, "reused-outer-alias");
       const aliasDir = join(tmpdir(), `sf-pages-alias-${process.pid}-${Date.now()}`);
       try {
         mkdirSync(join(aliasTargetDir, "bundle"), { mode: 0o755 });
+        mkdirSync(join(relativeTargetDir, "bundle"), { recursive: true, mode: 0o755 });
+        mkdirSync(relativeAliasParent, { mode: 0o755 });
+        mkdirSync(reusedAliasParent, { mode: 0o755 });
         fs.symlinkSync(aliasTargetDir, nestedAliasDir, "dir");
         fs.symlinkSync(nestedAliasDir, aliasDir, "dir");
+        fs.symlinkSync(relative(dirname(relativeAliasDir), relativeTargetDir), relativeAliasDir, "dir");
+        fs.symlinkSync(relativeAliasParent, relativeParentAliasDir, "dir");
+        fs.symlinkSync(nestedAliasDir, reusedAliasDir, "dir");
+        fs.symlinkSync(join(nestedAliasDir, "reused-alias-parent"), reusedOuterAliasDir, "dir");
         buildStaticBoardPagesBundle({ outputDir: join(aliasDir, "bundle") });
+        buildStaticBoardPagesBundle({
+          outputDir: join(relativeParentAliasDir, "relative-alias", "bundle"),
+        });
+        buildStaticBoardPagesBundle({
+          outputDir: join(reusedOuterAliasDir, "reused-alias", "bundle"),
+        });
+        const cyclicAliasA = join(nestedAliasParent, "cyclic-alias-a");
+        const cyclicAliasB = join(nestedAliasParent, "cyclic-alias-b");
+        fs.symlinkSync(cyclicAliasB, cyclicAliasA, "dir");
+        fs.symlinkSync(cyclicAliasA, cyclicAliasB, "dir");
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: join(cyclicAliasA, "bundle") }),
+          /ELOOP/,
+        );
         const nestedAliasUid = lstatSync(nestedAliasDir).uid;
         assert.throws(
           () => buildStaticBoardPagesBundle({

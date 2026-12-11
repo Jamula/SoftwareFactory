@@ -193,7 +193,14 @@ function assertTrustedRequestedPath(
             throw new Error("UNSAFE_OUTPUT_DIR_ANCESTOR");
           }
           visitedLinks.add(ancestor);
-          inspectPath(resolve(dirname(ancestor), readlinkSync(ancestor)));
+          try {
+            const target = readlinkSync(ancestor);
+            const canonicalParent = realpathSync.native(dirname(ancestor));
+            const resolvedTarget = resolve(canonicalParent, target);
+            inspectPath(resolvedTarget);
+          } finally {
+            visitedLinks.delete(ancestor);
+          }
         }
       }
     };
