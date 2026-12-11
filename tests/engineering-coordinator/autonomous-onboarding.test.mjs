@@ -1883,7 +1883,7 @@ test('pre-inference admission requires verified fresh included capacity and a ze
       isEstimated: false,
       observedAtMs: NOW,
       remainingIncludedAiCredits: 250,
-      runAiCreditsRequired: 100
+      runAiCreditsRequired: 200
     },
     hardStopReceipt: {
       receiptId: 'verified-onboarding-hard-stop',
@@ -1892,6 +1892,20 @@ test('pre-inference admission requires verified fresh included capacity and a ze
       overageDisabled: true,
       hardStopEnforced: true,
       paidUsageMicros: 0,
+      observedMs: NOW,
+      billedAccountScope: 'verified-factory-owner-account',
+      productScopes: [
+        'actions-compute',
+        'artifact-storage',
+        'cloud-sandbox',
+        'ai-credits'
+      ]
+    },
+    ownerAuthorization: {
+      repository: 'owner/consumer',
+      repositoryId: 123,
+      authorized: true,
+      visibility: 'public',
       observedMs: NOW
     }
   });
@@ -1900,7 +1914,18 @@ test('pre-inference admission requires verified fresh included capacity and a ze
     repository: 'Jamula/SoftwareFactory',
     repositoryId: 1471342715,
     nowMs: NOW,
-    evidenceJson: JSON.stringify(evidence)
+    evidenceJson: JSON.stringify(evidence),
+    targetRepository: 'owner/consumer',
+    targetRepositoryId: 123,
+    ownerAuthorized: true,
+    repositoryEvidenceJson: JSON.stringify({
+      repository: 'owner/consumer',
+      repositoryId: 123,
+      visibility: 'public',
+      defaultBranch: 'main',
+      observedMs: NOW
+    }),
+    pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
   });
 
   const admitted = evaluateGhAwPreInferenceAdmission(admissionInput(fixture()));
@@ -1922,8 +1947,10 @@ test('pre-inference admission requires verified fresh included capacity and a ze
       'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
     [e => { e.accounting.observedAtMs = NOW - 300001; },
       'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
-    [e => { e.accounting.remainingIncludedAiCredits = 99; },
+    [e => { e.accounting.remainingIncludedAiCredits = 199; },
       'GHAW_PRE_INFERENCE_CAPACITY_EXHAUSTED'],
+    [e => { e.accounting.runAiCreditsRequired = 199; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
     [e => { e.hardStopReceipt.overageDisabled = false; },
       'GHAW_PRE_INFERENCE_OVERAGE_ENABLED'],
     [e => { e.hardStopReceipt.hardStopEnforced = false; },
@@ -1932,8 +1959,20 @@ test('pre-inference admission requires verified fresh included capacity and a ze
       'GHAW_PRE_INFERENCE_PAID_USAGE_NONZERO'],
     [e => { e.hardStopReceipt.observedMs = NOW - 60001; },
       'GHAW_PRE_INFERENCE_STALE_HARD_STOP_RECEIPT'],
+    [e => { e.hardStopReceipt.billedAccountScope = 'other-account'; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
+    [e => { e.hardStopReceipt.productScopes = ['ai-credits']; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
     [e => { e.repositoryId = 1471342714; },
-      'GHAW_PRE_INFERENCE_REPOSITORY_MISMATCH']
+      'GHAW_PRE_INFERENCE_REPOSITORY_MISMATCH'],
+    [e => { e.ownerAuthorization.authorized = false; },
+      'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED'],
+    [e => { e.ownerAuthorization.visibility = 'private'; },
+      'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED'],
+    [e => { e.ownerAuthorization.repositoryId = 124; },
+      'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED'],
+    [e => { e.ownerAuthorization.observedMs = NOW - 300001; },
+      'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED']
   ]) {
     const evidence = fixture();
     mutate(evidence);
@@ -1960,6 +1999,26 @@ test('pre-inference admission requires verified fresh included capacity and a ze
     evaluateGhAwPreInferenceAdmission(null).reason,
     'GHAW_PRE_INFERENCE_INPUT_INVALID'
   );
+  assert.equal(
+    evaluateGhAwPreInferenceAdmission({
+      ...admissionInput(fixture()),
+      repositoryEvidenceJson: JSON.stringify({
+        repository: 'owner/consumer',
+        repositoryId: 123,
+        visibility: 'private',
+        defaultBranch: 'main',
+        observedMs: NOW
+      })
+    }).reason,
+    'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED'
+  );
+  assert.equal(
+    evaluateGhAwPreInferenceAdmission({
+      ...admissionInput(fixture()),
+      pinnedFactorySha: '0'.repeat(40)
+    }).reason,
+    'GHAW_PRE_INFERENCE_FACTORY_PIN_UNVERIFIED'
+  );
 });
 
 test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and default-off', () => {
@@ -1975,17 +2034,39 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
   const bodyHash = computeBodySha256(markdownSource);
   const markdown = markdownSource.replace(/\r\n/g, '\n');
   const lockYaml = lockYamlSource.replace(/\r\n/g, '\n');
+  const promptBody = markdown.slice(markdown.indexOf('\n---\n', 4) + 5);
 
   assert.match(frontmatterHash, /^[a-f0-9]{64}$/);
   assert.match(bodyHash, /^[a-f0-9]{64}$/);
   assert.match(markdown,
     /vars\.FACTORY_GHAW_ENABLED == 'true'[\s\S]+vars\.FACTORY_GHAW_ONBOARDING_ENABLED == 'true'/);
-  assert.match(markdown, /safe-outputs:\n  staged: true\n  noop:/);
-  assert.match(markdown, /max-ai-credits: 100\nmax-daily-ai-credits: 1000/);
   assert.match(markdown,
-    /pre-agent-steps:[\s\S]+evaluateGhAwPreInferenceAdmission/);
+    /safe-outputs:\n  staged: true\n  create-issue: false[\s\S]+report-failed-jobs: false[\s\S]+noop:/);
+  assert.match(markdown,
+    /activation-comments: false[\s\S]+report-failure-as-issue: false/);
+  for (const output of ['report-incomplete', 'report-missing-tool',
+    'report-missing-data']) {
+    assert.match(markdown,
+      new RegExp(`${output}:\\n    create-issue: false`));
+  }
+  assert.match(markdown, /max-ai-credits: 100\nmax-daily-ai-credits: -1/);
+  assert.match(markdown,
+    /jobs:[\s\S]+pre-inference-admission:[\s\S]+evaluateGhAwPreInferenceAdmission/);
+  assert.match(markdown, /jobs:\n  agent:\n    if: "false"/);
   assert.match(markdown,
     /FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE: \$\{\{ vars\.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE \}\}/);
+  assert.doesNotMatch(promptBody,
+    /\$\{\{ inputs\.(?:target_repository|target_repository_id|owner_authorized) \}\}/m);
+  assert.match(markdown,
+    /inputs\.owner_authorized == true/);
+  assert.match(markdown,
+    /checkout:\n  ref: "\$\{\{ github\.workflow_sha \}\}"\n  pull-request: false/);
+  assert.match(markdown, /copilot-requests: write/);
+  assert.match(markdown, /report-failed-jobs: false/);
+  assert.match(markdown, /create-issue: false/);
+  assert.match(markdown, /max-ai-credits: 100/);
+  assert.match(markdown,
+    /tools:\n  edit: false\n  bash: \[\]\n  cli-proxy: false/);
   const onSection = markdown.slice(
     markdown.indexOf('\non:'),
     markdown.indexOf('\nconcurrency:')
@@ -1995,14 +2076,15 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
     ['workflow_dispatch']
   );
   assert.match(markdown,
-    /checkout:\n  ref: "\$\{\{ github\.workflow_sha \}\}"\n  sparse-checkout: \|\n    \.github\n    tools\/engineering-coordinator\n    tools\/engineering-factory/);
+    /checkout:\n  ref: "\$\{\{ github\.workflow_sha \}\}"\n  pull-request: false\n  sparse-checkout: \|\n    \.github\n    tools\/engineering-coordinator\n    tools\/engineering-factory/);
   assert.match(markdown, /owner_authorized:[\s\S]*?default: false/);
   for (const permission of [
     'contents', 'issues', 'pull-requests', 'checks', 'actions'
   ]) {
     assert.match(markdown, new RegExp(`^  ${permission}: read$`, 'm'));
   }
-  assert.doesNotMatch(markdown, /:\s+write(?:\s+#.*)?$/m);
+  assert.doesNotMatch(markdown,
+    /^(?:  )?(?:contents|issues|pull-requests|checks|actions):\s+write(?:\s+#.*)?$/m);
   assert.match(markdown,
     /keep `\.github\/softwarefactory-policy\.json` at `mode: "disabled"` and\s+`killSwitch: true`/);
   assert.match(markdown, /Never apply the patch, open a pull request/);
@@ -2025,18 +2107,50 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
   assert.match(agentJob, /^\s+contents: read$/m);
   assert.match(agentJob, /^\s+issues: read/m);
   assert.match(agentJob, /^\s+pull-requests: read/m);
-  const admissionStepIndex = agentJob.indexOf(
+  assert.match(agentJob, /^    if: false$/m);
+  assert.doesNotMatch(agentJob, /--allow-tool (?:'write'|write)/);
+  assert.doesNotMatch(agentJob, /--allow-all-paths|--allow-all-tools/);
+  assert.match(agentJob, /ref: "\$\{\{ github\.workflow_sha \}\}"/);
+  assert.doesNotMatch(agentJob, /Checkout PR branch|checkout-pr/);
+  const activationJob = lockYaml.slice(
+    lockYaml.indexOf('\n  activation:'),
+    lockYaml.indexOf('\n  agent:')
+  );
+  assert.doesNotMatch(activationJob, /^\s+issues: write/m);
+  const admissionJob = lockYaml.slice(
+    lockYaml.indexOf('\n  pre-inference-admission:'),
+    lockYaml.indexOf('\n  safe_outputs:')
+  );
+  const admissionStepIndex = admissionJob.indexOf(
     'name: Require fresh included-capacity and zero-dollar admission'
   );
   const mcpStartIndex = agentJob.indexOf('name: Start MCP Gateway');
   const inferenceIndex = agentJob.indexOf('name: Execute GitHub Copilot CLI');
   assert.notEqual(admissionStepIndex, -1);
-  assert.ok(admissionStepIndex < mcpStartIndex);
-  assert.ok(admissionStepIndex < inferenceIndex);
-  assert.ok(agentJob.indexOf(
+  assert.notEqual(mcpStartIndex, -1);
+  assert.notEqual(inferenceIndex, -1);
+  assert.match(agentJob, /needs:[\s\S]*pre-inference-admission/);
+  assert.notEqual(admissionJob.indexOf(
     'FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE:'
-  ) < admissionStepIndex);
+  ), -1);
+  assert.doesNotMatch(lockYaml.split('\n')[1], /COPILOT_GITHUB_TOKEN/);
+  assert.match(agentJob,
+    /COPILOT_GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.doesNotMatch(agentJob, /COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./);
+  assert.match(lockYaml, /GH_AW_FAILURE_REPORT_AS_ISSUE: "false"/);
+  assert.match(lockYaml, /GH_AW_BLOCKED_VERSION_REPORT_AS_ISSUE: "false"/);
+  assert.match(lockYaml,
+    /GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"/);
+  assert.doesNotMatch(lockYaml,
+    /"name":"safeoutputs","tools":\[[^\]]*create_issue/);
+  assert.match(lockYaml, /"name":"safeoutputs","tools":\["noop"\]/);
+  assert.doesNotMatch(lockYaml, /GH_AW_REPORT_FAILED_JOBS: "true"/);
+  assert.match(lockYaml, /GH_AW_MAX_AI_CREDITS: "100"/);
+  assert.match(lockYaml, /GH_AW_MAX_AI_CREDITS="100"/);
   assert.doesNotMatch(lockYaml, /merge-pull-request:\s*(?!false)/);
+  assert.doesNotMatch(lockYaml, /merge_pull_request|create_pull_request|push_to_branch/);
+  assert.match(lockYaml, /GH_AW_SAFE_OUTPUTS_STAGED: true/);
+  assert.match(lockYaml, /GH_AW_SAFE_OUTPUTS_STAGED: "true"/);
   for (const use of lockYaml.matchAll(/^\s+uses:\s+([^\s#]+)/gm)) {
     assert.match(use[1], /@[a-f0-9]{40}$/);
   }
