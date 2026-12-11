@@ -65,10 +65,12 @@ jobs:
       bundle_ready: ${{ steps.board.outputs.bundle_ready }}
       target_repo: ${{ steps.board.outputs.target_repo }}
     steps:
-      - name: Verify immutable 40-hex factory_ref and safe input bounds
+      - name: Verify immutable called-workflow identity and safe input bounds
         shell: bash
         env:
           FACTORY_REF: ${{ inputs.factory_ref }}
+          JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
           TARGET_REPO: ${{ inputs.target_repo }}
           CALLER_REPO: ${{ github.repository }}
           POLICY_PATH: ${{ inputs.policy_path }}
@@ -76,6 +78,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          test "$JOB_WORKFLOW_REPOSITORY" = "Jamula/SoftwareFactory"
+          test "$FACTORY_REF" = "$JOB_WORKFLOW_SHA"
           if [ -n "$TARGET_REPO" ]; then
             test "$TARGET_REPO" = "$CALLER_REPO"
           fi

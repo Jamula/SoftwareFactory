@@ -79,10 +79,12 @@ jobs:
       pr_cycle_p50_ms: ${{ steps.kpi.outputs.pr_cycle_p50_ms }}
       learning_loop_shared: ${{ steps.kpi.outputs.learning_loop_shared }}
     steps:
-      - name: Verify immutable 40-hex factory_ref and safe input bounds
+      - name: Verify immutable called-workflow identity and safe input bounds
         shell: bash
         env:
           FACTORY_REF: ${{ inputs.factory_ref }}
+          JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
           POLICY_PATH: ${{ inputs.policy_path }}
           WINDOW_DAYS: ${{ inputs.window_days }}
           MILESTONE_BUCKET: ${{ inputs.milestone_bucket }}
@@ -90,6 +92,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          test "$JOB_WORKFLOW_REPOSITORY" = "Jamula/SoftwareFactory"
+          test "$FACTORY_REF" = "$JOB_WORKFLOW_SHA"
           [[ "$POLICY_PATH" =~ ^[A-Za-z0-9_./-]{1,240}$ ]]
           [[ "$POLICY_PATH" != /* && "$POLICY_PATH" != */ && "$POLICY_PATH" != *..* && "$POLICY_PATH" != *//* ]]
           [[ "$WINDOW_DAYS" =~ ^([1-9]|[1-8][0-9]|90)$ ]]
