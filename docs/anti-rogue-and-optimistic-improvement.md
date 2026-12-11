@@ -171,6 +171,14 @@ while strictly isolating `sourceKind: "historical-proxy"` from
 provide the offline, deterministic, fail-closed validation and cumulative learning
 evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`shadow: true`,
 `readOnly: true`, `liveExport: false`, `transportStatus: "OFFLINE_SYNTHETIC_ONLY"`):
+Every emitted receipt, ingestion, repository-summary, aggregate, and advisory-proposal
+result carries `provenanceAuthentication.status: "NOT_AUTHENTICATED"` with
+`validationScope: "OFFLINE_FIELD_CONSISTENCY_ONLY"` and `authenticated`,
+`artifactProvenanceAuthenticated`, and `runnerProvenanceAuthenticated` all `false`.
+The evaluators validate only caller-supplied serialized fields and their internal
+consistency; they cannot authenticate the artifact writer, GitHub artifact origin, GitHub
+Actions run, runner environment, signed attestation, workflow implementation, or current
+default-branch consent.
 
 - **Default-off, 1-commit-revocable consent (`verifyConsumerTelemetryConsent`):** Validates
   each repository's optional `telemetryLearning` declaration (`CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION = 1`)
@@ -206,10 +214,16 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
   coordinated with `#193`/`#211`), and strict plain-object privacy rules (rejecting titles,
   bodies, diffs, paths, actors, URLs, board UI snapshots, and GitHub/GitLab/Slack/Google/AWS/JWT
   credentials as `PRIVACY_BOUNDARY_VIOLATION` while scrubbing rejected `receiptId` values to
-  `null`). Valid records partition cleanly across `acceptedVerified` (`verified-autonomous-outcome`),
-  `quarantinedSynthetic` (`synthetic-fixture`), and `quarantinedHistoricalProxy`
-  (`historical-github-proxy`, aligned with `#195` `reusable-kpi-telemetry.yml`), while malformed,
-  unconsented, revoked, or stale receipts land in `quarantinedRejected`.
+  `null`). A `runnerEnvironment: "github-hosted"` declaration, non-zero 40-hex SHA, trusted
+  workflow allowlist match, `exactHeadVerified: true`, and matching W3C trace fields establish
+  only consistency among asserted receipt fields. They are not authenticated GitHub-hosted
+  evidence. The legacy `acceptedVerified` output name is retained for backward compatibility
+  and means "field-consistent, policy-allowed, and unquarantined offline"; it must never be
+  interpreted as hosted authentication. Field-consistent records partition cleanly across
+  `acceptedVerified` (`verified-autonomous-outcome`), `quarantinedSynthetic`
+  (`synthetic-fixture`), and `quarantinedHistoricalProxy` (`historical-github-proxy`, aligned
+  with `#195` `reusable-kpi-telemetry.yml`), while malformed, unconsented, revoked, stale, or
+  caller-asserted authentication fields land in `quarantinedRejected`.
 - **Verified GitHub billing attribution & unknown preservation (`BILLING_ATTRIBUTION_SCOPES`):**
   Reusable `workflow_call` Actions compute and artifact/cache storage execute in the caller
   repository's context and carry `repository` attribution (billed to the caller repository's
@@ -246,6 +260,14 @@ evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`sh
 Only offline in-memory evaluators and synthetic fixtures are currently active
 (`transportStatus: "OFFLINE_SYNTHETIC_ONLY"`, `liveExport: false`). Any future live
 cross-repository ingestion must satisfy the following contract before enablement:
+
+Authenticated provenance is an independent future capability, not an implication of
+successful offline quarantine. A live ingester would have to obtain the artifact and
+repository metadata through separately authorized, least-privilege GitHub-hosted access,
+bind the artifact to an independently verified workflow run/repository/commit, verify any
+supported provenance attestation, and re-check live default-branch consent before an output
+could claim authenticated provenance. The offline evaluator has none of that authority and
+therefore always emits the explicit unauthenticated status above.
 
 - **Pull-only GitHub-hosted Actions artifact transport:** Consumer repositories never push
   telemetry to `Jamula/SoftwareFactory` and never hold cross-repository write tokens or shared

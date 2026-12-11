@@ -1916,6 +1916,14 @@ export const CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION = 1;
 export const CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1;
 export const MIN_CROSS_CONSUMER_REPOSITORIES = 2;
 
+export const OFFLINE_PROVENANCE_AUTHENTICATION = Object.freeze({
+  status: 'NOT_AUTHENTICATED',
+  validationScope: 'OFFLINE_FIELD_CONSISTENCY_ONLY',
+  authenticated: false,
+  artifactProvenanceAuthenticated: false,
+  runnerProvenanceAuthenticated: false
+});
+
 export const ALLOWED_TELEMETRY_CONSENT_CATEGORIES = Object.freeze([
   'stage-latency',
   'gate-outcomes',
@@ -2379,6 +2387,7 @@ function invalidIngestionResult(reason) {
     readOnly: true,
     liveExport: false,
     transportStatus: 'OFFLINE_SYNTHETIC_ONLY',
+    provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION,
     reason,
     consentedRepositoryIds: Object.freeze([]),
     acceptedVerified: Object.freeze([]),
@@ -2652,7 +2661,8 @@ export function verifyAndQuarantineConsumerReceipts(input) {
         accountHardStopStatus: raw.billingAttribution.accountHardStopStatus
       }),
       gateSummary: raw.gateSummary === null ? null : Object.freeze({...raw.gateSummary}),
-      forecastDriftSummary: forecastCheck.normalized
+      forecastDriftSummary: forecastCheck.normalized,
+      provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION
     });
 
     if (raw.evidenceClass === 'synthetic-fixture') {
@@ -2670,6 +2680,7 @@ export function verifyAndQuarantineConsumerReceipts(input) {
     readOnly: true,
     liveExport: false,
     transportStatus: 'OFFLINE_SYNTHETIC_ONLY',
+    provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION,
     reason: 'RECEIPTS_VERIFIED_AND_QUARANTINED',
     consentedRepositoryIds: Object.freeze(consentedRepositoryIds),
     acceptedVerified: Object.freeze(acceptedVerified),
@@ -2692,6 +2703,7 @@ function invalidCrossConsumerResult(reason) {
     readOnly: true,
     liveExport: false,
     transportStatus: 'OFFLINE_SYNTHETIC_ONLY',
+    provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION,
     advisoryOnly: true,
     directMainMutation: false,
     autoPolicyMutation: false,
@@ -2828,6 +2840,7 @@ function summarizeConsentedRepository(repositoryId, records) {
 
   return Object.freeze({
     repositoryId,
+    provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION,
     verifiedReceiptCount: records.length,
     acceptedOutcomeCount,
     ciP50Ms: nearestRankPercentile(ciDurations, 0.5),
@@ -2936,6 +2949,7 @@ export function aggregateCrossConsumerFactoryLearning(input) {
       readOnly: true,
       liveExport: false,
       transportStatus: 'OFFLINE_SYNTHETIC_ONLY',
+      provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION,
       advisoryOnly: true,
       directMainMutation: false,
       autoPolicyMutation: false,
@@ -3075,6 +3089,7 @@ export function aggregateCrossConsumerFactoryLearning(input) {
       proposalId: `cross-consumer:${SOFTWARE_FACTORY_REPOSITORY_ID}:${sig.signalId}`,
       deliveryKind: requiresHumanApproval ? 'human-approved-pr-proposal' : 'candidate-pr-proposal',
       advisoryOnly: true,
+      provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION,
       repositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
       scope: chosenLane.scope,
       laneId: chosenLane.laneId,
@@ -3133,6 +3148,7 @@ export function aggregateCrossConsumerFactoryLearning(input) {
     readOnly: true,
     liveExport: false,
     transportStatus: 'OFFLINE_SYNTHETIC_ONLY',
+    provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION,
     advisoryOnly: true,
     directMainMutation: false,
     autoPolicyMutation: false,
