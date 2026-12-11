@@ -30,6 +30,7 @@ import {
 const HEAD_A = 'a'.repeat(40);
 const HEAD_B = 'b'.repeat(40);
 const HEAD_C = 'c'.repeat(40);
+const HEAD_D = 'd'.repeat(40);
 const POLICY_SHA = 'd'.repeat(40);
 const WORKFLOW_SHA = 'e'.repeat(40);
 const BASIS_A = '1'.repeat(64);
@@ -1869,6 +1870,20 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
     chainHeadDigest: 'f'.repeat(64)
   };
   const otherRepository = createValidRecord({repositoryId: 4202});
+  const higherVersionFork = appendForecastRevision(fork, {
+    recordedAtMs: BASE_TIME + 2 * DAY_MS,
+    headSha: HEAD_D,
+    writer: trustedWriter(1004),
+    reasonCode: 'RISK_REASSESSMENT',
+    forecast: baseForecast({
+      forecastedAtMs: BASE_TIME + 2 * DAY_MS,
+      projectedAcceptanceMs: BASE_TIME + 14 * DAY_MS
+    })
+  }, {
+    expectedVersion: 1,
+    expectedChainHeadDigest: fork.chainHeadDigest,
+    expectedRecordDigest: fork.recordDigest
+  }).record;
   const input = {
     repositoryId: 4201,
     milestoneId: 211,
@@ -1921,6 +1936,71 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
   }).reason, 'SNAPSHOT_WRITER_MISMATCH');
   assert.equal(verifyMilestoneForecastPersistenceProof({
     ...input,
+    acceptedSnapshots: [
+      {...input.acceptedSnapshots[0], runId: 0},
+      input.acceptedSnapshots[1]
+    ]
+  }).reason, 'INVALID_PERSISTENCE_PROOF_SNAPSHOT');
+
+  const laterBaseline = createValidRecord({writer: trustedWriter(1004)});
+  const earlierRevision = appendForecastRevision(laterBaseline, {
+    recordedAtMs: BASE_TIME + DAY_MS,
+    headSha: HEAD_B,
+    writer: trustedWriter(1002),
+    reasonCode: 'DEPENDENCY_SHIFT',
+    forecast: baseForecast({
+      forecastedAtMs: BASE_TIME + DAY_MS,
+      projectedAcceptanceMs: BASE_TIME + 11 * DAY_MS
+    })
+  }, {
+    expectedVersion: 0,
+    expectedChainHeadDigest: laterBaseline.chainHeadDigest,
+    expectedRecordDigest: laterBaseline.recordDigest
+  }).record;
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [
+      {runId: 1004, runAttempt: 1, record: laterBaseline},
+      {runId: 1002, runAttempt: 1, record: earlierRevision}
+    ]
+  }).reason, 'SNAPSHOT_RUN_ORDER_INVALID');
+
+  const divergentBaseline = createValidRecord({
+    headSha: HEAD_B,
+    writer: trustedWriter(1005)
+  });
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [
+      input.acceptedSnapshots[0],
+      {runId: 1005, runAttempt: 1, record: divergentBaseline}
+    ]
+  }).reason, 'PERSISTENCE_PROOF_FAST_FORWARD_REQUIRED');
+
+  const outcome = recordMilestoneOutcome(baseline, {
+    status: 'closed_unaccepted',
+    recordedAtMs: BASE_TIME + 2 * DAY_MS,
+    writer: trustedWriter(1006),
+    githubIssuesClosedAtMs: BASE_TIME + 2 * DAY_MS,
+    reasonCode: 'AWAITING_EXACT_HEAD_ACCEPTANCE'
+  }, {expectedVersion: 0}).record;
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [
+      input.acceptedSnapshots[0],
+      {runId: 1006, runAttempt: 1, record: outcome}
+    ]
+  }).valid, true);
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [
+      input.acceptedSnapshots[0],
+      {runId: 1007, runAttempt: 1, record: outcome}
+    ]
+  }).reason, 'SNAPSHOT_WRITER_MISMATCH');
+
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
     rejectedSnapshots: input.rejectedSnapshots.map(rejection =>
       rejection.record === fork
         ? {...rejection, expectedReason: 'STALE_WRITE_CONFLICT'}
@@ -1931,6 +2011,13 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
     rejectedSnapshots: input.rejectedSnapshots.map(rejection =>
       rejection.record === otherRepository
         ? {...rejection, record: createValidRecord({milestoneId: 212})}
+        : rejection)
+  }).reason, 'INCOMPLETE_PERSISTENCE_PROOF_EVIDENCE');
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    rejectedSnapshots: input.rejectedSnapshots.map(rejection =>
+      rejection.record === fork
+        ? {...rejection, record: higherVersionFork}
         : rejection)
   }).reason, 'INCOMPLETE_PERSISTENCE_PROOF_EVIDENCE');
   assert.equal(verifyMilestoneForecastPersistenceProof({

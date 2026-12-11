@@ -1374,7 +1374,10 @@ export function verifyMilestoneForecastPersistenceProof(input) {
       return invalidPersistenceProofResult('PERSISTENCE_PROOF_REJECTION_MISMATCH');
     }
     if (result.reason === 'STALE_WRITE_CONFLICT') evidence.staleWriteRejected = true;
-    if (result.reason === 'CONFLICTING_HISTORY_FORK') evidence.conflictingForkRejected = true;
+    if (result.reason === 'CONFLICTING_HISTORY_FORK' &&
+        rejection.record.recordVersion === previousSnapshot.record.recordVersion) {
+      evidence.conflictingForkRejected = true;
+    }
     if (result.reason.startsWith('TAMPERED_')) evidence.tamperedRecordRejected = true;
     if (result.reason === 'IDENTITY_MISMATCH' &&
         rejection.record.repositoryId !== input.repositoryId) {
