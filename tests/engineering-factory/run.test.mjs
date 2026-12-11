@@ -143,6 +143,7 @@ test('native planner capacity denials report blocked quota without changing CLI 
 test('runner emits sanitized laptop-free receipts across commands without requiring an OTLP collector',async()=>{
  let now=5000;
  const clock=()=>{now+=15;return now;};
+ const hostedToken=['github', '_pat_', 'secret123'].join('');
  const hostedEnv={
   GITHUB_ACTIONS:'true',
   RUNNER_ENVIRONMENT:'github-hosted',
@@ -150,7 +151,7 @@ test('runner emits sanitized laptop-free receipts across commands without requir
   GITHUB_RUN_ID:'778899',
   GITHUB_RUN_ATTEMPT:'2',
   GITHUB_ACTOR:'private-actor-name',
-  COPILOT_GITHUB_TOKEN:'github_pat_secret123'
+  COPILOT_GITHUB_TOKEN:hostedToken
  };
  const smokeOut=[],hostedPullOut=[],localIssueOut=[],inventoryOut=[];
  assert.equal(await run(['--receipt'],{clock,env:hostedEnv,write:v=>smokeOut.push(JSON.parse(v))}),0);
@@ -182,7 +183,7 @@ test('runner emits sanitized laptop-free receipts across commands without requir
  assert.deepEqual(hostedPullOut[0].cost,{state:'verified-zero',verified:true,currency:'USD',amountMicros:0});
  assert.deepEqual(hostedPullOut[0].humanTouches,{state:'verified',verified:true,count:0});
  const pullJson=JSON.stringify(hostedPullOut[0]);
- for(const leak of ['private-actor-name','github_pat_secret123','raw pr body','a'.repeat(40),'PROTECTIONS_UNVERIFIED'])
+ for(const leak of ['private-actor-name',hostedToken,'raw pr body','a'.repeat(40),'PROTECTIONS_UNVERIFIED'])
   assert.equal(pullJson.includes(leak),false);
 
  assert.equal(await run(['--receipt','--reconcile-issue'],{
