@@ -12,6 +12,7 @@ import {
   recordMilestoneOutcome,
   verifyMilestoneForecastRecord,
   reconcileMilestoneForecastHistory,
+  verifyMilestoneForecastPersistenceProof,
   evaluateForwardMilestoneForecast,
   measureMilestoneDeliveryDrift,
   buildConsentedForecastTelemetry
@@ -1831,6 +1832,104 @@ test('telemetry evaluates drift at observation time and rejects mislabeled overr
   assert.equal(buildConsentedForecastTelemetry({
     ...input, driftOptions: {missingEvidence: 1}
   }).reason, 'INVALID_DRIFT_OPTIONS');
+});
+
+test('persistence proof harness replays hosted-CAS contract without claiming live persistence', () => {
+  const baseline = createValidRecord();
+  const fastForward = appendForecastRevision(baseline, {
+    recordedAtMs: BASE_TIME + DAY_MS,
+    headSha: HEAD_B,
+    writer: trustedWriter(1002),
+    reasonCode: 'DEPENDENCY_SHIFT',
+    forecast: baseForecast({
+      forecastedAtMs: BASE_TIME + DAY_MS,
+      projectedAcceptanceMs: BASE_TIME + 11 * DAY_MS
+    })
+  }, {
+    expectedVersion: 0,
+    expectedChainHeadDigest: baseline.chainHeadDigest,
+    expectedRecordDigest: baseline.recordDigest
+  }).record;
+  const fork = appendForecastRevision(baseline, {
+    recordedAtMs: BASE_TIME + DAY_MS,
+    headSha: HEAD_C,
+    writer: trustedWriter(1003),
+    reasonCode: 'RISK_REASSESSMENT',
+    forecast: baseForecast({
+      forecastedAtMs: BASE_TIME + DAY_MS,
+      projectedAcceptanceMs: BASE_TIME + 13 * DAY_MS
+    })
+  }, {
+    expectedVersion: 0,
+    expectedChainHeadDigest: baseline.chainHeadDigest,
+    expectedRecordDigest: baseline.recordDigest
+  }).record;
+  const tampered = {
+    ...fastForward,
+    chainHeadDigest: 'f'.repeat(64)
+  };
+  const otherRepository = createValidRecord({repositoryId: 4202});
+  const input = {
+    repositoryId: 4201,
+    milestoneId: 211,
+    acceptedSnapshots: [
+      {runId: 1001, runAttempt: 1, record: baseline},
+      {runId: 1002, runAttempt: 1, record: fastForward}
+    ],
+    rejectedSnapshots: [
+      {record: baseline, expectedReason: 'STALE_WRITE_CONFLICT'},
+      {record: fork, expectedReason: 'CONFLICTING_HISTORY_FORK'},
+      {record: tampered, expectedReason: 'TAMPERED_HISTORY'},
+      {record: otherRepository, expectedReason: 'IDENTITY_MISMATCH'}
+    ]
+  };
+
+  const proof = verifyMilestoneForecastPersistenceProof(input);
+  assert.equal(proof.valid, true, `expected valid proof, got ${proof.reason}`);
+  assert.equal(proof.shadow, true);
+  assert.equal(proof.readOnly, true);
+  assert.equal(proof.liveMutation, false);
+  assert.equal(proof.digestAuthenticatesWriter, false);
+  assert.equal(proof.proofStatus, 'OFFLINE_REPLAY_ONLY');
+  assert.equal(proof.hostedPersistenceVerified, false);
+  assert.equal(proof.durableWriterAuthenticationVerified, false);
+  assert.equal(proof.proof.acceptedRunCount, 2);
+  assert.equal(proof.proof.rejectedAttemptCount, 4);
+  assert.deepEqual(proof.proof.evidence, {
+    staleWriteRejected: true,
+    conflictingForkRejected: true,
+    tamperedRecordRejected: true,
+    repositoryIsolationRejected: true
+  });
+  assert.equal(Object.isFrozen(proof.proof), true);
+  assert.equal(Object.isFrozen(proof.proof.acceptedSnapshots), true);
+  assert.equal(Object.isFrozen(proof.proof.evidence), true);
+  assert.equal(proof.proof.digestAuthenticatesInputs, false);
+  assert.match(proof.proof.proofDigest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(proof, verifyMilestoneForecastPersistenceProof(input));
+
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [...input.acceptedSnapshots].reverse()
+  }).reason, 'PERSISTENCE_PROOF_BASELINE_REQUIRED');
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [
+      {...input.acceptedSnapshots[0], runId: 1002},
+      input.acceptedSnapshots[1]
+    ]
+  }).reason, 'SNAPSHOT_WRITER_MISMATCH');
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    rejectedSnapshots: input.rejectedSnapshots.map(rejection =>
+      rejection.record === fork
+        ? {...rejection, expectedReason: 'STALE_WRITE_CONFLICT'}
+        : rejection)
+  }).reason, 'PERSISTENCE_PROOF_REJECTION_MISMATCH');
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    rejectedSnapshots: input.rejectedSnapshots.slice(0, 3)
+  }).reason, 'INVALID_PERSISTENCE_PROOF_INPUT');
 });
 
 test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 120-outcome telemetry privacy scoping', () => {

@@ -96,6 +96,35 @@ timestamps, ungrounded calibration claims, and secret-like strings are rejected.
   original forecasts or losing prior outcome transitions (such as
   `closed_unaccepted`).
 
+### Reproducible offline hosted-CAS proof harness
+
+`verifyMilestoneForecastPersistenceProof(input)` replays the contract a future
+GitHub-hosted persistence adapter must satisfy without reading or writing a
+repository, ref, object store, or milestone:
+
+- `acceptedSnapshots` must begin with the version-0 baseline and contain at
+  least two snapshots from strictly increasing trusted workflow runs. Each
+  snapshot run ID and attempt must match the writer of its latest hash-chain
+  transition, and every later snapshot must be a monotonic `FAST_FORWARD_ACCEPTED`
+  extension of the previous durable view.
+- `rejectedSnapshots` must include exact, deterministically verified rejections for
+  stale input (`STALE_WRITE_CONFLICT`), a same-version fork
+  (`CONFLICTING_HISTORY_FORK`), tampered history, and a different repository
+  (`IDENTITY_MISMATCH`).
+- A successful result is only `proofStatus: "OFFLINE_REPLAY_ONLY"`. It sets
+  `hostedPersistenceVerified: false`,
+  `durableWriterAuthenticationVerified: false`, `liveMutation: false`, and
+  `digestAuthenticatesWriter: false`; its deterministic proof digest binds the
+  replayed metadata but does not authenticate a writer, storage round trip, or
+  external evidence.
+
+This harness makes the expected compare-and-swap, ordering, tamper, and
+repository-isolation behavior reproducible while leaving live persistence
+unclaimed. A hosted adapter must not weaken the contract: it must atomically
+fence writes with the expected record version, chain digest, and record digest,
+verify owner-approved default-branch workflow provenance, and reject a write
+rather than repair partial, stale, conflicting, or cross-repository state.
+
 ## 3. Forward milestone forecast evaluator and calibration guardrails
 
 `evaluateForwardMilestoneForecast(input)` produces deterministic,
@@ -219,13 +248,17 @@ surfaces `MILESTONE_FORECAST_HOSTED_BLOCKERS`:
 
 1. `SUPPORTED_HOSTED_PERSISTENCE_UNVERIFIED`: GitHub-hosted durable forecast
    storage with compare-and-swap fencing (not ephemeral runner storage, local disks,
-   or open chat transcripts) is not yet provisioned or verified.
+   or open chat transcripts) is not yet provisioned or verified. The exact blocked
+   dependency is repository-owner approval and provisioning of a supported
+   GitHub-hosted durable object with atomic CAS semantics and cross-run replay.
 2. `DURABLE_CAS_WRITER_UNVERIFIED`: trusted workflow writer authentication and
-   atomic CAS persistence across runs remain pending supported hosted storage.
+   atomic CAS persistence across runs remain pending that owner-approved storage
+   plus verified default-branch workflow provenance.
 3. `OWNER_APPROVAL_REQUIRED_FOR_MILESTONE_MUTATION`: separate repository-owner
    authorization is required before reading/writing live consumer milestone metadata.
 4. `OWNER_CONSENT_REQUIRED_FOR_LIVE_TELEMETRY_205`: separate opt-in repository
    consent and verified `#205` transport are required before enabling live telemetry
    export.
 5. `LIVE_EMPIRICAL_CALIBRATION_PENDING`: live calibration over `>= 5` independently
-   verified completed milestones across runs has not yet been performed.
+   verified completed milestones across runs has not yet been performed; fewer
+   samples remain `unknown` or `uncalibrated`, never fabricated accuracy.

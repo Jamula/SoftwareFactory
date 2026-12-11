@@ -217,6 +217,14 @@ const REVISION_INPUT_REQUIRED_KEYS = ['recordedAtMs', 'headSha', 'writer', 'fore
 const REVISION_INPUT_OPTIONAL_KEYS = ['scope'];
 const OUTCOME_INPUT_REQUIRED_KEYS = ['status', 'recordedAtMs', 'writer'];
 const OUTCOME_INPUT_OPTIONAL_KEYS = ['githubIssuesClosedAtMs', 'actualAcceptance', 'reasonCode'];
+const PERSISTENCE_PROOF_KEYS = [
+  'repositoryId',
+  'milestoneId',
+  'acceptedSnapshots',
+  'rejectedSnapshots'
+];
+const PERSISTENCE_PROOF_SNAPSHOT_KEYS = ['runId', 'runAttempt', 'record'];
+const PERSISTENCE_PROOF_REJECTION_KEYS = ['record', 'expectedReason'];
 const FORWARD_INPUT_KEYS = [
   'repositoryId',
   'milestoneId',
@@ -1258,6 +1266,157 @@ export function reconcileMilestoneForecastHistory(baseRecord, incomingRecord) {
     appendedOutcomeCount: incomingRecord.outcomeHistory.length - baseRecord.outcomeHistory.length,
     hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
     record: incomingRecord
+  });
+}
+
+function persistenceSnapshotWriter(record) {
+  if (record.recordVersion === 0) return record.writer;
+  for (const revision of record.revisions) {
+    if (revision.casVersion === record.recordVersion) return revision.writer;
+  }
+  for (const entry of record.outcomeHistory) {
+    if (entry.casVersion === record.recordVersion) return entry.outcome.writer;
+  }
+  return null;
+}
+
+function invalidPersistenceProofResult(reason) {
+  return Object.freeze({
+    valid: false,
+    shadow: true,
+    readOnly: true,
+    liveMutation: false,
+    digestAuthenticatesWriter: false,
+    proofStatus: 'OFFLINE_REPLAY_ONLY',
+    hostedPersistenceVerified: false,
+    durableWriterAuthenticationVerified: false,
+    reason,
+    hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
+    proof: null
+  });
+}
+
+export function verifyMilestoneForecastPersistenceProof(input) {
+  if (!exactRecord(input, PERSISTENCE_PROOF_KEYS) ||
+      !positiveInt(input.repositoryId) ||
+      !positiveInt(input.milestoneId) ||
+      !denseArray(input.acceptedSnapshots, 16) ||
+      input.acceptedSnapshots.length < 2 ||
+      !denseArray(input.rejectedSnapshots, 16) ||
+      input.rejectedSnapshots.length < 4) {
+    return invalidPersistenceProofResult('INVALID_PERSISTENCE_PROOF_INPUT');
+  }
+
+  const accepted = [];
+  let previousSnapshot = null;
+  for (const snapshot of input.acceptedSnapshots) {
+    if (!exactRecord(snapshot, PERSISTENCE_PROOF_SNAPSHOT_KEYS) ||
+        !positiveInt(snapshot.runId) ||
+        !positiveInt(snapshot.runAttempt)) {
+      return invalidPersistenceProofResult('INVALID_PERSISTENCE_PROOF_SNAPSHOT');
+    }
+    const verification = verifyMilestoneForecastRecord(snapshot.record);
+    if (!verification.valid) return invalidPersistenceProofResult(verification.reason);
+    if (snapshot.record.repositoryId !== input.repositoryId ||
+        snapshot.record.milestoneId !== input.milestoneId) {
+      return invalidPersistenceProofResult('IDENTITY_MISMATCH');
+    }
+    const writer = persistenceSnapshotWriter(snapshot.record);
+    if (writer === null ||
+        writer.workflowRunId !== snapshot.runId ||
+        writer.runAttempt !== snapshot.runAttempt) {
+      return invalidPersistenceProofResult('SNAPSHOT_WRITER_MISMATCH');
+    }
+
+    if (previousSnapshot === null) {
+      if (snapshot.record.recordVersion !== 0) {
+        return invalidPersistenceProofResult('PERSISTENCE_PROOF_BASELINE_REQUIRED');
+      }
+    } else {
+      if (snapshot.runId <= previousSnapshot.runId) {
+        return invalidPersistenceProofResult('SNAPSHOT_RUN_ORDER_INVALID');
+      }
+      const reconciliation = reconcileMilestoneForecastHistory(
+        previousSnapshot.record,
+        snapshot.record
+      );
+      if (!reconciliation.valid || reconciliation.action !== 'FAST_FORWARD_ACCEPTED') {
+        return invalidPersistenceProofResult('PERSISTENCE_PROOF_FAST_FORWARD_REQUIRED');
+      }
+    }
+
+    accepted.push(Object.freeze({
+      runId: snapshot.runId,
+      runAttempt: snapshot.runAttempt,
+      recordVersion: snapshot.record.recordVersion,
+      baselineDigest: snapshot.record.baselineDigest,
+      chainHeadDigest: snapshot.record.chainHeadDigest,
+      recordDigest: snapshot.record.recordDigest
+    }));
+    previousSnapshot = snapshot;
+  }
+
+  const rejected = [];
+  const evidence = {
+    staleWriteRejected: false,
+    conflictingForkRejected: false,
+    tamperedRecordRejected: false,
+    repositoryIsolationRejected: false
+  };
+  for (const rejection of input.rejectedSnapshots) {
+    if (!exactRecord(rejection, PERSISTENCE_PROOF_REJECTION_KEYS) ||
+        !tokenId(rejection.expectedReason)) {
+      return invalidPersistenceProofResult('INVALID_PERSISTENCE_PROOF_REJECTION');
+    }
+    const result = reconcileMilestoneForecastHistory(previousSnapshot.record, rejection.record);
+    if (result.valid || result.action !== 'REJECTED' ||
+        result.reason !== rejection.expectedReason) {
+      return invalidPersistenceProofResult('PERSISTENCE_PROOF_REJECTION_MISMATCH');
+    }
+    if (result.reason === 'STALE_WRITE_CONFLICT') evidence.staleWriteRejected = true;
+    if (result.reason === 'CONFLICTING_HISTORY_FORK') evidence.conflictingForkRejected = true;
+    if (result.reason.startsWith('TAMPERED_')) evidence.tamperedRecordRejected = true;
+    if (result.reason === 'IDENTITY_MISMATCH') evidence.repositoryIsolationRejected = true;
+    rejected.push(Object.freeze({
+      expectedReason: rejection.expectedReason,
+      reason: result.reason
+    }));
+  }
+
+  if (!evidence.staleWriteRejected ||
+      !evidence.conflictingForkRejected ||
+      !evidence.tamperedRecordRejected ||
+      !evidence.repositoryIsolationRejected) {
+    return invalidPersistenceProofResult('INCOMPLETE_PERSISTENCE_PROOF_EVIDENCE');
+  }
+
+  const proof = deepFreeze({
+    repositoryId: input.repositoryId,
+    milestoneId: input.milestoneId,
+    acceptedRunCount: accepted.length,
+    rejectedAttemptCount: rejected.length,
+    acceptedSnapshots: accepted,
+    rejectedSnapshots: rejected,
+    evidence
+  });
+  const proofDigest = sha256Json(proof);
+
+  return Object.freeze({
+    valid: true,
+    shadow: true,
+    readOnly: true,
+    liveMutation: false,
+    digestAuthenticatesWriter: false,
+    proofStatus: 'OFFLINE_REPLAY_ONLY',
+    hostedPersistenceVerified: false,
+    durableWriterAuthenticationVerified: false,
+    reason: 'PERSISTENCE_CONTRACT_REPLAY_VERIFIED',
+    hostedBlockers: MILESTONE_FORECAST_HOSTED_BLOCKERS,
+    proof: deepFreeze({
+      ...proof,
+      digestAuthenticatesInputs: false,
+      proofDigest
+    })
   });
 }
 
