@@ -2034,6 +2034,34 @@ test('supports caller repository policy parameterization from .github/softwarefa
     assert.equal(sfRes.decisions[0].reason, 'ELIGIBLE');
   }
 
+  const rootControlPlaneFiles = [
+    'CODEOWNERS',
+    'SECURITY.md',
+    'apphost.cs',
+    'global.json',
+    'package-lock.json',
+    'package.json'
+  ];
+  for (const file of rootControlPlaneFiles) {
+    const rootPolicyRes = evaluateAutomodePullRequests(makeInput([
+      makeEligiblePr({
+        files: [file],
+        reviews: [
+          {
+            id: 5090,
+            reviewerLogin: 'cyrusjamula',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Root control-plane owner approval'
+          }
+        ]
+      })
+    ], {policy: checkedInRawPolicy}));
+    assert.equal(rootPolicyRes.enqueue.length, 1, file);
+    assert.equal(rootPolicyRes.decisions[0].reason, 'ELIGIBLE', file);
+  }
+
   // Consumer repository policy (custom repository, repositoryId, baseBranch, requiredChecks, coveragePolicy, protectedPaths)
   const CONSUMER_REPO = 'Jamula/Spellbook';
   const CONSUMER_REPO_ID = 987654321;

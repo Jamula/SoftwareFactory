@@ -64,7 +64,13 @@
     { "prefix": "scripts/", "owner": "cyrusjamula" },
     { "prefix": "src/", "owner": "cyrusjamula" },
     { "prefix": "tests/", "owner": "cyrusjamula" },
-    { "prefix": "tools/", "owner": "cyrusjamula" }
+    { "prefix": "tools/", "owner": "cyrusjamula" },
+    { "prefix": "CODEOWNERS", "owner": "cyrusjamula" },
+    { "prefix": "SECURITY.md", "owner": "cyrusjamula" },
+    { "prefix": "apphost.cs", "owner": "cyrusjamula" },
+    { "prefix": "global.json", "owner": "cyrusjamula" },
+    { "prefix": "package-lock.json", "owner": "cyrusjamula" },
+    { "prefix": "package.json", "owner": "cyrusjamula" }
   ],
   "protectedPaths": [
     ".github/softwarefactory-policy.json",
