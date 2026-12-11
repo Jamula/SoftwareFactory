@@ -100,24 +100,31 @@ jobs:
           [[ "$REPO_SLUG" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
           [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]]
           FACTORY_WORKFLOW_SHA="$(
-            gh api "repos/$REPO_SLUG/actions/runs/$RUN_ID" --jq '
-              [
-                .referenced_workflows[]?
-                | select(type == "object")
-                | select((.path? | type) == "string")
-                | select(.path | startswith(env.EXPECTED_WORKFLOW_PATH + "@"))
-              ] as $workflowRefs
-              | [
-                $workflowRefs[]
-                | select((.sha? | type) == "string")
-                | select(.sha | test("^[0-9a-f]{40}$"))
-                | select(.path == env.EXPECTED_WORKFLOW_PATH + "@" + .sha)
-              ] as $pinnedRefs
-              | if ($workflowRefs | length) == 1 and ($pinnedRefs | length) == 1
-                then $pinnedRefs[0].sha
-                else empty
-                end
-            '
+            gh api "repos/$REPO_SLUG/actions/runs/$RUN_ID" |
+              node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                let metadata;
+                try { metadata = JSON.parse(readFileSync(0, "utf8")); }
+                catch { process.exit(0); }
+                const refs = metadata?.referenced_workflows;
+                if (!Array.isArray(refs)) process.exit(0);
+                const expected = process.env.EXPECTED_WORKFLOW_PATH;
+                const workflowRefs = refs.filter(
+                  ref =>
+                    ref !== null &&
+                    typeof ref === "object" &&
+                    typeof ref.path === "string" &&
+                    ref.path.startsWith(expected + "@")
+                );
+                const pinnedRefs = workflowRefs.filter(
+                  ref =>
+                    typeof ref.sha === "string" &&
+                    /^[0-9a-f]{40}$/.test(ref.sha) &&
+                    ref.path === expected + "@" + ref.sha
+                );
+                if (workflowRefs.length !== 1 || pinnedRefs.length !== 1) process.exit(0);
+                process.stdout.write(pinnedRefs[0].sha);
+              '
           )"
           test "$FACTORY_REF" = "$FACTORY_WORKFLOW_SHA"
           printf 'sha=%s\n' "$FACTORY_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"

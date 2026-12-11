@@ -106,8 +106,16 @@ export function verifyWindowsSecurity(
   try {
     runner(paths, operation);
   } catch (error) {
+    const reason =
+      operation === "private-staging"
+        ? "UNSAFE_STAGING_DIR"
+        : operation === "inherit-file"
+          ? "UNSAFE_OUTPUT_FILE"
+          : operation === "trusted-ancestor"
+            ? "UNSAFE_OUTPUT_DIR_ANCESTOR"
+            : "UNSAFE_OUTPUT_DIR";
     throw new Error(
-      operation === "private-staging" ? "UNSAFE_STAGING_DIR" : "UNSAFE_OUTPUT_DIR",
+      reason,
       { cause: error },
     );
   }

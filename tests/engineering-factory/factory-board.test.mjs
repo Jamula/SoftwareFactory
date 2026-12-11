@@ -4035,9 +4035,13 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       assert.throws(
         () => buildStaticBoardPagesBundle({
           outputDir: outDir,
-          statDirectory: (path) => path === trustedParent
-            ? { ...lstatSync(path), uid: trustedOutputUid + 1 }
-            : lstatSync(path),
+          statDirectory: (path) => {
+            const stat = lstatSync(path);
+            if (path === trustedParent) {
+              Object.defineProperty(stat, "uid", { value: trustedOutputUid + 1 });
+            }
+            return stat;
+          },
           getEffectiveUid: () => trustedOutputUid,
         }),
         /UNSAFE_OUTPUT_DIR_ANCESTOR/,
@@ -4072,6 +4076,28 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           },
         ),
         /UNSAFE_STAGING_DIR/,
+      );
+      assert.throws(
+        () => verifyWindowsSecurity(
+          [simulatedWindowsDir],
+          "trusted-ancestor",
+          {
+            platform: "win32",
+            runner: () => { throw new Error("ancestor denied"); },
+          },
+        ),
+        /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+      );
+      assert.throws(
+        () => verifyWindowsSecurity(
+          [join(simulatedWindowsDir, "snapshot.json")],
+          "inherit-file",
+          {
+            platform: "win32",
+            runner: () => { throw new Error("file denied"); },
+          },
+        ),
+        /UNSAFE_OUTPUT_FILE/,
       );
     } finally {
       rmSync(simulatedWindowsDir, { recursive: true, force: true });
