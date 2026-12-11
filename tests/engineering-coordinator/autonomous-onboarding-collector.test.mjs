@@ -59,6 +59,7 @@ function collectorRequest({truncated = false, protectionStatus = 200, changedHea
       return response([
         {
           type: 'pull_request',
+          ruleset_id: 7,
           parameters: {
             required_approving_review_count: 1,
             allowed_merge_methods: ['squash']
@@ -66,6 +67,7 @@ function collectorRequest({truncated = false, protectionStatus = 200, changedHea
         },
         {
           type: 'required_status_checks',
+          ruleset_id: 7,
           parameters: {
             strict_required_status_checks_policy: true,
             required_status_checks: profile.checks.map(check => ({
@@ -74,8 +76,15 @@ function collectorRequest({truncated = false, protectionStatus = 200, changedHea
             }))
           }
         },
-        {type: 'merge_queue'}
+        {
+          type: 'merge_queue',
+          ruleset_id: 7,
+          parameters: {merge_method: 'SQUASH'}
+        }
       ]);
+    }
+    if (url.endsWith('/rulesets/7')) {
+      return response({id: 7, bypass_actors: []});
     }
     if (url.includes('/branches/main/protection')) {
       return protectionStatus === 404
@@ -100,7 +109,7 @@ function collectorRequest({truncated = false, protectionStatus = 200, changedHea
         title: 'Ready',
         state: 'open',
         description: READY_BODY,
-        open_issues: 1,
+        open_issues: 2,
         closed_issues: 0
       }]);
     }
@@ -115,6 +124,7 @@ function collectorRequest({truncated = false, protectionStatus = 200, changedHea
         number: 3,
         title: 'PR-backed issue',
         state: 'open',
+        milestone: {number: 1},
         pull_request: {url: 'metadata-only'},
         body: ''
       }]);
@@ -247,6 +257,7 @@ test('collector returns a bounded complete public metadata snapshot', async () =
   assert.equal(result.metadata.openPullRequests.length, 1);
   assert.equal(result.metadata.protection.requiredChecks.length, 1);
   assert.deepEqual(result.metadata.existingFiles, ['.github/CODEOWNERS']);
+  assert.equal(result.metadata.milestones[0].openIssues, 1);
 });
 
 test('collector fails closed on incomplete or unstable metadata', async () => {
@@ -273,6 +284,27 @@ test('collector fails closed on incomplete or unstable metadata', async () => {
     nowMs: NOW
   });
   assert.equal(paged.reason, 'DISCOVERY_INVENTORY_INCOMPLETE');
+
+  let milestoneReads = 0;
+  const base = collectorRequest();
+  const drifting = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    request: async url => {
+      if (!url.includes('/milestones?')) return base(url);
+      milestoneReads += 1;
+      return response(milestoneReads === 1 ? [{
+        number: 1,
+        title: 'Ready',
+        state: 'open',
+        description: READY_BODY,
+        open_issues: 2,
+        closed_issues: 0
+      }] : []);
+    },
+    nowMs: NOW
+  });
+  assert.equal(drifting.reason, 'DISCOVERY_INVENTORY_INCOMPLETE');
 });
 
 test('trusted evaluator receives collected metadata and complete owner evidence', async () => {
@@ -421,17 +453,43 @@ test('collector handles absent classic protection and rejects incomplete endpoin
 
 test('collector rejects malformed rules and response bodies fail closed', async () => {
   for (const rules of [
-    [{type: 'pull_request', parameters: {required_approving_review_count: -1}}],
+    [{
+      type: 'pull_request',
+      ruleset_id: 7,
+      parameters: {required_approving_review_count: -1}
+    }],
     [{
       type: 'pull_request',
       parameters: {required_approving_review_count: 1, allowed_merge_methods: {}}
     }],
-    [{type: 'required_status_checks', parameters: {
-      required_status_checks: {}
-    }}],
-    [{type: 'required_status_checks', parameters: {
-      required_status_checks: [{context: 'build-test', integration_id: 0}]
-    }}]
+    [{
+      type: 'required_status_checks',
+      ruleset_id: 7,
+      parameters: {required_status_checks: {}}
+    }],
+    [{
+      type: 'required_status_checks',
+      ruleset_id: 7,
+      parameters: {
+        required_status_checks: [{context: 'build-test', integration_id: 0}]
+      }
+    }],
+    [{
+      type: 'merge_queue',
+      ruleset_id: 7,
+      parameters: {merge_method: 'MERGE'}
+    }],
+    [{
+      type: 'required_status_checks',
+      ruleset_id: 7,
+      parameters: {
+        strict_required_status_checks_policy: true,
+        required_status_checks: [
+          {context: 'same', integration_id: 1},
+          {context: 'same', integration_id: 2}
+        ]
+      }
+    }]
   ]) {
     const result = await collectPublicOnboardingMetadata({
       repository: REPOSITORY,
@@ -444,16 +502,58 @@ test('collector rejects malformed rules and response bodies fail closed', async 
     assert.equal(result.valid, false);
   }
 
+  const invalidDetail = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    request: async url => url.endsWith('/rulesets/7')
+      ? response({})
+      : collectorRequest()(url),
+    nowMs: NOW
+  });
+  assert.equal(invalidDetail.valid, false);
+
+  const base = collectorRequest();
+  const noQueue = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    request: async url => url.includes('/rules/branches/main?')
+      ? response([{
+        type: 'pull_request',
+        ruleset_id: 7,
+        parameters: {required_approving_review_count: 1}
+      }, {
+        type: 'required_status_checks',
+        ruleset_id: 7,
+        parameters: {
+          strict_required_status_checks_policy: false,
+          required_status_checks: ONBOARDING_STACK_PROFILES['baseline-95-90']
+            .checks.map(check => ({
+              context: check.name,
+              integration_id: check.appId
+            }))
+        }
+      }])
+      : base(url),
+    nowMs: NOW
+  });
+  assert.equal(noQueue.valid, true, noQueue.reason);
+  assert.equal(noQueue.metadata.protection.squashMergeQueue, false);
+  assert.equal(noQueue.metadata.protection.mergeMethod, 'other');
+
   const validClassic = await collectPublicOnboardingMetadata({
     repository: REPOSITORY,
     repositoryId: REPOSITORY_ID,
     request: async url => url.includes('/branches/main/protection')
       ? response({
+        enforce_admins: {enabled: true},
         required_status_checks: {
           strict: true,
           checks: [{context: 'legacy-check', app_id: 9}]
         },
-        required_pull_request_reviews: {required_approving_review_count: 2}
+        required_pull_request_reviews: {
+          required_approving_review_count: 2,
+          bypass_pull_request_allowances: {users: [], teams: [], apps: []}
+        }
       })
       : collectorRequest()(url),
     nowMs: NOW
@@ -466,13 +566,53 @@ test('collector rejects malformed rules and response bodies fail closed', async 
 
   for (const classic of [
     [],
-    {required_status_checks: {checks: [{context: 'broken', app_id: 0}]}}
+    {required_status_checks: {checks: [{context: 'broken', app_id: 0}]}},
+    {
+      enforce_admins: {enabled: false},
+      required_pull_request_reviews: {
+        required_approving_review_count: 1,
+        bypass_pull_request_allowances: {users: [], teams: [], apps: []}
+      }
+    },
+    {
+      enforce_admins: {enabled: true},
+      required_pull_request_reviews: {
+        required_approving_review_count: 1,
+        bypass_pull_request_allowances: {
+          users: [{name: 'admin'}],
+          teams: [],
+          apps: []
+        }
+      }
+    },
+    {
+      enforce_admins: {enabled: true},
+      required_pull_request_reviews: {
+        required_approving_review_count: -1,
+        bypass_pull_request_allowances: {users: [], teams: [], apps: []}
+      }
+    }
   ]) {
     const result = await collectPublicOnboardingMetadata({
       repository: REPOSITORY,
       repositoryId: REPOSITORY_ID,
       request: async url => url.includes('/branches/main/protection')
         ? response(classic)
+        : collectorRequest()(url),
+      nowMs: NOW
+    });
+    assert.equal(result.valid, false);
+  }
+
+  for (const detail of [
+    {id: 7, bypass_actors: [{actor_type: 'User'}]},
+    {bypass_actors: []}
+  ]) {
+    const result = await collectPublicOnboardingMetadata({
+      repository: REPOSITORY,
+      repositoryId: REPOSITORY_ID,
+      request: async url => url.endsWith('/rulesets/7')
+        ? response(detail)
         : collectorRequest()(url),
       nowMs: NOW
     });
@@ -565,6 +705,53 @@ test('collector rejects invalid arguments and malformed owner evidence', async (
   assert.equal(optional.stage0.valid, true, optional.stage0.reason);
 });
 
+test('collector normalizes unmilestoned issue and milestone-count edge cases', async () => {
+  const base = collectorRequest();
+  const result = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    request: async url => url.includes('/issues?')
+      ? response([{
+        number: 2,
+        title: 'Unmilestoned',
+        state: 'open',
+        milestone: null,
+        body: null
+      }])
+      : url.includes('/milestones?')
+        ? response([{
+          number: 1,
+          title: 'Ready',
+          state: 'open',
+          description: READY_BODY,
+          open_issues: 0,
+          closed_issues: 0
+        }])
+        : base(url),
+    nowMs: NOW
+  });
+  assert.equal(result.valid, true, result.reason);
+  assert.equal(result.metadata.issues[0].body, '');
+  assert.equal(result.metadata.issues[0].milestoneNumber, null);
+
+  const mismatch = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    request: async url => url.includes('/milestones?')
+      ? response([{
+        number: 1,
+        title: 'Ready',
+        state: 'open',
+        description: READY_BODY,
+        open_issues: 9,
+        closed_issues: 0
+      }])
+      : base(url),
+    nowMs: NOW
+  });
+  assert.equal(mismatch.reason, 'DISCOVERY_INVENTORY_INCOMPLETE');
+});
+
 test('review artifacts block invalid stage results without exposing issue bodies', () => {
   const directory = `.local/onboarding-collector-blocked-${process.pid}`;
   try {
@@ -572,17 +759,50 @@ test('review artifacts block invalid stage results without exposing issue bodies
       {},
       {stage0: {valid: false, reason: 'BLOCKED', remediationItems: ['fix']},
         stage1: {valid: true, plannedFiles: []}},
-      {stage0: {valid: true}, stage1: {valid: false, plannedFiles: []}},
+      {stage0: {valid: true}, stage1: {
+        valid: false,
+        reason: 'PLAN_BLOCKED',
+        plannedFiles: []
+      }},
       {stage0: {valid: true}, stage1: {valid: true, plannedFiles: null}}
     ]) {
       assert.equal(writeReviewArtifacts(result, directory), false);
       const report = JSON.parse(readFileSync(`${directory}/report.json`, 'utf8'));
       assert.equal(report.valid, false);
       assert.doesNotMatch(JSON.stringify(report), /Complete metadata|READY_BODY/);
+      if (result.stage1?.valid === false) {
+        assert.equal(report.reason, 'PLAN_BLOCKED');
+      }
     }
   } finally {
     rmSync(directory, {recursive: true, force: true});
   }
+});
+
+test('collector retains all planned-path collision shapes', async () => {
+  const base = collectorRequest();
+  const result = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    request: async url => url.includes('/git/trees/')
+      ? response({
+        truncated: false,
+        tree: [
+          {path: '.github', type: 'blob'},
+          {path: '.vscode', type: 'commit'},
+          {path: '.GitHub/copilot.yml', type: 'blob'},
+          {path: 'ordinary.txt', type: 'blob'}
+        ]
+      })
+      : base(url),
+    nowMs: NOW
+  });
+  assert.equal(result.valid, true, result.reason);
+  assert.deepEqual(result.metadata.existingFiles, [
+    '.github',
+    '.vscode',
+    '.GitHub/copilot.yml'
+  ]);
 });
 
 test('CLI collector runner writes deterministic artifacts and output state', async () => {
@@ -617,7 +837,7 @@ test('CLI collector runner writes deterministic artifacts and output state', asy
       environment: {
         GITHUB_EVENT_PATH: eventPath,
         FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ownerEvidence(collected),
-        GITHUB_TOKEN: 'synthetic-token',
+        TARGET_REPOSITORY_READ_TOKEN: 'synthetic-token',
         RUNNER_TEMP: directory,
         GITHUB_OUTPUT: output
       },
@@ -645,8 +865,16 @@ test('CLI collector runner writes deterministic artifacts and output state', asy
       nowMs: NOW
     });
     assert.equal(blocked, false);
+    assert.equal(await runCollector({
+      environment: {
+        TARGET_REPOSITORY: REPOSITORY,
+        TARGET_REPOSITORY_ID: String(REPOSITORY_ID)
+      },
+      request: baseRequest
+    }), false);
   } finally {
     rmSync(directory, {recursive: true, force: true});
+    rmSync('softwarefactory-onboarding-review', {recursive: true, force: true});
   }
 });
 

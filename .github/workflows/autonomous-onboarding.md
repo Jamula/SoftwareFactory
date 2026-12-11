@@ -33,7 +33,6 @@ on:
           - baseline-95-90
           - ios-webkit-97-90
           - web-genealogy-95-90
-          - strict-up-to-date-migration-gated
       owner_authorized:
         description: The repository owner separately authorized this read-only audit
         required: true
@@ -286,7 +285,11 @@ step-scoped environment bindings and never prints them. Reject the run unless:
 3. `target_repository_id` is one positive safe integer and is not
    `1471342715`.
 4. `pinned_factory_sha` is a published, verified 40-lowercase-hex SHA.
-5. `stack_profile` is one cataloged profile named in the dispatch input.
+5. `stack_profile` is one of the squash-compatible profiles exposed by this
+   dispatch: `baseline-95-90`, `ios-webkit-97-90`, or
+   `web-genealogy-95-90`. The cataloged
+   `strict-up-to-date-migration-gated` profile remains unsupported here until
+   the collector and Stage 0 support its locked `trunk` + `merge` contract.
 6. GitHub metadata binds the slug, ID, and default branch to one repository.
 
 Unknown, malformed, incomplete, stale, mismatched, mutable, proxy-like, or

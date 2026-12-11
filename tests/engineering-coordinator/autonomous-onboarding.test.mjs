@@ -2086,13 +2086,35 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   const activationJob = lockJob(lockYaml, 'activation');
   const agentJob = lockJob(lockYaml, 'agent');
   const admissionJob = lockJob(lockYaml, 'pre-inference-admission');
+  const discoveryJob = lockJob(lockYaml, 'stage-0-discovery');
+  const evaluationJob = lockJob(lockYaml, 'stage-0-evaluate');
   const detectionJob = lockJob(lockYaml, 'detection');
   const conclusionJob = lockJob(lockYaml, 'conclusion');
   const safeOutputsJob = lockJob(lockYaml, 'safe_outputs');
 
+  for (const guard of [
+    "vars.FACTORY_GHAW_ENABLED == 'true'",
+    "vars.FACTORY_GHAW_ONBOARDING_ENABLED == 'true'",
+    'inputs.owner_authorized == true',
+    "github.repository == 'Jamula/SoftwareFactory'",
+    "github.repository_id == '1471342715'",
+    "github.ref == 'refs/heads/main'",
+    'github.ref_protected == true',
+    "!endsWith(github.actor, '[bot]')"
+  ]) {
+    assert.ok(activationJob.includes(guard), guard);
+  }
   assert.match(agentJob, /^    if: .*\(false\)$/m);
   assert.match(agentJob, /needs:\n      - activation\n      - pre-inference-admission/);
   assert.match(admissionJob, /^    needs: activation$/m);
+  assert.match(admissionJob, /^    timeout-minutes: 5$/m);
+  assert.match(admissionJob, /evaluateGhAwPreInferenceAdmission/);
+  assert.match(admissionJob, /FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE/);
+  assert.match(admissionJob, /rev-parse[\s\S]*HEAD/);
+  assert.match(discoveryJob, /^    needs: pre-inference-admission$/m);
+  assert.match(evaluationJob, /^    needs: stage-0-discovery$/m);
+  assert.match(discoveryJob, /autonomous-onboarding-collector\.mjs/);
+  assert.match(evaluationJob, /planned-files\.json/);
   assert.match(detectionJob,
     /needs:\n      - activation\n      - agent\n    if: always\(\) && needs\.agent\.result != 'skipped'/);
   assert.match(agentJob, /GH_AW_MAX_AI_CREDITS="100"/);
@@ -2109,6 +2131,15 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
     assert.match(job, /COPILOT_GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
     assert.doesNotMatch(job, /COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./);
   }
+  assert.match(lockYaml, /OTEL_EXPORTER_OTLP_ENDPOINT: http:\/\/127\.0\.0\.1:4318/);
+  assert.match(lockYaml, /GH_AW_OTLP_LOGS_ENABLED: "false"/);
+  assert.doesNotMatch(lockYaml,
+    /GH_AW_DEFAULT_OTLP_(?:ENDPOINT|HEADERS): \$\{\{ (?:secrets|vars)\./);
+  assert.doesNotMatch(lockYaml,
+    /OTEL_EXPORTER_OTLP_HEADERS: \$\{\{ (?:secrets|vars)\./);
+  assert.doesNotMatch(lockYaml,
+    /TARGET_REPOSITORY: \$\{\{ inputs\.target_repository \}\}/);
+  assert.match(admissionJob, /GITHUB_EVENT_PATH/);
   assert.deepEqual(
     [...agentJob.matchAll(/^        # --allow-tool (.+)$/gm)].map(match => match[1]),
     [
@@ -2229,6 +2260,21 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
   assert.match(markdown,
     /checkout:\n  ref: "\$\{\{ github\.workflow_sha \}\}"\n  pull-request: false\n  sparse-checkout: \|\n    \.github\n    tools\/engineering-coordinator\n    tools\/engineering-factory/);
   assert.match(markdown, /owner_authorized:[\s\S]*?default: false/);
+  const expectedDispatchProfiles = [
+    'baseline-95-90',
+    'ios-webkit-97-90',
+    'web-genealogy-95-90'
+  ];
+  for (const workflowSource of [markdown, lockYamlSource.replace(/\r\n/g, '\n')]) {
+    const stackProfileInput = workflowSource.match(
+      /^      stack_profile:\n([\s\S]*?)(?=^      \S)/m
+    )?.[1] ?? '';
+    assert.deepEqual(
+      [...stackProfileInput.matchAll(/^          - ([a-z0-9-]+)$/gm)]
+        .map(match => match[1]),
+      expectedDispatchProfiles
+    );
+  }
   for (const permission of [
     'contents', 'issues', 'pull-requests', 'checks', 'actions'
   ]) {
@@ -2265,26 +2311,54 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
   const normalizedLockYamlSource = lockYamlSource.replace(/\r\n/g, '\n');
 
   const replacements = [
+    ['lock metadata', /^# gh-aw-metadata: .*$/m,
+      '# gh-aw-metadata: not-json', 'INVALID_LOCK_METADATA'],
+    ['frontmatter hash missing', /,"frontmatter_hash":"[a-f0-9]{64}"/,
+      '', 'FRONTMATTER_HASH_MISSING'],
+    ['frontmatter hash', /"frontmatter_hash":"[a-f0-9]{64}"/,
+      `"frontmatter_hash":"${'0'.repeat(64)}"`, 'FRONTMATTER_HASH_MISMATCH'],
     ['body hash', /"body_hash":"[a-f0-9]{64}"/,
-      `"body_hash":"${'0'.repeat(64)}"`],
+      `"body_hash":"${'0'.repeat(64)}"`, 'BODY_HASH_MISMATCH'],
+    ['compiler version', /"compiler_version":"v\d+\.\d+\.\d+"/,
+      '"compiler_version":"v0.0.0"', 'PINNED_RELEASE_MISMATCH'],
     ['trigger', /\non:\n  workflow_dispatch:/,
-      '\non:\n  push:\n  workflow_dispatch:'],
+      '\non:\n  push:\n  workflow_dispatch:', 'TRIGGER_PARITY_MISMATCH'],
+    ['required job', '\n  stage-0-evaluate:\n',
+      '\n  stage-0-evaluate-tampered:\n', 'ONBOARDING_REQUIRED_JOB_MISSING'],
+    ['activation permission', '      actions: read # Read workflow runs and artifacts for workflow context.',
+      '      actions: read # Read workflow runs and artifacts for workflow context.\n      issues: write',
+      'ONBOARDING_ACTIVATION_GUARD_INVALID'],
     ['agent guard', / && \(false\)\n    runs-on:/,
-      ' && (true)\n    runs-on:'],
+      ' && (true)\n    runs-on:', 'ONBOARDING_AGENT_ISOLATION_INVALID'],
     ['admission dependency', '\n      - pre-inference-admission\n',
-      '\n'],
+      '\n', 'ONBOARDING_AGENT_ISOLATION_INVALID'],
+    ['admission gate', /\n  pre-inference-admission:\n    name: pre-inference-admission\n    needs: activation/,
+      '\n  pre-inference-admission:\n    name: pre-inference-admission\n    needs: agent',
+      'ONBOARDING_ADMISSION_GATE_INVALID'],
+    ['evaluator DAG', 'autonomous-onboarding-collector.mjs',
+      'tampered-onboarding-collector.mjs', 'ONBOARDING_EVALUATOR_DAG_INVALID'],
     ['agent budget', 'GH_AW_MAX_AI_CREDITS="100"',
-      'GH_AW_MAX_AI_CREDITS="101"'],
+      'GH_AW_MAX_AI_CREDITS="101"', 'ONBOARDING_RUNTIME_BUDGET_INVALID'],
     ['detection budget', 'GH_AW_MAX_AI_CREDITS="100"',
-      'GH_AW_MAX_AI_CREDITS="101"'],
+      'GH_AW_MAX_AI_CREDITS="101"', 'ONBOARDING_RUNTIME_BUDGET_INVALID'],
+    ['daily budget', /GH_AW_MAX_DAILY_AI_CREDITS: "1000"/g,
+      'GH_AW_MAX_DAILY_AI_CREDITS: "1001"', 'ONBOARDING_RUNTIME_BUDGET_INVALID'],
     ['managed token', 'COPILOT_GITHUB_TOKEN: ${{ github.token }}',
-      'COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}'],
+      'COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}',
+      'ONBOARDING_MANAGED_IDENTITY_REQUIRED'],
+    ['public telemetry', 'OTEL_EXPORTER_OTLP_ENDPOINT: http://127.0.0.1:4318',
+      'OTEL_EXPORTER_OTLP_ENDPOINT: https://telemetry.example.invalid',
+      'ONBOARDING_PUBLIC_INPUT_ISOLATION_INVALID'],
     ['safe handler', '"tools":["noop","report_incomplete"',
-      '"tools":["noop","create_issue","report_incomplete"'],
+      '"tools":["noop","create_issue","report_incomplete"',
+      'ONBOARDING_SAFE_OUTPUTS_INVALID'],
     ['issue reporter', 'GH_AW_FAILURE_REPORT_AS_ISSUE: "false"',
-      'GH_AW_FAILURE_REPORT_AS_ISSUE: "true"']
+      'GH_AW_FAILURE_REPORT_AS_ISSUE: "true"',
+      'ONBOARDING_ISSUE_REPORTING_INVALID'],
+    ['unpinned action', /uses: (actions\/checkout)@[a-f0-9]{40}/,
+      'uses: $1@v7.0.1', 'UNPINNED_ACTION_REFERENCE']
   ];
-  for (const [name, search, replacement] of replacements) {
+  for (const [name, search, replacement, expectedReason] of replacements) {
     const tampered = name === 'detection budget'
       ? `${normalizedLockYamlSource.slice(0, normalizedLockYamlSource.lastIndexOf(search))}` +
         `${replacement}${normalizedLockYamlSource.slice(
@@ -2301,7 +2375,32 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
       {name: 'AssertionError'},
       `${name} tampering was accepted`
     );
+    const productionVerdict = verifyGhAwWorkflowLock({
+      markdownSource,
+      lockYamlSource: tampered
+    });
+    assert.equal(productionVerdict.valid, false,
+      `${name} tampering passed production lock verification`);
+    assert.equal(productionVerdict.reason, expectedReason,
+      `${name} tampering reached the wrong production deny path`);
   }
+
+  const skippedAgentTampered = normalizedLockYamlSource.replaceAll(
+    "needs.agent.result != 'skipped'",
+    "needs.agent.result == 'skipped'"
+  );
+  assert.notEqual(skippedAgentTampered, normalizedLockYamlSource);
+  assert.throws(
+    () => assertExecutableOnboardingLock(markdownSource, skippedAgentTampered),
+    {name: 'AssertionError'},
+    'skipped agent tampering was accepted'
+  );
+  const skippedAgentVerdict = verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: skippedAgentTampered
+  });
+  assert.equal(skippedAgentVerdict.valid, false);
+  assert.equal(skippedAgentVerdict.reason, 'ONBOARDING_SKIPPED_AGENT_GATE_INVALID');
 });
 
 test('Stage 2 is explicit-owner-gated, offline, and remains unimplemented for live transition', () => {

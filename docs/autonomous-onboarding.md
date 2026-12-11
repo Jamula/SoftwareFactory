@@ -207,13 +207,20 @@ gh aw compile autonomous-onboarding --staged --no-check-update \
 ```
 
 The dispatch accepts exactly the target repository, immutable numeric ID,
-verified factory workflow SHA, cataloged stack profile, and separate owner
-authorization. Input values are interpolated into the agent prompt as
-untrusted metadata, never into a shell. The compiled model job remains
-explicitly non-executing (`jobs.agent.if: false`); the deterministic custom
-jobs own collection and evaluation. The disabled model job has no bash or edit
-tool, exposes only an allowlisted metadata subset of local GitHub tools, and
-has read-only repository, issue, pull-request, check, and Actions scopes.
+verified factory workflow SHA, one of the three collector-supported
+squash profiles (`baseline-95-90`, `ios-webkit-97-90`, or
+`web-genealogy-95-90`), and separate owner authorization. The cataloged
+`strict-up-to-date-migration-gated` profile remains available to the
+standalone onboarding evaluator as a synthetic/offline contract, but is not a
+workflow dispatch option until the collector and Stage 0 can satisfy its
+locked `trunk` + `merge` requirements. Dispatch inputs stay in the trusted
+event-file boundary and are never interpolated into the model prompt or a
+shell. The compiled model job remains explicitly non-executing
+(`jobs.agent.if: false`); the deterministic
+custom jobs own collection and evaluation. The disabled model job has no bash
+or edit tool, exposes only an allowlisted metadata subset of local GitHub
+tools, and has read-only repository, issue, pull-request, check, and Actions
+scopes.
 GitHub-managed
 `copilot-requests: write` is the inference identity; no personal Copilot PAT is
 referenced. Threat scanning and the staged `noop` safe output are separate
@@ -232,7 +239,11 @@ Stage 0 and Stage 1 evaluators. The job uploads a sanitized report and exact
 `plannedFiles` JSON for one day. Raw issue and milestone bodies are retained
 only in memory for deterministic auditing and are never written to the
 artifact. Private consumers remain unsupported here and must use a separate
-consumer-scoped private execution boundary.
+consumer-scoped private execution boundary. Classic target-branch protection
+and ruleset-bypass metadata that requires Administration read access also must
+come from that owner-approved target-scoped boundary; an absent or unauthorized
+token is a fail-closed blocker rather than a reason to broaden this workflow's
+SoftwareFactory token.
 
 Before the agent or detection job is schedulable, the custom
 `pre-inference-admission` prerequisite requires the owner-managed

@@ -74,34 +74,59 @@ async function getPages(request, url) {
   throw new Error('DISCOVERY_INVENTORY_INCOMPLETE');
 }
 
-function normalizeProtection(rulesets, classic, branchProtected) {
-  if (!Array.isArray(rulesets) || !plain(classic)) return null;
+async function getStablePages(request, url) {
+  const first = await getPages(request, url);
+  const second = await getPages(request, url);
+  if (JSON.stringify(first) !== JSON.stringify(second)) {
+    throw new Error('DISCOVERY_INVENTORY_INCOMPLETE');
+  }
+  return first;
+}
+
+function addCheck(checks, name, appId) {
+  const previous = checks.get(name);
+  if (previous !== undefined && previous !== appId) return false;
+  checks.set(name, appId);
+  return true;
+}
+
+function normalizeRulesetDetails(details) {
+  const byId = new Map();
+  for (const item of details) {
+    if (!plain(item) || !positive(item.id) ||
+        !Array.isArray(item.bypass_actors) || item.bypass_actors.length !== 0 ||
+        byId.has(item.id)) return null;
+    byId.set(item.id, item);
+  }
+  return byId;
+}
+
+function normalizeProtection(rulesets, classic, branchProtected, ruleDetails) {
+  const details = normalizeRulesetDetails(ruleDetails);
+  if (!details) return null;
   const checks = new Map();
   let approvals = 0;
   let strictUpToDate = false;
   let squashMergeQueue = false;
-  let allowedSquashOnly = false;
   for (const rule of rulesets) {
     if (!plain(rule)) return null;
-    if (rule.type === 'merge_queue') squashMergeQueue = true;
+    if (['pull_request', 'required_status_checks', 'merge_queue'].includes(rule.type) &&
+        !details.has(rule.ruleset_id)) return null;
+    if (rule.type === 'merge_queue') {
+      if (rule.parameters?.merge_method !== 'SQUASH') return null;
+      squashMergeQueue = true;
+    }
     if (rule.type === 'pull_request') {
       const count = rule.parameters?.required_approving_review_count;
       if (!Number.isSafeInteger(count) || count < 0) return null;
       approvals = Math.max(approvals, count);
-      if (Object.hasOwn(rule.parameters ?? {}, 'allowed_merge_methods')) {
-        if (!Array.isArray(rule.parameters.allowed_merge_methods) ||
-            rule.parameters.allowed_merge_methods.some(method =>
-              typeof method !== 'string')) return null;
-        allowedSquashOnly = rule.parameters.allowed_merge_methods.length === 1 &&
-          rule.parameters.allowed_merge_methods[0] === 'squash';
-      }
     }
     if (rule.type === 'required_status_checks') {
       strictUpToDate ||= rule.parameters?.strict_required_status_checks_policy === true;
       if (!Array.isArray(rule.parameters?.required_status_checks)) return null;
       for (const check of rule.parameters.required_status_checks) {
         if (typeof check?.context !== 'string' || !positive(check.integration_id)) return null;
-        checks.set(check.context, check.integration_id);
+        if (!addCheck(checks, check.context, check.integration_id)) return null;
       }
     }
   }
@@ -112,11 +137,22 @@ function normalizeProtection(rulesets, classic, branchProtected) {
     strictUpToDate ||= legacy?.strict === true;
     for (const check of legacy?.checks ?? []) {
       if (typeof check?.context !== 'string' || !positive(check.app_id)) return null;
-      checks.set(check.context, check.app_id);
+      if (!addCheck(checks, check.context, check.app_id)) return null;
     }
+    const review = protection.required_pull_request_reviews;
+    const bypass = review?.bypass_pull_request_allowances;
+    const reviewVerified = protection.enforce_admins?.enabled === true &&
+      (!review || (plain(bypass) && Array.isArray(bypass.users) &&
+        Array.isArray(bypass.teams) && Array.isArray(bypass.apps) &&
+        bypass.users.length === 0 && bypass.teams.length === 0 &&
+        bypass.apps.length === 0));
+    if (review && !reviewVerified) return null;
+    if (review && (typeof review.required_approving_review_count !== 'number' ||
+        !Number.isSafeInteger(review.required_approving_review_count) ||
+        review.required_approving_review_count < 0)) return null;
     approvals = Math.max(
       approvals,
-      protection.required_pull_request_reviews?.required_approving_review_count ?? 0
+      review?.required_approving_review_count ?? 0
     );
   }
   return {
@@ -125,7 +161,7 @@ function normalizeProtection(rulesets, classic, branchProtected) {
     formalApprovedReview: approvals > 0,
     strictUpToDate,
     squashMergeQueue,
-    mergeMethod: allowedSquashOnly ? 'squash' : 'other',
+    mergeMethod: squashMergeQueue ? 'squash' : 'other',
     protected: branchProtected
   };
 }
@@ -151,17 +187,24 @@ export async function collectPublicOnboardingMetadata({
     const branch = encodeURIComponent(identity.default_branch);
     const [branchResult, rules, classic, milestones, issues, pulls] = await Promise.all([
       getJson(request, `${root}/branches/${branch}`),
-      getPages(request, `${root}/rules/branches/${branch}`),
+      getStablePages(request, `${root}/rules/branches/${branch}`),
       getJson(request, `${root}/branches/${branch}/protection`, true),
-      getPages(request, `${root}/milestones?state=open`),
-      getPages(request, `${root}/issues?state=open`),
-      getPages(request, `${root}/pulls?state=open`)
+      getStablePages(request, `${root}/milestones?state=open`),
+      getStablePages(request, `${root}/issues?state=open`),
+      getStablePages(request, `${root}/pulls?state=open`)
     ]);
     if (!classic.present && classic.reason) return incomplete();
     const headSha = branchResult.value?.commit?.sha;
     if (!sha40(headSha) || branchResult.value?.name !== identity.default_branch) {
       return incomplete();
     }
+    const rulesetIds = [...new Set(rules
+      .filter(rule => ['pull_request', 'required_status_checks', 'merge_queue']
+        .includes(rule?.type))
+      .map(rule => rule?.ruleset_id))];
+    if (rulesetIds.some(id => !positive(id))) return incomplete();
+    const ruleDetails = await Promise.all(rulesetIds.map(id =>
+      getJson(request, `${root}/rulesets/${id}`).then(result => result.value)));
     const tree = (await getJson(
       request,
       `${root}/git/trees/${headSha}?recursive=1`
@@ -170,6 +213,19 @@ export async function collectPublicOnboardingMetadata({
       return incomplete();
     }
     const openIssues = issues.filter(issue => !Object.hasOwn(issue, 'pull_request'));
+    const openIssueCounts = new Map();
+    const openItemCounts = new Map();
+    for (const item of issues) {
+      if (!positive(item?.number) || item?.state !== 'open') return incomplete();
+      const milestoneNumber = item?.milestone?.number;
+      if (!positive(milestoneNumber)) continue;
+      openItemCounts.set(milestoneNumber, (openItemCounts.get(milestoneNumber) ?? 0) + 1);
+      if (!Object.hasOwn(item, 'pull_request')) {
+        openIssueCounts.set(milestoneNumber, (openIssueCounts.get(milestoneNumber) ?? 0) + 1);
+      }
+    }
+    if (milestones.some(item =>
+      item.open_issues !== (openItemCounts.get(item.number) ?? 0))) return incomplete();
     const metadata = Object.freeze({
       repository,
       repositoryId,
@@ -177,20 +233,26 @@ export async function collectPublicOnboardingMetadata({
       defaultBranch: identity.default_branch,
       headSha,
       observedAtMs: nowMs,
-      protection: normalizeProtection(rules, classic, branchResult.value.protected),
+      protection: normalizeProtection(
+        rules, classic, branchResult.value.protected, ruleDetails
+      ),
       existingFiles: Object.freeze(tree.tree
-        .filter(entry => entry?.type === 'blob')
+        .filter(entry => entry?.type === 'blob' || entry?.type === 'commit')
         .map(entry => entry.path)
-        .filter(path =>
-          path === 'CODEOWNERS' || path === 'docs/CODEOWNERS' ||
-          path === '.github/CODEOWNERS' || path.startsWith('.github/') ||
-          path.startsWith('.vscode/'))),
+        .filter(path => typeof path === 'string' && (
+          path.toLowerCase() === 'codeowners' ||
+          path.toLowerCase() === 'docs/codeowners' ||
+          path.toLowerCase() === '.github' ||
+          path.toLowerCase() === '.vscode' ||
+          path.toLowerCase().startsWith('.github/') ||
+          path.toLowerCase().startsWith('.vscode/')
+        ))),
       milestones: Object.freeze(milestones.map(item => Object.freeze({
         number: item.number,
         title: item.title,
         state: item.state,
         description: item.description ?? '',
-        openIssues: item.open_issues,
+        openIssues: openIssueCounts.get(item.number) ?? 0,
         closedIssues: item.closed_issues
       }))),
       issues: Object.freeze(openIssues.map(item => Object.freeze({
@@ -341,7 +403,8 @@ export function writeReviewArtifacts(result, directory) {
       `${JSON.stringify({
         valid: false,
         ready: false,
-        reason: result.stage0?.reason ?? 'DISCOVERY_INVENTORY_INCOMPLETE',
+        reason: result.stage1?.reason ??
+          result.stage0?.reason ?? result.reason ?? 'DISCOVERY_INVENTORY_INCOMPLETE',
         remediationItems: result.stage0?.remediationItems ?? []
       }, null, 2)}\n`, 'utf8');
     return false;
@@ -356,7 +419,8 @@ export function writeReviewArtifacts(result, directory) {
     repositoryId: result.stage1.repositoryId,
     copiedEngineFiles: result.stage1.copiedEngineFiles,
     overwrittenExistingFiles: result.stage1.overwrittenExistingFiles,
-    plannedFileCount: result.stage1.plannedFiles.length
+    plannedFileCount: result.stage1.plannedFiles.length,
+    readinessReport: result.stage0.readinessReport
   }, null, 2)}\n`, 'utf8');
   writeFileSync(join(directory, 'planned-files.json'),
     `${JSON.stringify({plannedFiles: result.stage1.plannedFiles}, null, 2)}\n`, 'utf8');
@@ -366,7 +430,7 @@ export function writeReviewArtifacts(result, directory) {
 export async function runCollector({
   environment = process.env,
   request = fetch,
-  nowMs = Date.now()
+  nowMs
 } = {}) {
   let eventInputs = {};
   if (environment.GITHUB_EVENT_PATH) {
@@ -381,8 +445,8 @@ export async function runCollector({
     ...options,
     headers: {
       ...options.headers,
-      ...(environment.GITHUB_TOKEN
-        ? {authorization: `Bearer ${environment.GITHUB_TOKEN}`}
+      ...(environment.TARGET_REPOSITORY_READ_TOKEN
+        ? {authorization: `Bearer ${environment.TARGET_REPOSITORY_READ_TOKEN}`}
         : {}),
       'user-agent': 'softwarefactory-onboarding-collector'
     }
@@ -393,15 +457,16 @@ export async function runCollector({
       environment.TARGET_REPOSITORY_ID ?? eventInputs.target_repository_id
     ),
     request: authenticatedRequest,
-    nowMs
+    nowMs: nowMs ?? Date.now()
   });
+  const evaluationNowMs = nowMs ?? Date.now();
   const result = evaluateCollectedOnboarding({
     collected,
     evidenceJson: environment.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE ?? '',
     pinnedFactorySha:
       environment.PINNED_FACTORY_SHA ?? eventInputs.pinned_factory_sha,
     stackProfile: environment.STACK_PROFILE ?? eventInputs.stack_profile,
-    nowMs
+    nowMs: evaluationNowMs
   });
   const directory = join(environment.RUNNER_TEMP ?? '.', 'softwarefactory-onboarding-review');
   const ready = writeReviewArtifacts(result, directory);
