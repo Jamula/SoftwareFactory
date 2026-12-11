@@ -2385,6 +2385,11 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
       '"compiler_version":"v0.0.0"', 'PINNED_RELEASE_MISMATCH'],
     ['trigger', /\non:\n  workflow_dispatch:/,
       '\non:\n  push:\n  workflow_dispatch:', 'TRIGGER_PARITY_MISMATCH'],
+    ['commented trigger continuation',
+      '# Jobs receive only their explicitly declared permissions.',
+      '# Jobs receive only their explicitly declared permissions.\n' +
+        '  push:\n    branches: [main]',
+      'TRIGGER_PARITY_MISMATCH'],
     ['required job', '\n  stage-0-evaluate:\n',
       '\n  stage-0-evaluate-tampered:\n', 'ONBOARDING_REQUIRED_JOB_MISSING'],
     ['activation permission', '      actions: read # Read workflow runs and artifacts for workflow context.',

@@ -1447,9 +1447,10 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
       frontmatter['safe-outputs']?.['report-failed-jobs'] !== false) {
     return deny('ONBOARDING_FRONTMATTER_POLICY_INVALID');
   }
-  const triggers = lock.match(/\non:\n([\s\S]*?)\n(?=[a-z][a-z0-9-]*:|# Jobs)/);
-  if (!triggers || !/^  workflow_dispatch:\n/.test(triggers[1]) ||
-      /(?:^|\n)  (?!workflow_dispatch:)[a-z0-9_-]+:/i.test(triggers[1])) {
+  const lockDoc = parseOnboardingLock(lock);
+  if (lockDoc === null || !isMapObject(lockDoc.on) ||
+      Object.keys(lockDoc.on).length !== 1 ||
+      !Object.hasOwn(lockDoc.on, 'workflow_dispatch')) {
     return deny('TRIGGER_PARITY_MISMATCH');
   }
   const jobIds = [
@@ -1558,8 +1559,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
   if (!/needs\.agent\.result != 'skipped'/.test(lock)) {
     return deny('ONBOARDING_SKIPPED_AGENT_GATE_INVALID');
   }
-  const lockDoc = parseOnboardingLock(lock);
-  if (lockDoc === null || !isMapObject(lockDoc.on) || !isMapObject(lockDoc.jobs) ||
+  if (!isMapObject(lockDoc.jobs) ||
       !isMapObject(lockDoc.permissions) || Object.keys(lockDoc.permissions).length !== 0) {
     return deny('INVALID_LOCK_YAML');
   }
