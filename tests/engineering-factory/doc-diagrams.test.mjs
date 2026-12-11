@@ -196,6 +196,13 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (l
         'RAW_MERMAID_FENCE_PRESENT:docs/guide.md'
       );
     }
+    for (const adversarialNonFence of [`*${'\t\t*'.repeat(12)}x`, `0)${'\t\t0)'.repeat(12)}x`]) {
+      assert.equal(
+        RAW_MERMAID_FENCE_RE.test(adversarialNonFence),
+        false,
+        `unexpected Mermaid match for adversarial prefix: ${JSON.stringify(adversarialNonFence)}`
+      );
+    }
 
     // Broken relative SVG links (both bare and with optional Markdown titles / angle brackets) fail closed
     for (const brokenEmbed of [
