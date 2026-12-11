@@ -1,9 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile as execFileCb } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import {
   ATTENTION_ISSUE_LABEL_PATTERN,
@@ -57,6 +69,7 @@ import {
   sortMilestones,
   summarizeSnapshot,
   validateIntervalSeconds,
+  verifyWindowsSecurity,
 } from "../../tools/engineering-factory/factory-board.mjs";
 import {
   CANVAS_DESCRIPTION,
@@ -4006,7 +4019,398 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(built.files.length, 4);
     for (const filePath of built.files) {
       assert.equal(existsSync(filePath), true);
+      if (process.platform !== "win32") {
+        assert.equal(statSync(filePath).mode & 0o777, 0o644 & ~process.umask());
+      }
     }
+
+    if (process.platform !== "win32") {
+      chmodSync(join(outDir, "snapshot.json"), 0o600);
+    }
+    const snapshotIdentity = statSync(join(outDir, "snapshot.json"));
+    buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 45 });
+    const rebuiltEnvelope = JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8"));
+    assert.equal(rebuiltEnvelope.config.intervalSeconds, 45);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(join(outDir, "snapshot.json")).mode & 0o777, 0o600);
+      const rebuiltIdentity = statSync(join(outDir, "snapshot.json"));
+      assert.equal(rebuiltIdentity.ino, snapshotIdentity.ino);
+      assert.equal(rebuiltIdentity.gid, snapshotIdentity.gid);
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: outDir,
+          intervalSeconds: 50,
+          statFile: (path) => {
+            const stat = lstatSync(path);
+            if (path === join(outDir, "snapshot.json")) {
+              Object.defineProperty(stat, "mode", {
+                value: (stat.mode & ~0o777) | 0o666,
+              });
+            }
+            return stat;
+          },
+        }),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: outDir,
+          intervalSeconds: 50,
+          statFile: (path) => {
+            const stat = lstatSync(path);
+            if (path === join(outDir, "snapshot.json")) {
+              Object.defineProperty(stat, "uid", { value: stat.uid + 1 });
+            }
+            return stat;
+          },
+        }),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.equal(
+        JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8")).config.intervalSeconds,
+        45,
+      );
+    }
+    const cyclicSnapshot = {};
+    cyclicSnapshot.self = cyclicSnapshot;
+    assert.throws(
+      () => buildStaticBoardPagesBundle({ outputDir: outDir, snapshot: cyclicSnapshot }),
+      /circular structure/i,
+    );
+    assert.equal(readdirSync(outDir).some((name) => name.startsWith(".sf-board-bundle-")), false);
+    if (process.platform !== "win32") {
+      const unsafeDir = mkdtempSync(join(tmpdir(), "sf-pages-unsafe-"));
+      try {
+        chmodSync(unsafeDir, 0o777);
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: unsafeDir }),
+          /UNSAFE_OUTPUT_DIR/,
+        );
+      } finally {
+        chmodSync(unsafeDir, 0o700);
+        rmSync(unsafeDir, { recursive: true, force: true });
+      }
+
+      const unsafeParent = mkdtempSync(join(tmpdir(), "sf-pages-unsafe-parent-"));
+      const unsafeChild = join(unsafeParent, "bundle");
+      try {
+        chmodSync(unsafeParent, 0o777);
+        mkdirSync(unsafeChild, { mode: 0o700 });
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: unsafeChild }),
+          /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+        );
+      } finally {
+        chmodSync(unsafeParent, 0o700);
+        rmSync(unsafeParent, { recursive: true, force: true });
+      }
+
+      const symlinkTargetDir = mkdtempSync(join(tmpdir(), "sf-pages-target-"));
+      const symlinkDir = join(tmpdir(), `sf-pages-link-${process.pid}-${Date.now()}`);
+      try {
+        fs.symlinkSync(symlinkTargetDir, symlinkDir, "dir");
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: symlinkDir }),
+          /UNSAFE_OUTPUT_DIR/,
+        );
+      } finally {
+        rmSync(symlinkDir, { force: true });
+        rmSync(symlinkTargetDir, { recursive: true, force: true });
+      }
+
+      const aliasTargetDir = mkdtempSync(join(tmpdir(), "sf-pages-alias-target-"));
+      const nestedAliasParent = mkdtempSync(
+        join(tmpdir(), "sf-pages-nested-alias-parent-"),
+      );
+      const nestedAliasDir = join(nestedAliasParent, "alias");
+      const relativeAliasParent = join(aliasTargetDir, "relative-alias-parent");
+      const relativeTargetDir = join(aliasTargetDir, "relative-target");
+      const relativeAliasDir = join(relativeAliasParent, "relative-alias");
+      const relativeParentAliasDir = join(nestedAliasParent, "relative-parent-alias");
+      const reusedAliasParent = join(aliasTargetDir, "reused-alias-parent");
+      const reusedAliasDir = join(reusedAliasParent, "reused-alias");
+      const reusedOuterAliasDir = join(nestedAliasParent, "reused-outer-alias");
+      const aliasDir = join(tmpdir(), `sf-pages-alias-${process.pid}-${Date.now()}`);
+      try {
+        mkdirSync(join(aliasTargetDir, "bundle"), { mode: 0o755 });
+        mkdirSync(join(relativeTargetDir, "bundle"), { recursive: true, mode: 0o755 });
+        mkdirSync(relativeAliasParent, { mode: 0o755 });
+        mkdirSync(reusedAliasParent, { mode: 0o755 });
+        fs.symlinkSync(aliasTargetDir, nestedAliasDir, "dir");
+        fs.symlinkSync(nestedAliasDir, aliasDir, "dir");
+        fs.symlinkSync(relative(dirname(relativeAliasDir), relativeTargetDir), relativeAliasDir, "dir");
+        fs.symlinkSync(relativeAliasParent, relativeParentAliasDir, "dir");
+        fs.symlinkSync(nestedAliasDir, reusedAliasDir, "dir");
+        fs.symlinkSync(join(nestedAliasDir, "reused-alias-parent"), reusedOuterAliasDir, "dir");
+        buildStaticBoardPagesBundle({ outputDir: join(aliasDir, "bundle") });
+        buildStaticBoardPagesBundle({
+          outputDir: join(relativeParentAliasDir, "relative-alias", "bundle"),
+        });
+        buildStaticBoardPagesBundle({
+          outputDir: join(reusedOuterAliasDir, "reused-alias", "bundle"),
+        });
+        const cyclicAliasA = join(nestedAliasParent, "cyclic-alias-a");
+        const cyclicAliasB = join(nestedAliasParent, "cyclic-alias-b");
+        fs.symlinkSync(cyclicAliasB, cyclicAliasA, "dir");
+        fs.symlinkSync(cyclicAliasA, cyclicAliasB, "dir");
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: join(cyclicAliasA, "bundle") }),
+          /ELOOP/,
+        );
+        const nestedAliasUid = lstatSync(nestedAliasDir).uid;
+        assert.throws(
+          () => buildStaticBoardPagesBundle({
+            outputDir: join(aliasDir, "bundle"),
+            statDirectory: (path) => {
+              const stat = lstatSync(path);
+              if (path === nestedAliasDir) {
+                Object.defineProperty(stat, "uid", { value: nestedAliasUid + 1 });
+              }
+              return stat;
+            },
+            getEffectiveUid: () => nestedAliasUid,
+          }),
+          /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+        );
+        assert.throws(
+          () => buildStaticBoardPagesBundle({
+            outputDir: join(aliasDir, "bundle"),
+            statDirectory: (path) => {
+              const stat = lstatSync(path);
+              if (path === nestedAliasParent) {
+                Object.defineProperty(stat, "mode", {
+                  value: (stat.mode & ~0o777) | 0o777,
+                });
+              }
+              return stat;
+            },
+            getEffectiveUid: () => nestedAliasUid,
+          }),
+          /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+        );
+      } finally {
+        rmSync(aliasDir, { force: true });
+        rmSync(nestedAliasParent, { recursive: true, force: true });
+        rmSync(aliasTargetDir, { recursive: true, force: true });
+      }
+
+      const symlinkFileDir = mkdtempSync(join(tmpdir(), "sf-pages-file-link-"));
+      try {
+        fs.writeFileSync(join(symlinkFileDir, "target.json"), "{}", "utf8");
+        fs.symlinkSync("target.json", join(symlinkFileDir, "snapshot.json"));
+        assert.throws(
+          () => buildStaticBoardPagesBundle({ outputDir: symlinkFileDir }),
+          /UNSAFE_OUTPUT_FILE/,
+        );
+      } finally {
+        rmSync(symlinkFileDir, { recursive: true, force: true });
+      }
+
+      const freshParent = mkdtempSync(join(tmpdir(), "sf-pages-fresh-parent-"));
+      try {
+        const oldUmask = process.umask(0o002);
+        try {
+          const freshOutput = join(freshParent, "bundle");
+          buildStaticBoardPagesBundle({ outputDir: freshOutput });
+          assert.equal(statSync(freshOutput).mode & 0o777, 0o755);
+        } finally {
+          process.umask(oldUmask);
+        }
+      } finally {
+        rmSync(freshParent, { recursive: true, force: true });
+      }
+    }
+
+    if (process.platform !== "win32") {
+      const trustedOutputUid = statSync(outDir).uid;
+      const trustedParent = dirname(realpathSync.native(outDir));
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: outDir,
+          statDirectory: (path) => {
+            const stat = lstatSync(path);
+            if (path === trustedParent) {
+              Object.defineProperty(stat, "uid", { value: trustedOutputUid + 1 });
+            }
+            return stat;
+          },
+          getEffectiveUid: () => trustedOutputUid,
+        }),
+        /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+      );
+    }
+
+    const simulatedWindowsCalls = [];
+    const simulatedWindowsDir = mkdtempSync(join(tmpdir(), "sf-pages-win-sim-"));
+    try {
+      buildStaticBoardPagesBundle({
+        outputDir: simulatedWindowsDir,
+        platform: "win32",
+        windowsSecurityRunner: (paths, operation) => {
+          simulatedWindowsCalls.push({ paths, operation });
+          if (operation === "private-staging") mkdirSync(paths[0], { recursive: false });
+        },
+      });
+      assert.ok(simulatedWindowsCalls.some(call => call.operation === "trusted-directory"));
+      assert.ok(simulatedWindowsCalls.some(call => call.operation === "trusted-ancestor"));
+      assert.ok(simulatedWindowsCalls.some(call => call.operation === "private-staging"));
+      assert.equal(
+        simulatedWindowsCalls.filter(call => call.operation === "inherit-file").length,
+        4,
+      );
+      buildStaticBoardPagesBundle({
+        outputDir: simulatedWindowsDir,
+        intervalSeconds: 45,
+        platform: "win32",
+        windowsSecurityRunner: (paths, operation) => {
+          simulatedWindowsCalls.push({ paths, operation });
+          if (operation === "private-staging") mkdirSync(paths[0], { recursive: false });
+        },
+      });
+      const existingFileCalls = simulatedWindowsCalls.filter(
+        call => call.operation === "trusted-existing-file",
+      );
+      assert.equal(existingFileCalls.length, 1);
+      assert.equal(existingFileCalls[0].paths.length, 4);
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: simulatedWindowsDir,
+          platform: "win32",
+          windowsSecurityRunner: (_paths, operation) => {
+            if (operation === "trusted-existing-file") {
+              throw new Error("existing file denied");
+            }
+          },
+        }),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.throws(
+        () => verifyWindowsSecurity(
+          [simulatedWindowsDir],
+          "private-staging",
+          {
+            platform: "win32",
+            runner: () => { throw new Error("spawn failed"); },
+          },
+        ),
+        /UNSAFE_STAGING_DIR/,
+      );
+      assert.throws(
+        () => verifyWindowsSecurity(
+          [simulatedWindowsDir],
+          "trusted-ancestor",
+          {
+            platform: "win32",
+            runner: () => { throw new Error("ancestor denied"); },
+          },
+        ),
+        /UNSAFE_OUTPUT_DIR_ANCESTOR/,
+      );
+      assert.throws(
+        () => verifyWindowsSecurity(
+          [join(simulatedWindowsDir, "snapshot.json")],
+          "inherit-file",
+          {
+            platform: "win32",
+            runner: () => { throw new Error("file denied"); },
+          },
+        ),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.throws(
+        () => verifyWindowsSecurity(
+          [join(simulatedWindowsDir, "snapshot.json")],
+          "trusted-existing-file",
+          {
+            platform: "win32",
+            runner: () => { throw new Error("existing file denied"); },
+          },
+        ),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+    } finally {
+      rmSync(simulatedWindowsDir, { recursive: true, force: true });
+    }
+
+    const failedInheritanceDir = mkdtempSync(join(tmpdir(), "sf-pages-inherit-fail-"));
+    try {
+      assert.throws(
+        () => buildStaticBoardPagesBundle({
+          outputDir: failedInheritanceDir,
+          platform: "win32",
+          windowsSecurityRunner: (paths, operation) => {
+            if (operation === "private-staging") {
+              mkdirSync(paths[0], { recursive: false });
+            } else if (operation === "inherit-file") {
+              throw new Error("inherit denied");
+            }
+          },
+        }),
+        /UNSAFE_OUTPUT_FILE/,
+      );
+      assert.equal(existsSync(join(failedInheritanceDir, "index.html")), false);
+      assert.equal(
+        readdirSync(failedInheritanceDir).some(name => name.startsWith(".sf-board-bundle-")),
+        false,
+      );
+    } finally {
+      rmSync(failedInheritanceDir, { recursive: true, force: true });
+    }
+
+    const originalWriteFile = fs.writeFileSync;
+    let stagedWrites = 0;
+    try {
+      fs.writeFileSync = (target, ...args) => {
+        if (typeof target === "string" && target.includes(".sf-board-bundle-")) {
+          stagedWrites += 1;
+        }
+        return originalWriteFile(target, ...args);
+      };
+      syncBuiltinESMExports();
+      buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 30 });
+      assert.equal(stagedWrites, 0);
+    } finally {
+      fs.writeFileSync = originalWriteFile;
+      syncBuiltinESMExports();
+    }
+
+    const racedDir = mkdtempSync(join(tmpdir(), "sf-pages-race-"));
+    const originalLink = fs.linkSync;
+    try {
+      fs.linkSync = (stagedPath, destination) => {
+        fs.writeFileSync(destination, "concurrent", { flag: "wx", mode: 0o600 });
+        return originalLink(stagedPath, destination);
+      };
+      syncBuiltinESMExports();
+      assert.throws(
+        () => buildStaticBoardPagesBundle({ outputDir: racedDir }),
+        /EEXIST/,
+      );
+      assert.equal(readFileSync(join(racedDir, "index.html"), "utf8"), "concurrent");
+      if (process.platform !== "win32") {
+        assert.equal(statSync(join(racedDir, "index.html")).mode & 0o777, 0o600);
+      }
+    } finally {
+      fs.linkSync = originalLink;
+      syncBuiltinESMExports();
+      rmSync(racedDir, { recursive: true, force: true });
+    }
+
+    const originalIndex = readFileSync(join(outDir, "index.html"), "utf8");
+    const originalWriteFileSync = fs.writeFileSync;
+    try {
+      fs.writeFileSync = (target, ...args) => {
+        if (typeof target === "number") throw new Error("publish failed");
+        return originalWriteFileSync(target, ...args);
+      };
+      syncBuiltinESMExports();
+      assert.throws(() => buildStaticBoardPagesBundle({ outputDir: outDir }), /publish failed/);
+      assert.equal(readFileSync(join(outDir, "index.html"), "utf8"), originalIndex);
+    } finally {
+      fs.writeFileSync = originalWriteFileSync;
+      syncBuiltinESMExports();
+    }
+    buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 30 });
 
     const html = readFileSync(join(outDir, "index.html"), "utf8");
     assert.match(html, /http-equiv="Content-Security-Policy"/);
@@ -7373,7 +7777,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   assert.match(uiEls.get("attention-wrap").innerHTML, /Live GitHub metadata unavailable/);
 
   // Verify static GitHub Pages client.mjs bundle AND loopback Canvas /client.mjs both execute computeBoardAttentionSummary cleanly
-  const pagesDir = mkdtempSync(join(process.cwd(), ".sf-attention-pages-"));
+  const pagesDir = mkdtempSync(join(tmpdir(), ".sf-attention-pages-"));
   try {
     buildStaticBoardPagesBundle({ outputDir: pagesDir, snapshot: clearSnap });
     const pagesClientJs = readFileSync(join(pagesDir, "client.mjs"), "utf8");

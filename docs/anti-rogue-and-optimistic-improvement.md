@@ -276,8 +276,9 @@ therefore always emits the explicit unauthenticated status above.
 - **Pull-only GitHub-hosted Actions artifact transport:** Consumer repositories never push
   telemetry to `Jamula/SoftwareFactory` and never hold cross-repository write tokens or shared
   secrets. Consumer-owned workflows invoke SHA-pinned `reusable-kpi-telemetry.yml@<40-hex-sha>`
-  with caller permissions `contents: read`, `issues: read`, `pull-requests: read`, and
-  `checks: read`; the reusable workflow checks out with `persist-credentials: false`. They run
+  with caller permissions `contents: read`, `actions: read`, `issues: read`,
+  `pull-requests: read`, and `checks: read`; the reusable workflow checks out with
+  `persist-credentials: false`. They run
   in the caller repository's own GitHub-hosted runner context and emit sanitized `<= 64 KiB`
   JSON receipt artifacts strictly to the consumer's own Actions storage.
   `Jamula/SoftwareFactory` runs on supported GitHub-hosted Actions runners (never a personal

@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {
   ALLOWED_TELEMETRY_LEARNING_CATEGORIES,
@@ -1412,6 +1413,7 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     assert.match(wf, /technical availability dependency/, name);
     assert.match(wf, /\non:\n  workflow_call:\n/, name);
     assert.match(wf, /\npermissions:\n  contents: read\n/, name);
+    assert.equal([...wf.matchAll(/^ +actions: read$/gm)].length, 2, `${name} must grant actions: read at workflow and job scope`);
     assert.doesNotMatch(wf, /:\s*write\b/, `${name} must not declare any write permission`);
     assert.match(wf, /enabled:\n[\s\S]*?default: false/, `${name} must default enabled to false`);
     assert.match(wf, /repository: Jamula\/SoftwareFactory/, name);
@@ -1436,16 +1438,58 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
       /test "\$FACTORY_REF" = "\$JOB_WORKFLOW_SHA"/,
       `${name} must bind factory_ref to the executed called workflow`
     );
-    assert.match(
-      wf,
-      /ref: \$\{\{ job\.workflow_sha \}\}/,
-      `${name} must check out the executed called-workflow revision`
+    assert.doesNotMatch(wf, /github\.job_workflow_sha/, name);
+    assert.ok(
+      wf.includes(`EXPECTED_WORKFLOW_PATH: Jamula/SoftwareFactory/.github/workflows/${name}`),
+      `${name} must resolve only its exact reusable workflow path`
     );
-    assert.doesNotMatch(
-      wf,
-      /ref: \$\{\{ inputs\.factory_ref \}\}/,
-      `${name} must not select executable source from caller input`
+    assert.match(wf, /gh api "repos\/\$REPO_SLUG\/actions\/runs\/\$RUN_ID" \|/, name);
+    const resolverMatch = wf.match(
+      /node --input-type=module -e '\n((?: {16}.*\n)+) {14}'/
     );
+    assert.ok(resolverMatch, `${name} must embed one deterministic Node resolver`);
+    const resolverSource = resolverMatch[1].replace(/^ {16}/gm, '');
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    const expectedPath = `Jamula/SoftwareFactory/.github/workflows/${name}`;
+    const runResolver = input => {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', resolverSource], {
+        input: typeof input === 'string' ? input : JSON.stringify(input),
+        encoding: 'utf8',
+        env: {...process.env, EXPECTED_WORKFLOW_PATH: expectedPath}
+      });
+      assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+      return result.stdout;
+    };
+    assert.equal(
+      runResolver({
+        referenced_workflows: [{path: `${expectedPath}@${sha}`, sha}]
+      }),
+      sha
+    );
+    for (const rejected of [
+      {
+        referenced_workflows: [
+          {path: `${expectedPath}@main`, sha},
+          {path: `${expectedPath}@${sha}`, sha}
+        ]
+      },
+      {
+        referenced_workflows: [
+          {path: `${expectedPath}@${sha}`, sha},
+          {path: `${expectedPath}@${sha}`, sha}
+        ]
+      },
+      {referenced_workflows: [{path: `${expectedPath}@bad`, sha: 'bad'}]},
+      {referenced_workflows: []},
+      {referenced_workflows: null},
+      '{'
+    ]) {
+      assert.equal(runResolver(rejected), '', `${name} must reject ${JSON.stringify(rejected)}`);
+    }
+    assert.match(wf, /test "\$FACTORY_REF" = "\$FACTORY_WORKFLOW_SHA"/, name);
+    assert.match(wf, /printf 'sha=%s\\n' "\$FACTORY_WORKFLOW_SHA" >> "\$GITHUB_OUTPUT"/, name);
+    assert.match(wf, /ref: \$\{\{ steps\.resolve_factory_ref\.outputs\.sha \}\}/, name);
+    assert.doesNotMatch(wf, /ref: \$\{\{ inputs\.factory_ref \}\}/, name);
     assert.match(wf, /test "\$\(git -C softwarefactory rev-parse HEAD\)" = "\$FACTORY_REF"/, name);
     assert.match(wf, /\?ref=\$\{defaultBranchOid\}/, `${name} must read policy at immutable defaultBranchOid`);
     assert.match(wf, /DISABLED_BY_POLICY/, name);

@@ -90,7 +90,7 @@ export function wrapText(text, maxPixelWidth, fontSize) {
 }
 
 export const RAW_MERMAID_FENCE_RE =
-  /^(?:[ \t>]|[-+*][ \t]|\d+[.)][ \t])*(?:`{3,}|~{3,})[ \t]*mermaid(?:\b|\{|$)/im;
+  /^[ \t>]*(?:(?:[-+*]|\d+[.)])[ \t][> \t]*)*(?:`{3,}|~{3,})[ \t]*mermaid(?:\b|\{|$)/im;
 export const MIN_PHONE_VIEWPORT_PX = 375;
 export const MIN_EFFECTIVE_MOBILE_CSS_PX = 8.0;
 

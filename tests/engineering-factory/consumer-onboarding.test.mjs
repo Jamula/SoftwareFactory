@@ -2833,6 +2833,7 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
       `uses: Jamula/SoftwareFactory/\\.github/workflows/reusable-automode-enqueue\\.yml@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*policy_path: \\.github/softwarefactory-policy\\.json[\\s\\S]*enabled: false`
     )
   );
+  assert.match(automodeCaller, /\n  actions: read\n/);
   assert.doesNotMatch(automodeCaller, /:\s*write\b/);
 
   const kpiCaller = byPath.get('.github/workflows/softwarefactory-kpi-telemetry.yml');
@@ -2842,6 +2843,7 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
       `uses: Jamula/SoftwareFactory/\\.github/workflows/reusable-kpi-telemetry\\.yml@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*enabled: false[\\s\\S]*share_with_software_factory: false`
     )
   );
+  assert.match(kpiCaller, /\n  actions: read\n/);
   assert.doesNotMatch(kpiCaller, /:\s*write\b/);
 
   const boardCaller = byPath.get('.github/workflows/softwarefactory-board-pages.yml');
@@ -2851,6 +2853,7 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
       `uses: Jamula/SoftwareFactory/\\.github/workflows/reusable-board-pages\\.yml@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}[\\s\\S]*enabled: false`
     )
   );
+  assert.match(boardCaller, /\n  actions: read\n/);
   assert.doesNotMatch(boardCaller, /pages:\s*write|:\s*write\b/);
 
   const mcpClientConfig = JSON.parse(byPath.get('.vscode/mcp.json'));
