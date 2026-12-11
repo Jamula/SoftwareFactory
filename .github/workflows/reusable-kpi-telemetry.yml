@@ -84,6 +84,7 @@ jobs:
         env:
           FACTORY_REF: ${{ inputs.factory_ref }}
           JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
           JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
           POLICY_PATH: ${{ inputs.policy_path }}
           WINDOW_DAYS: ${{ inputs.window_days }}
@@ -93,6 +94,7 @@ jobs:
           set -euo pipefail
           [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
           test "$JOB_WORKFLOW_REPOSITORY" = "Jamula/SoftwareFactory"
+          test "$JOB_WORKFLOW_REF" = "Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml@$FACTORY_REF"
           test "$FACTORY_REF" = "$JOB_WORKFLOW_SHA"
           [[ "$POLICY_PATH" =~ ^[A-Za-z0-9_./-]{1,240}$ ]]
           [[ "$POLICY_PATH" != /* && "$POLICY_PATH" != */ && "$POLICY_PATH" != *..* && "$POLICY_PATH" != *//* ]]
@@ -159,6 +161,7 @@ jobs:
           REPO_SLUG: ${{ github.repository }}
           REPO_ID: ${{ github.repository_id }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           FACTORY_REF: ${{ inputs.factory_ref }}
           POLICY_PATH: ${{ inputs.policy_path }}
           CALLER_ENABLED: ${{ inputs.enabled }}
@@ -174,7 +177,7 @@ jobs:
           mkdir -p "$RECEIPT_DIR"
           node --input-type=module <<'EOF'
           import {execFileSync} from 'node:child_process';
-          import {randomBytes} from 'node:crypto';
+          import {createHash} from 'node:crypto';
           import {appendFileSync, writeFileSync} from 'node:fs';
           import {join} from 'node:path';
           import {
@@ -191,7 +194,8 @@ jobs:
 
           const repoSlug = String(process.env.REPO_SLUG ?? '');
           const repoId = Number.parseInt(String(process.env.REPO_ID ?? '0'), 10);
-          const runId = String(process.env.RUN_ID ?? '0').replace(/[^0-9]/g, '').slice(0, 20) || '0';
+          const runId = String(process.env.RUN_ID ?? '');
+          const runAttempt = Number.parseInt(String(process.env.RUN_ATTEMPT ?? '0'), 10);
           const factoryRef = String(process.env.FACTORY_REF ?? '');
           const policyPath = String(process.env.POLICY_PATH ?? '');
           const callerEnabled = String(process.env.CALLER_ENABLED ?? 'false') === 'true';
@@ -201,6 +205,8 @@ jobs:
           const killSwitchEnv = String(process.env.KILL_SWITCH ?? '').toLowerCase() === 'true';
           const receiptPath = join(String(process.env.RECEIPT_DIR), 'kpi-telemetry-receipt.json');
           if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug) || !Number.isSafeInteger(repoId) || repoId <= 0 ||
+              !/^[1-9]\d{0,19}$/.test(runId) || !Number.isSafeInteger(Number(runId)) ||
+              !Number.isSafeInteger(runAttempt) || runAttempt <= 0 ||
               !/^[0-9a-f]{40}$/.test(factoryRef) || !isSafeRepoRelativePath(policyPath) ||
               !Number.isSafeInteger(windowDays) || windowDays < 1 || windowDays > 90 ||
               !/^(onboarding|m01|m02|m03|m04|m05|consumer-custom)$/.test(milestoneBucket)) {
@@ -264,7 +270,11 @@ jobs:
             process.exit(0);
           }
 
-          const nowMs = Date.now();
+          const runMeta = ghJson(['api', `repos/${owner}/${name}/actions/runs/${runId}`]);
+          const nowMs = Date.parse(String(runMeta?.run_started_at ?? ''));
+          if (String(runMeta?.id) !== runId || runMeta?.run_attempt !== runAttempt || !Number.isFinite(nowMs)) {
+            throw new Error('TELEMETRY_RUN_METADATA_INVALID');
+          }
           const fromMs = nowMs - windowDays * 86_400_000;
           const cohort = `rolling-${windowDays}d`;
 
@@ -312,12 +322,17 @@ jobs:
             ];
             if (prCursor !== null) qArgs.push('-f', `cursor=${prCursor}`);
             const conn = ghJson(qArgs)?.data?.repository?.pullRequests;
-            const nodes = Array.isArray(conn?.nodes) ? conn.nodes.filter(Boolean) : null;
-            if (nodes === null) throw new Error('TELEMETRY_PR_QUERY_INCOMPLETE');
+            const nodes = Array.isArray(conn?.nodes) ? conn.nodes : null;
+            if (nodes === null || nodes.some(node => node === null || typeof node !== 'object') ||
+                typeof conn?.pageInfo?.hasNextPage !== 'boolean' ||
+                (conn.pageInfo.hasNextPage && typeof conn.pageInfo.endCursor !== 'string')) {
+              throw new Error('TELEMETRY_PR_QUERY_INCOMPLETE');
+            }
             mergedPrNodes.push(...nodes);
-            const oldestUpdatedMs = nodes.length > 0 ? Date.parse(String(nodes[nodes.length - 1]?.updatedAt ?? '')) : -1;
-            const windowExhausted = nodes.length === 0 || (Number.isFinite(oldestUpdatedMs) && oldestUpdatedMs < fromMs);
-            if (!conn?.pageInfo?.hasNextPage || windowExhausted) break;
+            const oldestUpdatedMs = nodes.length > 0 ? Date.parse(String(nodes.at(-1)?.updatedAt ?? '')) : -1;
+            if (nodes.length > 0 && !Number.isFinite(oldestUpdatedMs)) throw new Error('TELEMETRY_PR_TIMESTAMP_INVALID');
+            const windowExhausted = nodes.length === 0 || oldestUpdatedMs < fromMs;
+            if (!conn.pageInfo.hasNextPage || windowExhausted) break;
             if (page === 9) throw new Error('TELEMETRY_PR_WINDOW_TRUNCATED');
             prCursor = conn.pageInfo.endCursor;
           }
@@ -333,12 +348,17 @@ jobs:
             ];
             if (issueCursor !== null) qArgs.push('-f', `cursor=${issueCursor}`);
             const conn = ghJson(qArgs)?.data?.repository?.issues;
-            const nodes = Array.isArray(conn?.nodes) ? conn.nodes.filter(Boolean) : null;
-            if (nodes === null) throw new Error('TELEMETRY_ISSUE_QUERY_INCOMPLETE');
+            const nodes = Array.isArray(conn?.nodes) ? conn.nodes : null;
+            if (nodes === null || nodes.some(node => node === null || typeof node !== 'object') ||
+                typeof conn?.pageInfo?.hasNextPage !== 'boolean' ||
+                (conn.pageInfo.hasNextPage && typeof conn.pageInfo.endCursor !== 'string')) {
+              throw new Error('TELEMETRY_ISSUE_QUERY_INCOMPLETE');
+            }
             closedIssueNodes.push(...nodes);
-            const oldestUpdatedMs = nodes.length > 0 ? Date.parse(String(nodes[nodes.length - 1]?.updatedAt ?? '')) : -1;
-            const windowExhausted = nodes.length === 0 || (Number.isFinite(oldestUpdatedMs) && oldestUpdatedMs < fromMs);
-            if (!conn?.pageInfo?.hasNextPage || windowExhausted) break;
+            const oldestUpdatedMs = nodes.length > 0 ? Date.parse(String(nodes.at(-1)?.updatedAt ?? '')) : -1;
+            if (nodes.length > 0 && !Number.isFinite(oldestUpdatedMs)) throw new Error('TELEMETRY_ISSUE_TIMESTAMP_INVALID');
+            const windowExhausted = nodes.length === 0 || oldestUpdatedMs < fromMs;
+            if (!conn.pageInfo.hasNextPage || windowExhausted) break;
             if (page === 9) throw new Error('TELEMETRY_ISSUE_WINDOW_TRUNCATED');
             issueCursor = conn.pageInfo.endCursor;
           }
@@ -349,19 +369,21 @@ jobs:
             const createdMs = Date.parse(String(pr?.createdAt ?? ''));
             const mergedMs = Date.parse(String(pr?.mergedAt ?? ''));
             const mergeOid = String(pr?.mergeCommit?.oid ?? '');
-            if (!Number.isFinite(createdMs) || !Number.isFinite(mergedMs) || mergedMs < createdMs || mergedMs < fromMs || mergedMs >= nowMs) {
-              continue;
+            const number = Number(pr?.number);
+            if (!Number.isSafeInteger(number) || number <= 0 || !Number.isFinite(createdMs) ||
+                !Number.isFinite(mergedMs) || mergedMs < createdMs || !/^[0-9a-f]{40}$/.test(mergeOid)) {
+              throw new Error('TELEMETRY_PR_RECORD_INVALID');
             }
-            proxyRecords.push({
-              id: `pr-${Number(pr.number)}`,
-              repositoryId: policy.repositoryId,
-              cohort,
-              sourceKind: 'historical-proxy',
-              observedMs: mergedMs,
-              metric: 'pr-created-to-merge',
-              durationMs: mergedMs - createdMs
-            });
-            if (/^[0-9a-f]{40}$/.test(mergeOid)) {
+            if (mergedMs >= fromMs && mergedMs < nowMs) {
+              proxyRecords.push({
+                id: `pr-${number}`,
+                repositoryId: policy.repositoryId,
+                cohort,
+                sourceKind: 'historical-proxy',
+                observedMs: mergedMs,
+                metric: 'pr-created-to-merge',
+                durationMs: mergedMs - createdMs
+              });
               stageLatencies.push(decomposeCandidateLatency({
                 source: 'github-hosted',
                 head: mergeOid,
@@ -380,18 +402,22 @@ jobs:
           for (const issue of closedIssueNodes) {
             const createdMs = Date.parse(String(issue?.createdAt ?? ''));
             const closedMs = Date.parse(String(issue?.closedAt ?? ''));
-            if (!Number.isFinite(createdMs) || !Number.isFinite(closedMs) || closedMs < createdMs || closedMs < fromMs || closedMs >= nowMs) {
-              continue;
+            const number = Number(issue?.number);
+            if (!Number.isSafeInteger(number) || number <= 0 || !Number.isFinite(createdMs) ||
+                !Number.isFinite(closedMs) || closedMs < createdMs) {
+              throw new Error('TELEMETRY_ISSUE_RECORD_INVALID');
             }
-            proxyRecords.push({
-              id: `issue-${Number(issue.number)}`,
-              repositoryId: policy.repositoryId,
-              cohort,
-              sourceKind: 'historical-proxy',
-              observedMs: closedMs,
-              metric: 'issue-created-to-close',
-              durationMs: closedMs - createdMs
-            });
+            if (closedMs >= fromMs && closedMs < nowMs) {
+              proxyRecords.push({
+                id: `issue-${number}`,
+                repositoryId: policy.repositoryId,
+                cohort,
+                sourceKind: 'historical-proxy',
+                observedMs: closedMs,
+                metric: 'issue-created-to-close',
+                durationMs: closedMs - createdMs
+              });
+            }
           }
 
           const scorecard = buildAiCreditAndAutonomyScorecard({
@@ -412,9 +438,16 @@ jobs:
 
           const mergedCount = scorecard.historicalProxySummary.prCreatedToMerge.sampleCount;
           const p50Ms = scorecard.historicalProxySummary.prCreatedToMerge.p50;
-          const traceId = randomBytes(16).toString('hex');
-          const spanId = randomBytes(8).toString('hex');
-          const receiptId = `rcpt-${policy.repositoryId}-${runId}`.slice(0, 64);
+          const correlation = createHash('sha256')
+            .update(`${policy.repositoryId}\0${runId}\0${runAttempt}\0${defaultBranchOid}\0${factoryRef}\0${nowMs}`)
+            .digest('hex');
+          const traceId = /^0{32}$/.test(correlation.slice(0, 32))
+            ? `1${'0'.repeat(31)}`
+            : correlation.slice(0, 32);
+          const spanId = /^0{16}$/.test(correlation.slice(32, 48))
+            ? `1${'0'.repeat(15)}`
+            : correlation.slice(32, 48);
+          const receiptId = `rcpt-${policy.repositoryId}-${runId}-${runAttempt}`.slice(0, 64);
           const executionReceipt = createExecutionReceipt({
             source: 'github-hosted',
             repositoryId: policy.repositoryId,
