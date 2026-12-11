@@ -24,3 +24,22 @@ concurrency:
 jobs:
   pinned-synthetic-replay:
     uses: Jamula/SoftwareFactory/.github/workflows/shadow-tests.yml@afc3d223f287b029db32672908097efc67a259c9
+  pinned-automode-policy-shadow:
+    uses: Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@e4f970140a047d2231da93d0417f4841b87ea589
+    with:
+      factory_ref: e4f970140a047d2231da93d0417f4841b87ea589
+      enabled: false
+      artifact_name: softwarefactory-reusable-automode-shadow-smoke
+  pinned-kpi-telemetry-shadow:
+    uses: Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml@e4f970140a047d2231da93d0417f4841b87ea589
+    with:
+      factory_ref: e4f970140a047d2231da93d0417f4841b87ea589
+      enabled: false
+      window_days: 1
+      artifact_name: softwarefactory-reusable-kpi-shadow-smoke
+  pinned-board-bundle-shadow:
+    uses: Jamula/SoftwareFactory/.github/workflows/reusable-board-pages.yml@e4f970140a047d2231da93d0417f4841b87ea589
+    with:
+      factory_ref: e4f970140a047d2231da93d0417f4841b87ea589
+      enabled: false
+      artifact_name: softwarefactory-reusable-board-shadow-smoke

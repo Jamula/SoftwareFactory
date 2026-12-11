@@ -116,7 +116,11 @@ while strictly isolating `sourceKind: "historical-proxy"` from
   `review-provider.mjs`), workflow, policy, security, or budget contracts (including
   `optimistic-improver.mjs`, `ai-credit-scorecard.mjs`, and ancestor directories such as
   `tools/engineering-factory`, `tools/engineering-coordinator`, `config`, `agents`, or
-  `.github`).
+  `.github`). The checked-in SoftwareFactory policy explicitly maps its protected
+  root control-plane files (`CODEOWNERS`, `SECURITY.md`, `apphost.cs`, `global.json`,
+  `package-lock.json`, and `package.json`) to the repository owner; this closes
+  `PATH_OWNERSHIP_UNKNOWN` without removing the required exact-head human approval
+  for protected paths.
 - **Matched Cohort Verification & Automatic Rollback (`verifyCohortImprovementOrRollback`):**
   Requires matching `repositoryId`, `cohortId`, `sourceKind: "verified-autonomous"`,
   `complete: true`, non-overlapping equal-duration windows (`beforeCohort.windowEndMs <=

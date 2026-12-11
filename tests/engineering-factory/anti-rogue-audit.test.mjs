@@ -1439,15 +1439,40 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
   const automodeWf = readFileSync(new URL('../../.github/workflows/reusable-automode-enqueue.yml', import.meta.url), 'utf8');
   assert.match(automodeWf, /previous_filename/);
   assert.match(automodeWf, /evaluateShadowPullRequestsForPolicy/);
+  assert.match(automodeWf, /CALLED_WORKFLOW_REF/);
+  assert.match(
+    automodeWf,
+    /Jamula\/SoftwareFactory\/\.github\/workflows\/reusable-automode-enqueue\.yml@\$FACTORY_REF/
+  );
 
   const kpiWf = readFileSync(new URL('../../.github/workflows/reusable-kpi-telemetry.yml', import.meta.url), 'utf8');
+  assert.match(kpiWf, /\n      actions: read\n/);
+  assert.match(kpiWf, /CALLED_WORKFLOW_REF/);
+  assert.match(
+    kpiWf,
+    /Jamula\/SoftwareFactory\/\.github\/workflows\/reusable-kpi-telemetry\.yml@\$FACTORY_REF/
+  );
   assert.match(kpiWf, /share_with_software_factory:\n[\s\S]*?default: false/);
   assert.match(kpiWf, /const learningConsentGranted = shareInput && policy\.telemetryLearning\.enabled === true;/);
   assert.match(kpiWf, /TELEMETRY_PR_WINDOW_TRUNCATED/);
   assert.match(kpiWf, /TELEMETRY_ISSUE_WINDOW_TRUNCATED/);
+  assert.match(kpiWf, /TELEMETRY_PR_RECORD_INVALID/);
+  assert.match(kpiWf, /TELEMETRY_ISSUE_RECORD_INVALID/);
+  assert.match(kpiWf, /TELEMETRY_RUN_METADATA_INVALID/);
+  assert.doesNotMatch(kpiWf, /Date\.now|randomBytes|\bcontinue;/);
   assert.match(kpiWf, /accountHardStopStatus: 'unknown'/);
   assert.doesNotMatch(kpiWf, /durationMs:\s*p50Ms/);
   assert.match(kpiWf, /billingAccountingStatus: 'unverified'/);
+
+  const replayWf = readFileSync(new URL('../../.github/workflows/reusable-replay-smoke.yml', import.meta.url), 'utf8');
+  for (const workflow of ['reusable-automode-enqueue', 'reusable-kpi-telemetry', 'reusable-board-pages']) {
+    assert.match(replayWf, new RegExp(`${workflow}\\.yml@e4f970140a047d2231da93d0417f4841b87ea589`));
+  }
+  assert.equal([...replayWf.matchAll(/enabled: false/g)].length, 3);
+
+  const dependabot = readFileSync(new URL('../../.github/dependabot.yml', import.meta.url), 'utf8');
+  assert.match(dependabot, /package-ecosystem: github-actions/);
+  assert.match(dependabot, /interval: weekly/);
   assert.match(kpiWf, /incrementalBilledUsdCents: null/);
   assert.match(kpiWf, /externalExportPerformed: false/);
 
