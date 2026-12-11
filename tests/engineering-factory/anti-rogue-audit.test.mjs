@@ -1416,6 +1416,36 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     assert.match(wf, /enabled:\n[\s\S]*?default: false/, `${name} must default enabled to false`);
     assert.match(wf, /repository: Jamula\/SoftwareFactory/, name);
     assert.match(wf, /persist-credentials: false/, name);
+    assert.match(
+      wf,
+      /JOB_WORKFLOW_REPOSITORY: \$\{\{ job\.workflow_repository \}\}/,
+      `${name} must capture called-workflow repository identity`
+    );
+    assert.match(
+      wf,
+      /JOB_WORKFLOW_SHA: \$\{\{ job\.workflow_sha \}\}/,
+      `${name} must capture called-workflow revision identity`
+    );
+    assert.match(
+      wf,
+      /test "\$JOB_WORKFLOW_REPOSITORY" = "Jamula\/SoftwareFactory"/,
+      `${name} must reject a foreign called workflow`
+    );
+    assert.match(
+      wf,
+      /test "\$FACTORY_REF" = "\$JOB_WORKFLOW_SHA"/,
+      `${name} must bind factory_ref to the executed called workflow`
+    );
+    assert.match(
+      wf,
+      /ref: \$\{\{ job\.workflow_sha \}\}/,
+      `${name} must check out the executed called-workflow revision`
+    );
+    assert.doesNotMatch(
+      wf,
+      /ref: \$\{\{ inputs\.factory_ref \}\}/,
+      `${name} must not select executable source from caller input`
+    );
     assert.match(wf, /test "\$\(git -C softwarefactory rev-parse HEAD\)" = "\$FACTORY_REF"/, name);
     assert.match(wf, /\?ref=\$\{defaultBranchOid\}/, `${name} must read policy at immutable defaultBranchOid`);
     assert.match(wf, /DISABLED_BY_POLICY/, name);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import {
   DOC_DIAGRAM_SPECS,
   MIN_EFFECTIVE_MOBILE_CSS_PX,
@@ -194,6 +195,18 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (l
       assert.equal(
         verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).reason,
         'RAW_MERMAID_FENCE_PRESENT:docs/guide.md'
+      );
+    }
+    for (const adversarialNonFence of [`*${'\t\t*'.repeat(24)}x`, `0)${'\t\t0)'.repeat(24)}x`]) {
+      const matched = runInNewContext(
+        'RAW_MERMAID_FENCE_RE.test(adversarialNonFence)',
+        { RAW_MERMAID_FENCE_RE, adversarialNonFence },
+        { timeout: 250 }
+      );
+      assert.equal(
+        matched,
+        false,
+        `unexpected Mermaid match for adversarial prefix: ${JSON.stringify(adversarialNonFence)}`
       );
     }
 
