@@ -67,6 +67,7 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
 });
 
 const MAX_EVIDENCE_AGE_MS = 300_000;
+const MAX_PRE_INFERENCE_ACCOUNTING_AGE_MS = 60_000;
 const MAX_STAGE1_CLOCK_SKEW_MS = 60_000;
 const MAX_SNAPSHOT_DEPTH = 16;
 const MAX_COVERAGE_REPORTS = 250;
@@ -1276,7 +1277,9 @@ export function evaluateGhAwPreInferenceAdmission(input) {
       evidence.schemaVersion !== AUTONOMOUS_ONBOARDING_CONTRACT_VERSION ||
       !exact(evidence.accounting, [
         'source', 'isEstimated', 'observedAtMs',
-        'remainingIncludedAiCredits', 'runAiCreditsRequired'
+        'remainingIncludedAiCredits', 'runAiCreditsRequired',
+        'reservedIncludedAiCredits', 'activeIncludedAiCredits',
+        'reservationId', 'reservationScope'
       ]) ||
       !exact(evidence.hardStopReceipt, [
         'receiptId', 'provider', 'includedOnly', 'overageDisabled',
@@ -1329,19 +1332,35 @@ export function evaluateGhAwPreInferenceAdmission(input) {
       !isFresh(
         evidence.accounting.observedAtMs,
         input.nowMs,
-        MAX_EVIDENCE_AGE_MS
+        MAX_PRE_INFERENCE_ACCOUNTING_AGE_MS
       ) ||
       !positive(evidence.accounting.remainingIncludedAiCredits) ||
       !positive(evidence.accounting.runAiCreditsRequired) ||
+      !nonNegative(evidence.accounting.reservedIncludedAiCredits) ||
+      !nonNegative(evidence.accounting.activeIncludedAiCredits) ||
+      !token(evidence.accounting.reservationId) ||
+      evidence.accounting.reservationScope !== evidence.billedAccountScope ||
       evidence.accounting.remainingIncludedAiCredits > MAX_CREDIT_COUNT ||
       evidence.accounting.runAiCreditsRequired > MAX_CREDIT_COUNT ||
       evidence.accounting.runAiCreditsRequired < MAX_ONBOARDING_RUN_AI_CREDITS ||
+      evidence.accounting.reservedIncludedAiCredits >
+        evidence.accounting.remainingIncludedAiCredits ||
+      evidence.accounting.activeIncludedAiCredits >
+        evidence.accounting.remainingIncludedAiCredits -
+          evidence.accounting.reservedIncludedAiCredits ||
       evidence.hardStopReceipt.billedAccountScope !== evidence.billedAccountScope ||
       !exactDataEqual(
         evidence.hardStopReceipt.productScopes,
         HARD_STOP_PRODUCT_SCOPES
       )) {
     return denyAdmission('GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED');
+  }
+  const netIncludedAiCredits =
+    evidence.accounting.remainingIncludedAiCredits -
+    evidence.accounting.reservedIncludedAiCredits -
+    evidence.accounting.activeIncludedAiCredits;
+  if (evidence.accounting.runAiCreditsRequired > netIncludedAiCredits) {
+    return denyAdmission('GHAW_PRE_INFERENCE_CAPACITY_EXHAUSTED');
   }
 
   const hardStop = verifyHardStopReceipt(evidence.hardStopReceipt, input.nowMs);
@@ -1356,7 +1375,8 @@ export function evaluateGhAwPreInferenceAdmission(input) {
     nowMs: input.nowMs,
     observedMs: evidence.accounting.observedAtMs,
     remaining: evidence.accounting.remainingIncludedAiCredits,
-    reserved: 0,
+    reserved: evidence.accounting.reservedIncludedAiCredits +
+      evidence.accounting.activeIncludedAiCredits,
     active: 0,
     maxActive: 1,
     unitsPerRun: evidence.accounting.runAiCreditsRequired,
@@ -1383,7 +1403,11 @@ export function evaluateGhAwPreInferenceAdmission(input) {
     targetDefaultBranch: repositoryEvidence.defaultBranch,
     pinnedFactorySha: input.pinnedFactorySha,
     remainingIncludedAiCredits: evidence.accounting.remainingIncludedAiCredits,
-    runAiCreditsRequired: evidence.accounting.runAiCreditsRequired
+    runAiCreditsRequired: evidence.accounting.runAiCreditsRequired,
+    reservationId: evidence.accounting.reservationId,
+    reservationScope: evidence.accounting.reservationScope,
+    reservedIncludedAiCredits: evidence.accounting.reservedIncludedAiCredits,
+    activeIncludedAiCredits: evidence.accounting.activeIncludedAiCredits
   });
 }
 

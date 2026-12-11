@@ -1395,6 +1395,117 @@ function inspectFrontmatterPolicy(frontmatter, isNewerVerified, headers, options
   return {ok: true, protocol};
 }
 
+function compiledJobText(lock, jobId) {
+  const start = lock.search(new RegExp(`^  ${jobId}:\\n`, 'm'));
+  if (start < 0) return null;
+  const rest = lock.slice(start);
+  const next = rest.slice(1).search(/\n  [a-z0-9_-]+:\n/i);
+  return next < 0 ? rest : rest.slice(0, next + 1);
+}
+
+function verifyAutonomousOnboardingLock(frontmatter, lock) {
+  if (frontmatter.name !== 'Autonomous zero-copy onboarding' ||
+      frontmatter.jobs?.agent?.if !== 'false' ||
+      frontmatter.checkout?.['pull-request'] !== false ||
+      frontmatter.tools?.edit !== false ||
+      !Array.isArray(frontmatter.tools?.bash) ||
+      frontmatter.tools.bash.length !== 0 ||
+      frontmatter['max-ai-credits'] !== 100 ||
+      frontmatter['safe-outputs']?.staged !== true ||
+      frontmatter['safe-outputs']?.['create-issue'] !== false ||
+      frontmatter['safe-outputs']?.['report-failed-jobs'] !== false) {
+    return deny('ONBOARDING_FRONTMATTER_POLICY_INVALID');
+  }
+  const triggers = lock.match(/\non:\n([\s\S]*?)\n(?=[a-z][a-z0-9-]*:|# Jobs)/);
+  if (!triggers || !/^  workflow_dispatch:\n/.test(triggers[1]) ||
+      /(?:^|\n)  (?!workflow_dispatch:)[a-z0-9_-]+:/i.test(triggers[1])) {
+    return deny('TRIGGER_PARITY_MISMATCH');
+  }
+  const jobIds = [
+    'activation', 'agent', 'pre-inference-admission',
+    'stage-0-discovery', 'stage-0-evaluate', 'detection',
+    'safe_outputs', 'conclusion'
+  ];
+  const jobs = Object.fromEntries(jobIds.map(jobId =>
+    [jobId, compiledJobText(lock, jobId)]));
+  if (Object.values(jobs).some(value => value === null)) {
+    return deny('ONBOARDING_REQUIRED_JOB_MISSING');
+  }
+  const activationGuards = [
+    "vars.FACTORY_GHAW_ENABLED == 'true'",
+    "vars.FACTORY_GHAW_ONBOARDING_ENABLED == 'true'",
+    'inputs.owner_authorized == true',
+    "github.repository == 'Jamula/SoftwareFactory'",
+    "github.repository_id == '1471342715'",
+    "github.ref == 'refs/heads/main'",
+    'github.ref_protected == true',
+    "!endsWith(github.actor, '[bot]')"
+  ];
+  if (activationGuards.some(value => !jobs.activation.includes(value)) ||
+      /issues: write/.test(jobs.activation)) {
+    return deny('ONBOARDING_ACTIVATION_GUARD_INVALID');
+  }
+  if (!/^    if: false$/m.test(jobs.agent) ||
+      !/      - activation\n      - pre-inference-admission/.test(jobs.agent) ||
+      /--allow-all-tools|--allow-all-paths|--allow-tool ['"]?(?:write|edit|execute)/i
+        .test(jobs.agent) ||
+      !/ref: "\$\{\{ github\.workflow_sha \}\}"/.test(jobs.agent) ||
+      /Checkout PR branch|checkout-pr/.test(lock)) {
+    return deny('ONBOARDING_AGENT_ISOLATION_INVALID');
+  }
+  if (!/^    needs: activation$/m.test(jobs['pre-inference-admission']) ||
+      !/evaluateGhAwPreInferenceAdmission/.test(jobs['pre-inference-admission']) ||
+      !/FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE/.test(
+        jobs['pre-inference-admission']
+      ) ||
+      !/rev-parse[\s\S]*HEAD/.test(jobs['pre-inference-admission'])) {
+    return deny('ONBOARDING_ADMISSION_GATE_INVALID');
+  }
+  if (!/\n    needs: pre-inference-admission/.test(jobs['stage-0-discovery']) ||
+      !/\n    needs: stage-0-discovery/.test(jobs['stage-0-evaluate']) ||
+      !/autonomous-onboarding-collector\.mjs/.test(jobs['stage-0-discovery']) ||
+      !/planned-files\.json/.test(jobs['stage-0-evaluate'])) {
+    return deny('ONBOARDING_EVALUATOR_DAG_INVALID');
+  }
+  const creditCounts = [...lock.matchAll(/GH_AW_MAX_AI_CREDITS="(\d+)"/g)]
+    .map(match => Number(match[1]));
+  if (creditCounts.filter(value => value === 100).length < 2 ||
+      creditCounts.some(value => value !== 100)) {
+    return deny('ONBOARDING_RUNTIME_BUDGET_INVALID');
+  }
+  if (/COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./.test(jobs.agent) ||
+      /COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./.test(jobs.detection) ||
+      !/COPILOT_GITHUB_TOKEN: \$\{\{ github\.token \}\}/.test(jobs.agent) ||
+      !/COPILOT_GITHUB_TOKEN: \$\{\{ github\.token \}\}/.test(jobs.detection)) {
+    return deny('ONBOARDING_MANAGED_IDENTITY_REQUIRED');
+  }
+  const reportFlags = [
+    'GH_AW_BLOCKED_VERSION_REPORT_AS_ISSUE: "false"',
+    'GH_AW_FAILURE_REPORT_AS_ISSUE: "false"',
+    'GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"',
+    'GH_AW_MISSING_TOOL_CREATE_ISSUE: "false"',
+    'GH_AW_MISSING_DATA_REPORT_AS_FAILURE: "true"'
+  ];
+  if (reportFlags.some(flag => !lock.includes(flag))) {
+    return deny('ONBOARDING_ISSUE_REPORTING_INVALID');
+  }
+  const manifest = extractLockMetadata(lock);
+  if (!manifest.ok || /"name":"safeoutputs","tools":\[[^\]]*create_issue/.test(lock) ||
+      !/"name":"safeoutputs","tools":\[[^\]]*"noop"[^\]]*\]/.test(lock) ||
+      /\b(?:create_issue|create_pull_request|push_to_branch|merge_pull_request)\b/
+        .test(lock.replace(/^# gh-aw-metadata:.*$/gm, '')) ||
+      !/GH_AW_SAFE_OUTPUTS_STAGED: "true"/.test(jobs.safe_outputs)) {
+    return deny('ONBOARDING_SAFE_OUTPUTS_INVALID');
+  }
+  for (const match of lock.matchAll(/^\s+uses:\s+([^\s#]+)/gm)) {
+    if (!isPinnedUses(match[1])) return deny('UNPINNED_ACTION_REFERENCE');
+  }
+  if (!/needs\.agent\.result != 'skipped'/.test(lock)) {
+    return deny('ONBOARDING_SKIPPED_AGENT_GATE_INVALID');
+  }
+  return {ok: true};
+}
+
 function isReadOnlyPermissions(perms) {
   if (!isMapObject(perms)) {
     return {ok: false, hasWrite: perms === 'write-all'};
@@ -1588,6 +1699,23 @@ export function verifyGhAwWorkflowLock(input) {
 
   const policyCheck = inspectFrontmatterPolicy(frontmatter, releaseCheck.isNewerVerified, customHeaders, input);
   if (!policyCheck.ok) return deny(policyCheck.reason);
+
+  if (frontmatter.name === 'Autonomous zero-copy onboarding') {
+    const onboardingCheck = verifyAutonomousOnboardingLock(frontmatter, normalizedLock);
+    if (!onboardingCheck.ok) return deny(onboardingCheck.reason);
+    return Object.freeze({
+      shadow: true,
+      valid: true,
+      liveDispatch: false,
+      liveMerge: false,
+      reason: 'GHAW_LOCK_VERIFIED',
+      frontmatterSha256: computedSha256,
+      bodySha256: computedBodySha256,
+      lockSha256: createHash('sha256').update(normalizedLock, 'utf8').digest('hex'),
+      workQueueProtocol: policyCheck.protocol,
+      pinnedRelease: releaseCheck.release
+    });
+  }
 
   const lockDoc = parseStrictYaml(normalizedLock);
   if (lockDoc === null || !isMapObject(lockDoc.on) || Object.keys(lockDoc.on).length === 0 ||

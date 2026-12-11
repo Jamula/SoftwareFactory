@@ -20,7 +20,8 @@ import {
 import {
   computeBodySha256,
   computeFrontmatterSha256,
-  PINNED_GHAW_RELEASE
+  PINNED_GHAW_RELEASE,
+  verifyGhAwWorkflowLock
 } from '../../tools/engineering-factory/gh-aw-lock-verifier.mjs';
 
 const HEAD = 'a'.repeat(40);
@@ -1883,7 +1884,11 @@ test('pre-inference admission requires verified fresh included capacity and a ze
       isEstimated: false,
       observedAtMs: NOW,
       remainingIncludedAiCredits: 250,
-      runAiCreditsRequired: 200
+      runAiCreditsRequired: 200,
+      reservedIncludedAiCredits: 20,
+      activeIncludedAiCredits: 10,
+      reservationId: 'factory-onboarding-reservation',
+      reservationScope: 'verified-factory-owner-account'
     },
     hardStopReceipt: {
       receiptId: 'verified-onboarding-hard-stop',
@@ -1947,8 +1952,16 @@ test('pre-inference admission requires verified fresh included capacity and a ze
       'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
     [e => { e.accounting.observedAtMs = NOW - 300001; },
       'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
-    [e => { e.accounting.remainingIncludedAiCredits = 199; },
+    [e => { e.accounting.observedAtMs = NOW - 60001; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
+    [e => { e.accounting.remainingIncludedAiCredits = 219; },
       'GHAW_PRE_INFERENCE_CAPACITY_EXHAUSTED'],
+    [e => { e.accounting.reservedIncludedAiCredits = 100; },
+      'GHAW_PRE_INFERENCE_CAPACITY_EXHAUSTED'],
+    [e => { e.accounting.activeIncludedAiCredits = 100; },
+      'GHAW_PRE_INFERENCE_CAPACITY_EXHAUSTED'],
+    [e => { e.accounting.reservationScope = 'other-account'; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
     [e => { e.accounting.runAiCreditsRequired = 199; },
       'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
     [e => { e.hardStopReceipt.overageDisabled = false; },
@@ -1991,6 +2004,13 @@ test('pre-inference admission requires verified fresh included capacity and a ze
   assert.equal(
     evaluateGhAwPreInferenceAdmission({
       ...admissionInput(fixture()),
+      ownerAuthorized: false
+    }).reason,
+    'GHAW_PRE_INFERENCE_OWNER_AUTHORIZATION_REQUIRED'
+  );
+  assert.equal(
+    evaluateGhAwPreInferenceAdmission({
+      ...admissionInput(fixture()),
       evidenceJson: '{'
     }).reason,
     'GHAW_PRE_INFERENCE_EVIDENCE_INVALID'
@@ -2020,6 +2040,122 @@ test('pre-inference admission requires verified fresh included capacity and a ze
     'GHAW_PRE_INFERENCE_FACTORY_PIN_UNVERIFIED'
   );
 });
+
+function lockJob(lockYaml, jobId) {
+  const marker = `\n  ${jobId}:`;
+  const start = lockYaml.indexOf(marker);
+  assert.notEqual(start, -1, `missing compiled job ${jobId}`);
+  const tail = lockYaml.slice(start + marker.length);
+  const nextJob = tail.search(/\n  [a-z0-9_-]+:\n/i);
+  return `${marker}${nextJob === -1 ? tail : tail.slice(0, nextJob)}`;
+}
+
+function yamlMappingKeys(source, mappingName) {
+  const lines = source.replace(/\r\n/g, '\n').split('\n');
+  const start = lines.indexOf(`${mappingName}:`);
+  assert.notEqual(start, -1, `missing ${mappingName} mapping`);
+  const keys = [];
+  for (let index = start + 1; index < lines.length; index++) {
+    const line = lines[index];
+    if (line.length > 0 && !/^\s/.test(line) && !line.startsWith('#')) break;
+    const match = /^  ([a-z0-9_-]+):(?:\s|$)/i.exec(line);
+    if (match) keys.push(match[1]);
+  }
+  return keys;
+}
+
+function ghAwManifest(lockYaml) {
+  const line = lockYaml.match(/^# gh-aw-manifest: (.+)$/m);
+  assert.ok(line, 'missing gh-aw manifest');
+  return JSON.parse(line[1]);
+}
+
+function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
+  const markdown = markdownSource.replace(/\r\n/g, '\n');
+  const lockYaml = lockYamlSource.replace(/\r\n/g, '\n');
+  const frontmatterHash = computeFrontmatterSha256(markdownSource);
+  const bodyHash = computeBodySha256(markdownSource);
+
+  assert.ok(lockYaml.includes(`"frontmatter_hash":"${frontmatterHash}"`));
+  assert.ok(lockYaml.includes(`"body_hash":"${bodyHash}"`));
+  assert.ok(lockYaml.includes(`"compiler_version":"${PINNED_GHAW_RELEASE.version}"`));
+  assert.ok(lockYaml.includes(`"sha":"${PINNED_GHAW_RELEASE.commit}"`));
+  assert.deepEqual(yamlMappingKeys(lockYaml, 'on'), yamlMappingKeys(markdown, 'on'));
+  assert.deepEqual(yamlMappingKeys(lockYaml, 'on'), ['workflow_dispatch']);
+
+  const activationJob = lockJob(lockYaml, 'activation');
+  const agentJob = lockJob(lockYaml, 'agent');
+  const admissionJob = lockJob(lockYaml, 'pre-inference-admission');
+  const detectionJob = lockJob(lockYaml, 'detection');
+  const conclusionJob = lockJob(lockYaml, 'conclusion');
+  const safeOutputsJob = lockJob(lockYaml, 'safe_outputs');
+
+  assert.match(agentJob, /^    if: false$/m);
+  assert.match(agentJob, /needs:\n      - activation\n      - pre-inference-admission/);
+  assert.match(admissionJob, /^    needs: activation$/m);
+  assert.match(detectionJob,
+    /needs:\n      - activation\n      - agent\n    if: always\(\) && needs\.agent\.result != 'skipped'/);
+  assert.match(agentJob, /GH_AW_MAX_AI_CREDITS="100"/);
+  assert.match(detectionJob, /GH_AW_MAX_AI_CREDITS="100"/);
+  for (const job of [agentJob, detectionJob]) {
+    const creditAssignments = job.match(/GH_AW_MAX_AI_CREDITS="(\d+)"/g) ?? [];
+    assert.ok(creditAssignments.length > 0);
+    assert.ok(creditAssignments.every(value => value ===
+      'GH_AW_MAX_AI_CREDITS="100"'));
+  }
+
+  for (const job of [agentJob, detectionJob]) {
+    assert.match(job, /COPILOT_GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
+    assert.doesNotMatch(job, /COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./);
+  }
+  assert.deepEqual(
+    [...agentJob.matchAll(/^        # --allow-tool (.+)$/gm)].map(match => match[1]),
+    [
+      'github(get_commit)',
+      'github(issue_read)',
+      'github(list_branches)',
+      'github(list_issues)',
+      'github(list_pull_requests)',
+      'github(pull_request_read)',
+      'safeoutputs'
+    ]
+  );
+  assert.doesNotMatch(agentJob, /--allow-all|--allow-tool .*(?:edit|execute|write)/i);
+  assert.match(agentJob, /ref: "\$\{\{ github\.workflow_sha \}\}"/);
+  assert.doesNotMatch(agentJob, /Checkout PR branch|checkout-pr|pull-request: true/);
+
+  const manifest = ghAwManifest(lockYaml);
+  const safeOutputTools = manifest.mcp_servers
+    .find(server => server.name === 'safeoutputs')?.tools;
+  assert.deepEqual(safeOutputTools, [
+    'noop',
+    'report_incomplete',
+    'report_missing_data',
+    'report_missing_tool'
+  ]);
+  for (const forbidden of [
+    'create_issue', 'create_pull_request', 'push_to_branch', 'merge_pull_request'
+  ]) {
+    assert.ok(!safeOutputTools.includes(forbidden), forbidden);
+    assert.doesNotMatch(lockYaml, new RegExp(`\\b${forbidden}\\b`));
+  }
+  assert.match(agentJob, /GH_AW_SAFE_OUTPUTS_STAGED: true/);
+  assert.match(safeOutputsJob, /GH_AW_SAFE_OUTPUTS_STAGED: "true"/);
+  assert.match(safeOutputsJob,
+    /GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG: ".*\\"noop\\":\{\\"max\\":1/);
+
+  assert.doesNotMatch(activationJob, /^\s+issues: write(?:\s+#.*)?$/m);
+  assert.doesNotMatch(lockYaml,
+    /GH_AW_(?:[A-Z0-9_]+_REPORT_AS_ISSUE|[A-Z0-9_]+_CREATE_ISSUE): "true"/);
+  assert.match(activationJob, /GH_AW_BLOCKED_VERSION_REPORT_AS_ISSUE: "false"/);
+  assert.match(conclusionJob, /GH_AW_FAILURE_REPORT_AS_ISSUE: "false"/);
+  assert.match(conclusionJob, /GH_AW_MISSING_TOOL_CREATE_ISSUE: "false"/);
+  assert.match(conclusionJob, /GH_AW_MISSING_DATA_REPORT_AS_FAILURE: "true"/);
+  assert.match(conclusionJob, /GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"/);
+  for (const use of lockYaml.matchAll(/^\s+uses:\s+([^\s#]+)/gm)) {
+    assert.match(use[1], /@[a-f0-9]{40}$/);
+  }
+}
 
 test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and default-off', () => {
   const markdownSource = readFileSync(new URL(
@@ -2091,68 +2227,60 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
   assert.match(markdown, /LIVE_GO_TRANSITION_UNIMPLEMENTED/);
   assert.match(markdown,
     /Never interpolate inputs into shell\s+commands/);
+  assertExecutableOnboardingLock(markdownSource, lockYamlSource);
+  const genericVerdict = verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource
+  });
+  assert.equal(genericVerdict.valid, true, genericVerdict.reason);
+  assert.equal(genericVerdict.reason, 'GHAW_LOCK_VERIFIED');
+  assert.equal(genericVerdict.liveDispatch, false);
+  assert.equal(genericVerdict.liveMerge, false);
+});
 
-  assert.ok(lockYaml.includes(`"frontmatter_hash":"${frontmatterHash}"`));
-  assert.ok(lockYaml.includes(`"body_hash":"${bodyHash}"`));
-  assert.ok(lockYaml.includes(`"compiler_version":"${PINNED_GHAW_RELEASE.version}"`));
-  assert.ok(lockYaml.includes(
-    `"sha":"${PINNED_GHAW_RELEASE.commit}"`
-  ));
-  const agentJob = lockYaml.slice(
-    lockYaml.indexOf('\n  agent:'),
-    lockYaml.indexOf('\n  conclusion:')
-  );
-  assert.notEqual(agentJob, '');
-  assert.doesNotMatch(agentJob, /^\s+(?:contents|issues|pull-requests|checks|actions): write/m);
-  assert.match(agentJob, /^\s+contents: read$/m);
-  assert.match(agentJob, /^\s+issues: read/m);
-  assert.match(agentJob, /^\s+pull-requests: read/m);
-  assert.match(agentJob, /^    if: false$/m);
-  assert.doesNotMatch(agentJob, /--allow-tool (?:'write'|write)/);
-  assert.doesNotMatch(agentJob, /--allow-all-paths|--allow-all-tools/);
-  assert.match(agentJob, /ref: "\$\{\{ github\.workflow_sha \}\}"/);
-  assert.doesNotMatch(agentJob, /Checkout PR branch|checkout-pr/);
-  const activationJob = lockYaml.slice(
-    lockYaml.indexOf('\n  activation:'),
-    lockYaml.indexOf('\n  agent:')
-  );
-  assert.doesNotMatch(activationJob, /^\s+issues: write/m);
-  const admissionJob = lockYaml.slice(
-    lockYaml.indexOf('\n  pre-inference-admission:'),
-    lockYaml.indexOf('\n  safe_outputs:')
-  );
-  const admissionStepIndex = admissionJob.indexOf(
-    'name: Require fresh included-capacity and zero-dollar admission'
-  );
-  const mcpStartIndex = agentJob.indexOf('name: Start MCP Gateway');
-  const inferenceIndex = agentJob.indexOf('name: Execute GitHub Copilot CLI');
-  assert.notEqual(admissionStepIndex, -1);
-  assert.notEqual(mcpStartIndex, -1);
-  assert.notEqual(inferenceIndex, -1);
-  assert.match(agentJob, /needs:[\s\S]*pre-inference-admission/);
-  assert.notEqual(admissionJob.indexOf(
-    'FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE:'
-  ), -1);
-  assert.doesNotMatch(lockYaml.split('\n')[1], /COPILOT_GITHUB_TOKEN/);
-  assert.match(agentJob,
-    /COPILOT_GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
-  assert.doesNotMatch(agentJob, /COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./);
-  assert.match(lockYaml, /GH_AW_FAILURE_REPORT_AS_ISSUE: "false"/);
-  assert.match(lockYaml, /GH_AW_BLOCKED_VERSION_REPORT_AS_ISSUE: "false"/);
-  assert.match(lockYaml,
-    /GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"/);
-  assert.doesNotMatch(lockYaml,
-    /"name":"safeoutputs","tools":\[[^\]]*create_issue/);
-  assert.match(lockYaml, /"name":"safeoutputs","tools":\["noop"\]/);
-  assert.doesNotMatch(lockYaml, /GH_AW_REPORT_FAILED_JOBS: "true"/);
-  assert.match(lockYaml, /GH_AW_MAX_AI_CREDITS: "100"/);
-  assert.match(lockYaml, /GH_AW_MAX_AI_CREDITS="100"/);
-  assert.doesNotMatch(lockYaml, /merge-pull-request:\s*(?!false)/);
-  assert.doesNotMatch(lockYaml, /merge_pull_request|create_pull_request|push_to_branch/);
-  assert.match(lockYaml, /GH_AW_SAFE_OUTPUTS_STAGED: true/);
-  assert.match(lockYaml, /GH_AW_SAFE_OUTPUTS_STAGED: "true"/);
-  for (const use of lockYaml.matchAll(/^\s+uses:\s+([^\s#]+)/gm)) {
-    assert.match(use[1], /@[a-f0-9]{40}$/);
+test('tracked onboarding lock assertions reject executable tampering', () => {
+  const markdownSource = readFileSync(new URL(
+    '../../.github/workflows/autonomous-onboarding.md',
+    import.meta.url
+  ), 'utf8');
+  const lockYamlSource = readFileSync(new URL(
+    '../../.github/workflows/autonomous-onboarding.lock.yml',
+    import.meta.url
+  ), 'utf8');
+
+  const replacements = [
+    ['body hash', /"body_hash":"[a-f0-9]{64}"/,
+      `"body_hash":"${'0'.repeat(64)}"`],
+    ['trigger', /\non:\n  workflow_dispatch:/,
+      '\non:\n  push:\n  workflow_dispatch:'],
+    ['agent guard', '\n    if: false\n    runs-on:',
+      '\n    if: true\n    runs-on:'],
+    ['admission dependency', '\n      - pre-inference-admission\n',
+      '\n'],
+    ['agent budget', 'GH_AW_MAX_AI_CREDITS="100"',
+      'GH_AW_MAX_AI_CREDITS="101"'],
+    ['detection budget', 'GH_AW_MAX_AI_CREDITS="100"',
+      'GH_AW_MAX_AI_CREDITS="101"'],
+    ['managed token', 'COPILOT_GITHUB_TOKEN: ${{ github.token }}',
+      'COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}'],
+    ['safe handler', '"tools":["noop","report_incomplete"',
+      '"tools":["noop","create_issue","report_incomplete"'],
+    ['issue reporter', 'GH_AW_FAILURE_REPORT_AS_ISSUE: "false"',
+      'GH_AW_FAILURE_REPORT_AS_ISSUE: "true"']
+  ];
+  for (const [name, search, replacement] of replacements) {
+    const tampered = name === 'detection budget'
+      ? `${lockYamlSource.slice(0, lockYamlSource.lastIndexOf(search))}` +
+        `${replacement}${lockYamlSource.slice(
+          lockYamlSource.lastIndexOf(search) + search.length
+        )}`
+      : lockYamlSource.replace(search, replacement);
+    assert.notEqual(tampered, lockYamlSource, `${name} fixture mutation failed`);
+    assert.throws(
+      () => assertExecutableOnboardingLock(markdownSource, tampered),
+      {name: 'AssertionError'},
+      `${name} tampering was accepted`
+    );
   }
 });
 

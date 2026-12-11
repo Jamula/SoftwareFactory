@@ -72,6 +72,18 @@ jobs:
             import {
               evaluateGhAwPreInferenceAdmission
             } from "./tools/engineering-coordinator/autonomous-onboarding.mjs";
+            const {execFileSync} = await import("node:child_process");
+            const workflowSha =
+              process.env.GITHUB_WORKFLOW_SHA ?? "";
+            if (execFileSync("git", ["rev-parse", "HEAD"], {
+              encoding: "utf8"
+            }).trim() !== workflowSha) {
+              console.log(JSON.stringify({
+                admitted: false,
+                reason: "GHAW_PRE_INFERENCE_CHECKOUT_SHA_MISMATCH"
+              }));
+              process.exitCode = 1;
+            }
             const slug = process.env.TARGET_REPOSITORY ?? "";
             const slugParts = slug.split("/");
             const slugValid = slugParts.length === 2 &&
@@ -129,6 +141,75 @@ jobs:
               reason: result.reason
             }));
             if (!result.valid || !result.ready || result.admitted !== true) {
+              process.exitCode = 1;
+            }
+          '
+  stage-0-discovery:
+    needs: pre-inference-admission
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted onboarding evaluators
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            tools/engineering-coordinator
+            tools/engineering-factory
+      - name: Setup pinned Node runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Collect and evaluate the public consumer snapshot
+        id: evaluate
+        env:
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          TARGET_REPOSITORY_ID: ${{ inputs.target_repository_id }}
+          PINNED_FACTORY_SHA: ${{ inputs.pinned_factory_sha }}
+          STACK_PROFILE: ${{ inputs.stack_profile }}
+          FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ${{ vars.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ONBOARDING_REPORT_PATH: ${{ runner.temp }}/softwarefactory-onboarding-review/report.json
+          ONBOARDING_PLAN_PATH: ${{ runner.temp }}/softwarefactory-onboarding-review/planned-files.json
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          node tools/engineering-coordinator/autonomous-onboarding-collector.mjs
+      - name: Upload review-only onboarding results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: autonomous-onboarding-review
+          path: ${{ runner.temp }}/softwarefactory-onboarding-review
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+  stage-0-evaluate:
+    needs: stage-0-discovery
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download verified onboarding results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: autonomous-onboarding-review
+          path: ${{ runner.temp }}/softwarefactory-onboarding-review
+      - name: Verify the review-only artifact shape
+        env:
+          ONBOARDING_REVIEW_PATH: ${{ runner.temp }}/softwarefactory-onboarding-review
+        run: |
+          node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            import {join} from "node:path";
+            const root = process.env.ONBOARDING_REVIEW_PATH;
+            const report = JSON.parse(readFileSync(join(root, "report.json"), "utf8"));
+            const plan = JSON.parse(readFileSync(join(root, "planned-files.json"), "utf8"));
+            if (report.valid !== true || report.ready !== true ||
+                !Array.isArray(plan.plannedFiles) || plan.plannedFiles.length === 0 ||
+                plan.plannedFiles.some(file =>
+                  file === null || typeof file.path !== "string" ||
+                  typeof file.content !== "string")) {
               process.exitCode = 1;
             }
           '
@@ -214,6 +295,19 @@ malformed, stale, estimated, mismatched, insufficient, or paid evidence fails
 the prerequisite job, which skips both agent and detection inference. The
 gh-aw soft AI-credit caps are not evidence of included capacity or a provider
 hard stop. The activation condition also requires `owner_authorized == true`.
+After admission, the trusted `stage-0-discovery` custom job uses the bounded
+collector to read only fixed public-repository metadata endpoints, rejects
+incomplete pagination or changed heads, and combines that snapshot with the
+owner-managed `FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE` variable. The
+variable must contain reviewers, owners, coverage, concurrency, exact-head
+coverage evidence, consumer-account budget evidence, and privacy evidence;
+missing or unverifiable values fail closed rather than being inferred.
+
+The custom job invokes `evaluateAutonomousStage0` and
+`planAutonomousStage1Wiring` itself. Its report contains no issue or milestone
+bodies, and its one-day artifact contains the exact `plannedFiles` paths and
+contents only. The agent and safe output cannot declare readiness or supply the
+Stage 1 artifact; `jobs.agent.if: false` remains the active execution boundary.
 
 ## Stage 0: read-only discovery and audit
 
@@ -273,8 +367,9 @@ dispatching, merging, approving, deploying, or enabling anything.
 
 ## Safe output
 
-Use exactly one staged, prose-only `noop` output summarizing the Stage 0
-report and Stage 1 plan or the first deterministic blocker. The safe output
-must not mutate the consumer repository, publish private repository data, or
-carry an approval, credential, dispatch, merge, deployment, or billing
-authorization.
+The deterministic job publishes the sanitized Stage 0/1 report and exact
+review-only `plannedFiles` artifact. No model output is authoritative. If the
+agent is enabled by a later reviewed change, its safe output may summarize
+only the deterministic result; it must not mutate the consumer repository,
+publish private repository data, or carry an approval, credential, dispatch,
+merge, deployment, or billing authorization.

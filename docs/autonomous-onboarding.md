@@ -209,12 +209,12 @@ gh aw compile autonomous-onboarding --staged --no-check-update \
 The dispatch accepts exactly the target repository, immutable numeric ID,
 verified factory workflow SHA, cataloged stack profile, and separate owner
 authorization. Input values are interpolated into the agent prompt as
-untrusted metadata, never into a shell. The compiled agent remains explicitly
-non-executing (`jobs.agent.if: false`) until a complete deterministic Stage 0
-collector and consumer-scoped private execution boundary are approved. The
-disabled agent has no bash or edit tool, exposes only an allowlisted metadata
-subset of local GitHub tools, and has read-only repository, issue, pull-request,
-check, and Actions scopes. GitHub-managed
+untrusted metadata, never into a shell. The compiled model job remains
+explicitly non-executing (`jobs.agent.if: false`); the deterministic custom
+jobs own collection and evaluation. The disabled model job has no bash or edit
+tool, exposes only an allowlisted metadata subset of local GitHub tools, and
+has read-only repository, issue, pull-request, check, and Actions scopes.
+GitHub-managed
 `copilot-requests: write` is the inference identity; no personal Copilot PAT is
 referenced. Threat scanning and the staged `noop` safe output are separate
 compiler-managed jobs, and automatic issue/failed/missing/incomplete reports
@@ -222,14 +222,28 @@ are disabled. The sparse checkout is bound to the exact workflow SHA, PR
 checkout is disabled, and it never checks out the consumer. The workflow does
 not expose a PR, approval, dispatch, merge, deployment, or credential action.
 
+The `stage-0-discovery` custom job is independent of model authority. It runs
+`autonomous-onboarding-collector.mjs` with a fixed public-REST endpoint list,
+bounded pagination and response size, exact-head re-read, and fail-closed
+`DISCOVERY_INVENTORY_INCOMPLETE` handling. It combines only collected metadata
+with owner-supplied reviewers, ownership, coverage, budget, and privacy
+evidence from `FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE`, then invokes both
+Stage 0 and Stage 1 evaluators. The job uploads a sanitized report and exact
+`plannedFiles` JSON for one day. Raw issue and milestone bodies are retained
+only in memory for deterministic auditing and are never written to the
+artifact. Private consumers remain unsupported here and must use a separate
+consumer-scoped private execution boundary.
+
 Before the agent or detection job is schedulable, the custom
 `pre-inference-admission` prerequisite requires the owner-managed
 `FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE` repository variable. Its compact
 JSON form binds `Jamula/SoftwareFactory` (`1471342715`), a billed account
 scope, affirmative authority and entitlement verification, a
-`source: "verified"` / `isEstimated: false` accounting record, positive
-remaining included AI credits, and the combined 200-credit agent-plus-detection
-run allowance to a fresh enforceable hard-stop receipt. The same owner-managed
+`source: "verified"` / `isEstimated: false` accounting record, positive net
+remaining included AI credits after authoritative reserved and active
+commitments, and the combined 200-credit agent-plus-detection run allowance to
+a fresh enforceable hard-stop receipt. The reservation records must name the
+same billed account and a verified reservation ID. The same owner-managed
 evidence must bind a fresh, explicitly authorized public target repository and
 ID, preventing private-consumer content from entering the public runner
 boundary. The receipt must repeat the billed account, enumerate the Actions
@@ -239,7 +253,8 @@ included-only billing, disable overage, enforce the hard stop, and record
 paid, or exhausted evidence fails the prerequisite before inference and skips
 both agent and detection jobs. The main and detection `100`-credit caps remain
 runtime limits, and the daily guardrail is disabled because it is historical,
-not proof of current included capacity.
+not proof of current included capacity. Accounting and hard-stop evidence must
+both be no older than 60 seconds at admission.
 
 `GHAW_ONBOARDING_WORKFLOW_CONTRACT` is the canonical verifier input:
 
