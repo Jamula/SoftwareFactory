@@ -69,6 +69,7 @@ jobs:
         env:
           FACTORY_REF: ${{ inputs.factory_ref }}
           JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
           JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
           POLICY_PATH: ${{ inputs.policy_path }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
@@ -76,6 +77,7 @@ jobs:
           set -euo pipefail
           [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
           test "$JOB_WORKFLOW_REPOSITORY" = "Jamula/SoftwareFactory"
+          test "$JOB_WORKFLOW_REF" = "Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@$FACTORY_REF"
           test "$FACTORY_REF" = "$JOB_WORKFLOW_SHA"
           [[ "$POLICY_PATH" =~ ^[A-Za-z0-9_./-]{1,240}$ ]]
           [[ "$POLICY_PATH" != /* && "$POLICY_PATH" != */ && "$POLICY_PATH" != *..* && "$POLICY_PATH" != *//* ]]
