@@ -1424,8 +1424,14 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     );
     assert.match(wf, /gh api "repos\/\$REPO_SLUG\/actions\/runs\/\$RUN_ID"/, name);
     assert.match(wf, /\.referenced_workflows\[\]\?/, name);
+    assert.match(wf, /select\(\.path \| startswith\(env\.EXPECTED_WORKFLOW_PATH \+ "@"\)\)/, name);
+    assert.match(wf, /\] as \$workflowRefs/, name);
     assert.match(wf, /select\(\.path == env\.EXPECTED_WORKFLOW_PATH \+ "@" \+ \.sha\)/, name);
-    assert.match(wf, /if \(\$matches \| length\) == 1 then \$matches\[0\]\.sha else empty end/, name);
+    assert.match(
+      wf,
+      /if \(\$workflowRefs \| length\) == 1 and \(\$pinnedRefs \| length\) == 1/,
+      name
+    );
     assert.match(wf, /select\(\.sha \| test\("\^\[0-9a-f\]\{40\}\$"\)\)/, name);
     assert.match(wf, /select\(\(\.sha\? \| type\) == "string"\)/, name);
     assert.match(wf, /test "\$FACTORY_REF" = "\$FACTORY_WORKFLOW_SHA"/, name);
@@ -1451,6 +1457,30 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
       assert.doesNotMatch(body, /\$\{\{/, `${name} contains unsafe expression in run block`);
     }
   }
+
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const workflowPath = 'Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml';
+  const resolveRunWorkflowSha = refs => {
+    const workflowRefs = refs.filter(
+      ref =>
+        ref &&
+        typeof ref.path === 'string' &&
+        ref.path.startsWith(`${workflowPath}@`)
+    );
+    const pinnedRefs = workflowRefs.filter(
+      ref =>
+        typeof ref.sha === 'string' &&
+        /^[0-9a-f]{40}$/.test(ref.sha) &&
+        ref.path === `${workflowPath}@${ref.sha}`
+    );
+    return workflowRefs.length === 1 && pinnedRefs.length === 1 ? pinnedRefs[0].sha : '';
+  };
+  assert.equal(
+    resolveRunWorkflowSha([{ path: `${workflowPath}@main`, sha }, { path: `${workflowPath}@${sha}`, sha }]),
+    '',
+    'mixed mutable and immutable references must not select either revision'
+  );
+  assert.equal(resolveRunWorkflowSha([{ path: `${workflowPath}@${sha}`, sha }]), sha);
 
   const automodeWf = readFileSync(new URL('../../.github/workflows/reusable-automode-enqueue.yml', import.meta.url), 'utf8');
   assert.match(automodeWf, /previous_filename/);

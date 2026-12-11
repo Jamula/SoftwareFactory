@@ -99,11 +99,18 @@ jobs:
                 .referenced_workflows[]?
                 | select(type == "object")
                 | select((.path? | type) == "string")
+                | select(.path | startswith(env.EXPECTED_WORKFLOW_PATH + "@"))
+              ] as $workflowRefs
+              | [
+                $workflowRefs[]
                 | select((.sha? | type) == "string")
                 | select(.sha | test("^[0-9a-f]{40}$"))
                 | select(.path == env.EXPECTED_WORKFLOW_PATH + "@" + .sha)
-              ] as $matches
-              | if ($matches | length) == 1 then $matches[0].sha else empty end
+              ] as $pinnedRefs
+              | if ($workflowRefs | length) == 1 and ($pinnedRefs | length) == 1
+                then $pinnedRefs[0].sha
+                else empty
+                end
             '
           )"
           test "$FACTORY_REF" = "$FACTORY_WORKFLOW_SHA"
