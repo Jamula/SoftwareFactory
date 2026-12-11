@@ -40,6 +40,33 @@ checkout:
     .github
     tools/engineering-coordinator
     tools/engineering-factory
+pre-agent-steps:
+  - name: Require fresh included-capacity and zero-dollar admission
+    env:
+      FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE: ${{ vars.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE }}
+      FACTORY_GHAW_EXECUTION_REPOSITORY: ${{ github.repository }}
+      FACTORY_GHAW_EXECUTION_REPOSITORY_ID: ${{ github.repository_id }}
+    run: |
+      node --input-type=module -e '
+        import {
+          evaluateGhAwPreInferenceAdmission
+        } from "./tools/engineering-coordinator/autonomous-onboarding.mjs";
+        const result = evaluateGhAwPreInferenceAdmission({
+          schemaVersion: 1,
+          repository: process.env.FACTORY_GHAW_EXECUTION_REPOSITORY,
+          repositoryId: Number(process.env.FACTORY_GHAW_EXECUTION_REPOSITORY_ID),
+          nowMs: Date.now(),
+          evidenceJson:
+            process.env.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE ?? ""
+        });
+        console.log(JSON.stringify({
+          admitted: result.valid && result.ready && result.admitted === true,
+          reason: result.reason
+        }));
+        if (!result.valid || !result.ready || result.admitted !== true) {
+          process.exitCode = 1;
+        }
+      '
 permissions:
   contents: read
   issues: read
@@ -91,6 +118,19 @@ commands. Reject the run unless:
 Unknown, malformed, incomplete, stale, mismatched, mutable, proxy-like, or
 ambiguous evidence blocks with a deterministic reason code. Missing
 authorization or evidence is not permission to continue.
+
+Before MCP startup or any Copilot/agent inference, the deterministic
+`pre-agent-steps` admission must receive the owner-managed
+`FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE` repository variable. The compact
+JSON evidence must bind to `Jamula/SoftwareFactory` (`1471342715`), identify a
+verified billed account and included-capacity source, reject `isEstimated`,
+prove positive remaining included AI credits, and include a fresh verified
+receipt with `overageDisabled`, `hardStopEnforced`, and `paidUsageMicros: 0`.
+The account record and zero-overage receipt are checked by
+`evaluateGhAwPreInferenceAdmission` and the shared budget verifier; missing,
+malformed, stale, estimated, mismatched, insufficient, or paid evidence fails
+the agent job before inference. The gh-aw soft AI-credit caps are not evidence
+of included capacity or a provider hard stop.
 
 ## Stage 0: read-only discovery and audit
 

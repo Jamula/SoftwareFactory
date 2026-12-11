@@ -6,6 +6,7 @@ import {
   GHAW_ONBOARDING_WORKFLOW_CONTRACT,
   REQUIRED_STAGE1_COMPONENTS,
   STAGE1_ISSUE_TEMPLATE_PATH,
+  evaluateGhAwPreInferenceAdmission,
   evaluateAutonomousStage0,
   evaluateAutonomousStage2Go,
   planAutonomousStage1Wiring,
@@ -1818,6 +1819,22 @@ test('gh-aw contract is verified only when disabled, staged, separated, capped, 
   const clone = () => JSON.parse(JSON.stringify(GHAW_ONBOARDING_WORKFLOW_CONTRACT));
   const cases = [
     [c => { c.enabled = true; }, 'GHAW_WORKFLOW_MUST_DEFAULT_OFF'],
+    [c => { c.preInferenceAdmission.runsBeforeAgent = false; },
+      'PRE_INFERENCE_ADMISSION_REQUIRED'],
+    [c => { c.preInferenceAdmission.name = 'other-admission'; },
+      'PRE_INFERENCE_ADMISSION_REQUIRED'],
+    [c => { c.preInferenceAdmission.evidenceVariable = 'OTHER_VARIABLE'; },
+      'PRE_INFERENCE_ADMISSION_REQUIRED'],
+    [c => { c.preInferenceAdmission.evaluator = 'otherEvaluator'; },
+      'PRE_INFERENCE_ADMISSION_REQUIRED'],
+    [c => { c.preInferenceAdmission.requiresVerifiedAccounting = false; },
+      'PRE_INFERENCE_ADMISSION_REQUIRED'],
+    [c => { c.preInferenceAdmission.rejectsEstimatedAccounting = false; },
+      'PRE_INFERENCE_ADMISSION_REQUIRED'],
+    [c => { c.preInferenceAdmission.requiresIncludedCapacity = false; },
+      'PRE_INFERENCE_ADMISSION_REQUIRED'],
+    [c => { c.preInferenceAdmission.requiresZeroDollarHardStop = false; },
+      'PRE_INFERENCE_ADMISSION_REQUIRED'],
     [c => { c.safeOutputs.staged = false; }, 'SAFE_OUTPUTS_STAGING_REQUIRED'],
     [c => { c.safeOutputs.maxAiCredits = 0; }, 'GHAW_SOFT_CAPS_INVALID'],
     [c => { c.safeOutputs.maxDailyAiCredits = 0; }, 'GHAW_SOFT_CAPS_INVALID'],
@@ -1853,6 +1870,98 @@ test('gh-aw contract is verified only when disabled, staged, separated, capped, 
   assert.equal(verifyGhAwOnboardingContract(null).reason, 'GHAW_CONTRACT_INPUT_INVALID');
 });
 
+test('pre-inference admission requires verified fresh included capacity and a zero-dollar hard stop', () => {
+  const fixture = () => ({
+    schemaVersion: 1,
+    repository: 'Jamula/SoftwareFactory',
+    repositoryId: 1471342715,
+    billedAccountScope: 'verified-factory-owner-account',
+    authorityVerified: true,
+    entitlementVerified: true,
+    accounting: {
+      source: 'verified',
+      isEstimated: false,
+      observedAtMs: NOW,
+      remainingIncludedAiCredits: 250,
+      runAiCreditsRequired: 100
+    },
+    hardStopReceipt: {
+      receiptId: 'verified-onboarding-hard-stop',
+      provider: 'verified-billing-authority',
+      includedOnly: true,
+      overageDisabled: true,
+      hardStopEnforced: true,
+      paidUsageMicros: 0,
+      observedMs: NOW
+    }
+  });
+  const admissionInput = evidence => ({
+    schemaVersion: 1,
+    repository: 'Jamula/SoftwareFactory',
+    repositoryId: 1471342715,
+    nowMs: NOW,
+    evidenceJson: JSON.stringify(evidence)
+  });
+
+  const admitted = evaluateGhAwPreInferenceAdmission(admissionInput(fixture()));
+  assert.equal(admitted.valid, true, admitted.reason);
+  assert.equal(admitted.admitted, true);
+  assert.equal(admitted.reason, 'GHAW_PRE_INFERENCE_ADMITTED');
+
+  for (const [mutate, reason] of [
+    [e => { e.accounting = undefined; }, 'GHAW_PRE_INFERENCE_EVIDENCE_INVALID'],
+    [e => { e.accounting.source = 'estimated'; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
+    [e => { e.accounting.isEstimated = true; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
+    [e => { e.authorityVerified = false; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
+    [e => { e.entitlementVerified = false; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
+    [e => { e.billedAccountScope = ''; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
+    [e => { e.accounting.observedAtMs = NOW - 300001; },
+      'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED'],
+    [e => { e.accounting.remainingIncludedAiCredits = 99; },
+      'GHAW_PRE_INFERENCE_CAPACITY_EXHAUSTED'],
+    [e => { e.hardStopReceipt.overageDisabled = false; },
+      'GHAW_PRE_INFERENCE_OVERAGE_ENABLED'],
+    [e => { e.hardStopReceipt.hardStopEnforced = false; },
+      'GHAW_PRE_INFERENCE_HARD_STOP_UNVERIFIED'],
+    [e => { e.hardStopReceipt.paidUsageMicros = 1; },
+      'GHAW_PRE_INFERENCE_PAID_USAGE_NONZERO'],
+    [e => { e.hardStopReceipt.observedMs = NOW - 60001; },
+      'GHAW_PRE_INFERENCE_STALE_HARD_STOP_RECEIPT'],
+    [e => { e.repositoryId = 1471342714; },
+      'GHAW_PRE_INFERENCE_REPOSITORY_MISMATCH']
+  ]) {
+    const evidence = fixture();
+    mutate(evidence);
+    const result = evaluateGhAwPreInferenceAdmission(admissionInput(evidence));
+    assert.equal(result.valid, false, reason);
+    assert.equal(result.admitted, false, reason);
+    assert.equal(result.reason, reason);
+  }
+  assert.equal(
+    evaluateGhAwPreInferenceAdmission({
+      ...admissionInput(fixture()),
+      evidenceJson: ''
+    }).reason,
+    'GHAW_PRE_INFERENCE_INPUT_INVALID'
+  );
+  assert.equal(
+    evaluateGhAwPreInferenceAdmission({
+      ...admissionInput(fixture()),
+      evidenceJson: '{'
+    }).reason,
+    'GHAW_PRE_INFERENCE_EVIDENCE_INVALID'
+  );
+  assert.equal(
+    evaluateGhAwPreInferenceAdmission(null).reason,
+    'GHAW_PRE_INFERENCE_INPUT_INVALID'
+  );
+});
+
 test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and default-off', () => {
   const markdownSource = readFileSync(new URL(
     '../../.github/workflows/autonomous-onboarding.md',
@@ -1873,6 +1982,10 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
     /vars\.FACTORY_GHAW_ENABLED == 'true'[\s\S]+vars\.FACTORY_GHAW_ONBOARDING_ENABLED == 'true'/);
   assert.match(markdown, /safe-outputs:\n  staged: true\n  noop:/);
   assert.match(markdown, /max-ai-credits: 100\nmax-daily-ai-credits: 1000/);
+  assert.match(markdown,
+    /pre-agent-steps:[\s\S]+evaluateGhAwPreInferenceAdmission/);
+  assert.match(markdown,
+    /FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE: \$\{\{ vars\.FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE \}\}/);
   const onSection = markdown.slice(
     markdown.indexOf('\non:'),
     markdown.indexOf('\nconcurrency:')
@@ -1912,6 +2025,17 @@ test('tracked gh-aw onboarding workflow is pinned, staged, read-only, and defaul
   assert.match(agentJob, /^\s+contents: read$/m);
   assert.match(agentJob, /^\s+issues: read/m);
   assert.match(agentJob, /^\s+pull-requests: read/m);
+  const admissionStepIndex = agentJob.indexOf(
+    'name: Require fresh included-capacity and zero-dollar admission'
+  );
+  const mcpStartIndex = agentJob.indexOf('name: Start MCP Gateway');
+  const inferenceIndex = agentJob.indexOf('name: Execute GitHub Copilot CLI');
+  assert.notEqual(admissionStepIndex, -1);
+  assert.ok(admissionStepIndex < mcpStartIndex);
+  assert.ok(admissionStepIndex < inferenceIndex);
+  assert.ok(agentJob.indexOf(
+    'FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE:'
+  ) < admissionStepIndex);
   assert.doesNotMatch(lockYaml, /merge-pull-request:\s*(?!false)/);
   for (const use of lockYaml.matchAll(/^\s+uses:\s+([^\s#]+)/gm)) {
     assert.match(use[1], /@[a-f0-9]{40}$/);

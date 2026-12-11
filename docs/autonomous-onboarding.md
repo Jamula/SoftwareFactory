@@ -216,6 +216,20 @@ onboarding evaluator directories; it never checks out the consumer. The
 workflow does not expose a PR, approval, dispatch, merge, deployment, or
 credential action.
 
+Before MCP startup and Copilot inference, a compiled `pre-agent-steps` hook
+requires the owner-managed
+`FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE` repository variable. Its compact
+JSON form binds `Jamula/SoftwareFactory` (`1471342715`), a billed account
+scope, affirmative authority and entitlement verification, a
+`source: "verified"` / `isEstimated: false` accounting record, positive
+remaining included AI credits, and the requested run capacity to a fresh
+enforceable hard-stop receipt. The receipt must retain included-only billing,
+disabled overage, an enforced hard stop, and `paidUsageMicros: 0`. Missing,
+malformed, stale, estimated, mismatched, paid, or exhausted evidence fails the
+job deterministically before inference. The two positive `max-ai-credits`
+fields remain soft workflow limits; neither field is admission evidence and
+neither substitutes for included-capacity or provider hard-stop verification.
+
 `GHAW_ONBOARDING_WORKFLOW_CONTRACT` is the canonical verifier input:
 
 - `enabled: false`.
