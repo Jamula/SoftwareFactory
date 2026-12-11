@@ -7,7 +7,6 @@ import {
   ftruncateSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   realpathSync,
   renameSync,
@@ -16,6 +15,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { types } from "node:util";
 import { verifyHardStopReceipt } from "./budget.mjs";
 import {
@@ -64,89 +64,6 @@ function defaultWindowsSecurityRunner(paths, operation) {
     "v1.0",
     "powershell.exe",
   );
-  const script = `
-    $ErrorActionPreference = 'Stop'
-    $paths = ConvertFrom-Json $env:SOFTWAREFACTORY_SECURITY_PATHS
-    $operation = $env:SOFTWAREFACTORY_SECURITY_OPERATION
-    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $identity = [System.Security.Principal.SecurityIdentifier]::new($sid)
-    $trustedSids = @($sid, 'S-1-5-18', 'S-1-5-32-544')
-    $dangerousRights =
-      [System.Security.AccessControl.FileSystemRights]::Delete -bor
-      [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
-      [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-      [System.Security.AccessControl.FileSystemRights]::TakeOwnership
-
-    foreach ($path in $paths) {
-      $item = Get-Item -LiteralPath $path -Force
-      if ($operation -eq 'trusted-directory' -and -not $item.PSIsContainer) {
-        throw 'UNSAFE_OUTPUT_DIR'
-      }
-      if ($operation -eq 'inherit-file' -and $item.PSIsContainer) {
-        throw 'UNSAFE_OUTPUT_FILE'
-      }
-      $acl = $item.GetAccessControl()
-      if ($operation -eq 'trusted-directory') {
-        $owner = $acl.Owner
-        $ownerSid = (New-Object System.Security.Principal.NTAccount($owner)).
-          Translate([System.Security.Principal.SecurityIdentifier]).Value
-        if (
-          $trustedSids -notcontains $ownerSid -and
-          -not $ownerSid.StartsWith('S-1-5-80-')
-        ) { throw 'UNSAFE_OUTPUT_DIR_ANCESTOR' }
-        $rules = @($acl.GetAccessRules($true, $true,
-          [System.Security.Principal.SecurityIdentifier]))
-        foreach ($rule in $rules) {
-          if ($rule.PropagationFlags.HasFlag(
-            [System.Security.AccessControl.PropagationFlags]::InheritOnly
-          )) { continue }
-          $ruleSid = $rule.IdentityReference.Value
-          $isTrusted = $trustedSids -contains $ruleSid -or
-            $ruleSid.StartsWith('S-1-5-80-')
-          $hasDangerousRights = (
-            [int64]$rule.FileSystemRights -band [int64]$dangerousRights
-          ) -ne 0
-          if (
-            $rule.AccessControlType -eq 'Allow' -and
-            $hasDangerousRights -and
-            -not $isTrusted
-          ) { throw 'UNSAFE_OUTPUT_DIR_ANCESTOR' }
-        }
-      } elseif ($operation -eq 'private-staging') {
-        $acl.SetAccessRuleProtection($true, $false)
-        foreach ($rule in @($acl.GetAccessRules($true, $true,
-          [System.Security.Principal.SecurityIdentifier]))) {
-          [void]$acl.RemoveAccessRuleSpecific($rule)
-        }
-        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-          $identity,
-          [System.Security.AccessControl.FileSystemRights]::FullControl,
-          [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
-          [System.Security.AccessControl.PropagationFlags]::None,
-          [System.Security.AccessControl.AccessControlType]::Allow
-        )
-        $acl.SetAccessRule($rule)
-        $item.SetAccessControl($acl)
-        $verified = $item.GetAccessControl()
-        $entries = @($verified.GetAccessRules($true, $true,
-          [System.Security.Principal.SecurityIdentifier]))
-        if ($entries.Count -ne 1) { throw 'UNSAFE_STAGING_DIR' }
-        $entry = $entries[0]
-        if (
-          $entry.IsInherited -or
-          $entry.IdentityReference.Value -ne $sid -or
-          $entry.AccessControlType -ne 'Allow' -or
-          $entry.FileSystemRights -ne 'FullControl' -or
-          $entry.PropagationFlags -ne 'None'
-        ) { throw 'UNSAFE_STAGING_DIR' }
-      } elseif ($operation -eq 'inherit-file') {
-        $acl.SetAccessRuleProtection($false, $false)
-        $item.SetAccessControl($acl)
-      } else {
-        throw 'UNSAFE_WINDOWS_SECURITY_OPERATION'
-      }
-    }
-  `;
   const childProcess = process.getBuiltinModule("node:child_process");
   try {
     childProcess.execFileSync(powershell, [
@@ -155,8 +72,8 @@ function defaultWindowsSecurityRunner(paths, operation) {
       "-NonInteractive",
       "-ExecutionPolicy",
       "Bypass",
-      "-Command",
-      script,
+      "-File",
+      fileURLToPath(new URL("./private-directory-security.ps1", import.meta.url)),
     ], {
       env: {
         ...process.env,
@@ -198,7 +115,7 @@ export function verifyWindowsSecurity(
 
 function assertTrustedDirectoryAncestors(
   directory,
-  { platform, getEffectiveUid, windowsSecurityRunner },
+  { platform, getEffectiveUid, statDirectory = lstatSync, windowsSecurityRunner },
 ) {
   let current = dirname(directory);
   const ancestors = [];
@@ -206,7 +123,7 @@ function assertTrustedDirectoryAncestors(
     if (platform === "win32") {
       ancestors.push(current);
     } else {
-      const stat = lstatSync(current);
+      const stat = statDirectory(current);
       if (
         !stat.isDirectory() ||
         stat.isSymbolicLink() ||
@@ -219,7 +136,7 @@ function assertTrustedDirectoryAncestors(
     const parent = dirname(current);
     if (parent === current) {
       if (platform === "win32") {
-        verifyWindowsSecurity(ancestors, "trusted-directory", {
+        verifyWindowsSecurity(ancestors, "trusted-ancestor", {
           platform,
           runner: windowsSecurityRunner,
         });
@@ -7650,6 +7567,7 @@ export function buildStaticBoardPagesBundle({
   generatedAt = new Date().toISOString(),
   platform = process.platform,
   getEffectiveUid = process.geteuid,
+  statDirectory = lstatSync,
   windowsSecurityRunner = defaultWindowsSecurityRunner,
 } = {}) {
   if (typeof outputDir !== "string" || outputDir.trim().length === 0 || outputDir.includes("\0")) {
@@ -7673,8 +7591,7 @@ export function buildStaticBoardPagesBundle({
   }
   if (
     platform !== "win32" &&
-    ((outputDirStat.mode & 0o022) !== 0 && (outputDirStat.mode & 0o1000) === 0 ||
-      outputDirStat.uid !== getEffectiveUid())
+    ((outputDirStat.mode & 0o022) !== 0 || outputDirStat.uid !== getEffectiveUid())
   ) {
     throw new Error("UNSAFE_OUTPUT_DIR");
   }
@@ -7685,6 +7602,7 @@ export function buildStaticBoardPagesBundle({
   assertTrustedDirectoryAncestors(resolvedDir, {
     platform,
     getEffectiveUid,
+    statDirectory,
     windowsSecurityRunner,
   });
 
@@ -7793,12 +7711,18 @@ export function buildStaticBoardPagesBundle({
     }
     return [fileName, content, destination, mode, exists];
   });
-  const stagingDir = mkdtempSync(join(resolvedDir, ".sf-board-bundle-"));
+  const stagingDir = join(
+    resolvedDir,
+    `.sf-board-bundle-${randomBytes(12).toString("hex")}`,
+  );
   try {
     verifyWindowsSecurity([stagingDir], "private-staging", {
       platform,
       runner: windowsSecurityRunner,
     });
+    if (platform !== "win32") {
+      mkdirSync(stagingDir, { mode: 0o700 });
+    }
     const stagingDirStat = lstatSync(stagingDir);
     if (
       !stagingDirStat.isDirectory() ||

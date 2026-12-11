@@ -7,13 +7,15 @@ import fs, {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  lstatSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
   ATTENTION_ISSUE_LABEL_PATTERN,
@@ -4029,11 +4031,14 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
 
     if (process.platform !== "win32") {
       const trustedOutputUid = statSync(outDir).uid;
-      let uidCalls = 0;
+      const trustedParent = dirname(realpathSync.native(outDir));
       assert.throws(
         () => buildStaticBoardPagesBundle({
           outputDir: outDir,
-          getEffectiveUid: () => (uidCalls++ === 0 ? trustedOutputUid : trustedOutputUid + 1),
+          statDirectory: (path) => path === trustedParent
+            ? { ...lstatSync(path), uid: trustedOutputUid + 1 }
+            : lstatSync(path),
+          getEffectiveUid: () => trustedOutputUid,
         }),
         /UNSAFE_OUTPUT_DIR_ANCESTOR/,
       );
@@ -4045,10 +4050,13 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       buildStaticBoardPagesBundle({
         outputDir: simulatedWindowsDir,
         platform: "win32",
-        windowsSecurityRunner: (paths, operation) =>
-          simulatedWindowsCalls.push({ paths, operation }),
+        windowsSecurityRunner: (paths, operation) => {
+          simulatedWindowsCalls.push({ paths, operation });
+          if (operation === "private-staging") mkdirSync(paths[0], { recursive: false });
+        },
       });
       assert.ok(simulatedWindowsCalls.some(call => call.operation === "trusted-directory"));
+      assert.ok(simulatedWindowsCalls.some(call => call.operation === "trusted-ancestor"));
       assert.ok(simulatedWindowsCalls.some(call => call.operation === "private-staging"));
       assert.equal(
         simulatedWindowsCalls.filter(call => call.operation === "inherit-file").length,
