@@ -1563,7 +1563,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
       !isMapObject(lockDoc.permissions) || Object.keys(lockDoc.permissions).length !== 0) {
     return deny('INVALID_LOCK_YAML');
   }
-  for (const [jobId, job] of Object.entries(lockDoc.jobs)) {
+  for (const job of Object.values(lockDoc.jobs)) {
     const envValues = [lockDoc.env, job.env, ...(job.steps ?? []).map(step => step.env)];
     if (envValues.some(env => isMapObject(env) && Object.values(env).some(value =>
       typeof value === 'string' &&
