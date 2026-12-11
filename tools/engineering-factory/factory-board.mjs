@@ -1985,17 +1985,31 @@ export function filterMergedPullsByTimeframe(
   timeframe = DEFAULT_PR_TIMEFRAME,
   generatedAt = null,
 ) {
-  if (!Array.isArray(mergedPulls) || timeframe === "all") {
-    return Array.isArray(mergedPulls) ? mergedPulls : [];
+  if (
+    isNodeProxy(mergedPulls) ||
+    !Array.isArray(mergedPulls) ||
+    !PR_TIMEFRAMES.includes(timeframe)
+  ) {
+    return [];
   }
+  const refMs = parseStrictIsoMs(generatedAt);
+  if (Number.isNaN(refMs)) return [];
   const windowDays = timeframe === "30d" ? 30 : timeframe === "90d" ? 90 : 7;
-  const parsedRef = typeof generatedAt === "string" ? Date.parse(generatedAt) : Number.NaN;
-  const refMs = Number.isNaN(parsedRef) ? Date.now() : parsedRef;
   const cutoffMs = refMs - windowDays * DAY_MS;
-  return mergedPulls.filter((pr) => {
-    const ms = typeof pr?.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN;
-    return !Number.isNaN(ms) && ms >= cutoffMs;
-  });
+  const filtered = [];
+  for (let index = 0; index < mergedPulls.length; index += 1) {
+    const pr = readOwnPlainProp(mergedPulls, String(index));
+    if (pr === undefined) return [];
+    const mergedMs = parseStrictIsoMs(readOwnPlainProp(pr, "mergedAt"));
+    if (
+      !Number.isNaN(mergedMs) &&
+      mergedMs <= refMs &&
+      (timeframe === "all" || mergedMs >= cutoffMs)
+    ) {
+      filtered.push(pr);
+    }
+  }
+  return filtered;
 }
 
 function parseAggregateCheckState(raw) {
@@ -5430,6 +5444,9 @@ const CLIENT_KPI_PRELUDE = [
   "const isNodeProxy = () => false;",
   `const MIN_INTERVAL_SECONDS = ${MIN_INTERVAL_SECONDS};`,
   `const MAX_INTERVAL_SECONDS = ${MAX_INTERVAL_SECONDS};`,
+  `const DAY_MS = ${DAY_MS};`,
+  `const DEFAULT_PR_TIMEFRAME = ${JSON.stringify(DEFAULT_PR_TIMEFRAME)};`,
+  `const PR_TIMEFRAMES = ${JSON.stringify(PR_TIMEFRAMES)};`,
   `const BOARD_KPI_SLOS = ${JSON.stringify(BOARD_KPI_SLOS)};`,
   `const BOARD_SNAPSHOT_FRESHNESS = ${JSON.stringify(BOARD_SNAPSHOT_FRESHNESS)};`,
   `const DEFAULT_MAX_ATTENTION_ITEMS = ${DEFAULT_MAX_ATTENTION_ITEMS};`,
@@ -5441,6 +5458,7 @@ const CLIENT_KPI_PRELUDE = [
   `const FORBIDDEN_RECEIPT_PRIVACY_KEYS = new Set(${JSON.stringify([...FORBIDDEN_RECEIPT_PRIVACY_KEYS])});`,
   parseStrictIsoMs.toString(),
   readOwnPlainProp.toString(),
+  filterMergedPullsByTimeframe.toString(),
   clonePlainReceiptTree.toString(),
   isPlainSnapshotData.toString(),
   isValidBoardKpiSlos.toString(),
@@ -5757,17 +5775,7 @@ export function initFactoryBoardClient(win) {
     return "This week (7d)";
   };
 
-  const filterMergedByTimeframe = (mergedPulls, tf, generatedAt) => {
-    if (tf === "all") return mergedPulls;
-    const days = tf === "30d" ? 30 : tf === "90d" ? 90 : 7;
-    const parsedRef = generatedAt ? Date.parse(generatedAt) : Number.NaN;
-    const refMs = Number.isNaN(parsedRef) ? Date.now() : parsedRef;
-    const cutoffMs = refMs - days * 86_400_000;
-    return mergedPulls.filter((pr) => {
-      const ms = pr.mergedAt ? Date.parse(pr.mergedAt) : Number.NaN;
-      return !Number.isNaN(ms) && ms >= cutoffMs;
-    });
-  };
+  const filterMergedByTimeframe = filterMergedPullsByTimeframe;
 
   const isWorkingIssue = (iss) =>
     iss.state === "OPEN" &&
@@ -6023,7 +6031,9 @@ export function initFactoryBoardClient(win) {
     const openPullsValid =
       Array.isArray(snap.openPulls) && snap.openPulls.every(isRenderableOpenPr);
     const mergedPullsValid =
-      Array.isArray(snap.mergedPulls) && snap.mergedPulls.every(isRenderableMergedPr);
+      snapRefValid &&
+      Array.isArray(snap.mergedPulls) &&
+      snap.mergedPulls.every(isRenderableMergedPr);
     const inventoryMalformed =
       Boolean(snap.verified && t) &&
       (!milestonesValid || !unassignedValid || !openPullsValid || !mergedPullsValid);
@@ -7648,7 +7658,6 @@ export function buildStaticBoardPagesBundle({
     `const WORKING_LABEL_PATTERN = ${WORKING_LABEL_PATTERN.toString()};`,
     `const MIN_FORECAST_VELOCITY_SAMPLES = ${MIN_FORECAST_VELOCITY_SAMPLES};`,
     `const UNCALIBRATED_PROXY_ETA_ASSUMPTIONS = ${JSON.stringify(UNCALIBRATED_PROXY_ETA_ASSUMPTIONS)};`,
-    `const DAY_MS = ${DAY_MS};`,
     `const MILESTONE_CODE_PATTERN = ${MILESTONE_CODE_PATTERN.toString()};`,
     `const HISTORICAL_MILESTONE_PATTERN = ${HISTORICAL_MILESTONE_PATTERN.toString()};`,
     `const ISSUE_REF_TOKEN_PATTERN = ${ISSUE_REF_TOKEN_PATTERN.toString()};`,
