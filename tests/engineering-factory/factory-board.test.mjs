@@ -36,6 +36,7 @@ import {
   classifyBoardSnapshotFreshness,
   combineRestChecksAndStatus,
   computeBoardAttentionSummary,
+  computeBoardHumanDecisions,
   computeBoardKpiCards,
   computeMilestoneEta,
   createBoardPoller,
@@ -1574,6 +1575,262 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
   assert.deepEqual(sortedMsSample.map((m) => m.id), ["M01", "M02", "zeta", "alpha", "phase1", "phase2"]);
 });
 
+test("human decision receipts fail closed and render only verified active owner blockers", () => {
+  const generatedAt = "2026-12-12T20:00:00Z";
+  const marker = {
+    schemaVersion: 1,
+    receiptId: "203-hosted-verify",
+    workstream: "Live Board verification",
+    decisionNeeded: "Confirm desktop and narrow-screen rendering.",
+    whyBlocked: "The hosted acceptance criterion requires authenticated owner evidence.",
+    options: [
+      "Confirm the current hosted build with a GitHub-hosted record.",
+      "Keep the issue open until verified.",
+    ],
+    blocking: true,
+    status: "awaiting-human",
+    recordedAt: "2026-12-10T20:00:00Z",
+  };
+  const body = `<!-- softwarefactory-human-decision:v1\n${JSON.stringify(marker)}\n-->`;
+  const raw = {
+    milestones: [],
+    issues: [],
+    openPulls: [],
+    mergedPulls: [],
+    decisionIssues: [
+      {
+        number: 203,
+        title: "KPI hosted verification",
+        state: "OPEN",
+        url: "https://github.com/Jamula/SoftwareFactory/issues/203",
+        updatedAt: "2026-12-11T20:00:00Z",
+        body,
+        labels: ["owner-settings", "P2"],
+      },
+    ],
+    decisionIssuesTruncated: false,
+  };
+  const snapshot = buildFactoryBoardSnapshot(raw, {
+    repo: DEFAULT_REPO,
+    source: "gh-graphql",
+    generatedAt,
+  });
+  assert.equal(snapshot.humanDecisionEvidence.complete, true);
+  assert.equal(snapshot.humanDecisionEvidence.receipts.length, 1);
+  const decisionSummary = computeBoardHumanDecisions(snapshot, {
+    evalNowMs: Date.parse(generatedAt),
+  });
+  assert.equal(decisionSummary.status, "needs-decision");
+  assert.equal(decisionSummary.statusLabel, "ACTION REQUIRED");
+  assert.equal(decisionSummary.items[0].sourceIssueNumber, 203);
+  assert.equal(decisionSummary.items[0].ageLabel, "2 days");
+  assert.deepEqual(decisionSummary.missingSignals, []);
+
+  const clearSummary = computeBoardHumanDecisions(
+    buildFactoryBoardSnapshot(
+      { ...raw, decisionIssues: [] },
+      { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt },
+    ),
+    { evalNowMs: Date.parse(generatedAt) },
+  );
+  assert.equal(clearSummary.status, "verified-clear");
+  assert.equal(clearSummary.items.length, 0);
+
+  for (const value of [null, true, 12, "invalid", []]) {
+    const invalid = buildFactoryBoardSnapshot({
+      ...raw,
+      decisionIssues: [{ ...raw.decisionIssues[0], body: `<!-- softwarefactory-human-decision:v1 ${JSON.stringify(value)} -->` }],
+    }, { repo: DEFAULT_REPO, generatedAt });
+    assert.equal(computeBoardHumanDecisions(invalid, { evalNowMs: Date.parse(generatedAt) }).status, "unavailable");
+  }
+  const revoked = Proxy.revocable([], {});
+  revoked.revoke();
+  for (const value of [revoked.proxy, new Proxy([], {}), [Object.defineProperty({}, "number", { get() { throw new Error("getter"); }, enumerable: true })]]) {
+    const invalid = buildFactoryBoardSnapshot({ ...raw, decisionIssues: value }, { repo: DEFAULT_REPO, generatedAt });
+    assert.deepEqual(invalid.humanDecisionEvidence.reasonCodes, ["DECISION_EVIDENCE_UNAVAILABLE"]);
+  }
+  const unterminated = buildFactoryBoardSnapshot({
+    ...raw,
+    decisionIssues: [{ ...raw.decisionIssues[0], body: `<!-- softwarefactory-human-decision:v1${" ".repeat(65_000)}` }],
+  }, { repo: DEFAULT_REPO, generatedAt });
+  assert.deepEqual(unterminated.humanDecisionEvidence.reasonCodes, ["DECISION_MARKER_MISSING_OR_DUPLICATE"]);
+  const duplicate = buildFactoryBoardSnapshot({
+    ...raw,
+    decisionIssues: [raw.decisionIssues[0], {
+      ...raw.decisionIssues[0],
+      number: 204,
+      url: "https://github.com/Jamula/SoftwareFactory/issues/204",
+    }],
+  }, { repo: DEFAULT_REPO, generatedAt });
+  assert.equal(duplicate.humanDecisionEvidence.complete, false);
+  assert.deepEqual(duplicate.humanDecisionEvidence.receipts, []);
+  const duplicatedReceipt = {
+    ...snapshot,
+    humanDecisionEvidence: {
+      ...snapshot.humanDecisionEvidence,
+      receipts: [snapshot.humanDecisionEvidence.receipts[0], snapshot.humanDecisionEvidence.receipts[0]],
+    },
+  };
+  assert.equal(computeBoardHumanDecisions(duplicatedReceipt, { evalNowMs: Date.parse(generatedAt) }).status, "unavailable");
+  for (const invalidReceipt of [
+    { ...snapshot.humanDecisionEvidence.receipts[0], options: ["same", "same"] },
+    { ...snapshot.humanDecisionEvidence.receipts[0], updatedAt: "2026-12-12T20:01:00Z" },
+    { ...snapshot.humanDecisionEvidence.receipts[0], workstream: ["gh", "p_", "a".repeat(36)].join("") },
+  ]) {
+    const invalid = { ...snapshot, humanDecisionEvidence: { ...snapshot.humanDecisionEvidence, receipts: [invalidReceipt] } };
+    assert.equal(computeBoardHumanDecisions(invalid, { evalNowMs: Date.parse(generatedAt) + 60_000 }).status, "unavailable");
+  }
+  const duplicateIssue = {
+    ...duplicatedReceipt,
+    humanDecisionEvidence: {
+      ...duplicatedReceipt.humanDecisionEvidence,
+      receipts: [snapshot.humanDecisionEvidence.receipts[0], { ...snapshot.humanDecisionEvidence.receipts[0], receiptId: "different" }],
+    },
+  };
+  assert.equal(computeBoardHumanDecisions(duplicateIssue, { evalNowMs: Date.parse(generatedAt) }).status, "unavailable");
+  assert.equal(computeBoardHumanDecisions({ ...snapshot, verified: false }, { evalNowMs: Date.parse(generatedAt) }).status, "unavailable");
+  assert.equal(computeBoardHumanDecisions(revoked.proxy).status, "unavailable");
+  assert.equal(computeBoardHumanDecisions({ ...snapshot, humanDecisionEvidence: revoked.proxy }).status, "unavailable");
+
+  for (const candidate of [
+    {
+      ...raw,
+      decisionIssues: null,
+      decisionIssuesTruncated: false,
+    },
+    {
+      ...raw,
+      decisionIssuesTruncated: true,
+    },
+    {
+      ...raw,
+      decisionIssues: [{ ...raw.decisionIssues[0], body: `${body}\n${body}` }],
+    },
+    {
+      ...raw,
+      decisionIssues: [{
+        ...raw.decisionIssues[0],
+        body: `<!-- softwarefactory-human-decision:v1\n{"schemaVersion":\n-->`,
+      }],
+    },
+    {
+      ...raw,
+      decisionIssues: [{
+        ...raw.decisionIssues[0],
+        body: `<!-- softwarefactory-human-decision:v1\n${JSON.stringify({ ...marker, extra: true })}\n-->`,
+      }],
+    },
+    {
+      ...raw,
+      decisionIssues: [{ ...raw.decisionIssues[0], labels: [] }],
+    },
+  ]) {
+    const invalidSnapshot = buildFactoryBoardSnapshot(candidate, {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt,
+    });
+    const result = computeBoardHumanDecisions(invalidSnapshot, {
+      evalNowMs: Date.parse(generatedAt),
+    });
+    if (candidate.decisionIssuesTruncated === true) {
+      assert.equal(result.status, "partial-evidence");
+      assert.equal(result.items.length, 1);
+    } else {
+      assert.equal(result.status, "unavailable");
+      assert.equal(result.items.length, 0);
+    }
+    assert.ok(result.missingSignals.length > 0);
+  }
+
+  const partial = computeBoardHumanDecisions(
+    {
+      ...snapshot,
+      humanDecisionEvidence: {
+        ...snapshot.humanDecisionEvidence,
+        complete: false,
+        reasonCodes: ["DECISION_EVIDENCE_TRUNCATED"],
+      },
+    },
+    { evalNowMs: Date.parse(generatedAt) },
+  );
+  assert.equal(partial.status, "partial-evidence");
+  assert.equal(partial.items.length, 1);
+  assert.deepEqual(partial.missingSignals, ["DECISION_EVIDENCE_TRUNCATED"]);
+
+  const malformedReceipt = computeBoardHumanDecisions(
+    {
+      ...snapshot,
+      humanDecisionEvidence: {
+        ...snapshot.humanDecisionEvidence,
+        receipts: [{ ...snapshot.humanDecisionEvidence.receipts[0], url: "javascript:alert(1)" }],
+      },
+    },
+    { evalNowMs: Date.parse(generatedAt) },
+  );
+  assert.equal(malformedReceipt.status, "unavailable");
+  assert.match(malformedReceipt.missingSignals[0], /DECISION_RECEIPT_MALFORMED/);
+  const missingEvidence = computeBoardHumanDecisions(
+    { ...snapshot, humanDecisionEvidence: null },
+    { evalNowMs: Date.parse(generatedAt) },
+  );
+  assert.equal(missingEvidence.status, "unavailable");
+  const incompleteWithoutReasons = computeBoardHumanDecisions(
+    {
+      ...snapshot,
+      humanDecisionEvidence: {
+        ...snapshot.humanDecisionEvidence,
+        complete: false,
+        reasonCodes: [],
+        receipts: [],
+      },
+    },
+    { evalNowMs: Date.parse(generatedAt) },
+  );
+  assert.match(incompleteWithoutReasons.missingSignals[0], /incomplete/);
+  const withRecordedAge = (recordedAt) => ({
+    ...snapshot,
+    humanDecisionEvidence: {
+      ...snapshot.humanDecisionEvidence,
+      receipts: [{
+        ...snapshot.humanDecisionEvidence.receipts[0],
+        recordedAt,
+        updatedAt: generatedAt,
+      }],
+    },
+  });
+  assert.equal(
+    computeBoardHumanDecisions(withRecordedAge("2026-12-12T19:00:00Z"), {
+      evalNowMs: Date.parse(generatedAt),
+    }).items[0].ageLabel,
+    "< 1 day",
+  );
+  assert.equal(
+    computeBoardHumanDecisions(withRecordedAge("2026-12-11T20:00:00Z"), {
+      evalNowMs: Date.parse(generatedAt),
+    }).items[0].ageLabel,
+    "1 day",
+  );
+
+  const stale = computeBoardHumanDecisions(snapshot, {
+    evalNowMs: Date.parse(generatedAt) + 300_001,
+  });
+  assert.equal(stale.status, "unavailable");
+  assert.match(stale.missingSignals[0], /stale/);
+
+  let getterReads = 0;
+  const accessorOptions = {};
+  Object.defineProperty(accessorOptions, "evalNowMs", {
+    enumerable: true,
+    get() {
+      getterReads += 1;
+      return Date.parse(generatedAt);
+    },
+  });
+  assert.equal(computeBoardHumanDecisions(snapshot, accessorOptions).status, "unavailable");
+  assert.equal(getterReads, 0);
+});
+
 test("readBoundedJson enforces HTTP status, body presence, byte limits, and valid JSON", async () => {
   await assert.rejects(() => readBoundedJson(null), /HTTP_UNAVAILABLE/);
   await assert.rejects(
@@ -1598,6 +1855,31 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
         milestones: {
           pageInfo: { hasNextPage: false },
           nodes: [{ number: 2, title: "M01 - Autonomous SoftwareFactory", state: "OPEN" }],
+        },
+        decisionIssues: {
+          pageInfo: { hasNextPage: false },
+          nodes: [{
+            number: 202,
+            title: "Owner decision",
+            state: "OPEN",
+            url: "https://github.com/Jamula/SoftwareFactory/issues/202",
+            updatedAt: "2026-11-27T00:45:00Z",
+            labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: "owner-settings" }] },
+            body:
+              '<!-- softwarefactory-human-decision:v1\n' +
+              JSON.stringify({
+                schemaVersion: 1,
+                receiptId: "202-graphql",
+                workstream: "Hosted decision contract",
+                decisionNeeded: "Choose the bounded next step.",
+                whyBlocked: "An authenticated owner choice is required.",
+                options: ["Defer.", "Approve separately."],
+                blocking: true,
+                status: "awaiting-human",
+                recordedAt: "2026-11-26T00:45:00Z",
+              }) +
+              "\n-->",
+          }],
         },
         openIssues: {
           pageInfo: { hasNextPage: false, endCursor: null },
@@ -1704,6 +1986,8 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(ghSnap.ok, true);
   assert.equal(ghSnap.source, "gh-graphql");
   assert.equal(ghSnap.totals.openPulls, 2);
+  assert.equal(ghSnap.humanDecisionEvidence.complete, true);
+  assert.equal(ghSnap.humanDecisionEvidence.receipts[0].receiptId, "202-graphql");
   assert.equal(ghSnap.milestones.flatMap((m) => m.issues).find((i) => i.number === 4).labelsIncomplete, true);
   const missingLabelsPayload = structuredClone(graphqlPayload);
   missingLabelsPayload.data.repository.openIssues.nodes[1].labels = null;
@@ -2005,7 +2289,21 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
             state: "open",
             html_url: "https://github.com/Jamula/SoftwareFactory/issues/18",
             updated_at: "2026-11-27T00:00:00Z",
-            labels: [{ name: "M02" }, {}],
+            labels: [{ name: "M02" }, { name: "owner-settings" }, {}],
+            body:
+              '<!-- softwarefactory-human-decision:v1\n' +
+              JSON.stringify({
+                schemaVersion: 1,
+                receiptId: "18-rest",
+                workstream: "REST decision evidence",
+                decisionNeeded: "Choose the bounded REST action.",
+                whyBlocked: "The authenticated decision is required.",
+                options: ["Keep pending.", "Decide separately."],
+                blocking: true,
+                status: "awaiting-human",
+                recordedAt: "2026-11-26T23:00:00Z",
+              }) +
+              "\n-->",
             milestone: { title: "M02 - Fast SoftwareFactory" },
           },
           {
@@ -2014,6 +2312,25 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
             state: "open",
             labels: null,
             milestone: null,
+          },
+          {
+            number: 20,
+            title: "Closed owner blocker",
+            state: "closed",
+            html_url: "https://github.com/Jamula/SoftwareFactory/issues/20",
+            updated_at: "2026-11-27T00:00:00Z",
+            labels: [{ name: "owner-settings" }],
+            body: `<!-- softwarefactory-human-decision:v1\n${JSON.stringify({
+              schemaVersion: 1,
+              receiptId: "20-closed",
+              workstream: "Closed blocker",
+              decisionNeeded: "None.",
+              whyBlocked: "Closed record must not render.",
+              options: ["Keep closed."],
+              blocking: true,
+              status: "awaiting-human",
+              recordedAt: "2026-11-26T00:00:00Z",
+            })}\n-->`,
           },
         ]),
         { headers: { link: '<https://api.github.com/prev>; rel="prev"' } },
@@ -2106,10 +2423,12 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
     request: restRequest,
     maxDetailPulls: 2,
   });
-  assert.equal(restRaw.issues.length, 2);
+  assert.equal(restRaw.issues.length, 3);
   assert.equal(restRaw.openPulls.length, 3);
   assert.equal(restRaw.mergedPulls.length, 1);
   assert.equal(restRaw.truncated, false);
+  assert.equal(restRaw.decisionIssues, null);
+  assert.equal(restRaw.decisionIssuesTruncated, false);
 
   const fallbackSnap = await fetchFactoryBoardSnapshot({
     repo: DEFAULT_REPO,
@@ -2134,6 +2453,8 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(fallbackSnap.totals.queuedPulls, null);
   assert.equal(fallbackSnap.totals.approvedPulls, null);
   assert.equal(fallbackSnap.milestones.find((m) => m.id === "M02").queuedPulls, null);
+  assert.equal(fallbackSnap.humanDecisionEvidence.complete, false);
+  assert.deepEqual(fallbackSnap.humanDecisionEvidence.reasonCodes, ["DECISION_EVIDENCE_UNAVAILABLE"]);
 
   // Rate-limit header parsing, low-remaining detail conservation, and hard 403/429 backoff
   assert.deepEqual(
@@ -3189,6 +3510,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     const children = [];
     let inner = "";
     let drawers = [];
+    let completedDrawers = [];
     let filterButtons = [];
     const node = {
       tagName: tag.toUpperCase(),
@@ -3216,6 +3538,18 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
             },
           };
         });
+        completedDrawers = inner.includes('<details class="completed-milestones"')
+          ? [{
+              open: inner.includes('<details class="completed-milestones" open>'),
+              addEventListener(ev, fn) {
+                this.listener = fn;
+              },
+              triggerToggle(nextOpen) {
+                this.open = nextOpen;
+                this.listener?.();
+              },
+            }]
+          : [];
       },
       appendChild(child) {
         children.push(child);
@@ -3238,6 +3572,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
       },
       querySelectorAll(sel) {
         if (sel === "details.issue-drawer") return drawers;
+        if (sel === "details.completed-milestones") return completedDrawers;
         if (sel === "button") return filterButtons;
         if (sel === "[data-focus-key]") {
           return [...inner.matchAll(/data-focus-key="([^"]+)"/g)].map((m) => ({
@@ -3280,6 +3615,9 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
       "attention-badge",
       "attention-status",
       "attention-wrap",
+      "decision-badge",
+      "decision-status",
+      "decision-wrap",
       "milestones-grid",
       "open-prs-wrap",
       "merged-prs-wrap",
@@ -3468,6 +3806,31 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
         { number: 120, title: "M01.01: Merged", mergedAt: "2026-11-27T00:00:00Z", headRefName: "u/m" },
         { number: 121, title: "Unmapped merged", mergedAt: "2026-11-27T00:01:00Z", headRefName: "" },
       ],
+      decisionIssues: [
+        {
+          number: 202,
+          title: "Live Board chat owner decision",
+          state: "OPEN",
+          url: "https://github.com/Jamula/SoftwareFactory/issues/202",
+          updatedAt: "2026-11-27T02:00:00Z",
+          labels: ["owner-settings"],
+          body:
+            '<!-- softwarefactory-human-decision:v1\n' +
+            JSON.stringify({
+              schemaVersion: 1,
+              receiptId: "202-live-chat",
+              workstream: "Live chat architecture",
+              decisionNeeded: "Approve the bounded next implementation stage.",
+              whyBlocked: "No provider, auth, or write capability is authorized by the static board.",
+              options: ["Remain design-only.", "Record a separate bounded approval."],
+              blocking: true,
+              status: "awaiting-human",
+              recordedAt: "2026-11-26T02:00:00Z",
+            }) +
+            "\n-->",
+        },
+      ],
+      decisionIssuesTruncated: false,
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2026-11-27T02:30:00Z" },
   );
@@ -3487,6 +3850,11 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("kpi-grid").innerHTML, /SLO: p50 &lt; 75s/);
   assert.match(elements.get("kpi-grid").innerHTML, /Coverage &amp; Gate Compliance/);
   assert.match(elements.get("kpi-grid").innerHTML, /Autonomous Spend &amp; Safety/);
+  assert.equal(elements.get("decision-badge").textContent, "ACTION REQUIRED");
+  assert.match(elements.get("decision-status").textContent, /1 verified human decision blocking work/);
+  assert.match(elements.get("decision-wrap").innerHTML, /Affected issue \/ workstream/);
+  assert.match(elements.get("decision-wrap").innerHTML, /Open GitHub decision record \(human confirmation required\)/);
+  assert.match(elements.get("decision-wrap").innerHTML, /No approval, write, token, or policy change is submitted/);
   // Milestone drawers AND merged PR drawer start collapsed by default!
   assert.equal(client.state.openDrawers.size, 0);
   assert.equal(client.state.mergedPrsOpen, false);
@@ -3536,6 +3904,8 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
         { number: 110, title: "Quarter PR", mergedAt: "2026-09-20T12:00:00Z", headRefName: "u/90d" },
         { number: 80, title: "Historical PR", mergedAt: "2026-05-01T12:00:00Z", headRefName: "u/all" },
       ],
+      decisionIssues: [],
+      decisionIssuesTruncated: false,
     },
     { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2026-11-27T12:00:00Z" },
   );
@@ -3546,6 +3916,11 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     }),
   });
   assert.equal(elements.get("merged-prs-drawer").open, true);
+  assert.equal(elements.get("decision-badge").textContent, "VERIFIED CLEAR");
+  assert.match(
+    elements.get("decision-wrap").innerHTML,
+    /No verified human decisions are currently blocking work/,
+  );
   assert.equal(
     elements.get("merged-prs-summary").textContent,
     "Recently Updated Merged Pull Requests (1)",
@@ -3554,8 +3929,55 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("milestones-grid").innerHTML, /0% complete/);
   assert.match(elements.get("milestones-grid").innerHTML, /IN PROGRESS/);
   assert.match(elements.get("milestones-grid").innerHTML, /@copilot/);
+  assert.match(
+    elements.get("milestones-grid").innerHTML,
+    /data-ms-card="M01"[\s\S]*<details class="completed-milestones"><summary data-focus-key="completed-milestones-summary">Completed milestones<\/summary>[\s\S]*data-ms-card="M02"/,
+  );
+  assert.doesNotMatch(
+    elements.get("milestones-grid").innerHTML,
+    /<details class="completed-milestones" open>/,
+  );
+  assert.equal(client.state.completedMilestonesOpen, false);
+  fakeWin.document.activeElement = {
+    getAttribute: (key) => key === "data-focus-key" ? "ms-summary-M01" : null,
+    closest: () => ({ getAttribute: () => "M01" }),
+  };
+  const completedFocusSnap = buildFactoryBoardSnapshot(
+    {
+      milestones: [{ number: 2, title: "M01 - Active", state: "CLOSED" }],
+      issues: [{ number: 5, title: "[M01] Working", state: "CLOSED", labels: ["M01"] }],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    { repo: DEFAULT_REPO, source: "gh-graphql", generatedAt: "2026-11-27T12:00:00Z" },
+  );
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: completedFocusSnap,
+    }),
+  });
+  assert.match(elements.get("milestones-grid").innerHTML, /<details class="completed-milestones" open>/);
+  assert.equal(elements.get("milestones-grid").restoredFocusKey, "ms-summary-M01");
+  fakeWin.document.activeElement = null;
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: timeframeSnap,
+    }),
+  });
+  elements.get("milestones-grid").querySelectorAll("details.completed-milestones")[0].triggerToggle(false);
+  elements
+    .get("milestones-grid")
+    .querySelectorAll("details.completed-milestones")[0]
+    .triggerToggle(true);
+  assert.equal(client.state.completedMilestonesOpen, true);
 
   await elements.get("pr-timeframe-select").trigger("change", { target: { value: "30d" } });
+  assert.match(
+    elements.get("milestones-grid").innerHTML,
+    /<details class="completed-milestones" open>/,
+  );
   assert.equal(
     elements.get("merged-prs-summary").textContent,
     "Recently Updated Merged Pull Requests (2)",
@@ -4417,13 +4839,50 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.match(html, /connect-src 'self' https:\/\/api\.github\.com/);
     assert.match(html, /data-static-pages="true"/);
     assert.match(html, /src="\.\/client\.mjs"/);
+    const pagesClientJs = readFileSync(join(outDir, "client.mjs"), "utf8");
+    const pagesInvokeIdx = pagesClientJs.lastIndexOf("\ninitFactoryBoardClient(");
+    const evalPagesSnapshotBuilder = new Function(
+      "raw",
+      "options",
+      `${pagesClientJs.slice(0, pagesInvokeIdx)}\nreturn buildFactoryBoardSnapshot(raw, options);`,
+    );
+    const bundledDecisionSnapshot = evalPagesSnapshotBuilder(
+      {
+        milestones: [],
+        issues: [],
+        openPulls: [],
+        mergedPulls: [],
+        decisionIssues: [{
+          number: 203,
+          title: "Bundled decision",
+          state: "OPEN",
+          url: "https://github.com/Jamula/SoftwareFactory/issues/203",
+          updatedAt: "2026-11-28T00:00:00Z",
+          labels: ["owner-settings"],
+          body: `<!-- softwarefactory-human-decision:v1\n${JSON.stringify({
+            schemaVersion: 1,
+            receiptId: "203-bundled",
+            workstream: "Bundled decision",
+            decisionNeeded: "Choose.",
+            whyBlocked: "Owner evidence is required.",
+            options: ["Keep open."],
+            blocking: true,
+            status: "awaiting-human",
+            recordedAt: "2026-11-27T00:00:00Z",
+          })}\n-->`,
+        }],
+        decisionIssuesTruncated: false,
+      },
+      { repo: DEFAULT_REPO, source: "github-rest", generatedAt: "2026-11-28T01:00:00Z" },
+    );
+    assert.equal(bundledDecisionSnapshot.humanDecisionEvidence.complete, true);
 
     const snapEnvelope = JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8"));
     assert.equal(snapEnvelope.config.repo, DEFAULT_REPO);
     assert.equal(snapEnvelope.config.intervalSeconds, 30);
     assert.equal(snapEnvelope.snapshot.error.code, "STATIC_COLD_START");
 
-    let nowValue = 1_700_000_000_000;
+    let nowValue = Date.parse("2026-11-28T01:00:00Z");
     let scheduledCb = null;
     let clearedCount = 0;
     let fetchMode = "baked";
@@ -4511,6 +4970,25 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           );
         }
         if (String(url).includes("/issues")) {
+          if (fetchMode === "rest-decisions") {
+            return new Response(JSON.stringify([
+              ...Array.from({ length: 51 }, (_, i) => ({ number: i + 1, state: "closed", labels: ["owner-settings"] })),
+              {
+                number: 203,
+                title: "Owner decision",
+                state: "open",
+                labels: ["owner-settings"],
+                html_url: "https://github.com/Jamula/SoftwareFactory/issues/203",
+                updated_at: "2023-11-14T20:00:00Z",
+                body: `<!-- softwarefactory-human-decision:v1 ${JSON.stringify({
+                  schemaVersion: 1, receiptId: "203", workstream: "Board",
+                  decisionNeeded: "Choose an option.", whyBlocked: "Awaiting confirmation.",
+                  options: ["Wait"], blocking: true, status: "awaiting-human",
+                  recordedAt: "2023-11-14T19:00:00Z",
+                })} -->`,
+              },
+            ]));
+          }
           if (fetchMode === "rest-labels-invalid") {
             return new Response(
               JSON.stringify([
@@ -4534,8 +5012,8 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           }
           return new Response(
             JSON.stringify([
-              { number: 10, title: "Autonomy gate", state: "open", milestone: { title: "Historical v1 M03" }, assignees: [{ login: "copilot" }], labels: [{ name: "priority:P0" }, { name: "M01" }], html_url: "https://github.com/Jamula/SoftwareFactory/issues/10", updated_at: "2026-11-28T00:00:00Z" },
-              { number: 4, title: "[M01.01] Quality", state: "closed", milestone: { title: "M01" }, labels: ["P0"], html_url: "https://github.com/Jamula/SoftwareFactory/issues/4", updated_at: "2026-11-28T00:00:00Z" },
+              { number: 10, title: "Autonomy gate", state: "open", milestone: { title: "Historical v1 M03" }, assignees: [{ login: "copilot" }], labels: [{ name: "priority:P0" }, { name: "M01" }, { name: "owner-settings" }], html_url: "https://github.com/Jamula/SoftwareFactory/issues/10", updated_at: "2026-11-28T00:00:00Z", body: `<!-- softwarefactory-human-decision:v1\n${JSON.stringify({ schemaVersion: 1, receiptId: "10-static", workstream: "Static REST refresh", decisionNeeded: "Choose a bounded action.", whyBlocked: "Authenticated owner evidence is required.", options: ["Defer.", "Approve separately."], blocking: true, status: "awaiting-human", recordedAt: "2026-11-27T00:00:00Z" })}\n-->` },
+              { number: 4, title: "[M01.01] Quality", state: "closed", milestone: { title: "M01" }, labels: ["P0", "owner-settings"], html_url: "https://github.com/Jamula/SoftwareFactory/issues/4", updated_at: "2026-11-28T00:00:00Z", body: `<!-- softwarefactory-human-decision:v1\n${JSON.stringify({ schemaVersion: 1, receiptId: "4-closed-static", workstream: "Closed static blocker", decisionNeeded: "None.", whyBlocked: "Closed record must be excluded.", options: ["Keep closed."], blocking: true, status: "awaiting-human", recordedAt: "2026-11-27T00:00:00Z" })}\n-->` },
               { number: 11, title: "[M03.02 P0] Spellbook pilot", state: "open", milestone: { title: "Repo Onboarding" }, labels: [{ name: "M03" }], html_url: "https://github.com/Jamula/SoftwareFactory/issues/11", updated_at: "2026-11-28T00:00:00Z" },
               { number: 99, title: "Misc note", state: "closed", labels: [], html_url: "https://github.com/Jamula/SoftwareFactory/issues/99", updated_at: "2026-11-28T00:00:00Z" },
               { number: 180, title: "PR item", state: "open", pull_request: {}, labels: [] },
@@ -4613,6 +5091,11 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(refJson.snapshot.mergedPulls.length, 1);
     assert.equal(Array.isArray(refJson.snapshot.unassignedIssues), true);
     assert.equal(refJson.snapshot.unassignedIssues.length, 1);
+    assert.equal(refJson.snapshot.humanDecisionEvidence.complete, true);
+    assert.deepEqual(
+      refJson.snapshot.humanDecisionEvidence.receipts.map((receipt) => receipt.receiptId),
+      ["10-static"],
+    );
     // Live named milestones render directly without missing M03–M05 placeholders; closed M02 sinks to bottom
     assert.equal(refJson.snapshot.milestones.length, 4);
     assert.equal(refJson.snapshot.milestones[0].id, "M01");
@@ -4624,15 +5107,31 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(refJson.snapshot.milestones.at(-1).id, "M02");
     assert.equal(refJson.snapshot.milestones.at(-1).eta.status, "closed-unverified");
 
+    fetchMode = "rest-decisions";
+    const clientSource = readFileSync(join(outDir, "client.mjs"), "utf8");
+    const hostSource = clientSource.replace(
+      /initFactoryBoardClient\(createStaticPagesHost\(window, \{ defaultIntervalSeconds: \d+ \}\)\);\s*$/,
+      "return createStaticPagesHost(window);",
+    );
+    assert.notEqual(hostSource, clientSource);
+    const generatedHost = new Function("window", hostSource)(fakeHostWin);
+    const generatedSnapshot = (await (await generatedHost.fetch("/api/refresh")).json()).snapshot;
+    assert.equal(generatedSnapshot.source, "github-rest");
+    assert.equal(generatedSnapshot.humanDecisionEvidence.complete, true);
+    assert.equal(generatedSnapshot.humanDecisionEvidence.receipts.length, 1);
+    assert.equal(generatedSnapshot.humanDecisionEvidence.receipts[0].sourceIssueNumber, 203);
+
     fetchMode = "rest-paged";
     const pagedRes = await host.fetch("/api/refresh");
     const pagedJson = await pagedRes.json();
     assert.equal(pagedJson.snapshot.partial, true);
     assert.equal(pagedJson.snapshot.totals.issuesTotal, 5);
     assert.equal(pagedJson.snapshot.totals.completionPercent, null);
+    assert.deepEqual(pagedJson.snapshot.humanDecisionEvidence.reasonCodes, ["DECISION_EVIDENCE_TRUNCATED"]);
 
     fetchMode = "rest-labels-invalid";
     const invalidLabels = (await (await host.fetch("/api/refresh")).json()).snapshot;
+    assert.deepEqual(invalidLabels.humanDecisionEvidence.reasonCodes, ["DECISION_EVIDENCE_UNAVAILABLE"]);
     const blockedIssue = invalidLabels.unassignedIssues.find((issue) => issue.number === 88);
     const missingLabelsIssue = invalidLabels.unassignedIssues.find((issue) => issue.number === 89);
     const cappedLabelsIssue = invalidLabels.unassignedIssues.find((issue) => issue.number === 90);
@@ -7650,8 +8149,14 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   assert.match(html, /id="attention-badge"/);
   assert.match(html, /id="attention-status" role="status" aria-live="polite"/);
   assert.match(html, /id="attention-wrap"/);
+  assert.match(html, /aria-labelledby="decision-heading"/);
+  assert.match(html, /id="decision-heading">Active Decisions \/ Human Blockers<\/h2>/);
+  assert.match(html, /id="decision-status" role="status" aria-live="polite"/);
+  assert.match(html, /id="decision-wrap"/);
   assert.match(html, /\.attention-link\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(html, /\.decision-fields\s*\{[^}]*grid-template-columns/);
   assert.match(html, /@media \(max-width: 640px\)[\s\S]*\.attention-link\s*\{[^}]*min-height:\s*36px/);
+  assert.match(html, /@media \(max-width: 640px\)[\s\S]*\.decision-action-link\s*\{[^}]*min-height:\s*36px/);
 
   // Client renders all 6 states and restores focus on attention links via data-focus-key
   const focusedKeys = [];
