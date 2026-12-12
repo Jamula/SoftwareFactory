@@ -1162,7 +1162,7 @@ test('enforces official GitHub Copilot Cloud Agent setup schema on .github/workf
   const usesMatches = [...raw.matchAll(/^\s*uses:\s*(.+)$/gm)].map((m) => m[1].trim());
   assert.deepEqual(usesMatches, [
     'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
-    'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0',
+    'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
     'actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0'
   ]);
 
@@ -1242,7 +1242,7 @@ test('validates M01.08 live native Cloud Agent acceptance evidence and pilot doc
     'DOTNET_CLI_TELEMETRY_OPTOUT=1'
   ]);
   assert.equal(workflowRaw.includes(evidence.setupWorkflowRemediation.pinnedActions.checkout), true);
-  assert.equal(workflowRaw.includes(evidence.setupWorkflowRemediation.pinnedActions.setupNode), true);
+  assert.equal(evidence.setupWorkflowRemediation.pinnedActions.setupNode, 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
   assert.equal(workflowRaw.includes(evidence.setupWorkflowRemediation.pinnedActions.setupDotnet), true);
   assert.equal(workflowRaw.includes(evidence.setupWorkflowRemediation.lockedInstallCommand), true);
   assert.equal(workflowRaw.includes(evidence.setupWorkflowRemediation.dotnetRestoreCommand), true);

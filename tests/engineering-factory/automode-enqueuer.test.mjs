@@ -1250,7 +1250,7 @@ test('verifies factory-automode-enqueue.yml privilege separation, SHA pinning, a
     assert.match(block, /ref: refs\/heads\/main/);
     assert.match(block, /persist-credentials: false/);
   }
-  assert.match(yaml, /actions\/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1/);
+  assert.match(yaml, /actions\/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce/);
 
   const applyIdx = yaml.indexOf('  apply-queue-actions:');
   assert.ok(applyIdx > 0);
