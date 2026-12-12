@@ -24,6 +24,7 @@ import {
   ONBOARDING_SUCCESS_STAGES,
   ONBOARDING_SUCCESS_THRESHOLDS,
   OPTIONAL_ONBOARDING_SETTINGS,
+  PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
   PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
   REUSABLE_WORKFLOW_PREFIX,
   TRUSTED_WORKFLOW_CHECKOUT_PINS,
@@ -2698,20 +2699,34 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
   assert.equal(remoteMcpItem.loopbackOnly, true);
   assert.equal(remoteMcpItem.remoteHostingAccepted, false);
   // Only verified published workflow pins are cataloged (and positive allowlist gates #195 callers)
-  assert.equal(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA, 'e4f970140a047d2231da93d0417f4841b87ea589');
+  assert.equal(PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA, 'e4f970140a047d2231da93d0417f4841b87ea589');
+  assert.equal(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA, 'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f');
   assert.deepEqual(Object.keys(TRUSTED_WORKFLOW_CHECKOUT_PINS), [
     reviewedWorkflowSha,
+    PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
     PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
   ]);
+  assert.equal(
+    TRUSTED_WORKFLOW_CHECKOUT_PINS[PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA],
+    reviewedCheckoutSha
+  );
   assert.equal(TRUSTED_WORKFLOW_CHECKOUT_PINS[PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA], reviewedCheckoutSha);
   assert.equal(Object.isFrozen(VERIFIED_REUSABLE_WORKFLOW_PINS), true);
   assert.equal(Object.getPrototypeOf(VERIFIED_REUSABLE_WORKFLOW_PINS), null);
-  assert.deepEqual(Object.keys(VERIFIED_REUSABLE_WORKFLOW_PINS), [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]);
-  assert.deepEqual(VERIFIED_REUSABLE_WORKFLOW_PINS[PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA], [
-    'reusable-automode-enqueue',
-    'reusable-kpi-telemetry',
-    'reusable-board-pages'
+  assert.deepEqual(Object.keys(VERIFIED_REUSABLE_WORKFLOW_PINS), [
+    PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
+    PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
   ]);
+  for (const pin of [
+    PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
+    PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  ]) {
+    assert.deepEqual(VERIFIED_REUSABLE_WORKFLOW_PINS[pin], [
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages'
+    ]);
+  }
 
   const baseDiscovery = {
     repository: 'example/opt-in-consumer',
@@ -3610,6 +3625,107 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
     }).stage,
     'STAGE_1_SHADOW_ONBOARDED'
   );
+});
+
+test('cataloged reusable workflow upgrades preserve zero-copy planned files and one-commit rollback', () => {
+  const selectedComponents = [
+    'copilot-setup-steps',
+    'reusable-automode-enqueue',
+    'reusable-kpi-telemetry',
+    'reusable-board-pages',
+    'remote-mcp'
+  ];
+  const discovery = {
+    repository: 'example/pin-upgrade-consumer',
+    repositoryId: 900811,
+    stackProfile: 'baseline-95-90',
+    optInComponents: selectedComponents,
+    includeDependabot: true
+  };
+  const previousPlan = buildReadOnlyOnboardingPlan({
+    ...discovery,
+    pinnedFactorySha: PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA
+  });
+  const upgradedPlan = buildReadOnlyOnboardingPlan({
+    ...discovery,
+    pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  });
+
+  assert.equal(previousPlan.valid, true);
+  assert.equal(upgradedPlan.valid, true);
+  assert.equal(upgradedPlan.workflowPin.reviewedCheckoutSha, reviewedCheckoutSha);
+  assert.equal(previousPlan.workflowPin.reviewedCheckoutSha, reviewedCheckoutSha);
+  assert.notEqual(
+    upgradedPlan.workflowPin.reviewedWorkflowSha,
+    previousPlan.workflowPin.reviewedWorkflowSha
+  );
+  assert.deepEqual(
+    upgradedPlan.plannedFiles.map(file => file.path),
+    previousPlan.plannedFiles.map(file => file.path)
+  );
+  assert.deepEqual(
+    upgradedPlan.plannedFiles.map(file => file.path),
+    [
+      '.github/workflows/softwarefactory-shadow-replay.yml',
+      '.github/softwarefactory-policy.json',
+      '.github/workflows/copilot-setup-steps.yml',
+      '.github/workflows/softwarefactory-automode-enqueue.yml',
+      '.github/workflows/softwarefactory-kpi-telemetry.yml',
+      '.github/workflows/softwarefactory-board-pages.yml',
+      '.vscode/mcp.json',
+      '.github/dependabot.yml'
+    ]
+  );
+  assert.deepEqual(upgradedPlan.policy, previousPlan.policy);
+  assert.deepEqual(upgradedPlan.localGates, previousPlan.localGates);
+  assert.equal(upgradedPlan.optInSelection.copiedMjsFiles, 0);
+  assert.equal(upgradedPlan.plannedFiles.some(file => /\.(?:mjs|cs)$/i.test(file.path)), false);
+  assert.equal(upgradedPlan.dryRun, true);
+  assert.equal(upgradedPlan.mutatesGitHub, false);
+  assert.equal(upgradedPlan.liveMutations, 0);
+  assert.equal(upgradedPlan.deployments, 0);
+
+  const upgradedFiles = new Map(upgradedPlan.plannedFiles.map(file => [file.path, file.content]));
+  const previousFiles = new Map(previousPlan.plannedFiles.map(file => [file.path, file.content]));
+  const pinDependentPaths = [
+    '.github/workflows/softwarefactory-shadow-replay.yml',
+    '.github/workflows/softwarefactory-automode-enqueue.yml',
+    '.github/workflows/softwarefactory-kpi-telemetry.yml',
+    '.github/workflows/softwarefactory-board-pages.yml'
+  ];
+  for (const filePath of upgradedFiles.keys()) {
+    if (!pinDependentPaths.includes(filePath)) {
+      assert.equal(upgradedFiles.get(filePath), previousFiles.get(filePath));
+    }
+  }
+  for (const filePath of pinDependentPaths) {
+    assert.match(upgradedFiles.get(filePath), new RegExp(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA));
+    assert.doesNotMatch(upgradedFiles.get(filePath), new RegExp(PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA));
+  }
+
+  assert.equal(upgradedPlan.rollbackPlan.commitsToRevert, 1);
+  assert.equal(upgradedPlan.rollbackPlan.singleCommitRevert, true);
+  assert.deepEqual(
+    upgradedPlan.rollbackPlan.revertPaths,
+    upgradedPlan.plannedFiles.map(file => file.path)
+  );
+  assert.equal(upgradedPlan.rollbackPlan.affectsPeerConsumers, false);
+
+  const upgradedPkg = planToOnboardingPackage(upgradedPlan);
+  const rollback = verifyIndependentRollback(
+    upgradedPlan.repository,
+    {
+      repository: upgradedPlan.repository,
+      postPolicy: structuredClone(previousPlan.policy),
+      revokedCredentialId: upgradedPlan.rollbackPlan.revokeCredentialId,
+      pinRevertedViaReviewedPr: true,
+      queuedLiveMutations: 0
+    },
+    [upgradedPkg, familyTreePkg]
+  );
+  assert.equal(rollback.valid, true);
+  assert.equal(rollback.targetDecision, 'STOPPED');
+  assert.deepEqual(rollback.unaffectedPeers, [familyTreePkg.policy.repository]);
 });
 
 test('portable softwarefactory-onboard skill, custom agent, and prompt declare valid frontmatter and fail-closed contracts', async () => {

@@ -66,20 +66,24 @@ export const CONSUMER_ROLLOUT_ORDER = Object.freeze([
     stackProfile: 'strict-up-to-date-migration-gated'
   })
 ]);
-export const PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA = 'e4f970140a047d2231da93d0417f4841b87ea589';
+export const PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA = 'e4f970140a047d2231da93d0417f4841b87ea589';
+export const PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA = 'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f';
+const VERIFIED_REUSABLE_WORKFLOW_COMPONENTS = Object.freeze([
+  'reusable-automode-enqueue',
+  'reusable-kpi-telemetry',
+  'reusable-board-pages'
+]);
 export const TRUSTED_WORKFLOW_CHECKOUT_PINS = Object.freeze(
   Object.assign(Object.create(null), {
     afc3d223f287b029db32672908097efc67a259c9: '1208481843e73d1d2506085c654e84255303541d',
-    e4f970140a047d2231da93d0417f4841b87ea589: '1208481843e73d1d2506085c654e84255303541d'
+    [PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA]: '1208481843e73d1d2506085c654e84255303541d',
+    [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]: '1208481843e73d1d2506085c654e84255303541d'
   })
 );
 export const VERIFIED_REUSABLE_WORKFLOW_PINS = Object.freeze(
   Object.assign(Object.create(null), {
-    [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]: Object.freeze([
-      'reusable-automode-enqueue',
-      'reusable-kpi-telemetry',
-      'reusable-board-pages'
-    ])
+    [PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA]: VERIFIED_REUSABLE_WORKFLOW_COMPONENTS,
+    [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]: VERIFIED_REUSABLE_WORKFLOW_COMPONENTS
   })
 );
 
