@@ -2,7 +2,7 @@
 
 ![Target issue-to-merge lifecycle](images/lifecycle.svg)
 
-SoftwareFactory's delivery loop is event-driven, dependency-aware, and **orchestrated natively on GitHub** (`M01` foundation `9 / 10` closed across `#4–#9, #17, #105, #118`; `#10` live 3-issue `@copilot` proof active; consumer rollout sequence **`M03` `Jamula/Spellbook` `#11` → `M04` `Jamula/FamilyTree` `#36` → `M05` `FamilyHub` `#12`** behind closed contract `#13`). No personal laptop, local polling loop, or open chat session is part of the operational loop.
+SoftwareFactory's target delivery loop is event-driven, dependency-aware, and **orchestrated natively on GitHub** (all `10 / 10` original M01 foundation issues are closed, but recorded live exit evidence remains `0 / 3` unattended cycles and `accepted: false`; consumer rollout sequence **`M03` `Jamula/Spellbook` `#11` → `M04` `Jamula/FamilyTree` `#36` → `M05` `FamilyHub` `#12`** remains behind closed contract `#13` and independently verified M01 exit evidence). No personal laptop, local polling loop, or open chat session is part of the target operational loop.
 
 | Stage | Shipped `v2` gate / evaluator | Required exit evidence |
 | --- | --- | --- |

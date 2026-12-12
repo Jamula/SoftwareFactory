@@ -5,6 +5,13 @@ module (`tools/engineering-coordinator/chief-of-staff.mjs`) define an offline,
 deterministic, metadata-only, read-only, fail-closed reconstruction and
 advisory coordination contract for `#214`.
 
+For a deterministic, zero-network operator check of the handoff and restart
+contract, run `node --test
+tests/engineering-coordinator/chief-of-staff.test.mjs` as part of the
+[read-only onboarding walkthrough](onboarding.md#8-deterministic-read-only-operator-walkthrough-0-spend-zero-network).
+Passing that command verifies the pure evaluator only; it does not complete the
+hosted-persistence proof below.
+
 No function in `tools/engineering-coordinator/chief-of-staff.mjs` reads GitHub,
 writes refs, persists files, dispatches agents, merges pull requests, exports
 telemetry, provisions credentials, or spends funds. All outputs are frozen
