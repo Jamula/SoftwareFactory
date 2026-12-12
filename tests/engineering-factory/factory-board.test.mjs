@@ -2644,6 +2644,41 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(lowQuotaRaw.rateLimit.remaining, 8);
   assert.ok(lowQuotaRaw.rateLimit.nextPollAtMs > 1_000_000);
 
+  let detailCallsAfterDecisionRateLimit = 0;
+  const decisionRateLimitedRaw = await fetchViaPublicRest({
+    owner: "Jamula",
+    name: "SoftwareFactory",
+    nowMs: 1_000_000,
+    request: async (url) => {
+      if (url.includes("labels=owner-settings")) {
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "x-ratelimit-remaining": "0", "retry-after": "30" },
+        });
+      }
+      if (
+        url.includes("/check-runs") ||
+        url.includes("/status") ||
+        url.includes("/reviews")
+      ) {
+        detailCallsAfterDecisionRateLimit += 1;
+      }
+      if (url.includes("/pulls?state=open")) {
+        return new Response(JSON.stringify([
+          {
+            number: 1,
+            title: "PR",
+            head: { ref: "b", sha: "f".repeat(40) },
+          },
+        ]));
+      }
+      return new Response("[]");
+    },
+  });
+  assert.equal(detailCallsAfterDecisionRateLimit, 0);
+  assert.equal(decisionRateLimitedRaw.decisionIssues, null);
+  assert.equal(decisionRateLimitedRaw.decisionIssuesTruncated, true);
+
   const sharedRateState = { blockedUntilMs: 0, nextPollAtMs: 0 };
   let rateLimitedRestHits = 0;
   const rlSnap1 = await fetchFactoryBoardSnapshot({
@@ -5155,6 +5190,18 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           }
           if (
             String(url).includes("labels=owner-settings") &&
+            fetchMode === "rest-decision-rate"
+          ) {
+            return new Response("decision rate limited", {
+              status: 429,
+              headers: {
+                "x-ratelimit-remaining": "0",
+                "retry-after": "30",
+              },
+            });
+          }
+          if (
+            String(url).includes("labels=owner-settings") &&
             fetchMode !== "rest-decisions" &&
             fetchMode !== "rest-labels-invalid"
           ) {
@@ -5338,6 +5385,16 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       ["DECISION_EVIDENCE_UNAVAILABLE"],
     );
 
+    fetchMode = "rest-decision-rate";
+    const decisionRateSnapshot = (await (await host.fetch("/api/refresh")).json()).snapshot;
+    assert.equal(decisionRateSnapshot.ok, true);
+    assert.deepEqual(
+      decisionRateSnapshot.humanDecisionEvidence.reasonCodes,
+      ["DECISION_EVIDENCE_UNAVAILABLE"],
+    );
+    assert.equal(decisionRateSnapshot.totals.ciUnknownPulls, 4);
+
+    nowValue += 61_000;
     fetchMode = "rest-paged";
     const pagedRes = await host.fetch("/api/refresh");
     const pagedJson = await pagedRes.json();

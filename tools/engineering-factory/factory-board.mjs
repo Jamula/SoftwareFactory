@@ -4004,7 +4004,9 @@ export async function fetchViaPublicRest({
     }));
   const worstCasePerDetailPull = 2 + Math.max(1, maxReviewPages);
   const detailQuotaCap =
-    minRemaining === null
+    (latestRetryAfterMs ?? 0) > nowMs || minRemaining === 0
+      ? 0
+      : minRemaining === null
       ? maxDetailPulls
       : Math.max(0, Math.floor((minRemaining - 10) / worstCasePerDetailPull));
   const effectiveMaxDetailPulls = Math.min(maxDetailPulls, detailQuotaCap);
@@ -8208,7 +8210,7 @@ export function createStaticPagesHost(
         .map((pr) => pr.head.sha)
         .filter(Boolean)
         .slice(0, 8);
-      if (headShas.length > 0) {
+      if (headShas.length > 0 && nowFn() >= blockedUntilMs) {
         const [checkResponses, statusResponses] = await Promise.all([
           Promise.all(
             headShas.map((sha) =>
