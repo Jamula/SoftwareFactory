@@ -4159,6 +4159,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     getAttribute: (key) =>
       key === "data-focus-key" ? "completed-milestones-summary" : null,
   };
+  elements.get("milestones-grid").restoredFocusKey = null;
   sseHandlers.get("state")({
     data: JSON.stringify({
       config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
@@ -5073,7 +5074,7 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       clearInterval: () => {
         clearedCount += 1;
       },
-      fetch: async (url) => {
+      fetch: async (url, options) => {
         if (url === "./snapshot.json") {
           if (fetchMode === "baked") {
             return new Response(JSON.stringify(snapEnvelope), { status: 200 });
@@ -5149,6 +5150,7 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
             String(url).includes("labels=owner-settings") &&
             fetchMode === "rest-decision-fail"
           ) {
+            assert.equal(typeof options.signal.throwIfAborted, "function");
             return new Response("decision source unavailable", { status: 503 });
           }
           if (

@@ -8184,7 +8184,10 @@ export function createStaticPagesHost(
           for (let page = 1; page <= 5; page += 1) {
             const response = await realFetch(
               `${base}/issues?state=open&labels=${encodeURIComponent(HUMAN_DECISION_SOURCE_LABEL)}&sort=updated&direction=desc&per_page=10&page=${page}`,
-              { headers },
+              {
+                headers,
+                signal: AbortSignal.timeout(5000),
+              },
             );
             applyRateLimitDeadline(response);
             if (!response.ok) return { items: null, truncated: true };
