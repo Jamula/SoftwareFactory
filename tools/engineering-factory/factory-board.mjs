@@ -1509,7 +1509,7 @@ const GRAPHQL_SNAPSHOT_QUERY = [
   "repository(owner:$owner,name:$name){",
   "defaultBranchRef{name target{... on Commit{oid statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}",
   "milestones(first:100,states:[OPEN,CLOSED]){pageInfo{hasNextPage} nodes{number title state dueOn closedAt}}",
-  `decisionIssues:issues(first:50,states:[OPEN],labels:["${HUMAN_DECISION_SOURCE_LABEL}"],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title state url updatedAt body labels(first:20){pageInfo{hasNextPage} nodes{name}}}}`,
+  `decisionIssues:issues(first:50,states:[OPEN],labels:["${HUMAN_DECISION_SOURCE_LABEL}"],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title state url updatedAt labels(first:20){pageInfo{hasNextPage} nodes{name}}}}`,
   "openIssues:issues(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
   "closedIssues:issues(first:100,states:[CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
   "openPulls:pullRequests(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title isDraft url createdAt updatedAt headRefName headRefOid reviewDecision mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{position state} milestone{number title} closingIssuesReferences(first:10){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}",
@@ -2285,7 +2285,29 @@ function validDecisionText(value, maxLength) {
   );
 }
 
-function mapRestDecisionIssues(items, truncated) {
+function normalizeHumanDecisionIssueUrl(url, repo, issueNumber) {
+  if (
+    typeof url !== "string" ||
+    typeof repo !== "string" ||
+    !Number.isSafeInteger(issueNumber) ||
+    issueNumber < 1
+  ) {
+    return null;
+  }
+  const normalized = safeGitHubRepoUrl(url, repo);
+  if (normalized === null) return null;
+  const parsed = new URL(normalized);
+  const expectedPath = `/issues/${issueNumber}`;
+  const segments = parsed.pathname.split("/");
+  if (segments.length !== 5 || `/${segments[3]}/${segments[4]}` !== expectedPath) {
+    return null;
+  }
+  const repoMatch = REPO_SLUG_PATTERN.exec(repo.trim());
+  if (!repoMatch) return null;
+  return `https://github.com/${repoMatch[1]}/${repoMatch[2]}/issues/${issueNumber}`;
+}
+
+function mapRestDecisionIssues(items, truncated, repo) {
   const decisions = [];
   for (const item of items) {
     if (!item || typeof item !== "object") return { items: null, truncated };
@@ -2299,11 +2321,13 @@ function mapRestDecisionIssues(items, truncated) {
       return { items: null, truncated };
     }
     if (labels.includes(HUMAN_DECISION_SOURCE_LABEL)) {
+      const url = normalizeHumanDecisionIssueUrl(item.html_url, repo, item.number);
+      if (url === null) return { items: null, truncated };
       decisions.push({
         number: item.number,
         title: item.title,
         state: "OPEN",
-        url: item.html_url,
+        url,
         updatedAt: item.updated_at,
         body: item.body,
         labels,
@@ -2381,6 +2405,7 @@ function buildHumanDecisionEvidence({
       invalid("DECISION_MARKER_MALFORMED");
       continue;
     }
+    const normalizedIssueUrl = normalizeHumanDecisionIssueUrl(issue.url, repo, issue.number);
     const recordedMs = parseStrictIsoMs(marker?.recordedAt);
     const updatedMs = parseStrictIsoMs(issue.updatedAt);
     if (exactDecisionMarker(marker) && typeof marker.receiptId === "string") {
@@ -2406,7 +2431,7 @@ function buildHumanDecisionEvidence({
       Number.isNaN(generatedMs) ||
       recordedMs > updatedMs ||
       updatedMs > generatedMs ||
-      issue.url !== `https://github.com/${repo}/issues/${issue.number}`
+      normalizedIssueUrl === null
     ) {
       invalid("DECISION_MARKER_MALFORMED");
       continue;
@@ -2415,7 +2440,7 @@ function buildHumanDecisionEvidence({
       receiptId: marker.receiptId,
       sourceIssueNumber: issue.number,
       sourceIssueTitle: issue.title,
-      url: issue.url,
+      url: normalizedIssueUrl,
       workstream: marker.workstream,
       decisionNeeded: marker.decisionNeeded,
       whyBlocked: marker.whyBlocked,
@@ -3341,13 +3366,92 @@ function mapGraphqlDecisionIssues(connection) {
         state: node?.state,
         url: node?.url,
         updatedAt: node?.updatedAt,
-        body: node?.body,
         labels: Array.isArray(node?.labels?.nodes) ? node.labels.nodes.map((l) => l?.name) : null,
       };
     }),
     truncated:
       connection.pageInfo?.hasNextPage !== false ||
       connection.nodes.some((node) => node?.labels?.pageInfo?.hasNextPage !== false),
+  };
+}
+
+async function fetchGraphqlDecisionBodies({
+  owner,
+  name,
+  issues,
+  execGh,
+  timeoutMs,
+}) {
+  if (!Array.isArray(issues) || issues.length > 50) {
+    return { items: null, truncated: true };
+  }
+  const byNumber = new Map();
+  for (let offset = 0; offset < issues.length; offset += 5) {
+    const batch = issues.slice(offset, offset + 5);
+    const declarations = batch.map((_issue, index) => `$n${index}:Int!`);
+    const fields = batch.map(
+      (_issue, index) =>
+        `i${index}:issue(number:$n${index}){number title state url updatedAt body labels(first:20){pageInfo{hasNextPage} nodes{name}}}`,
+    );
+    const args = [
+      "api",
+      "--hostname",
+      "github.com",
+      "graphql",
+      "-f",
+      `query=query($owner:String!,$name:String!${declarations.length ? `,${declarations.join(",")}` : ""}){repository(owner:$owner,name:$name){${fields.join(" ")}}}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+    ];
+    for (let index = 0; index < batch.length; index += 1) {
+      args.push("-F", `n${index}=${batch[index].number}`);
+    }
+    try {
+      const parsed = JSON.parse(await execGh(args, timeoutMs));
+      if (
+        Array.isArray(parsed?.errors) &&
+        parsed.errors.length > 0
+      ) {
+        return { items: null, truncated: true };
+      }
+      const repository = parsed?.data?.repository;
+      for (let index = 0; index < batch.length; index += 1) {
+        const node = repository?.[`i${index}`];
+        if (
+          !node ||
+          node.number !== batch[index].number ||
+          node.title !== batch[index].title ||
+          node.state !== batch[index].state ||
+          node.url !== batch[index].url ||
+          node.updatedAt !== batch[index].updatedAt ||
+          typeof node.body !== "string" ||
+          node.body.length > 65_536 ||
+          !Array.isArray(node.labels?.nodes) ||
+          node.labels.pageInfo?.hasNextPage !== false
+        ) {
+          return { items: null, truncated: true };
+        }
+        const labels = node.labels.nodes.map((label) => label?.name);
+        if (
+          labels.length !== batch[index].labels.length ||
+          labels.some((label, labelIndex) => label !== batch[index].labels[labelIndex])
+        ) {
+          return { items: null, truncated: true };
+        }
+        byNumber.set(node.number, node.body);
+      }
+    } catch {
+      return { items: null, truncated: true };
+    }
+  }
+  return {
+    items: issues.map((issue) => ({
+      ...issue,
+      body: byNumber.get(issue.number),
+    })),
+    truncated: false,
   };
 }
 
@@ -3562,7 +3666,18 @@ function mapGraphqlClosingRefs(nodes) {
             : null,
         }
       : null;
-  const decisionIssueSource = mapGraphqlDecisionIssues(repoNode.decisionIssues);
+  const decisionIssueMetadata = mapGraphqlDecisionIssues(repoNode.decisionIssues);
+  const decisionIssueBodies = await fetchGraphqlDecisionBodies({
+    owner,
+    name,
+    issues: decisionIssueMetadata.items,
+    execGh,
+    timeoutMs,
+  });
+  const decisionIssueSource = {
+    items: decisionIssueBodies.items,
+    truncated: decisionIssueMetadata.truncated || decisionIssueBodies.truncated,
+  };
 
   return {
     defaultBranch,
@@ -3827,11 +3942,35 @@ export async function fetchViaPublicRest({
     };
   };
 
+  const getDecisionIssues = async () => {
+    const items = [];
+    let hasMore = false;
+    try {
+      for (let page = 1; page <= 5; page += 1) {
+        const { response, json } = await getResponseAndJson(
+          `/issues?state=open&labels=${encodeURIComponent(HUMAN_DECISION_SOURCE_LABEL)}&sort=updated&direction=desc&per_page=10&page=${page}`,
+        );
+        if (!Array.isArray(json)) {
+          return { items: null, truncated: true };
+        }
+        items.push(...json);
+        hasMore = hasNextRestPage(response, json.length, 10);
+        if (!hasMore) break;
+        if (page === 5) return { items: null, truncated: true };
+      }
+    } catch {
+      return { items: null, truncated: true };
+    }
+    const mapped = mapRestDecisionIssues(items, hasMore, `${owner}/${name}`);
+    return mapped;
+  };
+
   const milestonesPaged = await getPaginatedArray("/milestones?state=all");
-  const [issuesPaged, openPullsPaged, closedMergedPaged] = await Promise.all([
+  const [issuesPaged, openPullsPaged, closedMergedPaged, decisionIssueSource] = await Promise.all([
     getPaginatedArray("/issues?state=all"),
     getPaginatedArray("/pulls?state=open&sort=updated&direction=desc"),
     getClosedMergedPulls(),
+    getDecisionIssues(),
   ]);
 
   const milestones = milestonesPaged.items.map((m) => ({
@@ -3863,11 +4002,11 @@ export async function fetchViaPublicRest({
       milestoneNumber: item.milestone?.number ?? null,
       milestoneTitle: item.milestone?.title ?? null,
     }));
-  const decisionIssueSource = mapRestDecisionIssues(issuesPaged.items, issuesPaged.truncated);
-
   const worstCasePerDetailPull = 2 + Math.max(1, maxReviewPages);
   const detailQuotaCap =
-    minRemaining === null
+    (latestRetryAfterMs ?? 0) > nowMs || minRemaining === 0
+      ? 0
+      : minRemaining === null
       ? maxDetailPulls
       : Math.max(0, Math.floor((minRemaining - 10) / worstCasePerDetailPull));
   const effectiveMaxDetailPulls = Math.min(maxDetailPulls, detailQuotaCap);
@@ -5791,7 +5930,9 @@ export function computeBoardHumanDecisions(snapshot, options = {}) {
   const evidence = readOwnPlainProp(snapshot, "humanDecisionEvidence");
   const repo = readOwnPlainProp(snapshot, "repo");
   const generatedAt = readOwnPlainProp(snapshot, "generatedAt");
+  const repoMatch = typeof repo === "string" ? REPO_SLUG_PATTERN.exec(repo.trim()) : null;
   if (
+    repoMatch === null ||
     !evidence ||
     typeof evidence !== "object" ||
     !isPlainSnapshotData(evidence, 1) ||
@@ -5828,6 +5969,11 @@ export function computeBoardHumanDecisions(snapshot, options = {}) {
   }
   const reasonCodes = [...evidence.reasonCodes];
   for (const receipt of evidence.receipts) {
+    const normalizedReceiptUrl = normalizeHumanDecisionIssueUrl(
+      receipt?.url,
+      repo,
+      receipt?.sourceIssueNumber,
+    );
     const recordedMs = parseStrictIsoMs(receipt?.recordedAt);
     const updatedMs = parseStrictIsoMs(receipt?.updatedAt);
     const valid =
@@ -5853,8 +5999,8 @@ export function computeBoardHumanDecisions(snapshot, options = {}) {
       new Set(receipt.options).size === receipt.options.length &&
       receipt.blocking === true &&
       receipt.status === "awaiting-human" &&
-      safeGitHubRepoUrl(receipt.url, repo) === receipt.url &&
-      receipt.url === `https://github.com/${repo}/issues/${receipt.sourceIssueNumber}` &&
+      normalizedReceiptUrl !== null &&
+      normalizedReceiptUrl.toLowerCase() === receipt.url.trim().toLowerCase() &&
       !Number.isNaN(recordedMs) &&
       !Number.isNaN(updatedMs) &&
       recordedMs <= updatedMs &&
@@ -5867,6 +6013,7 @@ export function computeBoardHumanDecisions(snapshot, options = {}) {
     const ageDays = Math.floor((nowMs - recordedMs) / DAY_MS);
     items.push({
       ...receipt,
+      url: normalizedReceiptUrl,
       options: [...receipt.options],
       focusKey: `human-decision-${receipt.sourceIssueNumber}`,
       ageLabel:
@@ -5886,6 +6033,13 @@ export function computeBoardHumanDecisions(snapshot, options = {}) {
     reasonCodes.length === 0 &&
     items.length === evidence.receipts.length;
   const missingSignals = [...new Set(reasonCodes)].sort();
+  if (!complete) {
+    return unavailable(
+      missingSignals.length > 0
+        ? `Decision evidence incomplete: ${missingSignals.join(", ")}.`
+        : "Decision evidence is incomplete; human blockers are withheld.",
+    );
+  }
   if (items.length > 0) {
     return {
       status: complete ? "needs-decision" : "partial-evidence",
@@ -5899,13 +6053,6 @@ export function computeBoardHumanDecisions(snapshot, options = {}) {
         ? `${items.length} verified human decision${items.length === 1 ? "" : "s"} blocking work`
         : `${items.length} verified human blocker${items.length === 1 ? "" : "s"} shown; decision evidence is incomplete`,
     };
-  }
-  if (!complete) {
-    return unavailable(
-      missingSignals.length > 0
-        ? `Decision evidence incomplete: ${missingSignals.join(", ")}.`
-        : "Decision evidence is incomplete; human blockers are withheld.",
-    );
   }
   return {
     status: "verified-clear",
@@ -5955,6 +6102,7 @@ const CLIENT_KPI_PRELUDE = [
   safeGitHubRepoUrl.toString(),
   computeBoardAttentionSummary.toString(),
   validDecisionText.toString(),
+  normalizeHumanDecisionIssueUrl.toString(),
   computeBoardHumanDecisions.toString(),
 ].join("\n");
 
@@ -6097,7 +6245,12 @@ export function initFactoryBoardClient(win) {
       const target = [...container.querySelectorAll("[data-focus-key]")].find(
         (n) => n.getAttribute("data-focus-key") === activeKey,
       );
-      target?.focus?.({ preventScroll: true });
+      const fallback =
+        id === "milestones-grid" &&
+        activeKey === "completed-milestones-summary"
+          ? container.querySelectorAll("[data-focus-key]")[0] ?? null
+          : null;
+      (target ?? fallback)?.focus?.({ preventScroll: true });
     }
   }
   const esc = (v) =>
@@ -7871,11 +8024,10 @@ export function createStaticPagesHost(
     closedPullsRaw,
     checkRunsBySha,
     partial,
-    decisionIssuesTruncated,
+    decisionIssueSource,
     mergedPullsTruncated,
     mergedHistoryBoundaryAt,
   ) {
-    const decisionIssueSource = mapRestDecisionIssues(issuesOnlyRaw, decisionIssuesTruncated);
     return buildSnapshot(
       {
         truncated: partial,
@@ -8000,7 +8152,6 @@ export function createStaticPagesHost(
       const responses = [mRes, iRes, opRes, cpRes];
       let hasNextPage = false;
       let issuesHasNext = false;
-      let decisionIssuesTruncated = false;
       for (const r of responses) {
         applyRateLimitDeadline(r);
         const linkHeader = r.headers.get("link") || "";
@@ -8024,17 +8175,42 @@ export function createStaticPagesHost(
         }
         if (/\brel="next"/i.test(iRes2.headers.get("link") || "")) {
           hasNextPage = true;
-          decisionIssuesTruncated = true;
         }
         const iPage2 = await iRes2.json();
         allIssuesRaw = [...iPage1, ...iPage2];
       }
+      const decisionIssueSource = await (async () => {
+        const decisionItems = [];
+        let decisionHasMore = false;
+        try {
+          for (let page = 1; page <= 5; page += 1) {
+            const response = await realFetch(
+              `${base}/issues?state=open&labels=${encodeURIComponent(HUMAN_DECISION_SOURCE_LABEL)}&sort=updated&direction=desc&per_page=10&page=${page}`,
+              {
+                headers,
+                signal: AbortSignal.timeout(5000),
+              },
+            );
+            applyRateLimitDeadline(response);
+            if (!response.ok) return { items: null, truncated: true };
+            const payload = await response.json();
+            if (!Array.isArray(payload)) return { items: null, truncated: true };
+            decisionItems.push(...payload);
+            decisionHasMore = /\brel="next"/i.test(response.headers.get("link") || "");
+            if (!decisionHasMore) break;
+            if (page === 5) return { items: null, truncated: true };
+          }
+        } catch {
+          return { items: null, truncated: true };
+        }
+        return mapRestDecisionIssues(decisionItems, decisionHasMore, repo);
+      })();
       const checkRunsBySha = new Map();
       const headShas = opJson
         .map((pr) => pr.head.sha)
         .filter(Boolean)
         .slice(0, 8);
-      if (headShas.length > 0) {
+      if (headShas.length > 0 && nowFn() >= blockedUntilMs) {
         const [checkResponses, statusResponses] = await Promise.all([
           Promise.all(
             headShas.map((sha) =>
@@ -8105,7 +8281,7 @@ export function createStaticPagesHost(
         cpJson,
         checkRunsBySha,
         hasNextPage,
-        decisionIssuesTruncated,
+        decisionIssueSource,
         closedHasNext,
         mergedHistoryBoundaryAt,
       );

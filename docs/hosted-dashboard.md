@@ -20,7 +20,7 @@
 
 ## Human Decision Receipt Contract
 
-The board fetches a bounded set of open `owner-settings` issues. A qualifying issue body contains exactly one hidden HTML comment in this form:
+The board fetches a bounded set of open `owner-settings` issues independently from the general issue inventory. GitHub Pages and the Canvas REST fallback poll the filtered collection in small pages, and authenticated GraphQL metadata fetches bodies in batches of at most five issues so the synchronous command buffer cannot be exceeded by 50 full bodies. A decision-source failure makes only the decision panel unavailable while the rest of the Board can still refresh. A qualifying issue body contains exactly one hidden HTML comment in this form:
 
 ```text
 <!-- softwarefactory-human-decision:v1

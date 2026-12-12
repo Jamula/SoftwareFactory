@@ -1625,6 +1625,21 @@ test("human decision receipts fail closed and render only verified active owner 
   assert.equal(decisionSummary.items[0].sourceIssueNumber, 203);
   assert.equal(decisionSummary.items[0].ageLabel, "2 days");
   assert.deepEqual(decisionSummary.missingSignals, []);
+  const lowercaseSnapshot = buildFactoryBoardSnapshot(raw, {
+    repo: "jamula/softwarefactory",
+    source: "gh-graphql",
+    generatedAt,
+  });
+  assert.equal(
+    lowercaseSnapshot.humanDecisionEvidence.receipts[0].url,
+    "https://github.com/jamula/softwarefactory/issues/203",
+  );
+  assert.equal(
+    computeBoardHumanDecisions(lowercaseSnapshot, {
+      evalNowMs: Date.parse(generatedAt),
+    }).status,
+    "needs-decision",
+  );
 
   const clearSummary = computeBoardHumanDecisions(
     buildFactoryBoardSnapshot(
@@ -1734,8 +1749,8 @@ test("human decision receipts fail closed and render only verified active owner 
       evalNowMs: Date.parse(generatedAt),
     });
     if (candidate.decisionIssuesTruncated === true) {
-      assert.equal(result.status, "partial-evidence");
-      assert.equal(result.items.length, 1);
+      assert.equal(result.status, "unavailable");
+      assert.equal(result.items.length, 0);
     } else {
       assert.equal(result.status, "unavailable");
       assert.equal(result.items.length, 0);
@@ -1754,9 +1769,9 @@ test("human decision receipts fail closed and render only verified active owner 
     },
     { evalNowMs: Date.parse(generatedAt) },
   );
-  assert.equal(partial.status, "partial-evidence");
-  assert.equal(partial.items.length, 1);
-  assert.deepEqual(partial.missingSignals, ["DECISION_EVIDENCE_TRUNCATED"]);
+  assert.equal(partial.status, "unavailable");
+  assert.equal(partial.items.length, 0);
+  assert.match(partial.missingSignals[0], /DECISION_EVIDENCE_TRUNCATED/);
 
   const malformedReceipt = computeBoardHumanDecisions(
     {
@@ -1775,6 +1790,21 @@ test("human decision receipts fail closed and render only verified active owner 
     { evalNowMs: Date.parse(generatedAt) },
   );
   assert.equal(missingEvidence.status, "unavailable");
+  assert.equal(
+    computeBoardHumanDecisions(
+      {
+        ...snapshot,
+        repo: null,
+        humanDecisionEvidence: {
+          ...snapshot.humanDecisionEvidence,
+          repository: null,
+          receipts: [],
+        },
+      },
+      { evalNowMs: Date.parse(generatedAt) },
+    ).status,
+    "unavailable",
+  );
   const incompleteWithoutReasons = computeBoardHumanDecisions(
     {
       ...snapshot,
@@ -1977,6 +2007,24 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
     observe: captureObserve,
     execGh: async (args) => {
       assert.deepEqual(args.slice(0, 4), ["api", "--hostname", "github.com", "graphql"]);
+      if (args.some((arg) => String(arg).includes("i0:issue"))) {
+        const issue = graphqlPayload.data.repository.decisionIssues.nodes[0];
+        return JSON.stringify({
+          data: {
+            repository: {
+              i0: {
+                number: issue.number,
+                title: issue.title,
+                state: issue.state,
+                url: issue.url,
+                updatedAt: issue.updatedAt,
+                body: issue.body,
+                labels: issue.labels,
+              },
+            },
+          },
+        });
+      }
       return JSON.stringify(graphqlPayload);
     },
     request: async () => {
@@ -1988,13 +2036,84 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(ghSnap.totals.openPulls, 2);
   assert.equal(ghSnap.humanDecisionEvidence.complete, true);
   assert.equal(ghSnap.humanDecisionEvidence.receipts[0].receiptId, "202-graphql");
+  const ghDecisionUnavailable = await fetchFactoryBoardSnapshot({
+    repo: DEFAULT_REPO,
+    clock: () => "2026-11-27T01:00:00Z",
+    execGh: async (args) => {
+      if (args.some((arg) => String(arg).includes("i0:issue"))) {
+        throw new Error("decision body query unavailable");
+      }
+      return JSON.stringify(graphqlPayload);
+    },
+  });
+  assert.equal(ghDecisionUnavailable.ok, true);
+  assert.equal(ghDecisionUnavailable.humanDecisionEvidence.complete, false);
+  assert.deepEqual(
+    ghDecisionUnavailable.humanDecisionEvidence.reasonCodes,
+    ["DECISION_EVIDENCE_UNAVAILABLE"],
+  );
+  const ghDecisionChanged = await fetchFactoryBoardSnapshot({
+    repo: DEFAULT_REPO,
+    clock: () => "2026-11-27T01:00:00Z",
+    execGh: async (args) => {
+      if (!args.some((arg) => String(arg).includes("i0:issue"))) {
+        return JSON.stringify(graphqlPayload);
+      }
+      const issue = graphqlPayload.data.repository.decisionIssues.nodes[0];
+      return JSON.stringify({
+        data: {
+          repository: {
+            i0: {
+              number: issue.number,
+              title: issue.title,
+              state: "CLOSED",
+              url: issue.url,
+              updatedAt: "2026-11-27T00:46:00Z",
+              body: issue.body,
+              labels: issue.labels,
+            },
+          },
+        },
+      });
+    },
+  });
+  assert.equal(ghDecisionChanged.ok, true);
+  assert.equal(ghDecisionChanged.humanDecisionEvidence.complete, false);
+  assert.deepEqual(
+    ghDecisionChanged.humanDecisionEvidence.reasonCodes,
+    ["DECISION_EVIDENCE_UNAVAILABLE"],
+  );
   assert.equal(ghSnap.milestones.flatMap((m) => m.issues).find((i) => i.number === 4).labelsIncomplete, true);
   const missingLabelsPayload = structuredClone(graphqlPayload);
   missingLabelsPayload.data.repository.openIssues.nodes[1].labels = null;
   const missingLabelsSnap = await fetchFactoryBoardSnapshot({
     repo: DEFAULT_REPO,
     clock: () => "2026-11-27T01:00:00Z",
-    execGh: async () => JSON.stringify(missingLabelsPayload),
+    execGh: async (args) =>
+      args.some((arg) => String(arg).includes("i0:issue"))
+        ? JSON.stringify({
+            data: {
+              repository: {
+                i0: {
+                  number:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].number,
+                  title:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].title,
+                  state:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].state,
+                  url:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].url,
+                  updatedAt:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].updatedAt,
+                  body:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].body,
+                  labels:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].labels,
+                },
+              },
+            },
+          })
+        : JSON.stringify(missingLabelsPayload),
   });
   assert.equal(missingLabelsSnap.milestones.flatMap((m) => m.issues).find((i) => i.number === 4).labelsIncomplete, true);
   assert.deepEqual(observedSummaries.at(-1), {
@@ -2268,6 +2387,33 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
       );
     }
     if (url.includes("/issues?")) {
+      if (
+        url.includes("state=open") &&
+        url.includes("labels=owner-settings")
+      ) {
+        return new Response(JSON.stringify([{
+          number: 18,
+          title: "[M02.02 P1] Scorecard",
+          state: "open",
+          html_url: "https://github.com/Jamula/SoftwareFactory/issues/18",
+          updated_at: "2026-11-27T00:00:00Z",
+          labels: [{ name: "owner-settings" }],
+          body:
+            '<!-- softwarefactory-human-decision:v1\n' +
+            JSON.stringify({
+              schemaVersion: 1,
+              receiptId: "18-rest",
+              workstream: "REST decision evidence",
+              decisionNeeded: "Choose the bounded REST action.",
+              whyBlocked: "The authenticated decision is required.",
+              options: ["Keep pending.", "Decide separately."],
+              blocking: true,
+              status: "awaiting-human",
+              recordedAt: "2026-11-26T23:00:00Z",
+            }) +
+            "\n-->",
+        }]));
+      }
       if (page === 1) {
         return new Response(
           JSON.stringify([
@@ -2427,7 +2573,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(restRaw.openPulls.length, 3);
   assert.equal(restRaw.mergedPulls.length, 1);
   assert.equal(restRaw.truncated, false);
-  assert.equal(restRaw.decisionIssues, null);
+  assert.equal(restRaw.decisionIssues.length, 1);
   assert.equal(restRaw.decisionIssuesTruncated, false);
 
   const fallbackSnap = await fetchFactoryBoardSnapshot({
@@ -2453,8 +2599,9 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(fallbackSnap.totals.queuedPulls, null);
   assert.equal(fallbackSnap.totals.approvedPulls, null);
   assert.equal(fallbackSnap.milestones.find((m) => m.id === "M02").queuedPulls, null);
-  assert.equal(fallbackSnap.humanDecisionEvidence.complete, false);
-  assert.deepEqual(fallbackSnap.humanDecisionEvidence.reasonCodes, ["DECISION_EVIDENCE_UNAVAILABLE"]);
+  assert.equal(fallbackSnap.humanDecisionEvidence.complete, true);
+  assert.deepEqual(fallbackSnap.humanDecisionEvidence.reasonCodes, []);
+  assert.equal(fallbackSnap.humanDecisionEvidence.receipts[0].receiptId, "18-rest");
 
   // Rate-limit header parsing, low-remaining detail conservation, and hard 403/429 backoff
   assert.deepEqual(
@@ -2496,6 +2643,41 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(detailCallsWhenLow, 0);
   assert.equal(lowQuotaRaw.rateLimit.remaining, 8);
   assert.ok(lowQuotaRaw.rateLimit.nextPollAtMs > 1_000_000);
+
+  let detailCallsAfterDecisionRateLimit = 0;
+  const decisionRateLimitedRaw = await fetchViaPublicRest({
+    owner: "Jamula",
+    name: "SoftwareFactory",
+    nowMs: 1_000_000,
+    request: async (url) => {
+      if (url.includes("labels=owner-settings")) {
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "x-ratelimit-remaining": "0", "retry-after": "30" },
+        });
+      }
+      if (
+        url.includes("/check-runs") ||
+        url.includes("/status") ||
+        url.includes("/reviews")
+      ) {
+        detailCallsAfterDecisionRateLimit += 1;
+      }
+      if (url.includes("/pulls?state=open")) {
+        return new Response(JSON.stringify([
+          {
+            number: 1,
+            title: "PR",
+            head: { ref: "b", sha: "f".repeat(40) },
+          },
+        ]));
+      }
+      return new Response("[]");
+    },
+  });
+  assert.equal(detailCallsAfterDecisionRateLimit, 0);
+  assert.equal(decisionRateLimitedRaw.decisionIssues, null);
+  assert.equal(decisionRateLimitedRaw.decisionIssuesTruncated, true);
 
   const sharedRateState = { blockedUntilMs: 0, nextPollAtMs: 0 };
   let rateLimitedRestHits = 0;
@@ -4008,6 +4190,35 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     ),
     [],
   );
+  fakeWin.document.activeElement = {
+    getAttribute: (key) =>
+      key === "data-focus-key" ? "completed-milestones-summary" : null,
+  };
+  elements.get("milestones-grid").restoredFocusKey = null;
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
+      snapshot: buildFactoryBoardSnapshot(
+        {
+          milestones: [{ number: 6, title: "M02 - Reopened", state: "OPEN" }],
+          issues: [{ number: 1, title: "[M02] Reopened", state: "OPEN", labels: ["M02"] }],
+          openPulls: [],
+          mergedPulls: [],
+        },
+        {
+          repo: DEFAULT_REPO,
+          source: "gh-graphql",
+          generatedAt: "2026-11-27T12:01:00Z",
+        },
+      ),
+    }),
+  });
+  assert.ok(elements.get("milestones-grid").restoredFocusKey);
+  assert.notEqual(
+    elements.get("milestones-grid").restoredFocusKey,
+    "completed-milestones-summary",
+  );
+  fakeWin.document.activeElement = null;
   sseHandlers.get("state")({
     data: JSON.stringify({
       config: { repo: DEFAULT_REPO, intervalSeconds: 20, paused: false, status: "Auto-refreshing (20s)" },
@@ -4270,7 +4481,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
 
   // state_notify triggers /api/state pull, and stale lower seq envelopes are ignored
   initialStateEnvelope = {
-    seq: 20,
+    seq: 100,
     config: { repo: DEFAULT_REPO, intervalSeconds: 25, paused: false, status: "Auto-refreshing (25s)" },
     snapshot: updatedFocusSnap,
   };
@@ -4898,7 +5109,7 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       clearInterval: () => {
         clearedCount += 1;
       },
-      fetch: async (url) => {
+      fetch: async (url, options) => {
         if (url === "./snapshot.json") {
           if (fetchMode === "baked") {
             return new Response(JSON.stringify(snapEnvelope), { status: 200 });
@@ -4970,6 +5181,50 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
           );
         }
         if (String(url).includes("/issues")) {
+          if (
+            String(url).includes("labels=owner-settings") &&
+            fetchMode === "rest-decision-fail"
+          ) {
+            assert.equal(typeof options.signal.throwIfAborted, "function");
+            return new Response("decision source unavailable", { status: 503 });
+          }
+          if (
+            String(url).includes("labels=owner-settings") &&
+            fetchMode === "rest-decision-rate"
+          ) {
+            return new Response("decision rate limited", {
+              status: 429,
+              headers: {
+                "x-ratelimit-remaining": "0",
+                "retry-after": "30",
+              },
+            });
+          }
+          if (
+            String(url).includes("labels=owner-settings") &&
+            fetchMode !== "rest-decisions" &&
+            fetchMode !== "rest-labels-invalid"
+          ) {
+            return new Response(JSON.stringify([{
+              number: 10,
+              title: "Autonomy gate decision",
+              state: "open",
+              labels: ["owner-settings"],
+              html_url: "https://github.com/Jamula/SoftwareFactory/issues/10",
+              updated_at: "2026-11-28T00:00:00Z",
+              body: `<!-- softwarefactory-human-decision:v1\n${JSON.stringify({
+                schemaVersion: 1,
+                receiptId: "10-static",
+                workstream: "Static REST refresh",
+                decisionNeeded: "Choose a bounded action.",
+                whyBlocked: "Authenticated owner evidence is required.",
+                options: ["Defer.", "Approve separately."],
+                blocking: true,
+                status: "awaiting-human",
+                recordedAt: "2026-11-27T00:00:00Z",
+              })}\n-->`,
+            }]));
+          }
           if (fetchMode === "rest-decisions") {
             return new Response(JSON.stringify([
               ...Array.from({ length: 51 }, (_, i) => ({ number: i + 1, state: "closed", labels: ["owner-settings"] })),
@@ -5121,13 +5376,33 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.equal(generatedSnapshot.humanDecisionEvidence.receipts.length, 1);
     assert.equal(generatedSnapshot.humanDecisionEvidence.receipts[0].sourceIssueNumber, 203);
 
+    fetchMode = "rest-decision-fail";
+    const decisionFailSnapshot = (await (await host.fetch("/api/refresh")).json()).snapshot;
+    assert.equal(decisionFailSnapshot.ok, true);
+    assert.equal(decisionFailSnapshot.source, "github-rest");
+    assert.deepEqual(
+      decisionFailSnapshot.humanDecisionEvidence.reasonCodes,
+      ["DECISION_EVIDENCE_UNAVAILABLE"],
+    );
+
+    fetchMode = "rest-decision-rate";
+    const decisionRateSnapshot = (await (await host.fetch("/api/refresh")).json()).snapshot;
+    assert.equal(decisionRateSnapshot.ok, true);
+    assert.deepEqual(
+      decisionRateSnapshot.humanDecisionEvidence.reasonCodes,
+      ["DECISION_EVIDENCE_UNAVAILABLE"],
+    );
+    assert.equal(decisionRateSnapshot.totals.ciUnknownPulls, 4);
+
+    nowValue += 61_000;
     fetchMode = "rest-paged";
     const pagedRes = await host.fetch("/api/refresh");
     const pagedJson = await pagedRes.json();
     assert.equal(pagedJson.snapshot.partial, true);
     assert.equal(pagedJson.snapshot.totals.issuesTotal, 5);
     assert.equal(pagedJson.snapshot.totals.completionPercent, null);
-    assert.deepEqual(pagedJson.snapshot.humanDecisionEvidence.reasonCodes, ["DECISION_EVIDENCE_TRUNCATED"]);
+    assert.equal(pagedJson.snapshot.humanDecisionEvidence.complete, true);
+    assert.deepEqual(pagedJson.snapshot.humanDecisionEvidence.reasonCodes, []);
 
     fetchMode = "rest-labels-invalid";
     const invalidLabels = (await (await host.fetch("/api/refresh")).json()).snapshot;
