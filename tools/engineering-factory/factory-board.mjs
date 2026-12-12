@@ -3391,7 +3391,7 @@ async function fetchGraphqlDecisionBodies({
     const declarations = batch.map((_issue, index) => `$n${index}:Int!`);
     const fields = batch.map(
       (_issue, index) =>
-        `i${index}:issue(number:$n${index}){number body}`,
+        `i${index}:issue(number:$n${index}){number title state url updatedAt body labels(first:20){pageInfo{hasNextPage} nodes{name}}}`,
     );
     const args = [
       "api",
@@ -3422,8 +3422,21 @@ async function fetchGraphqlDecisionBodies({
         if (
           !node ||
           node.number !== batch[index].number ||
+          node.title !== batch[index].title ||
+          node.state !== batch[index].state ||
+          node.url !== batch[index].url ||
+          node.updatedAt !== batch[index].updatedAt ||
           typeof node.body !== "string" ||
-          node.body.length > 65_536
+          node.body.length > 65_536 ||
+          !Array.isArray(node.labels?.nodes) ||
+          node.labels.pageInfo?.hasNextPage !== false
+        ) {
+          return { items: null, truncated: true };
+        }
+        const labels = node.labels.nodes.map((label) => label?.name);
+        if (
+          labels.length !== batch[index].labels.length ||
+          labels.some((label, labelIndex) => label !== batch[index].labels[labelIndex])
         ) {
           return { items: null, truncated: true };
         }

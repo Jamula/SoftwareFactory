@@ -2010,7 +2010,19 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
       if (args.some((arg) => String(arg).includes("i0:issue"))) {
         const issue = graphqlPayload.data.repository.decisionIssues.nodes[0];
         return JSON.stringify({
-          data: { repository: { i0: { number: issue.number, body: issue.body } } },
+          data: {
+            repository: {
+              i0: {
+                number: issue.number,
+                title: issue.title,
+                state: issue.state,
+                url: issue.url,
+                updatedAt: issue.updatedAt,
+                body: issue.body,
+                labels: issue.labels,
+              },
+            },
+          },
         });
       }
       return JSON.stringify(graphqlPayload);
@@ -2040,6 +2052,37 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
     ghDecisionUnavailable.humanDecisionEvidence.reasonCodes,
     ["DECISION_EVIDENCE_UNAVAILABLE"],
   );
+  const ghDecisionChanged = await fetchFactoryBoardSnapshot({
+    repo: DEFAULT_REPO,
+    clock: () => "2026-11-27T01:00:00Z",
+    execGh: async (args) => {
+      if (!args.some((arg) => String(arg).includes("i0:issue"))) {
+        return JSON.stringify(graphqlPayload);
+      }
+      const issue = graphqlPayload.data.repository.decisionIssues.nodes[0];
+      return JSON.stringify({
+        data: {
+          repository: {
+            i0: {
+              number: issue.number,
+              title: issue.title,
+              state: "CLOSED",
+              url: issue.url,
+              updatedAt: "2026-11-27T00:46:00Z",
+              body: issue.body,
+              labels: issue.labels,
+            },
+          },
+        },
+      });
+    },
+  });
+  assert.equal(ghDecisionChanged.ok, true);
+  assert.equal(ghDecisionChanged.humanDecisionEvidence.complete, false);
+  assert.deepEqual(
+    ghDecisionChanged.humanDecisionEvidence.reasonCodes,
+    ["DECISION_EVIDENCE_UNAVAILABLE"],
+  );
   assert.equal(ghSnap.milestones.flatMap((m) => m.issues).find((i) => i.number === 4).labelsIncomplete, true);
   const missingLabelsPayload = structuredClone(graphqlPayload);
   missingLabelsPayload.data.repository.openIssues.nodes[1].labels = null;
@@ -2054,8 +2097,18 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
                 i0: {
                   number:
                     missingLabelsPayload.data.repository.decisionIssues.nodes[0].number,
+                  title:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].title,
+                  state:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].state,
+                  url:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].url,
+                  updatedAt:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].updatedAt,
                   body:
                     missingLabelsPayload.data.repository.decisionIssues.nodes[0].body,
+                  labels:
+                    missingLabelsPayload.data.repository.decisionIssues.nodes[0].labels,
                 },
               },
             },
