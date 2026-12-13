@@ -1,5 +1,6 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
+import { parseDocument } from 'yaml';
 import { evaluate, validPolicy } from './core.mjs';
 import { parseIssueReadinessSections } from './issue-event.mjs';
 
@@ -1003,6 +1004,107 @@ const parseOptInSelection = source => {
     includeDependabot: hasDependabot ? source.includeDependabot : false
   };
 };
+
+// Dependabot can bump a reusable `uses:` pin independently. A reviewed caller upgrade
+// is compatible only when `factory_ref` is the same SHA and `actions: read` remains
+// granted to the calling job (or workflow).
+export function verifyReusableWorkflowCallerUpgrade(request) {
+  const deny = (reason, blocker = null) => Object.freeze({
+    valid: false,
+    reason,
+    readOnly: true,
+    mutatesGitHub: false,
+    ...(blocker === null ? {} : { blockers: Object.freeze([blocker]) })
+  });
+  if (!exact(request, ['componentId', 'reviewedWorkflowSha', 'content']) ||
+      !text(request.componentId) ||
+      !sha40(request.reviewedWorkflowSha) ||
+      typeof request.content !== 'string' ||
+      request.content.length === 0 ||
+      request.content.length > 65_536) {
+    return deny('CALLER_UPGRADE_INVALID');
+  }
+
+  const component = ONBOARDING_OPT_IN_COMPONENTS.find(
+    item => item.id === request.componentId && item.upstreamWorkflow !== null
+  );
+  const supportedComponents = VERIFIED_REUSABLE_WORKFLOW_PINS[request.reviewedWorkflowSha];
+  if (!component ||
+      !Array.isArray(supportedComponents) ||
+      !supportedComponents.includes(request.componentId)) {
+    return deny('COMPONENT_CONTRACT_UNAVAILABLE');
+  }
+
+  let workflow;
+  try {
+    const document = parseDocument(request.content, { uniqueKeys: true });
+    if (document.errors.length > 0) return deny('CALLER_WORKFLOW_INVALID');
+    workflow = document.toJS({ maxAliasCount: 0 });
+  } catch {
+    return deny('CALLER_WORKFLOW_INVALID');
+  }
+  if (workflow === null || typeof workflow !== 'object' || Array.isArray(workflow) ||
+      workflow.jobs === null || typeof workflow.jobs !== 'object' ||
+      Array.isArray(workflow.jobs)) {
+    return deny('CALLER_WORKFLOW_INVALID');
+  }
+
+  const callerJobs = Object.entries(workflow.jobs).filter(([, job]) =>
+    job !== null &&
+    typeof job === 'object' &&
+    !Array.isArray(job) &&
+    typeof job.uses === 'string' &&
+    job.uses.startsWith(`${component.upstreamWorkflow}@`)
+  );
+  if (callerJobs.length === 0) {
+    return deny('CALLER_WORKFLOW_NOT_FOUND', `caller-not-found:${request.componentId}`);
+  }
+
+  const expectedUses = `${component.upstreamWorkflow}@${request.reviewedWorkflowSha}`;
+  for (const [jobName, job] of callerJobs) {
+    if (job.uses !== expectedUses) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `uses-pin-mismatch:${jobName}`
+      );
+    }
+    if (job.with === null || typeof job.with !== 'object' || Array.isArray(job.with) ||
+        job.with.factory_ref !== request.reviewedWorkflowSha) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `factory-ref-mismatch:${jobName}`
+      );
+    }
+    const permissions = Object.hasOwn(job, 'permissions')
+      ? job.permissions
+      : workflow.permissions;
+    if (permissions === null || typeof permissions !== 'object' ||
+        Array.isArray(permissions) ||
+        permissions.actions !== 'read') {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `actions-read-required:${jobName}`
+      );
+    }
+    if (Object.values(permissions).some(value => value === 'write')) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `write-permission-forbidden:${jobName}`
+      );
+    }
+  }
+
+  return Object.freeze({
+    valid: true,
+    reason: 'REUSABLE_WORKFLOW_CALLER_UPGRADE_COMPATIBLE',
+    readOnly: true,
+    mutatesGitHub: false,
+    zeroCopy: true,
+    componentId: request.componentId,
+    reviewedWorkflowSha: request.reviewedWorkflowSha,
+    callerJobCount: callerJobs.length
+  });
+}
 
 const renderPolicyJson = policy => `${serializeHookFreeJson(policy)}\n`;
 

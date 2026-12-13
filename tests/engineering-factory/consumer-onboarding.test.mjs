@@ -40,12 +40,17 @@ import {
   validGitBranchName,
   verifyConsumerOnboardingPackage,
   verifyIndependentRollback,
+  verifyReusableWorkflowCallerUpgrade,
   verifyWorkflowPin
 } from '../../tools/engineering-factory/consumer-onboarding.mjs';
 import { handleMcpConnectorRequest } from '../../tools/engineering-factory/mcp-agent-connector.mjs';
 
 const examples = JSON.parse(await readFile(new URL('../../tools/engineering-factory/example-policies.json', import.meta.url)));
 const shadowWorkflowSource = await readFile(new URL('../../.github/workflows/shadow-tests.yml', import.meta.url), 'utf8');
+const reusableReplaySmokeSource = await readFile(
+  new URL('../../.github/workflows/reusable-replay-smoke.yml', import.meta.url),
+  'utf8'
+);
 const checkoutRefMatch = shadowWorkflowSource.match(/^\s*ref:\s*(\S+)\s*$/m);
 assert.ok(checkoutRefMatch, 'shadow-tests.yml must declare an explicit checkout ref');
 const reviewedWorkflowSha = 'afc3d223f287b029db32672908097efc67a259c9';
@@ -3703,6 +3708,111 @@ test('cataloged reusable workflow upgrades preserve zero-copy planned files and 
     assert.doesNotMatch(upgradedFiles.get(filePath), new RegExp(PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA));
   }
 
+  const reusableCallerPaths = pinDependentPaths.filter(filePath =>
+    filePath !== '.github/workflows/softwarefactory-shadow-replay.yml'
+  );
+  for (const [componentId, callerPath] of selectedComponents
+    .map(componentId => [
+      componentId,
+      ONBOARDING_OPT_IN_COMPONENTS.find(item => item.id === componentId)?.targetPath
+    ])
+    .filter(([, callerPath]) => reusableCallerPaths.includes(callerPath))) {
+    const previousCaller = previousFiles.get(callerPath).replace('  actions: read\n', '');
+    const usesOnlyBump = previousCaller.replace(
+      `@${PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA}`,
+      `@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`
+    );
+    const usesOnlyResult = verifyReusableWorkflowCallerUpgrade({
+      componentId,
+      reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+      content: usesOnlyBump
+    });
+    assert.equal(usesOnlyResult.valid, false);
+    assert.equal(usesOnlyResult.reason, 'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE');
+    assert.match(usesOnlyResult.blockers[0], /^factory-ref-mismatch:/);
+
+    const refSynchronizedBump = usesOnlyBump.replace(
+      `factory_ref: ${PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA}`,
+      `factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`
+    );
+    const missingPermissionResult = verifyReusableWorkflowCallerUpgrade({
+      componentId,
+      reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+      content: refSynchronizedBump
+    });
+    assert.equal(missingPermissionResult.valid, false);
+    assert.match(missingPermissionResult.blockers[0], /^actions-read-required:/);
+
+    const synchronizedResult = verifyReusableWorkflowCallerUpgrade({
+      componentId,
+      reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+      content: refSynchronizedBump.replace(
+        '  contents: read\n',
+        '  contents: read\n  actions: read\n'
+      )
+    });
+    assert.equal(synchronizedResult.valid, true);
+    assert.equal(
+      synchronizedResult.reason,
+      'REUSABLE_WORKFLOW_CALLER_UPGRADE_COMPATIBLE'
+    );
+    assert.equal(synchronizedResult.readOnly, true);
+    assert.equal(synchronizedResult.mutatesGitHub, false);
+    assert.equal(synchronizedResult.zeroCopy, true);
+  }
+
+  for (const [componentId, jobName] of [
+    ['reusable-automode-enqueue', 'pinned-automode-policy-shadow'],
+    ['reusable-kpi-telemetry', 'pinned-kpi-telemetry-shadow'],
+    ['reusable-board-pages', 'pinned-board-bundle-shadow']
+  ]) {
+    const upstreamWorkflow = ONBOARDING_OPT_IN_COMPONENTS.find(
+      item => item.id === componentId
+    ).upstreamWorkflow;
+    const usesOnly = reusableReplaySmokeSource.replace(
+      `${upstreamWorkflow}@${PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA}`,
+      `${upstreamWorkflow}@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`
+    );
+    assert.deepEqual(
+      verifyReusableWorkflowCallerUpgrade({
+        componentId,
+        reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        content: usesOnly
+      }).blockers,
+      [`factory-ref-mismatch:${jobName}`]
+    );
+    const refSynchronized = usesOnly.replaceAll(
+      `factory_ref: ${PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA}`,
+      `factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`
+    );
+    assert.deepEqual(
+      verifyReusableWorkflowCallerUpgrade({
+        componentId,
+        reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        content: refSynchronized
+      }).blockers,
+      [`actions-read-required:${jobName}`]
+    );
+    const eol = reusableReplaySmokeSource.includes('\r\n') ? '\r\n' : '\n';
+    const permissionMarker = [
+      `  ${jobName}:`,
+      '    permissions:',
+      '      contents: read'
+    ].join(eol);
+    const reviewedBump = refSynchronized.replace(
+      permissionMarker,
+      `${permissionMarker}${eol}      actions: read`
+    );
+    assert.equal(
+      verifyReusableWorkflowCallerUpgrade({
+        componentId,
+        reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        content: reviewedBump
+      }).valid,
+      true
+    );
+  }
+
   assert.equal(upgradedPlan.rollbackPlan.commitsToRevert, 1);
   assert.equal(upgradedPlan.rollbackPlan.singleCommitRevert, true);
   assert.deepEqual(
@@ -3712,6 +3822,21 @@ test('cataloged reusable workflow upgrades preserve zero-copy planned files and 
   assert.equal(upgradedPlan.rollbackPlan.affectsPeerConsumers, false);
 
   const upgradedPkg = planToOnboardingPackage(upgradedPlan);
+  const peerBeforeRollback = structuredClone(familyTreePkg);
+  const restoredFiles = new Map(upgradedFiles);
+  for (const filePath of pinDependentPaths) {
+    restoredFiles.set(
+      filePath,
+      restoredFiles.get(filePath).replaceAll(
+        PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA
+      )
+    );
+  }
+  assert.deepEqual(
+    [...restoredFiles.entries()],
+    [...previousFiles.entries()]
+  );
   const rollback = verifyIndependentRollback(
     upgradedPlan.repository,
     {
@@ -3726,6 +3851,7 @@ test('cataloged reusable workflow upgrades preserve zero-copy planned files and 
   assert.equal(rollback.valid, true);
   assert.equal(rollback.targetDecision, 'STOPPED');
   assert.deepEqual(rollback.unaffectedPeers, [familyTreePkg.policy.repository]);
+  assert.deepEqual(familyTreePkg, peerBeforeRollback);
 });
 
 test('portable softwarefactory-onboard skill, custom agent, and prompt declare valid frontmatter and fail-closed contracts', async () => {
@@ -3788,6 +3914,9 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.ok(doc.includes('WORK_QUEUE_LEASE_RECOVERY_REQUIRED'));
     assert.ok(doc.includes(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA));
     assert.ok(doc.includes('VERIFIED_REUSABLE_WORKFLOW_PINS'));
+    assert.ok(doc.includes('verifyReusableWorkflowCallerUpgrade'));
+    assert.ok(doc.includes('`uses:`-only'));
+    assert.ok(doc.includes('actions: read'));
     assert.ok(doc.includes('LIVE_GO_TRANSITION_UNIMPLEMENTED'));
     assert.ok(doc.includes('CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE'));
     assert.ok(doc.includes('prioritizeConsumerOnboardingBacklog'));
