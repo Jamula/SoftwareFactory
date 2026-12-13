@@ -15,6 +15,7 @@ import {
 } from '../../tools/engineering-coordinator/autonomous-onboarding.mjs';
 import {
   ONBOARDING_STACK_PROFILES,
+  PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
   PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
 } from '../../tools/engineering-factory/consumer-onboarding.mjs';
 import {
@@ -1933,10 +1934,18 @@ test('pre-inference admission requires verified fresh included capacity and a ze
     pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
   });
 
-  const admitted = evaluateGhAwPreInferenceAdmission(admissionInput(fixture()));
-  assert.equal(admitted.valid, true, admitted.reason);
-  assert.equal(admitted.admitted, true);
-  assert.equal(admitted.reason, 'GHAW_PRE_INFERENCE_ADMITTED');
+  for (const pinnedFactorySha of [
+    PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
+    PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  ]) {
+    const admitted = evaluateGhAwPreInferenceAdmission({
+      ...admissionInput(fixture()),
+      pinnedFactorySha
+    });
+    assert.equal(admitted.valid, true, admitted.reason);
+    assert.equal(admitted.admitted, true);
+    assert.equal(admitted.reason, 'GHAW_PRE_INFERENCE_ADMITTED');
+  }
 
   for (const [mutate, reason] of [
     [e => { e.accounting = undefined; }, 'GHAW_PRE_INFERENCE_EVIDENCE_INVALID'],
@@ -2088,11 +2097,14 @@ test('pre-inference admission requires verified fresh included capacity and a ze
     assert.equal(result.reason, 'GHAW_PRE_INFERENCE_ACCOUNTING_UNVERIFIED');
     assert.equal(result.admitted, false);
   }
+  const uncatalogedPin = evaluateGhAwPreInferenceAdmission({
+    ...admissionInput(fixture()),
+    pinnedFactorySha: '0'.repeat(40)
+  });
+  assert.equal(uncatalogedPin.valid, false);
+  assert.equal(uncatalogedPin.admitted, false);
   assert.equal(
-    evaluateGhAwPreInferenceAdmission({
-      ...admissionInput(fixture()),
-      pinnedFactorySha: '0'.repeat(40)
-    }).reason,
+    uncatalogedPin.reason,
     'GHAW_PRE_INFERENCE_FACTORY_PIN_UNVERIFIED'
   );
 });

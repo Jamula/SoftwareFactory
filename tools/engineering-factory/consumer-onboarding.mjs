@@ -66,20 +66,24 @@ export const CONSUMER_ROLLOUT_ORDER = Object.freeze([
     stackProfile: 'strict-up-to-date-migration-gated'
   })
 ]);
-export const PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA = 'e4f970140a047d2231da93d0417f4841b87ea589';
+export const PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA = 'e4f970140a047d2231da93d0417f4841b87ea589';
+export const PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA = 'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f';
+const VERIFIED_REUSABLE_WORKFLOW_COMPONENTS = Object.freeze([
+  'reusable-automode-enqueue',
+  'reusable-kpi-telemetry',
+  'reusable-board-pages'
+]);
 export const TRUSTED_WORKFLOW_CHECKOUT_PINS = Object.freeze(
   Object.assign(Object.create(null), {
     afc3d223f287b029db32672908097efc67a259c9: '1208481843e73d1d2506085c654e84255303541d',
-    e4f970140a047d2231da93d0417f4841b87ea589: '1208481843e73d1d2506085c654e84255303541d'
+    [PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA]: '1208481843e73d1d2506085c654e84255303541d',
+    [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]: '1208481843e73d1d2506085c654e84255303541d'
   })
 );
 export const VERIFIED_REUSABLE_WORKFLOW_PINS = Object.freeze(
   Object.assign(Object.create(null), {
-    [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]: Object.freeze([
-      'reusable-automode-enqueue',
-      'reusable-kpi-telemetry',
-      'reusable-board-pages'
-    ])
+    [PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA]: VERIFIED_REUSABLE_WORKFLOW_COMPONENTS,
+    [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]: VERIFIED_REUSABLE_WORKFLOW_COMPONENTS
   })
 );
 
@@ -174,6 +178,26 @@ const PINNED_ACTIONS_CHECKOUT_STEP = 'actions/checkout@3d3c42e5aac5ba805825da764
 const REUSABLE_AUTOMODE_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml';
 const REUSABLE_KPI_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml';
 const REUSABLE_BOARD_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-board-pages.yml';
+const COMMON_REUSABLE_WORKFLOW_PERMISSIONS = Object.freeze([
+  'contents',
+  'pull-requests',
+  'checks',
+  'actions'
+]);
+const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
+  Object.assign(Object.create(null), {
+    'reusable-automode-enqueue': COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
+    'reusable-kpi-telemetry': Object.freeze([
+      ...COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
+      'issues'
+    ]),
+    'reusable-board-pages': Object.freeze([
+      ...COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
+      'issues',
+      'statuses'
+    ])
+  })
+);
 
 export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
   Object.freeze({
@@ -999,6 +1023,127 @@ const parseOptInSelection = source => {
     includeDependabot: hasDependabot ? source.includeDependabot : false
   };
 };
+
+// Dependabot can bump a reusable `uses:` pin independently. A reviewed caller upgrade
+// is compatible only when `factory_ref` is the same SHA and every permission required
+// by the reusable component remains granted to the calling job (or workflow).
+export async function verifyReusableWorkflowCallerUpgrade(request) {
+  const deny = (reason, blocker = null) => Object.freeze({
+    valid: false,
+    reason,
+    readOnly: true,
+    mutatesGitHub: false,
+    ...(blocker === null ? {} : { blockers: Object.freeze([blocker]) })
+  });
+  if (!exact(request, ['componentId', 'reviewedWorkflowSha', 'content']) ||
+      !text(request.componentId) ||
+      !sha40(request.reviewedWorkflowSha) ||
+      typeof request.content !== 'string' ||
+      request.content.length === 0 ||
+      request.content.length > 65_536) {
+    return deny('CALLER_UPGRADE_INVALID');
+  }
+
+  request = Object.freeze({ ...request });
+
+  const component = ONBOARDING_OPT_IN_COMPONENTS.find(
+    item => item.id === request.componentId && item.upstreamWorkflow !== null
+  );
+  const supportedComponents = VERIFIED_REUSABLE_WORKFLOW_PINS[request.reviewedWorkflowSha];
+  const requiredPermissions = REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS[request.componentId]
+    ?.filter(scope =>
+      request.reviewedWorkflowSha !== PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA || scope !== 'actions'
+    );
+  if (!component ||
+      !Array.isArray(requiredPermissions) ||
+      !Array.isArray(supportedComponents) ||
+      !supportedComponents.includes(request.componentId)) {
+    return deny('COMPONENT_CONTRACT_UNAVAILABLE');
+  }
+
+  let parseDocument;
+  try {
+    ({ parseDocument } = await import('yaml'));
+  } catch {
+    return deny('EVALUATOR_RUNTIME_UNAVAILABLE');
+  }
+  let workflow;
+  try {
+    const document = parseDocument(request.content, { uniqueKeys: true });
+    if (document.errors.length > 0) return deny('CALLER_WORKFLOW_INVALID');
+    workflow = document.toJS({ maxAliasCount: 0 });
+  } catch {
+    return deny('CALLER_WORKFLOW_INVALID');
+  }
+  if (workflow === null || typeof workflow !== 'object' || Array.isArray(workflow) ||
+      workflow.jobs === null || typeof workflow.jobs !== 'object' ||
+      Array.isArray(workflow.jobs)) {
+    return deny('CALLER_WORKFLOW_INVALID');
+  }
+
+  const callerJobs = Object.entries(workflow.jobs).filter(([, job]) =>
+    job !== null &&
+    typeof job === 'object' &&
+    !Array.isArray(job) &&
+    typeof job.uses === 'string' &&
+    job.uses.startsWith(`${component.upstreamWorkflow}@`)
+  );
+  if (callerJobs.length === 0) {
+    return deny('CALLER_WORKFLOW_NOT_FOUND', `caller-not-found:${request.componentId}`);
+  }
+
+  const expectedUses = `${component.upstreamWorkflow}@${request.reviewedWorkflowSha}`;
+  for (const [jobName, job] of callerJobs) {
+    if (job.uses !== expectedUses) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `uses-pin-mismatch:${jobName}`
+      );
+    }
+    if (job.with === null || typeof job.with !== 'object' || Array.isArray(job.with) ||
+        job.with.factory_ref !== request.reviewedWorkflowSha) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `factory-ref-mismatch:${jobName}`
+      );
+    }
+    const permissions = Object.hasOwn(job, 'permissions')
+      ? job.permissions
+      : workflow.permissions;
+    if (permissions === null || typeof permissions !== 'object' ||
+        Array.isArray(permissions)) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `permissions-required:${jobName}`
+      );
+    }
+    if (Object.values(permissions).some(value => value === 'write')) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `write-permission-forbidden:${jobName}`
+      );
+    }
+    for (const scope of requiredPermissions) {
+      if (permissions[scope] !== 'read') {
+        return deny(
+          'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+          `${scope}-read-required:${jobName}`
+        );
+      }
+    }
+  }
+
+  return Object.freeze({
+    valid: true,
+    reason: 'REUSABLE_WORKFLOW_CALLER_UPGRADE_COMPATIBLE',
+    readOnly: true,
+    mutatesGitHub: false,
+    zeroCopy: true,
+    componentId: request.componentId,
+    reviewedWorkflowSha: request.reviewedWorkflowSha,
+    callerJobCount: callerJobs.length
+  });
+}
 
 const renderPolicyJson = policy => `${serializeHookFreeJson(policy)}\n`;
 

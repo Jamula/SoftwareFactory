@@ -3,7 +3,7 @@ import {
   auditOnboardingIssuesAndMilestones,
   buildReadOnlyOnboardingPlan,
   evaluateConsumerGoApproval,
-  PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+  VERIFIED_REUSABLE_WORKFLOW_PINS,
   validGitBranchName
 } from '../engineering-factory/consumer-onboarding.mjs';
 import {budgetDecision, verifyHardStopReceipt} from '../engineering-factory/budget.mjs';
@@ -1300,7 +1300,12 @@ export function evaluateGhAwPreInferenceAdmission(input) {
       evidence.repositoryId !== 1471342715) {
     return denyAdmission('GHAW_PRE_INFERENCE_REPOSITORY_MISMATCH');
   }
-  if (input.pinnedFactorySha !== PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA) {
+  const verifiedComponents =
+    VERIFIED_REUSABLE_WORKFLOW_PINS[input.pinnedFactorySha];
+  if (!Array.isArray(verifiedComponents) ||
+      !REQUIRED_STAGE1_COMPONENTS.every(
+        component => verifiedComponents.includes(component)
+      )) {
     return denyAdmission('GHAW_PRE_INFERENCE_FACTORY_PIN_UNVERIFIED');
   }
   if (input.ownerAuthorized !== true ||

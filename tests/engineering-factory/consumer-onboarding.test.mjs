@@ -24,6 +24,7 @@ import {
   ONBOARDING_SUCCESS_STAGES,
   ONBOARDING_SUCCESS_THRESHOLDS,
   OPTIONAL_ONBOARDING_SETTINGS,
+  PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
   PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
   REUSABLE_WORKFLOW_PREFIX,
   TRUSTED_WORKFLOW_CHECKOUT_PINS,
@@ -39,12 +40,17 @@ import {
   validGitBranchName,
   verifyConsumerOnboardingPackage,
   verifyIndependentRollback,
+  verifyReusableWorkflowCallerUpgrade,
   verifyWorkflowPin
 } from '../../tools/engineering-factory/consumer-onboarding.mjs';
 import { handleMcpConnectorRequest } from '../../tools/engineering-factory/mcp-agent-connector.mjs';
 
 const examples = JSON.parse(await readFile(new URL('../../tools/engineering-factory/example-policies.json', import.meta.url)));
 const shadowWorkflowSource = await readFile(new URL('../../.github/workflows/shadow-tests.yml', import.meta.url), 'utf8');
+const reusableReplaySmokeSource = await readFile(
+  new URL('../../.github/workflows/reusable-replay-smoke.yml', import.meta.url),
+  'utf8'
+);
 const checkoutRefMatch = shadowWorkflowSource.match(/^\s*ref:\s*(\S+)\s*$/m);
 assert.ok(checkoutRefMatch, 'shadow-tests.yml must declare an explicit checkout ref');
 const reviewedWorkflowSha = 'afc3d223f287b029db32672908097efc67a259c9';
@@ -2698,20 +2704,34 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
   assert.equal(remoteMcpItem.loopbackOnly, true);
   assert.equal(remoteMcpItem.remoteHostingAccepted, false);
   // Only verified published workflow pins are cataloged (and positive allowlist gates #195 callers)
-  assert.equal(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA, 'e4f970140a047d2231da93d0417f4841b87ea589');
+  assert.equal(PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA, 'e4f970140a047d2231da93d0417f4841b87ea589');
+  assert.equal(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA, 'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f');
   assert.deepEqual(Object.keys(TRUSTED_WORKFLOW_CHECKOUT_PINS), [
     reviewedWorkflowSha,
+    PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
     PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
   ]);
+  assert.equal(
+    TRUSTED_WORKFLOW_CHECKOUT_PINS[PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA],
+    reviewedCheckoutSha
+  );
   assert.equal(TRUSTED_WORKFLOW_CHECKOUT_PINS[PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA], reviewedCheckoutSha);
   assert.equal(Object.isFrozen(VERIFIED_REUSABLE_WORKFLOW_PINS), true);
   assert.equal(Object.getPrototypeOf(VERIFIED_REUSABLE_WORKFLOW_PINS), null);
-  assert.deepEqual(Object.keys(VERIFIED_REUSABLE_WORKFLOW_PINS), [PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA]);
-  assert.deepEqual(VERIFIED_REUSABLE_WORKFLOW_PINS[PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA], [
-    'reusable-automode-enqueue',
-    'reusable-kpi-telemetry',
-    'reusable-board-pages'
+  assert.deepEqual(Object.keys(VERIFIED_REUSABLE_WORKFLOW_PINS), [
+    PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
+    PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
   ]);
+  for (const pin of [
+    PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
+    PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  ]) {
+    assert.deepEqual(VERIFIED_REUSABLE_WORKFLOW_PINS[pin], [
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages'
+    ]);
+  }
 
   const baseDiscovery = {
     repository: 'example/opt-in-consumer',
@@ -3612,6 +3632,502 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
   );
 });
 
+test('cataloged reusable workflow upgrades preserve zero-copy planned files and one-commit rollback', async () => {
+  const selectedComponents = [
+    'copilot-setup-steps',
+    'reusable-automode-enqueue',
+    'reusable-kpi-telemetry',
+    'reusable-board-pages',
+    'remote-mcp'
+  ];
+  const discovery = {
+    repository: 'example/pin-upgrade-consumer',
+    repositoryId: 900811,
+    stackProfile: 'baseline-95-90',
+    optInComponents: selectedComponents,
+    includeDependabot: true
+  };
+  const previousPlan = buildReadOnlyOnboardingPlan({
+    ...discovery,
+    pinnedFactorySha: PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA
+  });
+  const upgradedPlan = buildReadOnlyOnboardingPlan({
+    ...discovery,
+    pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  });
+
+  assert.equal(previousPlan.valid, true);
+  assert.equal(upgradedPlan.valid, true);
+  assert.equal(upgradedPlan.workflowPin.reviewedCheckoutSha, reviewedCheckoutSha);
+  assert.equal(previousPlan.workflowPin.reviewedCheckoutSha, reviewedCheckoutSha);
+  assert.notEqual(
+    upgradedPlan.workflowPin.reviewedWorkflowSha,
+    previousPlan.workflowPin.reviewedWorkflowSha
+  );
+  assert.deepEqual(
+    upgradedPlan.plannedFiles.map(file => file.path),
+    previousPlan.plannedFiles.map(file => file.path)
+  );
+  assert.deepEqual(
+    upgradedPlan.plannedFiles.map(file => file.path),
+    [
+      '.github/workflows/softwarefactory-shadow-replay.yml',
+      '.github/softwarefactory-policy.json',
+      '.github/workflows/copilot-setup-steps.yml',
+      '.github/workflows/softwarefactory-automode-enqueue.yml',
+      '.github/workflows/softwarefactory-kpi-telemetry.yml',
+      '.github/workflows/softwarefactory-board-pages.yml',
+      '.vscode/mcp.json',
+      '.github/dependabot.yml'
+    ]
+  );
+  assert.deepEqual(upgradedPlan.policy, previousPlan.policy);
+  assert.deepEqual(upgradedPlan.localGates, previousPlan.localGates);
+  assert.equal(upgradedPlan.optInSelection.copiedMjsFiles, 0);
+  assert.equal(upgradedPlan.plannedFiles.some(file => /\.(?:mjs|cs)$/i.test(file.path)), false);
+  assert.equal(upgradedPlan.dryRun, true);
+  assert.equal(upgradedPlan.mutatesGitHub, false);
+  assert.equal(upgradedPlan.liveMutations, 0);
+  assert.equal(upgradedPlan.deployments, 0);
+
+  const upgradedFiles = new Map(upgradedPlan.plannedFiles.map(file => [file.path, file.content]));
+  const previousFiles = new Map(previousPlan.plannedFiles.map(file => [file.path, file.content]));
+  const pinDependentPaths = [
+    '.github/workflows/softwarefactory-shadow-replay.yml',
+    '.github/workflows/softwarefactory-automode-enqueue.yml',
+    '.github/workflows/softwarefactory-kpi-telemetry.yml',
+    '.github/workflows/softwarefactory-board-pages.yml'
+  ];
+  for (const filePath of upgradedFiles.keys()) {
+    if (!pinDependentPaths.includes(filePath)) {
+      assert.equal(upgradedFiles.get(filePath), previousFiles.get(filePath));
+    }
+  }
+  for (const filePath of pinDependentPaths) {
+    assert.match(upgradedFiles.get(filePath), new RegExp(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA));
+    assert.doesNotMatch(upgradedFiles.get(filePath), new RegExp(PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA));
+  }
+
+  const reusableCallerPaths = pinDependentPaths.filter(filePath =>
+    filePath !== '.github/workflows/softwarefactory-shadow-replay.yml'
+  );
+  for (const [componentId, callerPath] of selectedComponents
+    .map(componentId => [
+      componentId,
+      ONBOARDING_OPT_IN_COMPONENTS.find(item => item.id === componentId)?.targetPath
+    ])
+    .filter(([, callerPath]) => reusableCallerPaths.includes(callerPath))) {
+    const previousCaller = previousFiles.get(callerPath).replace('  actions: read\n', '');
+    const usesOnlyBump = previousCaller.replace(
+      `@${PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA}`,
+      `@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`
+    );
+    const usesOnlyResult = await verifyReusableWorkflowCallerUpgrade({
+      componentId,
+      reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+      content: usesOnlyBump
+    });
+    assert.equal(usesOnlyResult.valid, false);
+    assert.equal(usesOnlyResult.reason, 'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE');
+    assert.match(usesOnlyResult.blockers[0], /^factory-ref-mismatch:/);
+
+    const refSynchronizedBump = usesOnlyBump.replace(
+      `factory_ref: ${PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA}`,
+      `factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`
+    );
+    const missingPermissionResult = await verifyReusableWorkflowCallerUpgrade({
+      componentId,
+      reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+      content: refSynchronizedBump
+    });
+    assert.equal(missingPermissionResult.valid, false);
+    assert.match(missingPermissionResult.blockers[0], /^actions-read-required:/);
+
+    const synchronizedResult = await verifyReusableWorkflowCallerUpgrade({
+      componentId,
+      reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+      content: refSynchronizedBump.replace(
+        '  contents: read\n',
+        '  contents: read\n  actions: read\n'
+      )
+    });
+    assert.equal(synchronizedResult.valid, true);
+    assert.equal(
+      synchronizedResult.reason,
+      'REUSABLE_WORKFLOW_CALLER_UPGRADE_COMPATIBLE'
+    );
+    assert.equal(synchronizedResult.readOnly, true);
+    assert.equal(synchronizedResult.mutatesGitHub, false);
+    assert.equal(synchronizedResult.zeroCopy, true);
+  }
+
+  for (const [componentId, jobName] of [
+    ['reusable-automode-enqueue', 'pinned-automode-policy-shadow'],
+    ['reusable-kpi-telemetry', 'pinned-kpi-telemetry-shadow'],
+    ['reusable-board-pages', 'pinned-board-bundle-shadow']
+  ]) {
+    const upstreamWorkflow = ONBOARDING_OPT_IN_COMPONENTS.find(
+      item => item.id === componentId
+    ).upstreamWorkflow;
+    const usesOnly = reusableReplaySmokeSource.replace(
+      `${upstreamWorkflow}@${PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA}`,
+      `${upstreamWorkflow}@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`
+    );
+    assert.deepEqual(
+      (await verifyReusableWorkflowCallerUpgrade({
+        componentId,
+        reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        content: usesOnly
+      })).blockers,
+      [`factory-ref-mismatch:${jobName}`]
+    );
+    const eol = reusableReplaySmokeSource.includes('\r\n') ? '\r\n' : '\n';
+    const sourceLines = usesOnly.split(/\r?\n/);
+    const jobStart = sourceLines.indexOf(`  ${jobName}:`);
+    assert.notEqual(jobStart, -1);
+    let jobEnd = sourceLines.findIndex(
+      (line, index) => index > jobStart && /^  \S/.test(line)
+    );
+    if (jobEnd === -1) jobEnd = sourceLines.length;
+    const previousRef = `factory_ref: ${PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA}`;
+    assert.equal(
+      sourceLines.slice(jobStart, jobEnd).filter(line => line.includes(previousRef)).length,
+      1
+    );
+    const refSynchronized = [
+      ...sourceLines.slice(0, jobStart),
+      ...sourceLines.slice(jobStart, jobEnd).map(line =>
+        line.includes(previousRef)
+          ? line.replace(
+            PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
+            PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+          )
+          : line
+      ),
+      ...sourceLines.slice(jobEnd)
+    ].join(eol);
+    assert.deepEqual(
+      (await verifyReusableWorkflowCallerUpgrade({
+        componentId,
+        reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        content: refSynchronized
+      })).blockers,
+      [`actions-read-required:${jobName}`]
+    );
+    const permissionMarker = [
+      `  ${jobName}:`,
+      '    permissions:',
+      '      contents: read'
+    ].join(eol);
+    const reviewedBump = refSynchronized.replace(
+      permissionMarker,
+      `${permissionMarker}${eol}      actions: read`
+    );
+    assert.equal(
+      (await verifyReusableWorkflowCallerUpgrade({
+        componentId,
+        reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        content: reviewedBump
+      })).valid,
+      true
+    );
+  }
+
+  assert.equal(upgradedPlan.rollbackPlan.commitsToRevert, 1);
+  assert.equal(upgradedPlan.rollbackPlan.singleCommitRevert, true);
+  assert.deepEqual(
+    upgradedPlan.rollbackPlan.revertPaths,
+    upgradedPlan.plannedFiles.map(file => file.path)
+  );
+  assert.equal(upgradedPlan.rollbackPlan.affectsPeerConsumers, false);
+
+  const upgradedPkg = planToOnboardingPackage(upgradedPlan);
+  const peerBeforeRollback = structuredClone(familyTreePkg);
+  const restoredFiles = new Map(upgradedFiles);
+  for (const filePath of pinDependentPaths) {
+    restoredFiles.set(
+      filePath,
+      restoredFiles.get(filePath).replaceAll(
+        PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA
+      )
+    );
+  }
+  assert.deepEqual(
+    [...restoredFiles.entries()],
+    [...previousFiles.entries()]
+  );
+  const rollback = verifyIndependentRollback(
+    upgradedPlan.repository,
+    {
+      repository: upgradedPlan.repository,
+      postPolicy: structuredClone(previousPlan.policy),
+      revokedCredentialId: upgradedPlan.rollbackPlan.revokeCredentialId,
+      pinRevertedViaReviewedPr: true,
+      queuedLiveMutations: 0
+    },
+    [upgradedPkg, familyTreePkg]
+  );
+  assert.equal(rollback.valid, true);
+  assert.equal(rollback.targetDecision, 'STOPPED');
+  assert.deepEqual(rollback.unaffectedPeers, [familyTreePkg.policy.repository]);
+  assert.deepEqual(familyTreePkg, peerBeforeRollback);
+});
+
+test('reusable workflow caller upgrade validates request, YAML, pins, and effective permissions', async () => {
+  const componentPermissions = new Map([
+    ['reusable-automode-enqueue', ['contents', 'pull-requests', 'checks', 'actions']],
+    ['reusable-kpi-telemetry', ['contents', 'pull-requests', 'checks', 'actions', 'issues']],
+    [
+      'reusable-board-pages',
+      ['contents', 'pull-requests', 'checks', 'actions', 'issues', 'statuses']
+    ]
+  ]);
+  const component = id => ONBOARDING_OPT_IN_COMPONENTS.find(item => item.id === id);
+  const renderPermissions = (indent, scopes) =>
+    scopes.flatMap(scope => [`${indent}${scope}: read`]);
+  const renderCaller = (componentId, {
+    workflowPermissions = componentPermissions.get(componentId),
+    jobPermissions,
+    usesPin = PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+    factoryRef = PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  } = {}) => [
+    'name: Synthetic reusable caller',
+    'on: workflow_dispatch',
+    ...(workflowPermissions === undefined
+      ? []
+      : [
+        'permissions:',
+        ...renderPermissions('  ', workflowPermissions)
+      ]),
+    'jobs:',
+    '  caller:',
+    ...(jobPermissions === undefined
+      ? []
+      : [
+        '    permissions:',
+        ...renderPermissions('      ', jobPermissions)
+      ]),
+    `    uses: ${component(componentId).upstreamWorkflow}@${usesPin}`,
+    '    with:',
+    `      factory_ref: ${factoryRef}`,
+    ''
+  ].join('\n');
+  const requestFor = (componentId, content = renderCaller(componentId)) => ({
+    componentId,
+    reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+    content
+  });
+  const rejectDeterministically = async (request, reason, blocker) => {
+    const first = await verifyReusableWorkflowCallerUpgrade(request);
+    const second = await verifyReusableWorkflowCallerUpgrade(request);
+    assert.deepEqual(second, first);
+    assert.equal(first.valid, false);
+    assert.equal(first.reason, reason);
+    if (blocker !== undefined) assert.deepEqual(first.blockers, [blocker]);
+    return first;
+  };
+
+  const validComponentId = 'reusable-automode-enqueue';
+  const validRequest = requestFor(validComponentId);
+  let hookCount = 0;
+  const hookTrap = () => {
+    hookCount++;
+    throw new Error('unsafe input hook executed');
+  };
+  const proxyRequest = new Proxy(validRequest, {
+    get: hookTrap,
+    ownKeys: hookTrap,
+    getOwnPropertyDescriptor: hookTrap,
+    getPrototypeOf: hookTrap
+  });
+  const getterRequest = { ...validRequest };
+  Object.defineProperty(getterRequest, 'content', {
+    enumerable: true,
+    get: hookTrap
+  });
+  for (const request of [
+    undefined,
+    null,
+    'request',
+    [],
+    Object.create(null),
+    { ...validRequest, unexpected: true },
+    { ...validRequest, componentId: '' },
+    { ...validRequest, reviewedWorkflowSha: 'v1' },
+    { ...validRequest, content: 1 },
+    { ...validRequest, content: '' },
+    { ...validRequest, content: 'x'.repeat(65_537) },
+    proxyRequest,
+    getterRequest
+  ]) {
+    await rejectDeterministically(request, 'CALLER_UPGRADE_INVALID');
+  }
+  assert.equal(hookCount, 0);
+
+  for (const request of [
+    requestFor('unknown-component', 'jobs: {}'),
+    requestFor('copilot-setup-steps', 'jobs: {}'),
+    {
+      ...validRequest,
+      reviewedWorkflowSha: altSha
+    }
+  ]) {
+    await rejectDeterministically(request, 'COMPONENT_CONTRACT_UNAVAILABLE');
+  }
+
+  const workflowPath = component(validComponentId).upstreamWorkflow;
+  const malformedYaml = [
+    'jobs: [',
+    [
+      'jobs:',
+      '  caller:',
+      `    uses: ${workflowPath}@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`,
+      '  caller:',
+      '    uses: duplicate'
+    ].join('\n'),
+    '[]',
+    'jobs: null',
+    'jobs: []'
+  ];
+  for (const content of malformedYaml) {
+    await rejectDeterministically(
+      requestFor(validComponentId, content),
+      'CALLER_WORKFLOW_INVALID'
+    );
+  }
+  await rejectDeterministically(
+    requestFor(validComponentId, [
+      'shared: &factory_input',
+      `  factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`,
+      'jobs:',
+      '  caller:',
+      `    uses: ${workflowPath}@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`,
+      '    with: *factory_input'
+    ].join('\n')),
+    'CALLER_WORKFLOW_INVALID'
+  );
+
+  for (const invalidJob of ['null', '[]', '17', '{}']) {
+    await rejectDeterministically(
+      requestFor(validComponentId, `jobs:\n  caller: ${invalidJob}\n`),
+      'CALLER_WORKFLOW_NOT_FOUND',
+      `caller-not-found:${validComponentId}`
+    );
+  }
+  await rejectDeterministically(
+    requestFor(validComponentId, [
+      'jobs:',
+      '  unrelated:',
+      '    runs-on: ubuntu-latest',
+      '    steps: []'
+    ].join('\n')),
+    'CALLER_WORKFLOW_NOT_FOUND',
+    `caller-not-found:${validComponentId}`
+  );
+
+  await rejectDeterministically(
+    requestFor(validComponentId, renderCaller(validComponentId, {
+      usesPin: PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA
+    })),
+    'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+    'uses-pin-mismatch:caller'
+  );
+  await rejectDeterministically(
+    requestFor(validComponentId, renderCaller(validComponentId, {
+      factoryRef: PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA
+    })),
+    'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+    'factory-ref-mismatch:caller'
+  );
+  for (const invalidWith of ['[]', 'null']) {
+    const content = renderCaller(validComponentId).replace(
+      `    with:\n      factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`,
+      `    with: ${invalidWith}`
+    );
+    await rejectDeterministically(
+      requestFor(validComponentId, content),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'factory-ref-mismatch:caller'
+    );
+  }
+  for (const invalidPermissions of ['[]', 'null', 'read-all']) {
+    const content = renderCaller(validComponentId).replace(
+      '  caller:\n',
+      `  caller:\n    permissions: ${invalidPermissions}\n`
+    );
+    await rejectDeterministically(
+      requestFor(validComponentId, content),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'permissions-required:caller'
+    );
+  }
+
+  for (const [componentId, requiredScopes] of componentPermissions) {
+    const workflowResult = await verifyReusableWorkflowCallerUpgrade(
+      requestFor(componentId)
+    );
+    assert.equal(workflowResult.valid, true);
+    assert.equal(workflowResult.callerJobCount, 1);
+
+    const jobResult = await verifyReusableWorkflowCallerUpgrade(requestFor(
+      componentId,
+      renderCaller(componentId, {
+        workflowPermissions: ['contents'],
+        jobPermissions: requiredScopes
+      })
+    ));
+    assert.equal(jobResult.valid, true);
+
+    for (const scope of requiredScopes) {
+      await rejectDeterministically(
+        requestFor(componentId, renderCaller(componentId, {
+          workflowPermissions: requiredScopes.filter(item => item !== scope)
+        })),
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `${scope}-read-required:caller`
+      );
+      await rejectDeterministically(
+        requestFor(componentId, renderCaller(componentId, {
+          workflowPermissions: requiredScopes,
+          jobPermissions: requiredScopes.filter(item => item !== scope)
+        })),
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `${scope}-read-required:caller`
+      );
+    }
+  }
+
+  const boardComponentId = 'reusable-board-pages';
+  const boardPermissions = componentPermissions.get(boardComponentId);
+  for (const scope of [...boardPermissions, 'deployments']) {
+    const withWrite = [
+      ...boardPermissions.filter(item => item !== scope).map(item => `${item}: read`),
+      `${scope}: write`
+    ].join('\n  ');
+    await rejectDeterministically(
+      requestFor(boardComponentId, renderCaller(boardComponentId).replace(
+        `permissions:\n  ${boardPermissions.map(item => `${item}: read`).join('\n  ')}`,
+        `permissions:\n  ${withWrite}`
+      )),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'write-permission-forbidden:caller'
+    );
+
+    const jobWrite = renderCaller(boardComponentId, {
+      jobPermissions: boardPermissions.filter(item => item !== scope)
+    }).replace(
+      '  caller:\n    permissions:',
+      `  caller:\n    permissions:\n      ${scope}: write`
+    );
+    await rejectDeterministically(
+      requestFor(boardComponentId, jobWrite),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'write-permission-forbidden:caller'
+    );
+  }
+});
+
 test('portable softwarefactory-onboard skill, custom agent, and prompt declare valid frontmatter and fail-closed contracts', async () => {
   const parseFrontmatter = raw => {
     const match = raw.match(/^---\n([\s\S]*?)\n---\n([\s\S]+)$/);
@@ -3672,6 +4188,9 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.ok(doc.includes('WORK_QUEUE_LEASE_RECOVERY_REQUIRED'));
     assert.ok(doc.includes(PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA));
     assert.ok(doc.includes('VERIFIED_REUSABLE_WORKFLOW_PINS'));
+    assert.ok(doc.includes('verifyReusableWorkflowCallerUpgrade'));
+    assert.ok(doc.includes('`uses:`-only'));
+    assert.ok(doc.includes('actions: read'));
     assert.ok(doc.includes('LIVE_GO_TRANSITION_UNIMPLEMENTED'));
     assert.ok(doc.includes('CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE'));
     assert.ok(doc.includes('prioritizeConsumerOnboardingBacklog'));
