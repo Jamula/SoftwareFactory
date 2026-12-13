@@ -1061,9 +1061,14 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
     return deny('COMPONENT_CONTRACT_UNAVAILABLE');
   }
 
+  let parseDocument;
+  try {
+    ({ parseDocument } = await import('yaml'));
+  } catch {
+    return deny('EVALUATOR_RUNTIME_UNAVAILABLE');
+  }
   let workflow;
   try {
-    const { parseDocument } = await import('yaml');
     const document = parseDocument(request.content, { uniqueKeys: true });
     if (document.errors.length > 0) return deny('CALLER_WORKFLOW_INVALID');
     workflow = document.toJS({ maxAliasCount: 0 });
