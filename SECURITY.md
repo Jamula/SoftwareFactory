@@ -2,7 +2,7 @@
 
 ## Supported status
 
-SoftwareFactory is in pre-release `0.1.0` development (`M01` foundation `9 / 10` closed with `#10` live 3-issue `@copilot` proof active; `M02` `.NET 10.0.404` + Microsoft Agent Framework `1.28.0` GA inner shadow engine shipped). All repository evaluators, outer `github/gh-aw` (`v1.2.2+`) workflows, and onboarding verifiers remain default-off or shadow-bounded (`shadow: true`, `liveDispatch: false`, `liveMerge: false`) with zero Python runtime/workflow surface (`no-python-guard.mjs`). No SoftwareFactory-hosted production service exists. Review immutable 40-hex commit pins independently before any experiment.
+SoftwareFactory is in pre-release `0.1.0` development (`M01` original foundation issues `10 / 10` closed, including owner-closed `#10`, but recorded live exit evidence remains `0 / 3` unattended cycles and `accepted: false`; `M02` `.NET 10.0.404` + Microsoft Agent Framework `1.28.0` GA inner shadow engine shipped). All repository evaluators, outer `github/gh-aw` (`v1.2.2+`) workflows, and onboarding verifiers remain shadow-bounded (`shadow: true`, `liveDispatch: false`, `liveMerge: false`) with zero Python runtime/workflow surface (`no-python-guard.mjs`); workflow-variable state is not activation proof. No SoftwareFactory-hosted production service exists. Review immutable 40-hex commit pins independently before any experiment.
 
 ## Reporting a vulnerability
 
