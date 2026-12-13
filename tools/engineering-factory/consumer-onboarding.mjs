@@ -1050,7 +1050,10 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
     item => item.id === request.componentId && item.upstreamWorkflow !== null
   );
   const supportedComponents = VERIFIED_REUSABLE_WORKFLOW_PINS[request.reviewedWorkflowSha];
-  const requiredPermissions = REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS[request.componentId];
+  const requiredPermissions = REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS[request.componentId]
+    ?.filter(scope =>
+      request.reviewedWorkflowSha !== PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA || scope !== 'actions'
+    );
   if (!component ||
       !Array.isArray(requiredPermissions) ||
       !Array.isArray(supportedComponents) ||
