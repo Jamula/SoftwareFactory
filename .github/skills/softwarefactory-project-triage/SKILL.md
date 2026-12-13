@@ -121,7 +121,7 @@ For each link, record:
 - whether the dependency is hard, soft, parallel-safe, or owner-gated;
 - evidence and owner.
 
-Do not mark a work item ready when a hard dependency is open, unverified, or lacks durable evidence. A `Related to` link alone does not unblock execution.
+Do not mark a work item ready when a hard dependency is open, unverified, or lacks durable evidence. A `Related to` link alone does not unblock execution. A parent issue with an unresolved hard dependency stays `needs-clarity`. Preserve that parent's remaining requirements. Do not label the original issue `ready-to-execute` because a preliminary slice could run; triage a runnable preliminary slice as a separately bounded issue.
 
 ## 5. Choose milestone and priority
 
@@ -195,7 +195,7 @@ Apply `ready-to-execute` only when all of the following are true:
 - scope and exclusive ownership are bounded;
 - milestone, priority, and project motif are supported;
 - entry, exit, and success-metric sections are concrete, measurable, and written as the recognized Markdown headings above, with substantive non-placeholder content;
-- all hard dependencies are accepted or the first executable slice is correctly scoped around them;
+- all hard dependencies are accepted with durable evidence; an unresolved hard dependency keeps this issue `needs-clarity`;
 - no active path, contract, or work-queue conflict exists;
 - repository-bound queue evidence is validated `absent` or `verified` for the same repository name and id;
 - no active conflicting lease, expired-but-unrecovered lease, or terminal/exhausted target entry remains;
@@ -204,7 +204,7 @@ Apply `ready-to-execute` only when all of the following are true:
 - performance and cost expectations are defined or honestly `unknown` where measurement is not applicable;
 - no human governance decision remains for the executable scope.
 
-Otherwise apply `needs-clarity` and list the minimum evidence or decisions needed to become ready. Do not label an item `ready-to-execute` merely because an agent is willing to start.
+Otherwise apply `needs-clarity` and list the minimum evidence or decisions needed to become ready. Do not label an item `ready-to-execute` merely because an agent is willing to start. A parent with an unresolved hard dependency stays `needs-clarity`. Do not apply `ready-to-execute` to that original issue because a preliminary slice could run. Preserve the parent's remaining requirements, and triage a runnable preliminary slice as a separately bounded issue instead of relabeling the blocked parent.
 
 ## 9. Update the work item idempotently
 
