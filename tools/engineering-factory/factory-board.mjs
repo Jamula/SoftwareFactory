@@ -234,6 +234,8 @@ export const PR_TIMEFRAMES = Object.freeze(["7d", "30d", "90d", "all"]);
 export const DEFAULT_PR_TIMEFRAME = "7d";
 export const MIN_FORECAST_VELOCITY_SAMPLES = 5;
 export const DEFAULT_MAX_ATTENTION_ITEMS = 8;
+export const HUMAN_DECISION_RECEIPT_SCHEMA_VERSION = 1;
+export const HUMAN_DECISION_SOURCE_LABEL = "owner-settings";
 export const ATTENTION_PRIORITY_ORDER = Object.freeze([
   "spend-violation",
   "gate-violation",
@@ -1488,12 +1490,26 @@ const MILESTONE_CODE_PATTERN = /\b(M0[1-5])(?:\.(\d{2}(?:\.\d{2})?))?\b/i;
 const HISTORICAL_MILESTONE_PATTERN = /^historical\b/i;
 const ISSUE_REF_TOKEN_PATTERN =
   /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\s+|(https?:\/\/[^\s#]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+))?#(\d+)\b/g;
+const HUMAN_DECISION_MARKER_PATTERN =
+  /<!--\s*softwarefactory-human-decision:v1/g;
+const HUMAN_DECISION_MARKER_KEYS = Object.freeze([
+  "schemaVersion",
+  "receiptId",
+  "workstream",
+  "decisionNeeded",
+  "whyBlocked",
+  "options",
+  "blocking",
+  "status",
+  "recordedAt",
+]);
 
 const GRAPHQL_SNAPSHOT_QUERY = [
   "query($owner:String!,$name:String!){",
   "repository(owner:$owner,name:$name){",
   "defaultBranchRef{name target{... on Commit{oid statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}",
   "milestones(first:100,states:[OPEN,CLOSED]){pageInfo{hasNextPage} nodes{number title state dueOn closedAt}}",
+  `decisionIssues:issues(first:50,states:[OPEN],labels:["${HUMAN_DECISION_SOURCE_LABEL}"],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title state url updatedAt labels(first:20){pageInfo{hasNextPage} nodes{name}}}}`,
   "openIssues:issues(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
   "closedIssues:issues(first:100,states:[CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}}",
   "openPulls:pullRequests(first:100,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title isDraft url createdAt updatedAt headRefName headRefOid reviewDecision mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{position state} milestone{number title} closingIssuesReferences(first:10){nodes{number repository{nameWithOwner}}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}",
@@ -2244,6 +2260,210 @@ export function normalizeMergeQueue(entry) {
   };
 }
 
+function exactDecisionMarker(record) {
+  if (!record || typeof record !== "object" || !isPlainSnapshotData(record, 1) || Array.isArray(record)) return false;
+  const keys = Reflect.ownKeys(record);
+  if (
+    keys.length !== HUMAN_DECISION_MARKER_KEYS.length ||
+    !HUMAN_DECISION_MARKER_KEYS.every((key) =>
+      Object.hasOwn(Object.getOwnPropertyDescriptor(record, key) ?? {}, "value"),
+    )
+  ) {
+    return false;
+  }
+  return keys.every(
+    (key) => typeof key === "string" && HUMAN_DECISION_MARKER_KEYS.includes(key),
+  );
+}
+
+function validDecisionText(value, maxLength) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maxLength &&
+    !RECEIPT_SECRET_PATTERN.test(value)
+  );
+}
+
+function normalizeHumanDecisionIssueUrl(url, repo, issueNumber) {
+  if (
+    typeof url !== "string" ||
+    typeof repo !== "string" ||
+    !Number.isSafeInteger(issueNumber) ||
+    issueNumber < 1
+  ) {
+    return null;
+  }
+  const normalized = safeGitHubRepoUrl(url, repo);
+  if (normalized === null) return null;
+  const parsed = new URL(normalized);
+  const expectedPath = `/issues/${issueNumber}`;
+  const segments = parsed.pathname.split("/");
+  if (segments.length !== 5 || `/${segments[3]}/${segments[4]}` !== expectedPath) {
+    return null;
+  }
+  const repoMatch = REPO_SLUG_PATTERN.exec(repo.trim());
+  if (!repoMatch) return null;
+  return `https://github.com/${repoMatch[1]}/${repoMatch[2]}/issues/${issueNumber}`;
+}
+
+function mapRestDecisionIssues(items, truncated, repo) {
+  const decisions = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") return { items: null, truncated };
+    if (Object.hasOwn(item, "pull_request")) continue;
+    if (item.state === "closed") continue;
+    if (item.state !== "open" || !Array.isArray(item.labels) || item.labels.length >= 100) {
+      return { items: null, truncated };
+    }
+    const labels = item.labels.map((label) => (typeof label === "string" ? label : label?.name));
+    if (!labels.every((label) => typeof label === "string" && label.length > 0)) {
+      return { items: null, truncated };
+    }
+    if (labels.includes(HUMAN_DECISION_SOURCE_LABEL)) {
+      const url = normalizeHumanDecisionIssueUrl(item.html_url, repo, item.number);
+      if (url === null) return { items: null, truncated };
+      decisions.push({
+        number: item.number,
+        title: item.title,
+        state: "OPEN",
+        url,
+        updatedAt: item.updated_at,
+        body: item.body,
+        labels,
+      });
+    }
+  }
+  return { items: decisions.slice(0, 50), truncated: truncated || decisions.length > 50 };
+}
+
+function buildHumanDecisionEvidence({
+  decisionIssues,
+  decisionIssuesTruncated,
+  repo,
+  generatedAt,
+}) {
+  const reasonCodes = [];
+  if (
+    !isPlainSnapshotData(decisionIssues, 1) ||
+    !Array.isArray(decisionIssues) ||
+    decisionIssues.length > 50 ||
+    typeof decisionIssuesTruncated !== "boolean"
+  ) {
+    return {
+      schemaVersion: HUMAN_DECISION_RECEIPT_SCHEMA_VERSION,
+      source: "github-issue-owner-settings",
+      repository: repo,
+      observedAt: generatedAt,
+      complete: false,
+      reasonCodes: ["DECISION_EVIDENCE_UNAVAILABLE"],
+      receipts: [],
+    };
+  }
+  if (decisionIssuesTruncated) {
+    reasonCodes.push("DECISION_EVIDENCE_TRUNCATED");
+  }
+  const generatedMs = parseStrictIsoMs(generatedAt);
+  const receipts = [];
+  const receiptIds = new Map();
+  const issueNumbers = new Map();
+  for (const issue of decisionIssues) {
+    if (issue && typeof issue === "object" && Number.isSafeInteger(issue.number)) {
+      issueNumbers.set(issue.number, (issueNumbers.get(issue.number) ?? 0) + 1);
+    }
+  }
+  for (const issue of decisionIssues) {
+    const invalid = (code) => reasonCodes.push(code);
+    if (
+      issue === null ||
+      typeof issue !== "object" ||
+      Array.isArray(issue) ||
+      !Number.isSafeInteger(issue.number) ||
+      issue.number < 1 ||
+      issueNumbers.get(issue.number) !== 1 ||
+      issue.state !== "OPEN" ||
+      typeof issue.title !== "string" ||
+      typeof issue.url !== "string" ||
+      typeof issue.body !== "string" ||
+      issue.body.length > 65_536 ||
+      !Array.isArray(issue.labels) ||
+      !issue.labels.includes(HUMAN_DECISION_SOURCE_LABEL)
+    ) {
+      invalid("DECISION_ISSUE_MALFORMED");
+      continue;
+    }
+    const matches = [...issue.body.matchAll(HUMAN_DECISION_MARKER_PATTERN)];
+    const end = matches.length === 1 ? issue.body.indexOf("-->", matches[0].index + matches[0][0].length) : -1;
+    if (matches.length !== 1 || end === -1) {
+      invalid("DECISION_MARKER_MISSING_OR_DUPLICATE");
+      continue;
+    }
+    let marker;
+    try {
+      marker = JSON.parse(issue.body.slice(matches[0].index + matches[0][0].length, end));
+    } catch {
+      invalid("DECISION_MARKER_MALFORMED");
+      continue;
+    }
+    const normalizedIssueUrl = normalizeHumanDecisionIssueUrl(issue.url, repo, issue.number);
+    const recordedMs = parseStrictIsoMs(marker?.recordedAt);
+    const updatedMs = parseStrictIsoMs(issue.updatedAt);
+    if (exactDecisionMarker(marker) && typeof marker.receiptId === "string") {
+      receiptIds.set(marker.receiptId, (receiptIds.get(marker.receiptId) ?? 0) + 1);
+    }
+    if (
+      !exactDecisionMarker(marker) ||
+      marker.schemaVersion !== HUMAN_DECISION_RECEIPT_SCHEMA_VERSION ||
+      !validDecisionText(marker.receiptId, 96) ||
+      !/^[A-Za-z0-9._:-]+$/.test(marker.receiptId) ||
+      !validDecisionText(marker.workstream, 120) ||
+      !validDecisionText(marker.decisionNeeded, 500) ||
+      !validDecisionText(marker.whyBlocked, 800) ||
+      marker.blocking !== true ||
+      marker.status !== "awaiting-human" ||
+      !Array.isArray(marker.options) ||
+      marker.options.length < 1 ||
+      marker.options.length > 6 ||
+      !marker.options.every((option) => validDecisionText(option, 240)) ||
+      new Set(marker.options).size !== marker.options.length ||
+      Number.isNaN(recordedMs) ||
+      Number.isNaN(updatedMs) ||
+      Number.isNaN(generatedMs) ||
+      recordedMs > updatedMs ||
+      updatedMs > generatedMs ||
+      normalizedIssueUrl === null
+    ) {
+      invalid("DECISION_MARKER_MALFORMED");
+      continue;
+    }
+    receipts.push({
+      receiptId: marker.receiptId,
+      sourceIssueNumber: issue.number,
+      sourceIssueTitle: issue.title,
+      url: normalizedIssueUrl,
+      workstream: marker.workstream,
+      decisionNeeded: marker.decisionNeeded,
+      whyBlocked: marker.whyBlocked,
+      options: [...marker.options],
+      blocking: true,
+      status: marker.status,
+      recordedAt: marker.recordedAt,
+      updatedAt: issue.updatedAt,
+    });
+  }
+  const uniqueReceipts = receipts.filter((receipt) => receiptIds.get(receipt.receiptId) === 1);
+  if (uniqueReceipts.length !== receipts.length) reasonCodes.push("DECISION_MARKER_MALFORMED");
+  return {
+    schemaVersion: HUMAN_DECISION_RECEIPT_SCHEMA_VERSION,
+    source: "github-issue-owner-settings",
+    repository: repo,
+    observedAt: generatedAt,
+    complete: reasonCodes.length === 0,
+    reasonCodes: [...new Set(reasonCodes)].sort(),
+    receipts: uniqueReceipts,
+  };
+}
+
 export function buildFactoryBoardSnapshot(raw, options = {}) {
   if (
     isNodeProxy(raw) ||
@@ -2312,6 +2532,13 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
   const rawIssues = extractPlainInventoryArray(raw, "issues");
   const rawOpenPulls = extractPlainInventoryArray(raw, "openPulls");
   const rawMergedPulls = extractPlainInventoryArray(raw, "mergedPulls");
+  const rawDecisionIssuesField = readOwnPlainProp(raw, "decisionIssues");
+  const rawDecisionIssues = isPlainSnapshotData(rawDecisionIssuesField, 1) && Array.isArray(rawDecisionIssuesField)
+    ? rawDecisionIssuesField
+    : null;
+  const propDecisionIssuesTruncated = readOwnPlainProp(raw, "decisionIssuesTruncated");
+  const decisionIssuesTruncated =
+    typeof propDecisionIssuesTruncated === "boolean" ? propDecisionIssuesTruncated : null;
 
   const numberedCandidates = new Map();
   const registerNumberedCandidate = (num, title, rank) => {
@@ -2866,6 +3093,12 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
       : hardStopValidation.receipt;
 
   const rawRateLimit = readOwnPlainProp(raw, "rateLimit");
+  const humanDecisionEvidence = buildHumanDecisionEvidence({
+    decisionIssues: rawDecisionIssues,
+    decisionIssuesTruncated,
+    repo,
+    generatedAt,
+  });
 
   return {
     repo,
@@ -2891,6 +3124,7 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
     repoPolicy: effectiveRepoPolicy,
     hardStopReceipt: effectiveHardStopReceipt,
     telemetryReceipt: effectiveReceipt,
+    humanDecisionEvidence,
     totals: {
       milestonesOpen: milestones.filter((m) => m.state === "open").length,
       issuesOpen,
@@ -2962,6 +3196,15 @@ export function buildUnavailableSnapshot({ repo, generatedAt, error, previousSna
     openPulls: [],
     mergedPulls: [],
     unassignedIssues: [],
+    humanDecisionEvidence: {
+      schemaVersion: HUMAN_DECISION_RECEIPT_SCHEMA_VERSION,
+      source: "github-issue-owner-settings",
+      repository: repo,
+      observedAt: generatedAt,
+      complete: false,
+      reasonCodes: ["DECISION_EVIDENCE_UNAVAILABLE"],
+      receipts: [],
+    },
   };
 }
 
@@ -3103,6 +3346,113 @@ function addGraphqlIssueNodes(issueMap, bucket) {
       });
     }
   }
+}
+
+function mapGraphqlDecisionIssues(connection) {
+  if (!connection || typeof connection !== "object" || !Array.isArray(connection.nodes)) {
+    return {
+      items: [],
+      truncated: true,
+    };
+  }
+  return {
+    items: connection.nodes.map((node) => {
+      if (node?.labels !== null && node?.labels !== undefined) {
+        assertGraphqlConnection(node.labels);
+      }
+      return {
+        number: node?.number,
+        title: node?.title,
+        state: node?.state,
+        url: node?.url,
+        updatedAt: node?.updatedAt,
+        labels: Array.isArray(node?.labels?.nodes) ? node.labels.nodes.map((l) => l?.name) : null,
+      };
+    }),
+    truncated:
+      connection.pageInfo?.hasNextPage !== false ||
+      connection.nodes.some((node) => node?.labels?.pageInfo?.hasNextPage !== false),
+  };
+}
+
+async function fetchGraphqlDecisionBodies({
+  owner,
+  name,
+  issues,
+  execGh,
+  timeoutMs,
+}) {
+  if (!Array.isArray(issues) || issues.length > 50) {
+    return { items: null, truncated: true };
+  }
+  const byNumber = new Map();
+  for (let offset = 0; offset < issues.length; offset += 5) {
+    const batch = issues.slice(offset, offset + 5);
+    const declarations = batch.map((_issue, index) => `$n${index}:Int!`);
+    const fields = batch.map(
+      (_issue, index) =>
+        `i${index}:issue(number:$n${index}){number title state url updatedAt body labels(first:20){pageInfo{hasNextPage} nodes{name}}}`,
+    );
+    const args = [
+      "api",
+      "--hostname",
+      "github.com",
+      "graphql",
+      "-f",
+      `query=query($owner:String!,$name:String!${declarations.length ? `,${declarations.join(",")}` : ""}){repository(owner:$owner,name:$name){${fields.join(" ")}}}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+    ];
+    for (let index = 0; index < batch.length; index += 1) {
+      args.push("-F", `n${index}=${batch[index].number}`);
+    }
+    try {
+      const parsed = JSON.parse(await execGh(args, timeoutMs));
+      if (
+        Array.isArray(parsed?.errors) &&
+        parsed.errors.length > 0
+      ) {
+        return { items: null, truncated: true };
+      }
+      const repository = parsed?.data?.repository;
+      for (let index = 0; index < batch.length; index += 1) {
+        const node = repository?.[`i${index}`];
+        if (
+          !node ||
+          node.number !== batch[index].number ||
+          node.title !== batch[index].title ||
+          node.state !== batch[index].state ||
+          node.url !== batch[index].url ||
+          node.updatedAt !== batch[index].updatedAt ||
+          typeof node.body !== "string" ||
+          node.body.length > 65_536 ||
+          !Array.isArray(node.labels?.nodes) ||
+          node.labels.pageInfo?.hasNextPage !== false
+        ) {
+          return { items: null, truncated: true };
+        }
+        const labels = node.labels.nodes.map((label) => label?.name);
+        if (
+          labels.length !== batch[index].labels.length ||
+          labels.some((label, labelIndex) => label !== batch[index].labels[labelIndex])
+        ) {
+          return { items: null, truncated: true };
+        }
+        byNumber.set(node.number, node.body);
+      }
+    } catch {
+      return { items: null, truncated: true };
+    }
+  }
+  return {
+    items: issues.map((issue) => ({
+      ...issue,
+      body: byNumber.get(issue.number),
+    })),
+    truncated: false,
+  };
 }
 
 async function paginateGraphqlIssues({
@@ -3316,6 +3666,18 @@ function mapGraphqlClosingRefs(nodes) {
             : null,
         }
       : null;
+  const decisionIssueMetadata = mapGraphqlDecisionIssues(repoNode.decisionIssues);
+  const decisionIssueBodies = await fetchGraphqlDecisionBodies({
+    owner,
+    name,
+    issues: decisionIssueMetadata.items,
+    execGh,
+    timeoutMs,
+  });
+  const decisionIssueSource = {
+    items: decisionIssueBodies.items,
+    truncated: decisionIssueMetadata.truncated || decisionIssueBodies.truncated,
+  };
 
   return {
     defaultBranch,
@@ -3326,6 +3688,8 @@ function mapGraphqlClosingRefs(nodes) {
     truncated,
     mergedPullsTruncated,
     mergedHistoryBoundaryAt,
+    decisionIssues: decisionIssueSource.items,
+    decisionIssuesTruncated: decisionIssueSource.truncated,
   };
 }
 
@@ -3578,11 +3942,35 @@ export async function fetchViaPublicRest({
     };
   };
 
+  const getDecisionIssues = async () => {
+    const items = [];
+    let hasMore = false;
+    try {
+      for (let page = 1; page <= 5; page += 1) {
+        const { response, json } = await getResponseAndJson(
+          `/issues?state=open&labels=${encodeURIComponent(HUMAN_DECISION_SOURCE_LABEL)}&sort=updated&direction=desc&per_page=10&page=${page}`,
+        );
+        if (!Array.isArray(json)) {
+          return { items: null, truncated: true };
+        }
+        items.push(...json);
+        hasMore = hasNextRestPage(response, json.length, 10);
+        if (!hasMore) break;
+        if (page === 5) return { items: null, truncated: true };
+      }
+    } catch {
+      return { items: null, truncated: true };
+    }
+    const mapped = mapRestDecisionIssues(items, hasMore, `${owner}/${name}`);
+    return mapped;
+  };
+
   const milestonesPaged = await getPaginatedArray("/milestones?state=all");
-  const [issuesPaged, openPullsPaged, closedMergedPaged] = await Promise.all([
+  const [issuesPaged, openPullsPaged, closedMergedPaged, decisionIssueSource] = await Promise.all([
     getPaginatedArray("/issues?state=all"),
     getPaginatedArray("/pulls?state=open&sort=updated&direction=desc"),
     getClosedMergedPulls(),
+    getDecisionIssues(),
   ]);
 
   const milestones = milestonesPaged.items.map((m) => ({
@@ -3614,10 +4002,11 @@ export async function fetchViaPublicRest({
       milestoneNumber: item.milestone?.number ?? null,
       milestoneTitle: item.milestone?.title ?? null,
     }));
-
   const worstCasePerDetailPull = 2 + Math.max(1, maxReviewPages);
   const detailQuotaCap =
-    minRemaining === null
+    (latestRetryAfterMs ?? 0) > nowMs || minRemaining === 0
+      ? 0
+      : minRemaining === null
       ? maxDetailPulls
       : Math.max(0, Math.floor((minRemaining - 10) / worstCasePerDetailPull));
   const effectiveMaxDetailPulls = Math.min(maxDetailPulls, detailQuotaCap);
@@ -3718,6 +4107,8 @@ export async function fetchViaPublicRest({
     truncated,
     mergedPullsTruncated: closedMergedPaged.mergedPullsTruncated,
     mergedHistoryBoundaryAt: closedMergedPaged.mergedHistoryBoundaryAt,
+    decisionIssues: decisionIssueSource.items,
+    decisionIssuesTruncated: decisionIssueSource.truncated,
     rateLimit: {
       remaining: minRemaining,
       resetAtMs: latestResetAtMs,
@@ -5507,6 +5898,174 @@ export function computeBoardAttentionSummary(snapshot, options = {}) {
   };
 }
 
+export function computeBoardHumanDecisions(snapshot, options = {}) {
+  const unavailable = (message) => ({
+    status: "unavailable",
+    statusLabel: "UNAVAILABLE",
+    statusTone: "muted",
+    verified: false,
+    complete: false,
+    items: [],
+    missingSignals: [message],
+    summaryText: "Human decision evidence unavailable.",
+  });
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    !isPlainSnapshotData(snapshot) ||
+    Array.isArray(snapshot) ||
+    !isPlainSnapshotData(options, 1) ||
+    readOwnPlainProp(snapshot, "verified") !== true
+  ) {
+    return unavailable("Snapshot or decision-evaluation options are malformed.");
+  }
+  const freshness = classifyBoardSnapshotFreshness(snapshot, options);
+  if (!freshness.verified) {
+    return unavailable(
+      freshness.stale
+        ? "Decision data is stale — current human blockers are unverified."
+        : `Decision freshness is unverified — ${freshness.reason}`,
+    );
+  }
+  const evidence = readOwnPlainProp(snapshot, "humanDecisionEvidence");
+  const repo = readOwnPlainProp(snapshot, "repo");
+  const generatedAt = readOwnPlainProp(snapshot, "generatedAt");
+  const repoMatch = typeof repo === "string" ? REPO_SLUG_PATTERN.exec(repo.trim()) : null;
+  if (
+    repoMatch === null ||
+    !evidence ||
+    typeof evidence !== "object" ||
+    !isPlainSnapshotData(evidence, 1) ||
+    Array.isArray(evidence) ||
+    evidence.schemaVersion !== HUMAN_DECISION_RECEIPT_SCHEMA_VERSION ||
+    evidence.source !== "github-issue-owner-settings" ||
+    evidence.repository !== repo ||
+    evidence.observedAt !== generatedAt ||
+    typeof evidence.complete !== "boolean" ||
+    !Array.isArray(evidence.reasonCodes) ||
+    evidence.reasonCodes.length > 10 ||
+    !evidence.reasonCodes.every(
+      (code) => typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code),
+    ) ||
+    !Array.isArray(evidence.receipts) ||
+    evidence.receipts.length > 50
+  ) {
+    return unavailable("Decision evidence is missing or malformed; human blockers are withheld.");
+  }
+
+  const nowMs = Number.isSafeInteger(options.evalNowMs)
+    ? options.evalNowMs
+    : parseStrictIsoMs(generatedAt);
+  const items = [];
+  const receiptCounts = new Map();
+  const issueCounts = new Map();
+  for (const receipt of evidence.receipts) {
+    if (receipt && typeof receipt === "object" && typeof receipt.receiptId === "string") {
+      receiptCounts.set(receipt.receiptId, (receiptCounts.get(receipt.receiptId) ?? 0) + 1);
+    }
+    if (receipt && typeof receipt === "object" && Number.isSafeInteger(receipt.sourceIssueNumber)) {
+      issueCounts.set(receipt.sourceIssueNumber, (issueCounts.get(receipt.sourceIssueNumber) ?? 0) + 1);
+    }
+  }
+  const reasonCodes = [...evidence.reasonCodes];
+  for (const receipt of evidence.receipts) {
+    const normalizedReceiptUrl = normalizeHumanDecisionIssueUrl(
+      receipt?.url,
+      repo,
+      receipt?.sourceIssueNumber,
+    );
+    const recordedMs = parseStrictIsoMs(receipt?.recordedAt);
+    const updatedMs = parseStrictIsoMs(receipt?.updatedAt);
+    const valid =
+      receipt &&
+      typeof receipt === "object" &&
+      !Array.isArray(receipt) &&
+      !isNodeProxy(receipt) &&
+      validDecisionText(receipt.receiptId, 96) &&
+      /^[A-Za-z0-9._:-]{1,96}$/.test(receipt.receiptId) &&
+      receiptCounts.get(receipt.receiptId) === 1 &&
+      Number.isSafeInteger(receipt.sourceIssueNumber) &&
+      receipt.sourceIssueNumber > 0 &&
+      issueCounts.get(receipt.sourceIssueNumber) === 1 &&
+      typeof receipt.sourceIssueTitle === "string" &&
+      receipt.sourceIssueTitle.length <= 300 &&
+      validDecisionText(receipt.workstream, 120) &&
+      validDecisionText(receipt.decisionNeeded, 500) &&
+      validDecisionText(receipt.whyBlocked, 800) &&
+      Array.isArray(receipt.options) &&
+      receipt.options.length >= 1 &&
+      receipt.options.length <= 6 &&
+      receipt.options.every((option) => validDecisionText(option, 240)) &&
+      new Set(receipt.options).size === receipt.options.length &&
+      receipt.blocking === true &&
+      receipt.status === "awaiting-human" &&
+      normalizedReceiptUrl !== null &&
+      normalizedReceiptUrl.toLowerCase() === receipt.url.trim().toLowerCase() &&
+      !Number.isNaN(recordedMs) &&
+      !Number.isNaN(updatedMs) &&
+      recordedMs <= updatedMs &&
+      updatedMs <= parseStrictIsoMs(generatedAt) &&
+      updatedMs <= nowMs;
+    if (!valid) {
+      reasonCodes.push("DECISION_RECEIPT_MALFORMED");
+      continue;
+    }
+    const ageDays = Math.floor((nowMs - recordedMs) / DAY_MS);
+    items.push({
+      ...receipt,
+      url: normalizedReceiptUrl,
+      options: [...receipt.options],
+      focusKey: `human-decision-${receipt.sourceIssueNumber}`,
+      ageLabel:
+        ageDays === 0
+          ? "< 1 day"
+          : `${ageDays} day${ageDays === 1 ? "" : "s"}`,
+    });
+  }
+  items.sort(
+    (a, b) =>
+      parseStrictIsoMs(a.recordedAt) - parseStrictIsoMs(b.recordedAt) ||
+      a.sourceIssueNumber - b.sourceIssueNumber ||
+      a.receiptId.localeCompare(b.receiptId),
+  );
+  const complete =
+    evidence.complete &&
+    reasonCodes.length === 0 &&
+    items.length === evidence.receipts.length;
+  const missingSignals = [...new Set(reasonCodes)].sort();
+  if (!complete) {
+    return unavailable(
+      missingSignals.length > 0
+        ? `Decision evidence incomplete: ${missingSignals.join(", ")}.`
+        : "Decision evidence is incomplete; human blockers are withheld.",
+    );
+  }
+  if (items.length > 0) {
+    return {
+      status: complete ? "needs-decision" : "partial-evidence",
+      statusLabel: complete ? "ACTION REQUIRED" : "PARTIAL EVIDENCE",
+      statusTone: complete ? "red" : "muted",
+      verified: true,
+      complete,
+      items,
+      missingSignals,
+      summaryText: complete
+        ? `${items.length} verified human decision${items.length === 1 ? "" : "s"} blocking work`
+        : `${items.length} verified human blocker${items.length === 1 ? "" : "s"} shown; decision evidence is incomplete`,
+    };
+  }
+  return {
+    status: "verified-clear",
+    statusLabel: "VERIFIED CLEAR",
+    statusTone: "blue",
+    verified: true,
+    complete: true,
+    items: [],
+    missingSignals: [],
+    summaryText: "No verified human decisions are currently blocking work.",
+  };
+}
+
 const CLIENT_KPI_PRELUDE = [
   "const isNodeProxy = () => false;",
   `const MIN_INTERVAL_SECONDS = ${MIN_INTERVAL_SECONDS};`,
@@ -5517,6 +6076,7 @@ const CLIENT_KPI_PRELUDE = [
   `const BOARD_KPI_SLOS = ${JSON.stringify(BOARD_KPI_SLOS)};`,
   `const BOARD_SNAPSHOT_FRESHNESS = ${JSON.stringify(BOARD_SNAPSHOT_FRESHNESS)};`,
   `const DEFAULT_MAX_ATTENTION_ITEMS = ${DEFAULT_MAX_ATTENTION_ITEMS};`,
+  `const HUMAN_DECISION_RECEIPT_SCHEMA_VERSION = ${HUMAN_DECISION_RECEIPT_SCHEMA_VERSION};`,
   `const ATTENTION_PRIORITY_ORDER = ${JSON.stringify(ATTENTION_PRIORITY_ORDER)};`,
   `const ATTENTION_ISSUE_LABEL_PATTERN = ${ATTENTION_ISSUE_LABEL_PATTERN.toString()};`,
   `const REPO_SLUG_PATTERN = ${REPO_SLUG_PATTERN.toString()};`,
@@ -5541,6 +6101,9 @@ const CLIENT_KPI_PRELUDE = [
   computeBoardKpiCards.toString(),
   safeGitHubRepoUrl.toString(),
   computeBoardAttentionSummary.toString(),
+  validDecisionText.toString(),
+  normalizeHumanDecisionIssueUrl.toString(),
+  computeBoardHumanDecisions.toString(),
 ].join("\n");
 
 export function initFactoryBoardClient(win) {
@@ -5615,6 +6178,7 @@ export function initFactoryBoardClient(win) {
     prFilter: "all",
     prTimeframe: "7d",
     openDrawers: new Set(),
+    completedMilestonesOpen: false,
     mergedPrsOpen: false,
     refreshing: false,
     sectionHtml: new Map(),
@@ -5681,7 +6245,12 @@ export function initFactoryBoardClient(win) {
       const target = [...container.querySelectorAll("[data-focus-key]")].find(
         (n) => n.getAttribute("data-focus-key") === activeKey,
       );
-      target?.focus?.({ preventScroll: true });
+      const fallback =
+        id === "milestones-grid" &&
+        activeKey === "completed-milestones-summary"
+          ? container.querySelectorAll("[data-focus-key]")[0] ?? null
+          : null;
+      (target ?? fallback)?.focus?.({ preventScroll: true });
     }
   }
   const esc = (v) =>
@@ -5741,6 +6310,12 @@ export function initFactoryBoardClient(win) {
     el("kpi-grid").innerHTML = renderKpiCardsHtml(computeBoardKpiCards(null));
     const emptyHtml = '<div class="empty-state">' + esc(emptyMsg) + "</div>";
     updateSectionHtml("attention-wrap", emptyHtml);
+    if (el("decision-badge")) {
+      el("decision-badge").textContent = "UNAVAILABLE";
+      el("decision-badge").className = "pill muted";
+      el("decision-status").textContent = statusMsg;
+      updateSectionHtml("decision-wrap", emptyHtml);
+    }
     updateSectionHtml("milestones-grid", emptyHtml);
     updateSectionHtml("open-prs-wrap", emptyHtml);
     updateSectionHtml("merged-prs-wrap", emptyHtml);
@@ -5963,6 +6538,7 @@ export function initFactoryBoardClient(win) {
     };
     const snapshotFreshness = classifyBoardSnapshotFreshness(snap, freshnessOptions);
     const attentionSummary = computeBoardAttentionSummary(snap, freshnessOptions);
+    const humanDecisionSummary = computeBoardHumanDecisions(snap, freshnessOptions);
     const effectiveStale =
       snapshotFreshness.stale === true || attentionSummary.stale === true;
     const freshnessUnverified = Boolean(
@@ -6227,6 +6803,84 @@ export function initFactoryBoardClient(win) {
     };
 
     renderAttentionSection(attentionSummary, snap.repo);
+    const renderHumanDecisionSection = (decisionSummary) => {
+      const badge = el("decision-badge");
+      const wrap = el("decision-wrap");
+      const status = el("decision-status");
+      if (!badge || !wrap || !status) return;
+      badge.textContent = decisionSummary.statusLabel;
+      badge.className =
+        "pill" + (decisionSummary.statusTone ? " " + decisionSummary.statusTone : "");
+      status.textContent = decisionSummary.summaryText;
+      const decisionItems = decisionSummary.items
+        .map(
+          (item) =>
+            '<article class="decision-item">' +
+            '<div class="decision-item-head">' +
+            '<span class="pill red">AWAITING HUMAN</span>' +
+            '<a class="decision-link" data-focus-key="' +
+            esc(item.focusKey) +
+            '" href="' +
+            esc(safeGitHubRepoUrl(item.url, snap.repo)) +
+            '" target="_blank" rel="noopener noreferrer">#' +
+            item.sourceIssueNumber +
+            " " +
+            esc(item.sourceIssueTitle) +
+            "</a>" +
+            "</div>" +
+            '<dl class="decision-fields">' +
+            "<div><dt>Affected issue / workstream</dt><dd>Issue #" +
+            item.sourceIssueNumber +
+            " · " +
+            esc(item.workstream) +
+            "</dd></div>" +
+            "<div><dt>Decision needed</dt><dd>" +
+            esc(item.decisionNeeded) +
+            "</dd></div>" +
+            "<div><dt>Why blocked</dt><dd>" +
+            esc(item.whyBlocked) +
+            "</dd></div>" +
+            "<div><dt>Options</dt><dd><ul>" +
+            item.options.map((option) => "<li>" + esc(option) + "</li>").join("") +
+            "</ul></dd></div>" +
+            "<div><dt>Current status / age</dt><dd>Awaiting authenticated human · " +
+            esc(item.ageLabel) +
+            " since " +
+            esc(item.recordedAt) +
+            "</dd></div>" +
+            "</dl>" +
+            '<div class="decision-action">' +
+            '<a class="decision-action-link" data-focus-key="' +
+            esc(`human-decision-action-${item.sourceIssueNumber}`) +
+            '" href="' +
+            esc(safeGitHubRepoUrl(item.url, snap.repo)) +
+            '" target="_blank" rel="noopener noreferrer">Open GitHub decision record (human confirmation required)</a>' +
+            "<span>No approval, write, token, or policy change is submitted by this static Board.</span>" +
+            "</div>" +
+            "</article>",
+        )
+        .join("");
+      const missingHtml =
+        decisionSummary.missingSignals.length > 0
+          ? '<div class="decision-unverified"><strong>Unverified / omitted:</strong><ul>' +
+            decisionSummary.missingSignals
+              .map((signal) => "<li>" + esc(signal) + "</li>")
+              .join("") +
+            "</ul></div>"
+          : "";
+      updateSectionHtml(
+        "decision-wrap",
+        decisionItems.length > 0
+          ? decisionItems + missingHtml
+          : '<div class="empty-state">' +
+              (decisionSummary.status === "verified-clear"
+                ? "No verified human decisions are currently blocking work."
+                : "Human decision evidence is unavailable; no blocker was inferred.") +
+              "</div>" +
+              missingHtml,
+      );
+    };
+    renderHumanDecisionSection(humanDecisionSummary);
     if (!snap.verified || !t) {
       clearReceiptExpiryTimer();
       mergedSummaryEl.textContent = "Recently Updated Merged Pull Requests (—)";
@@ -6467,20 +7121,34 @@ export function initFactoryBoardClient(win) {
       );
     } else {
       const activeMilestoneCards = [];
-      const bottomMilestoneCards = [];
+      const completedMilestoneCards = [];
       for (const m of snap.milestones) {
         const missingEmpty = m.state === "missing" && m.totalIssues === 0 && m.activePulls === 0;
-        if (missingEmpty || isCompletedMilestone(m)) {
-          bottomMilestoneCards.push(renderMilestoneCard(m));
+        if (!missingEmpty && isCompletedMilestone(m)) {
+          if (doc.activeElement?.closest?.("[data-ms-card]")?.getAttribute("data-ms-card") === String(m.id)) {
+            state.completedMilestonesOpen = true;
+          }
+          completedMilestoneCards.push(renderMilestoneCard(m));
         } else {
           activeMilestoneCards.push(renderMilestoneCard(m));
         }
       }
 
-      const orderedCards =
-        uOpen > 0
-          ? [...activeMilestoneCards, unassignedCardHtml, ...bottomMilestoneCards]
-          : [...activeMilestoneCards, ...bottomMilestoneCards, unassignedCardHtml];
+      const mainCards = [...activeMilestoneCards, unassignedCardHtml];
+      const completedMilestonesHtml =
+        completedMilestoneCards.length === 0
+          ? ""
+          : '<details class="completed-milestones"' +
+            (state.completedMilestonesOpen ? " open" : "") +
+            '><summary data-focus-key="completed-milestones-summary">Completed milestones</summary>' +
+            '<div class="completed-milestones-count">' +
+            completedMilestoneCards.length +
+            " completed milestone" +
+            (completedMilestoneCards.length === 1 ? "" : "s") +
+            " · collapsed by default</div>" +
+            '<div class="completed-milestones-grid">' +
+            completedMilestoneCards.join("") +
+            "</div></details>";
       const staleMilestoneBanner = effectiveStale
         ? '<div class="stale-inventory-note">Showing last-verified milestone inventory from stale snapshot (' +
           esc(fmtTime(snap.generatedAt)) +
@@ -6491,12 +7159,17 @@ export function initFactoryBoardClient(win) {
             ") — current issue and PR counts are unverified.</div>"
           : "";
       const milestonesHtml =
-        orderedCards.filter(Boolean).length === 0
+        mainCards.filter(Boolean).length + completedMilestoneCards.length === 0
           ? staleMilestoneBanner +
             '<div class="empty-state">No milestones or issues found for this repository.</div>'
-          : staleMilestoneBanner + orderedCards.join("");
+          : staleMilestoneBanner + mainCards.filter(Boolean).join("") + completedMilestonesHtml;
 
       updateSectionHtml("milestones-grid", milestonesHtml, (grid) => {
+        grid.querySelectorAll("details.completed-milestones").forEach((d) => {
+          d.addEventListener("toggle", () => {
+            state.completedMilestonesOpen = d.open;
+          });
+        });
         grid.querySelectorAll("details.issue-drawer").forEach((d) => {
           d.addEventListener("toggle", () => {
             const id = d.getAttribute("data-ms");
@@ -6982,6 +7655,7 @@ export function initFactoryBoardClient(win) {
     filterMergedByTimeframe,
     computeBoardKpiCards,
     computeBoardAttentionSummary,
+    computeBoardHumanDecisions,
     ciBadge,
     reviewBadge,
     queueBadge,
@@ -7131,9 +7805,27 @@ export function renderBoardHtml({
     .attention-missing { border-top: 1px solid var(--board-border); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
     .attention-missing-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--board-muted); font-weight: var(--font-weight-semibold, 600); }
     .attention-missing-list { margin: 0; padding-left: 18px; color: var(--board-muted); font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+    .decision-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .decision-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .decision-item { border: 1px solid var(--board-border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .decision-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .decision-link, .decision-action-link { font-weight: var(--font-weight-semibold, 600); overflow-wrap: anywhere; }
+    .decision-fields { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px 16px; }
+    .decision-fields div { min-width: 0; }
+    .decision-fields dt { color: var(--board-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: var(--font-weight-semibold, 600); }
+    .decision-fields dd { margin: 3px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+    .decision-fields ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+    .decision-action { border-top: 1px solid var(--board-border); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+    .decision-action span, .decision-unverified { color: var(--board-muted); font-size: 12px; }
+    .decision-unverified { border: 1px solid var(--board-border); border-radius: 8px; padding: 8px 10px; }
+    .decision-unverified ul { margin: 4px 0 0; padding-left: 18px; }
     .section-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
     h2 { margin: 0; font-size: 15px; font-weight: var(--font-weight-semibold, 600); }
     .milestones-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+    details.completed-milestones { grid-column: 1 / -1; border: 1px solid var(--board-border); border-radius: 10px; padding: 10px 14px; min-width: 0; }
+    details.completed-milestones summary { cursor: pointer; font-size: 14px; font-weight: var(--font-weight-semibold, 600); user-select: none; }
+    .completed-milestones-count { color: var(--board-muted); font-size: 12px; margin: 8px 0; }
+    .completed-milestones-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
     .milestone-card { border: 1px solid var(--board-border); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
     .milestone-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .milestone-top > div { min-width: 0; }
@@ -7165,8 +7857,10 @@ export function renderBoardHtml({
       .topbar { position: static; }
       button, select { min-height: 36px; padding: 7px 12px; }
       details.issue-drawer summary, details.merged-drawer summary { min-height: 36px; display: flex; align-items: center; }
+      details.completed-milestones summary { min-height: 36px; display: flex; align-items: center; }
       .attention-link { display: inline-flex; align-items: center; min-height: 36px; padding: 4px 0; }
       .attention-item { flex-direction: column; align-items: stretch; }
+      .decision-link, .decision-action-link { display: inline-flex; align-items: center; min-height: 36px; }
     }
   </style>
 </head>
@@ -7223,6 +7917,16 @@ export function renderBoardHtml({
         <span class="meta-row" id="attention-status" role="status" aria-live="polite">Awaiting verified snapshot…</span>
       </div>
       <div class="attention-panel" id="attention-wrap"></div>
+    </section>
+    <section class="decision-section" aria-labelledby="decision-heading">
+      <div class="section-header">
+        <div class="decision-title-row">
+          <h2 id="decision-heading">Active Decisions / Human Blockers</h2>
+          <span class="pill muted" id="decision-badge">UNAVAILABLE</span>
+        </div>
+        <span class="meta-row" id="decision-status" role="status" aria-live="polite">Awaiting verified decision evidence…</span>
+      </div>
+      <div class="decision-panel" id="decision-wrap"></div>
     </section>
     <section aria-label="Milestone progress">
       <div class="section-header">
@@ -7320,12 +8024,15 @@ export function createStaticPagesHost(
     closedPullsRaw,
     checkRunsBySha,
     partial,
+    decisionIssueSource,
     mergedPullsTruncated,
     mergedHistoryBoundaryAt,
   ) {
     return buildSnapshot(
       {
         truncated: partial,
+        decisionIssues: decisionIssueSource.items,
+        decisionIssuesTruncated: decisionIssueSource.truncated,
         mergedPullsTruncated,
         mergedHistoryBoundaryAt,
         milestones: milestonesRaw.map((m) => ({
@@ -7472,12 +8179,38 @@ export function createStaticPagesHost(
         const iPage2 = await iRes2.json();
         allIssuesRaw = [...iPage1, ...iPage2];
       }
+      const decisionIssueSource = await (async () => {
+        const decisionItems = [];
+        let decisionHasMore = false;
+        try {
+          for (let page = 1; page <= 5; page += 1) {
+            const response = await realFetch(
+              `${base}/issues?state=open&labels=${encodeURIComponent(HUMAN_DECISION_SOURCE_LABEL)}&sort=updated&direction=desc&per_page=10&page=${page}`,
+              {
+                headers,
+                signal: AbortSignal.timeout(5000),
+              },
+            );
+            applyRateLimitDeadline(response);
+            if (!response.ok) return { items: null, truncated: true };
+            const payload = await response.json();
+            if (!Array.isArray(payload)) return { items: null, truncated: true };
+            decisionItems.push(...payload);
+            decisionHasMore = /\brel="next"/i.test(response.headers.get("link") || "");
+            if (!decisionHasMore) break;
+            if (page === 5) return { items: null, truncated: true };
+          }
+        } catch {
+          return { items: null, truncated: true };
+        }
+        return mapRestDecisionIssues(decisionItems, decisionHasMore, repo);
+      })();
       const checkRunsBySha = new Map();
       const headShas = opJson
         .map((pr) => pr.head.sha)
         .filter(Boolean)
         .slice(0, 8);
-      if (headShas.length > 0) {
+      if (headShas.length > 0 && nowFn() >= blockedUntilMs) {
         const [checkResponses, statusResponses] = await Promise.all([
           Promise.all(
             headShas.map((sha) =>
@@ -7548,6 +8281,7 @@ export function createStaticPagesHost(
         cpJson,
         checkRunsBySha,
         hasNextPage,
+        decisionIssueSource,
         closedHasNext,
         mergedHistoryBoundaryAt,
       );
@@ -7735,6 +8469,9 @@ export function buildStaticBoardPagesBundle({
     `const MILESTONE_CODE_PATTERN = ${MILESTONE_CODE_PATTERN.toString()};`,
     `const HISTORICAL_MILESTONE_PATTERN = ${HISTORICAL_MILESTONE_PATTERN.toString()};`,
     `const ISSUE_REF_TOKEN_PATTERN = ${ISSUE_REF_TOKEN_PATTERN.toString()};`,
+    `const HUMAN_DECISION_SOURCE_LABEL = ${JSON.stringify(HUMAN_DECISION_SOURCE_LABEL)};`,
+    `const HUMAN_DECISION_MARKER_PATTERN = ${HUMAN_DECISION_MARKER_PATTERN.toString()};`,
+    `const HUMAN_DECISION_MARKER_KEYS = ${JSON.stringify(HUMAN_DECISION_MARKER_KEYS)};`,
     `const PRIORITY_LABEL_PATTERN = ${PRIORITY_LABEL_PATTERN.toString()};`,
     `const TITLE_PRIORITY_PATTERN = ${TITLE_PRIORITY_PATTERN.toString()};`,
     `const PHASE_TOKEN_PATTERN = ${PHASE_TOKEN_PATTERN.toString()};`,
@@ -7765,6 +8502,9 @@ export function buildStaticBoardPagesBundle({
     combineRestChecksAndStatus.toString(),
     normalizeReviewStatus.toString(),
     normalizeMergeQueue.toString(),
+    exactDecisionMarker.toString(),
+    mapRestDecisionIssues.toString(),
+    buildHumanDecisionEvidence.toString(),
     buildFactoryBoardSnapshot.toString(),
   ].join("\n");
   const clientJs =
