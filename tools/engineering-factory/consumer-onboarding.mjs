@@ -1044,6 +1044,8 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
     return deny('CALLER_UPGRADE_INVALID');
   }
 
+  request = Object.freeze({ ...request });
+
   const component = ONBOARDING_OPT_IN_COMPONENTS.find(
     item => item.id === request.componentId && item.upstreamWorkflow !== null
   );
