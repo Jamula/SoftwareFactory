@@ -1,6 +1,6 @@
 # Onboard a consumer repository
 
-The integration model is shared code with independently pinned, repository-local configuration (`M03.01` [#13](https://github.com/Jamula/SoftwareFactory/issues/13), closed). In `Jamula/SoftwareFactory`, `M01` foundation issues `#4–#9, #17, #105, #118` (`9 / 10`) are closed and the [#10](https://github.com/Jamula/SoftwareFactory/issues/10) live 3-issue `@copilot` proof is active; external consumers adopt in strict **`M03` `Jamula/Spellbook` (`#11`, `P0`) → `M04` `Jamula/FamilyTree` (`#36`, `P1`) → `M05` `FamilyHub` (`#12`, `P1`)** order only after `M01` (`#10`) acceptance and separate repository-scoped owner authorization.
+The integration model is shared code with independently pinned, repository-local configuration (`M03.01` [#13](https://github.com/Jamula/SoftwareFactory/issues/13), closed). In `Jamula/SoftwareFactory`, all original M01 foundation issues (`#4`–`#10`, `#17`, `#105`, `#118`) are closed, but the recorded readiness receipt remains `accepted: false` with `0 / 3` unattended cycles; [#10](https://github.com/Jamula/SoftwareFactory/issues/10) issue closure is not M01 exit acceptance. External consumers adopt in strict **`M03` `Jamula/Spellbook` (`#11`, `P0`) → `M04` `Jamula/FamilyTree` (`#36`, `P1`) → `M05` `FamilyHub` (`#12`, `P1`)** order only after independently verified M01 exit evidence and separate repository-scoped owner authorization.
 
 ![Target shared engine and isolated consumers](images/architecture.svg)
 

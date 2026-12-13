@@ -8,7 +8,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | --- | --- | --- |
 | [Quickstart](quickstart.md) | Developers | Run the Node `26.13.1`, `.NET 10.0.404` MAF `1.28.0` GA, and `run.mjs` smoke/coverage suites locally |
 | [Architecture](architecture.md) | Engineers | Module boundaries across `tools/engineering-factory/`, `tools/engineering-coordinator/`, `src/SoftwareFactory.Agents/`, and workflows |
-| [Roadmap v2](roadmap.md) | Owners / contributors | `M01` autonomy (`9/10` closed; `#10` active), `M02` `.NET 10` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
+| [Roadmap v2](roadmap.md) | Owners / contributors | `M01` foundations (`10/10` issues closed; live exit still `0/3` recorded cycles), `M02` `.NET 10` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
 | [Engineering standards](engineering-standards.md) | All contributors / operators | Mandatory `98%/95%` coverage, exact-head independent review, Squash Merge Queue gates, velocity SLOs, and Chronicle retrospective rules |
 | [Delivery lifecycle](delivery-lifecycle.md) | Maintainers | End-to-end event-to-acceptance state machine from `gh-aw` ingress to verified `main` |
 | [Policy guide](policy.md) | Security reviewers | Closed v1 policy schema, caller-supplied vs. verified provenance, and fail-closed decision rules |
@@ -19,7 +19,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Workflow guide](workflows.md) | CI maintainers | Inventory of all 10 GitHub Actions / `gh-aw` workflows, `Default-Branch-Ruleset` `28054442`, and poison-safe CI caching |
+| [Workflow guide](workflows.md) | CI maintainers | Inventory of the current GitHub Actions / `gh-aw` workflows, `Default-Branch-Ruleset` `28054442`, and poison-safe CI caching |
 | [GitHub Agentic Workflows (`gh-aw`) orchestration](gh-aw-orchestration.md) | Orchestration engineers | `github/gh-aw` (`v1.2.2+`) `.md` → `.lock.yml` SHA-256 verification, `safe-outputs`, and `refs/heads/work-queue` non-force git-ref CAS |
 | [GitHub-hosted Copilot pilot](github-hosted-copilot-pilot.md) | Operators / billing owners | `#105` provider-level `$0` overage hard-stops (`1 AI credit = $0.01`), native `copilot-swe-agent[bot]` / Cloud Automations smoke receipts |
 | [Cloud Agent admission gate and unified CLI](cloud-agent-admission.md) | Orchestration engineers | `#7` fail-closed non-estimated AI-credit admission gate, `#194` universal GitHub-native issue claim lock (`#209` `337d25c`), worker ladder (`1→12`), and unified `run.mjs` CLI |

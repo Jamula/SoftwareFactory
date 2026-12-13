@@ -61,9 +61,9 @@ Every evaluator, inner workflow, and shadow adapter is deterministic, fail-close
 
 ## Workflows and effective `main` protection boundary
 
-SoftwareFactory maintains ten workflows (`11` files under `.github/workflows/`, documented in [Workflow guide](workflows.md)):
+SoftwareFactory maintains `15` registered workflows (`17` source and compiled files under `.github/workflows/`, documented in [Workflow guide](workflows.md)):
 
-1. `factory-orchestrator.md` + `factory-orchestrator.lock.yml` (**Factory gh-aw outer orchestrator**): default-off (`vars.FACTORY_GHAW_ENABLED == 'true'`), SHA-256 hash-locked `github/gh-aw` (`v1.2.2`) outer orchestrator with `tools.work-queue`, `safe-outputs` (`staged: true`), and `contents: read` privilege separation across `workflow_dispatch`, 10-minute `schedule`, `issues`, `pull_request_target`, `workflow_run`, and `push` (`main`).
+1. `factory-orchestrator.md` + `factory-orchestrator.lock.yml` (**Factory gh-aw outer orchestrator**): SHA-256 hash-locked `github/gh-aw` (`v1.2.2`) outer orchestrator with `tools.work-queue`, `safe-outputs` (`staged: true`), and `contents: read` privilege separation across `workflow_dispatch`, 10-minute `schedule`, `issues`, `pull_request_target`, `workflow_run`, and `push` (`main`). It requires `vars.FACTORY_GHAW_ENABLED == 'true'` and currently implements only `shadow`, `smoke`, and `verify-lock`; the observed `true` variable is not live dispatch authorization.
 2. `factory-automode-enqueue.yml` (**Factory automode Merge Queue gatekeeper**): privilege-separated (`evaluate` read-only → `apply-queue-actions` queue mutation, gated on `vars.FACTORY_KILL_SWITCH != 'true' && vars.FACTORY_AUTOMODE_ENABLED != 'false'`) zero-trust Squash Merge Queue gatekeeper powered by `automode-enqueuer.mjs` (`#8`, `#10`).
 3. `validate.yml` (**Factory validation**): exact-head Linux Node `26.13.1` test/`98%-95%` coverage gate, poison-safe exact-lockfile `~/.npm` + NuGet + `Aspire.Cli 17.0.0` caching (`#15`/`#174`), isolated Linux Aspire OTLP/SQLite runtime validation, `build-test`, and `upload-coverage-javascript`.
 4. `dotnet-agents.yml` (**.NET MAF specialist agents**): exact-head Linux and Windows `.NET 10.0.404` MAF `1.28.0` GA build, poison-safe NuGet cache, `18` xUnit tests with Coverlet `98%/95%` gate, and `--smoke` / `--benchmark` CLI verification.
@@ -73,6 +73,11 @@ SoftwareFactory maintains ten workflows (`11` files under `.github/workflows/`, 
 8. `shadow-tests.yml` (**Engineering factory shadow replay**): `workflow_call` synthetic replay of pinned SoftwareFactory tests (`1208481843e73d1d2506085c654e84255303541d`); [docs/consumer-shadow-tests.yml](consumer-shadow-tests.yml) remains an inert example pinned to `fbecbf99b4c8e1696194bd6fa5220b2328cd1379`.
 9. `otel-sdk-lock-evidence.yml` (**OpenTelemetry SDK dependency evidence**): isolated `@opentelemetry/*` lockfile integrity and registry provenance check on same-repo PRs.
 10. `copilot-setup-steps.yml` (**Copilot Setup Steps**): pre-firewall Node `26.13.1` + `.NET 10.0.404` dependency restore setup for native GitHub Copilot Cloud Agent (`copilot-swe-agent[bot]`, `#10`).
+11. `reusable-automode-enqueue.yml`: default-disabled, caller-scoped read-only Automode shadow eligibility receipt with paired workflow/evaluator SHA verification.
+12. `reusable-kpi-telemetry.yml`: default-disabled caller-local historical-proxy KPI artifact with no cross-repository export.
+13. `reusable-board-pages.yml`: default-disabled read-only static board bundle builder; consumer deployment remains separately authorized.
+14. `deploy-pages.yml` (**SoftwareFactory Live Board Pages**): repository-hardcoded build and `pages: write` deployment for `Jamula/SoftwareFactory` only.
+15. `autonomous-onboarding.md` + `autonomous-onboarding.lock.yml`: manual, owner-authorized Stage 0 audit path gated by both `FACTORY_GHAW_ENABLED` and `FACTORY_GHAW_ONBOARDING_ENABLED`; the source agent remains disabled and output is review-only.
 
 ### Ruleset vs. independent review reconciliation
 
@@ -84,7 +89,7 @@ Observed `main` branch rulesets combine repository `Default-Branch-Ruleset` (`28
 
 ## Current milestone status (`M01`–`M05`)
 
-- **`M01` Autonomous SoftwareFactory**: `9 / 10` foundation issues closed (`#4–#9, #17, #105, #118` closed); [#10](https://github.com/Jamula/SoftwareFactory/issues/10) live 3-issue unattended `copilot-swe-agent[bot]` acceptance proof is active under verified `$0` overage hard-stops (`#105`) and default-off `FACTORY_GHAW_ENABLED` gating.
+- **`M01` Autonomous SoftwareFactory**: all `10 / 10` original foundation issues are closed, including owner-closed [#10](https://github.com/Jamula/SoftwareFactory/issues/10), but the recorded readiness receipt remains `accepted: false` with `0 / 3` unattended `copilot-swe-agent[bot]` cycles. `FACTORY_GHAW_ENABLED=true` is observed while Automode remains false and the workflow modes remain shadow/smoke/lock verification; variable state does not replace `$0`, exact-head review, capacity, or acceptance evidence.
 - **`M02` Fast SoftwareFactory**: `.NET 10.0.404` + MAF `1.28.0` GA inner engine (`#14`, `#16`), poison-safe CI caching (`#15`/`#174`), `factory-board` Canvas (`#135`), 9-link anti-rogue audit & Kaizen evaluator (`#137`), and MCP connector (`#136`) are merged on `main`, awaiting the shared `5`-outcome real `@copilot` cohort readout to close final speed acceptance.
 - **Consumer rollout order (`M03` → `M04` → `M05`)**:
   1. **`M03`**: Shared onboarding contract ([#13](https://github.com/Jamula/SoftwareFactory/issues/13), closed) + **Consumer #1 `Jamula/Spellbook`** ([#11](https://github.com/Jamula/SoftwareFactory/issues/11), `M03.02 P0`: `>=97%/90%` app coverage, WebKit/iOS/release gates, `2`-agent cap).

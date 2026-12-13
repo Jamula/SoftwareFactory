@@ -223,11 +223,14 @@ tools, and has read-only repository, issue, pull-request, check, and Actions
 scopes.
 GitHub-managed
 `copilot-requests: write` is the inference identity; no personal Copilot PAT is
-referenced. Threat scanning and the staged `noop` safe output are separate
-compiler-managed jobs, and automatic issue/failed/missing/incomplete reports
-are disabled. The sparse checkout is bound to the exact workflow SHA, PR
-checkout is disabled, and it never checks out the consumer. The workflow does
-not expose a PR, approval, dispatch, merge, deployment, or credential action.
+referenced. The compiled `conclusion` safe-output job also has
+`actions: read` plus `issues: write`; this compiler-managed grant supports its
+reporting scaffold, but automatic issue/comment/failure/missing/incomplete
+reports are disabled and the `noop` safe output remains staged. Threat scanning
+and that staged `noop` are separate compiler-managed jobs. The sparse checkout
+is bound to the exact workflow SHA, PR checkout is disabled, and it never checks
+out the consumer. The workflow does not expose a consumer PR, approval,
+dispatch, merge, deployment, or credential action.
 
 The `stage-0-discovery` custom job is independent of model authority. It runs
 `autonomous-onboarding-collector.mjs` with a fixed public-REST endpoint list,
