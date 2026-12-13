@@ -14,7 +14,7 @@ Use this skill when a SoftwareFactory issue, request, or proposed milestone need
 2. Use read-only GitHub metadata first. Mutate only the targeted work item and its labels/links when the user explicitly invoked this triage workflow.
 3. Never close an issue, remove unrelated requirements, change historical acceptance evidence, self-approve, dispatch a worker, alter branch protection, provision credentials, enable live operations, deploy, or spend based on triage.
 4. Preserve repository-authored content. Update only the marked `softwarefactory-triage` block and the readiness label state.
-5. Preserve strict, non-overlapping file ownership. If active or proposed work overlaps, mark the item `needs-clarity` and identify the competing owner rather than claiming readiness.
+5. Preserve strict, non-overlapping file ownership. An issue or lane can already be leased in `refs/heads/work-queue` with no assignee, claim label, or linked PR. If active or proposed work overlaps, or queue evidence is missing or unverifiable, mark the item `needs-clarity` and identify the competing owner or blocking lease. Do not reclaim, force-push, or otherwise mutate the ref.
 6. Preserve `$0` unapproved incremental spend and fail closed on unknown authorization, repository identity, billing, security, privacy, coverage, or governance evidence.
 
 ## Canonical priority and readiness policy
@@ -28,8 +28,8 @@ Use this skill when a SoftwareFactory issue, request, or proposed milestone need
 
 Readiness labels:
 
-- `ready-to-execute`: all mandatory triage fields are explicit, measurable, dependency-clear, conflict-free, and do not need a human governance decision.
-- `needs-clarity`: at least one mandatory field, decision, dependency, owner, milestone, security boundary, or operational criterion is missing, contradictory, stale, or ambiguous.
+- `ready-to-execute`: all mandatory triage fields are explicit, measurable, dependency-clear, and conflict-free; repository-bound `refs/heads/work-queue` evidence is validated; and no human governance decision remains. Missing assignee, claim label, or linked PR is not proof the issue or lane is unoccupied.
+- `needs-clarity`: at least one mandatory field, decision, dependency, owner, milestone, security boundary, operational criterion, or work-queue fact is missing, contradictory, stale, unverifiable, or ambiguous.
 
 These labels are mutually exclusive. An issue must never carry both. P0 is never inferred from milestone numbering, title wording, age, or a missing deadline.
 
@@ -46,10 +46,18 @@ For the target repository and issue:
    - a direct dependency reference;
    - an active claim label or assignee;
    - a protected control-plane surface (`.github/workflows`, workflow lock files, rulesets, policy, gates, evaluators, kill switches).
-5. Find downstream work by inspecting native issue relationships, milestone dependencies, explicit `Depends on` / `Blocks` references, and exact references to the issue or PR. A prose mention is evidence to inspect, not proof of a dependency.
-6. Read the repository's roadmap, engineering standards, architecture, policy, relevant component docs, and applicable consumer contract. Preserve consumer-specific coverage, privacy, ownership, release, and security gates.
+5. Read `refs/heads/work-queue` for the target repository before judging occupancy. Consult the ledger separately, as `tools/engineering-coordinator/work-queue-cas.mjs` and `prioritizeConsumerOnboardingBacklog` do. Do not reclaim, force-push, update-ref, or otherwise mutate `refs/heads/work-queue`.
+   - Bind evidence to the target `repository` and numeric `repositoryId`. A ledger for another repository, or entries whose repository identity does not match, is not evidence for this target.
+   - HTTP `404` on `git/ref/heads/work-queue` is validated absence (`state: "absent"`). A bare HTTP `200` ref lookup is not verified. Read the commit tree and ledger blob, then accept only a hook-free replay (`state: "verified"`, with `refOid`, `nowMs`, and the decoded ledger).
+   - Block an active unexpired `leased` entry that matches the issue or overlaps the lane or owned paths (`ACTIVE_WORK_QUEUE_LEASE`, `DUPLICATE_ISSUE_CLAIM`, `PATH_CONFLICT`), including a pull-request target whose lane or paths overlap.
+   - Block an expired-but-still-`leased`, non-exhausted entry (`WORK_QUEUE_LEASE_RECOVERY_REQUIRED`). Elapsed time is not fenced recovery and is not permission to reclaim.
+   - Block terminal or retry-exhausted target entries and archived terminal work ids (`WORK_QUEUE_TERMINAL_OR_EXHAUSTED`, including `completed`, `cancelled`, and `exhausted`).
+   - Block omitted, unreadable, `401`/`403`, malformed, unreplayable, `"unknown"`, or clock-skewed evidence (`WORK_QUEUE_LEASE_UNKNOWN`). Clock skew includes `nowMs` before an entry `claimedAtMs` or a recovery receipt `reclaimedAtMs`. Do not treat unverifiable evidence as absent.
+   - A non-exhausted `requeued` entry may be reconsidered only from that verified same-repository snapshot. Reconsideration is not a reclaim.
+6. Find downstream work by inspecting native issue relationships, milestone dependencies, explicit `Depends on` / `Blocks` references, and exact references to the issue or PR. A prose mention is evidence to inspect, not proof of a dependency.
+7. Read the repository's roadmap, engineering standards, architecture, policy, relevant component docs, and applicable consumer contract. Preserve consumer-specific coverage, privacy, ownership, release, and security gates.
 
-Use paginated GitHub reads. Missing, truncated, inaccessible, or contradictory evidence is a `needs-clarity` result; do not fill gaps with assumptions.
+Use complete paginated GitHub reads for issues, milestones, labels, assignees, linked PRs, and `closingIssuesReferences`. Missing, truncated, inaccessible, or contradictory evidence is a `needs-clarity` result. Unresolved `pageInfo.hasNextPage` is incomplete pagination: do not treat a missing page as unclaimed or unoccupied, and do not fill gaps with assumptions.
 
 ## 2. Normalize the ask
 
@@ -66,7 +74,7 @@ If two interpretations materially change scope or ownership, record them and req
 
 ## 3. Evaluate criteria and operational success
 
-Require concrete, testable statements for:
+Require concrete, testable statements. In the issue body, admission proof must be Markdown headings at level 4 or shallower that normalize to `entry criteria`, `exit criteria` or `acceptance criteria`, and `what success looks like / success metrics`. The existing readiness parser recognizes only those heading names as admission sections. Bold list fields are not admission headings. Do not invent an operational-success heading; that name is not recognized and still fails `MISSING_ENTRY_CRITERIA`, `MISSING_EXIT_CRITERIA`, and `MISSING_SUCCESS_METRICS`.
 
 ### Entry criteria
 
@@ -86,9 +94,9 @@ Require concrete, testable statements for:
 - docs, rollback, and post-merge verification;
 - evidence needed before the issue may close.
 
-### Operational success
+### What Success Looks Like / Success Metrics
 
-Separate implementation success from operating proof:
+Record operating proof under this recognized heading, not under a separate operational-success heading. Separate implementation success from operating proof:
 
 - built and tested;
 - reviewed and merged;
@@ -158,7 +166,8 @@ Treat SLOs as objectives, never permission to weaken a hard gate. For a differen
 
 Mark `needs-clarity` and identify a specific decision when:
 
-- active PRs or issue owners overlap proposed paths or control-plane contracts;
+- active PRs, issue owners, or `refs/heads/work-queue` leases overlap the issue, lane, or proposed paths, or a target entry is terminal or exhausted;
+- work-queue evidence is missing, bound to another repository, clock-skewed, malformed, or otherwise unverifiable, or pagination is incomplete;
 - protected files, workflow permissions, rulesets, policy, credentials, billing, or security scope may change;
 - the request requires owner approval, remote hosting, live telemetry, consumer activation, freeze lift, deployment, release, or paid capacity;
 - multiple milestones or priorities are equally plausible;
@@ -185,9 +194,12 @@ Apply `ready-to-execute` only when all of the following are true:
 - ask and value outcome are unambiguous;
 - scope and exclusive ownership are bounded;
 - milestone, priority, and project motif are supported;
-- entry, exit, and operational success criteria are concrete and measurable;
+- entry, exit, and success-metric sections are concrete, measurable, and written as the recognized Markdown headings above, with substantive non-placeholder content;
 - all hard dependencies are accepted or the first executable slice is correctly scoped around them;
-- no active path/contract conflict exists;
+- no active path, contract, or work-queue conflict exists;
+- repository-bound queue evidence is validated `absent` or `verified` for the same repository name and id;
+- no active conflicting lease, expired-but-unrecovered lease, or terminal/exhausted target entry remains;
+- queue evidence is not missing, unknown, malformed, cross-repository, or clock-skewed, and issue, milestone, label, assignee, linked-PR, and `closingIssuesReferences` pagination is complete;
 - stronger local quality, review, security, privacy, coverage, budget, and release gates are preserved;
 - performance and cost expectations are defined or honestly `unknown` where measurement is not applicable;
 - no human governance decision remains for the executable scope.
@@ -208,14 +220,27 @@ Create or replace only this block in the issue body:
 - **Why this work:** ...
 - **Scope:** ...
 - **Out of scope:** ...
-- **Entry criteria:** ...
-- **Exit criteria:** ...
-- **Operational success criteria:** ...
-- **Performance and cost expectations:** ...
 - **Milestone fit:** ...
 - **Priority:** P0 | P1 | P2 | P3
 - **Project motif fit:** ...
 - **Owner / exclusive lane:** ...
+
+### Entry Criteria
+
+- State the accepted prerequisites, repository or branch state, authorization evidence, and exclusive ownership that must already be true, including the validated work-queue result.
+
+### Exit Criteria
+
+- State the bounded deliverables, exact tests and negative cases, required gates, review and Merge Queue path, and evidence required before close. `Acceptance Criteria` is an allowed alias; do not emit both headings.
+
+### What Success Looks Like / Success Metrics
+
+- State the measurable outcome that proves acceptance, separate from merely being built.
+- Keep built, tested, reviewed, merged, deployed or disabled-at-rest, accepted, observable rollback, and downstream unblock as distinct operating-proof lines under this heading.
+
+### Performance and cost expectations
+
+- State issue-specific latency, throughput, quality, recovery, and cost outcomes, or an explicit unknown where measurement does not apply. This section is not admission proof.
 
 ### Dependencies
 
@@ -232,6 +257,8 @@ Create or replace only this block in the issue body:
 - <verified issue, PR, milestone, doc, check, or receipt links>
 <!-- softwarefactory-triage:end -->
 ```
+
+The three admission headings must be real Markdown headings at level 4 or shallower, outside fences and HTML comments. Do not put entry, exit, or success proof only in bold list fields, and do not add an operational-success heading. Operating proof stays under `What Success Looks Like / Success Metrics`. Performance and cost stay in the later section above, after that heading already has substantive content, so a same-level heading cannot erase the admission section.
 
 Preserve every section outside the markers. On repeated runs:
 
@@ -254,7 +281,7 @@ End with:
 - recommended milestone and priority;
 - concise dependency graph;
 - downstream issues unblocked by the work;
-- file/contract ownership conflicts;
+- file/contract ownership conflicts and work-queue evidence state (`absent`, `verified`, or unverifiable), including any blocking lease;
 - exact human decisions, if any;
 - exact GitHub mutations performed;
 - evidence that remains missing or stale;
