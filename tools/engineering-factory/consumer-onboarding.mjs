@@ -1,6 +1,5 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
-import { parseDocument } from 'yaml';
 import { evaluate, validPolicy } from './core.mjs';
 import { parseIssueReadinessSections } from './issue-event.mjs';
 
@@ -179,6 +178,26 @@ const PINNED_ACTIONS_CHECKOUT_STEP = 'actions/checkout@3d3c42e5aac5ba805825da764
 const REUSABLE_AUTOMODE_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml';
 const REUSABLE_KPI_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-kpi-telemetry.yml';
 const REUSABLE_BOARD_WORKFLOW = 'Jamula/SoftwareFactory/.github/workflows/reusable-board-pages.yml';
+const COMMON_REUSABLE_WORKFLOW_PERMISSIONS = Object.freeze([
+  'contents',
+  'pull-requests',
+  'checks',
+  'actions'
+]);
+const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
+  Object.assign(Object.create(null), {
+    'reusable-automode-enqueue': COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
+    'reusable-kpi-telemetry': Object.freeze([
+      ...COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
+      'issues'
+    ]),
+    'reusable-board-pages': Object.freeze([
+      ...COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
+      'issues',
+      'statuses'
+    ])
+  })
+);
 
 export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
   Object.freeze({
@@ -1006,9 +1025,9 @@ const parseOptInSelection = source => {
 };
 
 // Dependabot can bump a reusable `uses:` pin independently. A reviewed caller upgrade
-// is compatible only when `factory_ref` is the same SHA and `actions: read` remains
-// granted to the calling job (or workflow).
-export function verifyReusableWorkflowCallerUpgrade(request) {
+// is compatible only when `factory_ref` is the same SHA and every permission required
+// by the reusable component remains granted to the calling job (or workflow).
+export async function verifyReusableWorkflowCallerUpgrade(request) {
   const deny = (reason, blocker = null) => Object.freeze({
     valid: false,
     reason,
@@ -1029,7 +1048,9 @@ export function verifyReusableWorkflowCallerUpgrade(request) {
     item => item.id === request.componentId && item.upstreamWorkflow !== null
   );
   const supportedComponents = VERIFIED_REUSABLE_WORKFLOW_PINS[request.reviewedWorkflowSha];
+  const requiredPermissions = REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS[request.componentId];
   if (!component ||
+      !Array.isArray(requiredPermissions) ||
       !Array.isArray(supportedComponents) ||
       !supportedComponents.includes(request.componentId)) {
     return deny('COMPONENT_CONTRACT_UNAVAILABLE');
@@ -1037,6 +1058,7 @@ export function verifyReusableWorkflowCallerUpgrade(request) {
 
   let workflow;
   try {
+    const { parseDocument } = await import('yaml');
     const document = parseDocument(request.content, { uniqueKeys: true });
     if (document.errors.length > 0) return deny('CALLER_WORKFLOW_INVALID');
     workflow = document.toJS({ maxAliasCount: 0 });
@@ -1079,11 +1101,10 @@ export function verifyReusableWorkflowCallerUpgrade(request) {
       ? job.permissions
       : workflow.permissions;
     if (permissions === null || typeof permissions !== 'object' ||
-        Array.isArray(permissions) ||
-        permissions.actions !== 'read') {
+        Array.isArray(permissions)) {
       return deny(
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
-        `actions-read-required:${jobName}`
+        `permissions-required:${jobName}`
       );
     }
     if (Object.values(permissions).some(value => value === 'write')) {
@@ -1091,6 +1112,14 @@ export function verifyReusableWorkflowCallerUpgrade(request) {
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
         `write-permission-forbidden:${jobName}`
       );
+    }
+    for (const scope of requiredPermissions) {
+      if (permissions[scope] !== 'read') {
+        return deny(
+          'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+          `${scope}-read-required:${jobName}`
+        );
+      }
     }
   }
 
