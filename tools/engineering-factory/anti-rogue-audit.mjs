@@ -306,6 +306,13 @@ function validEvidenceByRef(value) {
   return keys.every(key => typeof key === 'string' && isSafeRepoRelativePath(key) && hasOwnEnumerableData(value, key));
 }
 
+function ownOptionalData(target, key) {
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  if (descriptor === undefined) return {present: false};
+  if (descriptor.enumerable !== true || !Object.hasOwn(descriptor, 'value')) return {invalid: true};
+  return {present: true, value: descriptor.value};
+}
+
 function citedEvidence(evidenceByRef, ref) {
   if (!isPlainObject(evidenceByRef) || !hasOwnEnumerableData(evidenceByRef, ref)) {
     return {present: false, doc: null};
@@ -392,10 +399,14 @@ function normalizeCorePolicyEnvelope(rawPolicy, options) {
 
 export function validateRepositoryGatePolicy(rawPolicy, options = {}) {
   if (!exactRecord(options, [], ['expectedRepositoryId', 'evidenceByRef']) ||
-      (options.expectedRepositoryId !== undefined && !positiveInt(options.expectedRepositoryId)) ||
-      (options.evidenceByRef !== undefined && !validEvidenceByRef(options.evidenceByRef))) {
+      (options.expectedRepositoryId !== undefined && !positiveInt(options.expectedRepositoryId))) {
     return policyFail('INVALID_GATE_POLICY_OPTIONS');
   }
+  const evidenceOption = ownOptionalData(options, 'evidenceByRef');
+  if (evidenceOption.invalid || (evidenceOption.present && !validEvidenceByRef(evidenceOption.value))) {
+    return policyFail('INVALID_GATE_POLICY_OPTIONS');
+  }
+  const evidenceByRef = evidenceOption.present ? evidenceOption.value : undefined;
   let candidate = rawPolicy;
   if (isPlainObject(rawPolicy) && hasOwnEnumerableData(rawPolicy, 'defaultBranch')) {
     const mapped = normalizeCorePolicyEnvelope(rawPolicy, options);
@@ -575,7 +586,7 @@ export function validateRepositoryGatePolicy(rawPolicy, options = {}) {
     const ref = ba.quotaEvidenceRef === undefined ? null : ba.quotaEvidenceRef;
     if (claimsVerified) {
       if (!isSafeRepoRelativePath(ref)) return policyFail('UNVERIFIED_BILLING_OR_QUOTA_CLAIM');
-      const citedBilling = citedEvidence(options.evidenceByRef, ref);
+      const citedBilling = citedEvidence(evidenceByRef, ref);
       if (!citedBilling.present) return policyFail('MISSING_BILLING_EVIDENCE');
       if (!billingReceiptAccepted(citedBilling.doc, ref, candidate.repository, candidate.repositoryId, ba)) {
         return policyFail('UNACCEPTED_BILLING_EVIDENCE');
@@ -1316,7 +1327,8 @@ export function verifyCausalProvenanceChain(chain) {
         if (!allowlist.has(entryKey) || entryKey === authorKey || entryKey === agentKey || r.head !== commitSha) {
           return false;
         }
-        return r.state === 'APPROVED' || (!formalRequired && r.state === 'COMMENTED' && COPILOT_BOT_REVIEWERS.has(entryLower));
+        return r.state === 'APPROVED' ||
+          (r.state === 'COMMENTED' && COPILOT_BOT_REVIEWERS.has(entryLower));
       };
       const stateAcceptable = stage.reviewState === 'APPROVED' ||
         (!formalRequired && stage.reviewState === 'COMMENTED' && COPILOT_BOT_REVIEWERS.has(reviewerLower));

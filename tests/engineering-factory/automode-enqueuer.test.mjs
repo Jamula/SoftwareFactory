@@ -1474,6 +1474,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     // 1. Write job rejects prior-commit clear Copilot review (no carry-forward)
     const staleReplay = runApplyReplay(
       {
+        author: {__typename: 'Bot', login: 'copilot-swe-agent'},
         reviews: {
           pageInfo: {hasNextPage: false, endCursor: null},
           nodes: [
@@ -1483,6 +1484,13 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
               body: CLEAR_COPILOT_BODY,
               commit: {oid: OLD_SHA},
               author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8014,
+              state: 'APPROVED',
+              body: 'Stale owner approval must not carry forward',
+              commit: {oid: OLD_SHA},
+              author: {__typename: 'User', login: 'cyrusjamula'}
             }
           ]
         }
@@ -1499,6 +1507,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     // 2. Write job rejects dismissed exact-head Copilot review, and preserves active actionable Copilot summary across DISMISSED
     const dismissedReplay = runApplyReplay(
       {
+        author: {__typename: 'Bot', login: 'copilot-swe-agent'},
         reviews: {
           pageInfo: {hasNextPage: false, endCursor: null},
           nodes: [
@@ -1510,11 +1519,18 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
               author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
             },
             {
+              databaseId: 8015,
+              state: 'APPROVED',
+              body: 'Owner approval later dismissed',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'User', login: 'cyrusjamula'}
+            },
+            {
               databaseId: 8004,
               state: 'DISMISSED',
               body: '',
               commit: {oid: HEAD_A},
-              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+              author: {__typename: 'User', login: 'cyrusjamula'}
             }
           ]
         }
@@ -1777,6 +1793,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
           buildPrNode({
             number: 181,
             id: 'PR_kwDOV7Loe88AAAA000181',
+            author: {__typename: 'Bot', login: 'copilot-swe-agent'},
             reviews: {
               pageInfo: {hasNextPage: false, endCursor: null},
               nodes: [
@@ -1786,6 +1803,13 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
                   body: CLEAR_COPILOT_BODY,
                   commit: {oid: OLD_SHA},
                   author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+                },
+                {
+                  databaseId: 8016,
+                  state: 'APPROVED',
+                  body: 'Stale owner approval must not carry forward',
+                  commit: {oid: OLD_SHA},
+                  author: {__typename: 'User', login: 'cyrusjamula'}
                 }
               ]
             }
@@ -2358,12 +2382,13 @@ test('supports caller repository policy parameterization from .github/softwarefa
   // SoftwareFactory policy with Copilot excluded from reviewers rejects Copilot-only fallback while still blocking actionable summaries
   const sfNoCopilotReviewer = {
     ...checkedInRawPolicy,
-    reviewers: ['cyrusjamula']
+    reviewers: ['cyrusjamula'],
+    requireFormalApproval: false
   };
   const copilotExcludedRes = evaluateAutomodePullRequests(
     makeInput([makeEligiblePr()], {policy: sfNoCopilotReviewer})
   );
-  assert.equal(copilotExcludedRes.decisions[0].reason, 'FORMAL_HUMAN_APPROVAL_REQUIRED');
+  assert.equal(copilotExcludedRes.decisions[0].reason, 'INDEPENDENT_REVIEW_REQUIRED');
 
   const copilotExcludedActionable = evaluateAutomodePullRequests(
     makeInput([

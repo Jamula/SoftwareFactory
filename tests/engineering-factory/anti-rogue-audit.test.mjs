@@ -1149,10 +1149,18 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
   chainWithPolicy.stages.independentReview.reviewState = 'APPROVED';
   assert.equal(verifyCausalProvenanceChain(chainWithPolicy).valid, true);
 
-  // Checked-in policy requires formal approval, so a COMMENTED bot review is not acceptable
+  // Checked-in policy requires formal approval, so an allowlisted Copilot COMMENTED review is not enough
   const strictFormalChain = structuredClone(chainWithPolicy);
+  strictFormalChain.stages.independentReview.reviewerIdentity = 'copilot-pull-request-reviewer[bot]';
   strictFormalChain.stages.independentReview.reviewState = 'COMMENTED';
   assert.equal(verifyCausalProvenanceChain(strictFormalChain).code, 'REVIEW_NOT_ACCEPTABLE');
+
+  const copilotHistoryChain = structuredClone(chainWithPolicy);
+  copilotHistoryChain.stages.independentReview.normalizedReviews = [
+    {reviewer: 'cyrusjamula', head: COMMIT_SHA, state: 'APPROVED'},
+    {reviewer: 'copilot-pull-request-reviewer[bot]', head: COMMIT_SHA, state: 'COMMENTED'}
+  ];
+  assert.equal(verifyCausalProvenanceChain(copilotHistoryChain).valid, true);
 
   // Policy disabled, invalid, repository/branch mismatch, malformed eventDelivery fields, or weaker coveragePolicy fails closed
   assert.equal(
@@ -1486,6 +1494,21 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
     evaluatePolicyClaimEvidence(factoryBillingClaim, {[citedAuditRef]: acceptedBillingReceipt}, new Proxy({}, {})).reason,
     'INVALID_GATE_POLICY_OPTIONS'
   );
+  let inheritedEvidenceInvoked = false;
+  Object.defineProperty(Object.prototype, 'evidenceByRef', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      inheritedEvidenceInvoked = true;
+      throw new Error('inherited evidence getter');
+    }
+  });
+  try {
+    assert.equal(validateRepositoryGatePolicy(factoryBillingClaim, {}).reason, 'MISSING_BILLING_EVIDENCE');
+    assert.equal(inheritedEvidenceInvoked, false);
+  } finally {
+    delete Object.prototype.evidenceByRef;
+  }
   const coreCited = {
     version: 1,
     repository: 'Jamula/SoftwareFactory',
