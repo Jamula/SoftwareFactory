@@ -300,8 +300,43 @@ function includesCheckSpecs(actual, required) {
 
 const policyFail = reason => Object.freeze({valid: false, shadow: true, liveMutation: false, reason, policy: null});
 
+function validEvidenceByRef(value) {
+  if (!isPlainObject(value)) return false;
+  const keys = Reflect.ownKeys(value);
+  return keys.every(key => typeof key === 'string' && isSafeRepoRelativePath(key) && hasOwnEnumerableData(value, key));
+}
+
+function citedEvidence(evidenceByRef, ref) {
+  if (!isPlainObject(evidenceByRef) || !hasOwnEnumerableData(evidenceByRef, ref)) {
+    return {present: false, doc: null};
+  }
+  return {present: true, doc: evidenceByRef[ref]};
+}
+
+function billingReceiptAccepted(doc, ref, repository, repositoryId, claims) {
+  if (!exactRecord(doc, ['schemaVersion', 'repository', 'repositoryId', 'evidenceRef', 'summary']) ||
+      doc.schemaVersion !== 1 || doc.repository !== repository || doc.repositoryId !== repositoryId ||
+      doc.evidenceRef !== ref) {
+    return false;
+  }
+  const summary = doc.summary;
+  if (!exactRecord(summary, ['accepted', 'billedAccountIsolated', 'perRepoQuotaVerified', 'zeroOverageHardStopVerified']) ||
+      summary.accepted !== true ||
+      typeof summary.billedAccountIsolated !== 'boolean' ||
+      typeof summary.perRepoQuotaVerified !== 'boolean' ||
+      typeof summary.zeroOverageHardStopVerified !== 'boolean') {
+    return false;
+  }
+  if (claims.billedAccountIsolated === true && summary.billedAccountIsolated !== true) return false;
+  if (claims.perRepoQuotaVerified === true && summary.perRepoQuotaVerified !== true) return false;
+  if (claims.zeroOverageHardStopVerified === true && summary.zeroOverageHardStopVerified !== true) return false;
+  return true;
+}
+
 function normalizeCorePolicyEnvelope(rawPolicy, options) {
-  if (!exactRecord(options, [], ['expectedRepositoryId'])) return {ok: false, reason: 'INVALID_GATE_POLICY_OPTIONS'};
+  if (!exactRecord(options, [], ['expectedRepositoryId', 'evidenceByRef'])) {
+    return {ok: false, reason: 'INVALID_GATE_POLICY_OPTIONS'};
+  }
   if (!exactRecord(rawPolicy, CORE_POLICY_BASE_KEYS, CORE_POLICY_EXT_KEYS) ||
       !exactRecord(rawPolicy.coverage, ['line', 'branch']) ||
       !denseDataArray(rawPolicy.checks, 32) ||
@@ -356,8 +391,9 @@ function normalizeCorePolicyEnvelope(rawPolicy, options) {
 }
 
 export function validateRepositoryGatePolicy(rawPolicy, options = {}) {
-  if (!exactRecord(options, [], ['expectedRepositoryId']) ||
-      (options.expectedRepositoryId !== undefined && !positiveInt(options.expectedRepositoryId))) {
+  if (!exactRecord(options, [], ['expectedRepositoryId', 'evidenceByRef']) ||
+      (options.expectedRepositoryId !== undefined && !positiveInt(options.expectedRepositoryId)) ||
+      (options.evidenceByRef !== undefined && !validEvidenceByRef(options.evidenceByRef))) {
     return policyFail('INVALID_GATE_POLICY_OPTIONS');
   }
   let candidate = rawPolicy;
@@ -539,6 +575,11 @@ export function validateRepositoryGatePolicy(rawPolicy, options = {}) {
     const ref = ba.quotaEvidenceRef === undefined ? null : ba.quotaEvidenceRef;
     if (claimsVerified) {
       if (!isSafeRepoRelativePath(ref)) return policyFail('UNVERIFIED_BILLING_OR_QUOTA_CLAIM');
+      const citedBilling = citedEvidence(options.evidenceByRef, ref);
+      if (!citedBilling.present) return policyFail('MISSING_BILLING_EVIDENCE');
+      if (!billingReceiptAccepted(citedBilling.doc, ref, candidate.repository, candidate.repositoryId, ba)) {
+        return policyFail('UNACCEPTED_BILLING_EVIDENCE');
+      }
     } else if (ref !== null) {
       return policyFail('INVALID_BILLING_ATTRIBUTION_POLICY');
     }
@@ -592,6 +633,35 @@ export function parseRepositoryGatePolicyJson(rawJson, options = {}) {
     return policyFail('INVALID_GATE_POLICY_JSON');
   }
   return validateRepositoryGatePolicy(parsed, options);
+}
+
+export function evaluatePolicyClaimEvidence(rawPolicy, evidenceByRef, options = {}) {
+  const parsed = validateRepositoryGatePolicy(
+    rawPolicy,
+    evidenceByRef === undefined ? options : {...options, evidenceByRef}
+  );
+  if (!parsed.valid) {
+    return Object.freeze({
+      verified: false,
+      shadow: true,
+      readOnly: true,
+      liveMutation: false,
+      reason: parsed.reason,
+      policy: null
+    });
+  }
+  const billing = parsed.policy.billingAttribution;
+  const billingClaimed = billing.billedAccountIsolated === true ||
+    billing.perRepoQuotaVerified === true ||
+    billing.zeroOverageHardStopVerified === true;
+  return Object.freeze({
+    verified: billingClaimed,
+    shadow: true,
+    readOnly: true,
+    liveMutation: false,
+    reason: billingClaimed ? 'BILLING_EVIDENCE_ACCEPTED' : 'BILLING_NOT_VERIFIED',
+    policy: parsed.policy
+  });
 }
 
 export function isProtectedPathForPolicy(path, policy) {
