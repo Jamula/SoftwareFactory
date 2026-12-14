@@ -1,9 +1,6 @@
 name: Factory automode Merge Queue gatekeeper
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, ready_for_review, synchronize, reopened]
   workflow_run:
     workflows:
       - "Factory validation"
@@ -34,9 +31,8 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.ref_protected == true &&
       vars.FACTORY_KILL_SWITCH != 'true' &&
-      vars.FACTORY_AUTOMODE_ENABLED != 'false' &&
-      (github.event_name != 'workflow_run' || format('{0}', github.event.workflow_run.head_repository.id) == github.repository_id) &&
-      (github.event_name != 'pull_request_target' || format('{0}', github.event.pull_request.head.repo.id) == github.repository_id)
+      vars.FACTORY_AUTOMODE_ENABLED == 'true' &&
+      (github.event_name != 'workflow_run' || format('{0}', github.event.workflow_run.head_repository.id) == github.repository_id)
     outputs:
       has_actions: ${{ steps.evaluate.outputs.has_actions }}
       actions_json: ${{ steps.evaluate.outputs.actions_json }}
@@ -340,7 +336,7 @@ jobs:
           const currentRunId = String(process.env.RUN_ID ?? '');
           const policyPath = String(process.env.POLICY_PATH ?? '.github/softwarefactory-policy.json');
           const killSwitchActive = String(process.env.KILL_SWITCH ?? '').toLowerCase() === 'true';
-          const automodeEnabled = String(process.env.AUTOMODE_ENABLED ?? 'true').toLowerCase() !== 'false';
+          const automodeEnabled = String(process.env.AUTOMODE_ENABLED ?? '') === 'true';
           const branchUpdateSupported = String(process.env.BRANCH_UPDATE_SUPPORTED ?? '').toLowerCase() === 'true';
           const policyCheckoutSha = readTrustedCheckoutSha();
           const policy = loadValidatedPolicy(repoSlug, repoId, policyPath);
@@ -575,7 +571,11 @@ jobs:
   apply-queue-actions:
     name: apply-queue-actions
     needs: [evaluate]
-    if: needs.evaluate.result == 'success' && needs.evaluate.outputs.has_actions == 'true'
+    if: >-
+      vars.FACTORY_KILL_SWITCH != 'true' &&
+      vars.FACTORY_AUTOMODE_ENABLED == 'true' &&
+      needs.evaluate.result == 'success' &&
+      needs.evaluate.outputs.has_actions == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -632,7 +632,7 @@ jobs:
           const currentRunId = String(process.env.RUN_ID ?? '');
           const policyPath = String(process.env.POLICY_PATH ?? '.github/softwarefactory-policy.json');
           const killSwitchActive = String(process.env.KILL_SWITCH ?? '').toLowerCase() === 'true';
-          const automodeEnabled = String(process.env.AUTOMODE_ENABLED ?? 'true').toLowerCase() !== 'false';
+          const automodeEnabled = String(process.env.AUTOMODE_ENABLED ?? '') === 'true';
           const branchUpdateSupported = String(process.env.BRANCH_UPDATE_SUPPORTED ?? '').toLowerCase() === 'true';
 
           if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug) ||
@@ -1050,7 +1050,7 @@ jobs:
                 repositoryId: policy.repositoryId,
                 policy,
                 killSwitchActive: false,
-                automodeEnabled: true,
+                automodeEnabled,
                 mainHealthy: true,
                 branchUpdateSupported,
                 pullRequests: [{

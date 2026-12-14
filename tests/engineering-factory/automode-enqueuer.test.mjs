@@ -1234,12 +1234,19 @@ test('fails closed on malformed inputs, duplicate PR numbers, proxies, getters, 
 test('verifies factory-automode-enqueue.yml privilege separation, SHA pinning, and expression safety', () => {
   const yaml = readFileSync(workflowPath, 'utf8');
   assert.match(yaml, /^name: Factory automode Merge Queue gatekeeper$/m);
-  assert.match(yaml, /pull_request_target:/);
+  assert.doesNotMatch(yaml, /pull_request_target/);
   assert.match(yaml, /workflow_run:/);
+  assert.match(yaml, /"Factory validation"/);
+  assert.match(yaml, /"Windows Aspire runtime"/);
+  assert.match(yaml, /"\.NET MAF specialist agents"/);
   assert.match(yaml, /schedule:/);
   assert.match(yaml, /workflow_dispatch:/);
   assert.doesNotMatch(yaml, /^\s+pull_request:\s*$/m);
   assert.doesNotMatch(yaml, /^\s+pull_request_review:\s*$/m);
+  assert.equal(yaml.match(/vars\.FACTORY_AUTOMODE_ENABLED == 'true'/g)?.length, 2);
+  assert.doesNotMatch(yaml, /FACTORY_AUTOMODE_ENABLED != 'false'/);
+  assert.doesNotMatch(yaml, /AUTOMODE_ENABLED \?\? 'true'/);
+  assert.equal(yaml.match(/String\(process\.env\.AUTOMODE_ENABLED \?\? ''\) === 'true'/g)?.length, 2);
 
   const checkoutBlocks = [
     ...yaml.matchAll(/uses: actions\/checkout@([0-9a-f]{40})[\s\S]*?(?=\n {6}- |\n  [a-z]|$)/g)
