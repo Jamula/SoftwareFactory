@@ -2584,6 +2584,12 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
   const scanScript = scanScriptMatch[1].split('\n').map(line => line.slice(10)).join('\n');
   const persistScript = persistScriptMatch[1].split('\n').map(line => line.slice(10)).join('\n');
   assert.equal(computeNormalizedScriptSha256(scanScript), PINNED_FACTORY_POLICY_SCAN_RUN_SHA256);
+  const evalInstallAt = evalScript.indexOf('npm ci --ignore-scripts');
+  const evalImportAt = evalScript.indexOf('from "./tools/engineering-factory/gh-aw-lock-verifier.mjs"');
+  assert.ok(evalInstallAt > 0 && evalInstallAt < evalImportAt);
+  assert.ok(evalScript.includes('test -d node_modules'));
+  assert.ok(evalScript.includes('test -d node_modules/yaml'));
+  assert.equal(scanScript.includes('npm ci'), false);
 
   const prHeadSha = 'b'.repeat(40);
   const tmpDir = mkdtempSync(join(tmpdir(), 'sf-policy-scan-'));
