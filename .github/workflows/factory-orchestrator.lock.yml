@@ -105,6 +105,12 @@ jobs:
               exit 1
             fi
           done
+          # Hosted runners have no node_modules. Install the locked tree before importing yaml.
+          if [ ! -d node_modules/yaml ]; then
+            npm ci --ignore-scripts
+          fi
+          test -d node_modules
+          test -d node_modules/yaml
           node --input-type=module -e '
             import {readFileSync} from "node:fs";
             import {verifyEventTriggerMatrix, verifyGhAwWorkflowLock} from "./tools/engineering-factory/gh-aw-lock-verifier.mjs";
