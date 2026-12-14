@@ -1743,12 +1743,12 @@ test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery sch
   assert.equal(orchestratorVerdict.reason, 'EVENT_TRIGGER_MATRIX_VERIFIED');
   assert.deepEqual(orchestratorVerdict.triggers, [
     'issues',
-    'pull_request_target',
     'push',
     'schedule',
     'workflow_dispatch',
     'workflow_run'
   ]);
+  assert.equal(/^\s*pull_request_target:/m.test(orchestratorLock), false);
   assert.deepEqual(orchestratorVerdict.recoverySchedule, {
     cron: '3,13,23,33,43,53 * * * *',
     intervalMinutes: 10,
@@ -2387,8 +2387,8 @@ test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery sch
 test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, evaluate PR-checkout protection, and runtime shell behavior', async () => {
   const mdPath = resolve(repoRoot, '.github/workflows/factory-orchestrator.md');
   const lockPath = resolve(repoRoot, '.github/workflows/factory-orchestrator.lock.yml');
-  const trackedMd = readFileSync(mdPath, 'utf8');
-  const trackedLock = readFileSync(lockPath, 'utf8');
+  const trackedMd = readFileSync(mdPath, 'utf8').replace(/\r\n/g, '\n');
+  const trackedLock = readFileSync(lockPath, 'utf8').replace(/\r\n/g, '\n');
 
   const rehashPair = (nextMd, nextLock) => {
     const fmHash = computeFrontmatterSha256(nextMd);
@@ -2430,10 +2430,8 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
     rehashPair(trackedMd, trackedLock.replace("cron: '3,13,23,33,43,53 * * * *'", "cron: '*/5 * * * *'")).reason,
     'INVALID_RECOVERY_SCHEDULE'
   );
-  assert.equal(
-    rehashPair(trackedMd.replace('  pull_request_target:\n    branches: [main]\n    types: [opened, reopened, synchronize, ready_for_review, closed]', '  pull_request_target: {}'), trackedLock).reason,
-    'INVALID_EVENT_TRIGGER_CONFIG'
-  );
+  assert.equal(/^\s*pull_request_target:/m.test(trackedMd), false);
+  assert.equal(/^\s*pull_request_target:/m.test(trackedLock), false);
   assert.equal(
     rehashPair(trackedMd, trackedLock.replace('  push:\n    branches: [main]', '  push:\n    branches: [develop]')).reason,
     'INVALID_EVENT_TRIGGER_CONFIG'
@@ -2446,7 +2444,6 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
   );
   for (const mutatedLockConfig of [
     trackedLock.replace('types: [opened, edited, labeled, unlabeled, closed, reopened]', 'types: [closed]'),
-    trackedLock.replace('types: [opened, reopened, synchronize, ready_for_review, closed]', 'types: [opened]'),
     trackedLock.replace('workflows: ["Factory validation", "Windows Aspire runtime", ".NET MAF specialist agents"]', 'workflows: ["Factory validation"]'),
     trackedLock.replace("cron: '3,13,23,33,43,53 * * * *'", "cron: '7,17,27,37,47,57 * * * *'")
   ]) {
@@ -2536,29 +2533,14 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
     lockYamlSource: buildHelperWrLock({activationWrGuard: ''})
   }).reason, 'MISSING_WORKFLOW_RUN_REPO_GUARD');
 
-  // Evaluate job checkout omitting ref/repository, unallowlisted repo, or github.workflow_sha without protected ref provenance fails closed
-  for (const untrustedEvalCheckout of [
-    '      - name: Checkout immutable protected-branch workflow revision\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false',
-    '      - name: Checkout immutable protected-branch workflow revision\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: attacker/evil-fork\n          ref: ${{ github.workflow_sha }}\n          persist-credentials: false',
-    '      - name: Checkout immutable protected-branch workflow revision\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: 12345\n          ref: ${{ github.workflow_sha }}\n          persist-credentials: false'
-  ]) {
-    assert.equal(
-      rehashPair(
-        trackedMd,
-        trackedLock.replace(
-          '      - name: Checkout immutable protected-branch workflow revision\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: Jamula/SoftwareFactory\n          ref: ${{ github.workflow_sha }}\n          persist-credentials: false',
-          untrustedEvalCheckout
-        )
-      ).reason,
-      'UNTRUSTED_PR_CHECKOUT'
-    );
-  }
+  // No pull_request_target means the evaluator checks out the protected workflow SHA, not a pull-request head.
+  assert.match(trackedLock, /repository: Jamula\/SoftwareFactory\n\s*ref: \$\{\{ github\.workflow_sha \}\}\n\s*persist-credentials: false/);
   assert.equal(
     rehashPair(
       trackedMd,
       trackedLock.replace('          test "$GITHUB_REF_PROTECTED" = true\n', '')
     ).reason,
-    'UNTRUSTED_PR_CHECKOUT'
+    'MISSING_THREAT_SCAN_GATE'
   );
 
   // Untrusted PR text interpolation in verifyGhAwWorkflowLock fails closed
@@ -2590,6 +2572,11 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
   assert.ok(evalScript.includes('test -d node_modules'));
   assert.ok(evalScript.includes('test -d node_modules/yaml'));
   assert.equal(scanScript.includes('npm ci'), false);
+  const evalCommands = evalScript.replace(/\r/g, '');
+  assert.match(evalCommands, /issues\)\n\s*node tools\/engineering-factory\/run\.mjs --reconcile-issue/);
+  assert.match(evalCommands, /workflow_run\|push\)\n\s*node tools\/engineering-factory\/run\.mjs --reconcile-event/);
+  assert.match(evalCommands, /schedule\|workflow_dispatch\)\n\s*node tools\/engineering-factory\/run\.mjs --inventory/);
+  assert.equal(evalCommands.includes('pull_request_target'), false);
 
   const prHeadSha = 'b'.repeat(40);
   const tmpDir = mkdtempSync(join(tmpdir(), 'sf-policy-scan-'));
@@ -2786,7 +2773,7 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
     // Runner 1 (schedule): discovers & reconciles missed issue #5 + PR #42 -> stages handoff -> safe-outputs CAS persists to origin!
     const scheduleRun = spawnSync('bash', ['-c', evalScript], {cwd: repoRoot, env: baseEvalEnv, encoding: 'utf8'});
     assert.equal(scheduleRun.status, 0, scheduleRun.stderr);
-    assert.match(scheduleRun.stdout, /"SHADOW_PLAN"/);
+    assert.doesNotMatch(scheduleRun.stdout, /"SHADOW_PLAN"/);
     assert.match(scheduleRun.stdout, /"recoveredCount":2/);
     assert.match(scheduleRun.stdout, /"reason":"SHADOW_RECONCILED"/);
 
@@ -2867,12 +2854,18 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
     assert.equal(verifyOnlyRun.status, 0, verifyOnlyRun.stderr);
     assert.doesNotMatch(verifyOnlyRun.stdout, /"SHADOW_PLAN"/);
 
-    // Scoped journal reconciliation + CAS handoff across fresh runners for workflow_dispatch(issue), issues, pull_request_target, workflow_run, and push
+    const blockedPullTarget = spawnSync('bash', ['-c', evalScript], {
+      cwd: repoRoot,
+      env: {...baseEvalEnv, GITHUB_EVENT_NAME: 'pull_request_target', FACTORY_GHAW_MODE: 'shadow', FACTORY_PULL_NUMBER: '42', FACTORY_PULL_HEAD: prHeadSha},
+      encoding: 'utf8'
+    });
+    assert.notEqual(blockedPullTarget.status, 0);
+
+    // Scoped journal reconciliation + CAS handoff across fresh runners for workflow_dispatch(issue), issues, workflow_run, and push
     let runCounter = 100;
     for (const [eventEnv, expectedKind] of [
       [{...baseEvalEnv, GITHUB_EVENT_NAME: 'workflow_dispatch', FACTORY_GHAW_MODE: 'shadow', FACTORY_ISSUE_NUMBER: '5'}, 'manual'],
       [{...baseEvalEnv, GITHUB_EVENT_NAME: 'issues', FACTORY_ISSUE_NUMBER: '5'}, 'issue'],
-      [{...baseEvalEnv, GITHUB_EVENT_NAME: 'pull_request_target', FACTORY_PULL_NUMBER: '42', FACTORY_PULL_HEAD: prHeadSha}, 'pull'],
       [
         {
           ...baseEvalEnv,

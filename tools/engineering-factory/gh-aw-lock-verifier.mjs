@@ -2301,7 +2301,6 @@ const SUPPORTED_EVENT_MATRIX_TRIGGERS = new Set([
 ]);
 const REQUIRED_CORE_EVENT_TRIGGERS = Object.freeze([
   'issues',
-  'pull_request_target',
   'workflow_run',
   'push',
   'workflow_dispatch'
