@@ -6,7 +6,7 @@
   "mergeMethod": "squash",
   "mode": "shadow",
   "killSwitch": false,
-  "requireFormalApproval": false,
+  "requireFormalApproval": true,
   "telemetry": {
     "enabled": false,
     "shareSanitizedMetadataWithFactory": false
@@ -30,9 +30,8 @@
   "billingAttribution": {
     "usageAttributedToRepository": true,
     "billedAccountIsolated": false,
-    "perRepoQuotaVerified": true,
-    "zeroOverageHardStopVerified": true,
-    "quotaEvidenceRef": "docs/evidence/m01-08-readiness-audit.json"
+    "perRepoQuotaVerified": false,
+    "zeroOverageHardStopVerified": false
   },
   "coverage": {
     "line": 98,

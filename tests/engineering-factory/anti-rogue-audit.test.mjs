@@ -13,6 +13,7 @@ import {
   SOFTWARE_FACTORY_REPOSITORY,
   SOFTWARE_FACTORY_REPOSITORY_ID,
   evaluateAntiRogueCircuitBreaker,
+  evaluatePolicyClaimEvidence,
   evaluateShadowPullRequestsForPolicy,
   isProtectedControlPlanePath,
   isProtectedPathForPolicy,
@@ -898,7 +899,7 @@ test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fai
   assert.equal(trackedParsed.policy.repository, 'Jamula/SoftwareFactory');
   assert.equal(trackedParsed.policy.baseBranch, 'main');
   assert.equal(trackedParsed.policy.effectivelyDisabled, false);
-  assert.equal(trackedParsed.policy.requireFormalApproval, false);
+  assert.equal(trackedParsed.policy.requireFormalApproval, true);
   assert.equal(trackedParsed.policy.requireExactHeadReview, true);
   assert.equal(trackedParsed.policy.protectedPathsRequireHumanApprovalForAllAuthors, true);
   assert.deepEqual(trackedParsed.policy.telemetry, {enabled: false, shareSanitizedMetadataWithFactory: false});
@@ -916,10 +917,16 @@ test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fai
   assert.deepEqual(trackedParsed.policy.billingAttribution, {
     usageAttributedToRepository: true,
     billedAccountIsolated: false,
-    perRepoQuotaVerified: true,
-    zeroOverageHardStopVerified: true,
-    quotaEvidenceRef: 'docs/evidence/m01-08-readiness-audit.json'
+    perRepoQuotaVerified: false,
+    zeroOverageHardStopVerified: false,
+    quotaEvidenceRef: null
   });
+  assert.equal(trackedParsed.policy.billingAttribution.quotaEvidenceRef, null);
+  const trackedClaimEval = evaluatePolicyClaimEvidence(JSON.parse(trackedRaw));
+  assert.equal(trackedClaimEval.readOnly, true);
+  assert.equal(trackedClaimEval.liveMutation, false);
+  assert.equal(trackedClaimEval.verified, false);
+  assert.equal(trackedClaimEval.reason, 'BILLING_NOT_VERIFIED');
 
   // Real-world Spellbook v1 core.mjs disabled onboarding policy (omitting repositoryId in JSON, bound via expectedRepositoryId)
   const spellbookV1 = {
@@ -1133,12 +1140,27 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
   chainWithPolicy.policy = sfPolicy;
   chainWithPolicy.stages.eventDelivery.repository = 'Jamula/SoftwareFactory';
   chainWithPolicy.stages.eventDelivery.baseBranch = 'main';
+  chainWithPolicy.stages.independentReview.authorIdentity = 'independent-author';
+  chainWithPolicy.stages.independentReview.reviewerIdentity = 'cyrusjamula';
+  chainWithPolicy.stages.independentReview.authorizedReviewers = [
+    'cyrusjamula',
+    'copilot-pull-request-reviewer[bot]'
+  ];
+  chainWithPolicy.stages.independentReview.reviewState = 'APPROVED';
   assert.equal(verifyCausalProvenanceChain(chainWithPolicy).valid, true);
 
-  // Policy requiring formal approval blocks COMMENTED bot review even on SoftwareFactory
+  // Checked-in policy requires formal approval, so an allowlisted Copilot COMMENTED review is not enough
   const strictFormalChain = structuredClone(chainWithPolicy);
-  strictFormalChain.policy = {...sfPolicy, requireFormalApproval: true};
+  strictFormalChain.stages.independentReview.reviewerIdentity = 'copilot-pull-request-reviewer[bot]';
+  strictFormalChain.stages.independentReview.reviewState = 'COMMENTED';
   assert.equal(verifyCausalProvenanceChain(strictFormalChain).code, 'REVIEW_NOT_ACCEPTABLE');
+
+  const copilotHistoryChain = structuredClone(chainWithPolicy);
+  copilotHistoryChain.stages.independentReview.normalizedReviews = [
+    {reviewer: 'cyrusjamula', head: COMMIT_SHA, state: 'APPROVED'},
+    {reviewer: 'copilot-pull-request-reviewer[bot]', head: COMMIT_SHA, state: 'COMMENTED'}
+  ];
+  assert.equal(verifyCausalProvenanceChain(copilotHistoryChain).valid, true);
 
   // Policy disabled, invalid, repository/branch mismatch, malformed eventDelivery fields, or weaker coveragePolicy fails closed
   assert.equal(
@@ -1288,6 +1310,230 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
       }
     }).valid,
     true
+  );
+
+  const citedAuditRef = 'docs/evidence/m01-08-readiness-audit.json';
+  const unacceptedAudit = JSON.parse(
+    readFileSync(new URL('../../docs/evidence/m01-08-readiness-audit.json', import.meta.url), 'utf8')
+  );
+  assert.equal(unacceptedAudit.summary.accepted, false);
+  assert.equal(unacceptedAudit.summary.deliveredLiveUnattendedCycles, 0);
+  const factoryBillingClaim = {
+    version: 1,
+    repository: 'Jamula/SoftwareFactory',
+    repositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
+    baseBranch: 'main',
+    coveragePolicy: {minLinePercent: 98, minBranchPercent: 95},
+    requiredChecks: [...DEFAULT_FACTORY_REQUIRED_CHECKS],
+    protectedPaths: ['config'],
+    billingAttribution: {
+      usageAttributedToRepository: true,
+      billedAccountIsolated: false,
+      perRepoQuotaVerified: true,
+      zeroOverageHardStopVerified: true,
+      quotaEvidenceRef: citedAuditRef
+    }
+  };
+  assert.equal(validateRepositoryGatePolicy(factoryBillingClaim).reason, 'MISSING_BILLING_EVIDENCE');
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {evidenceByRef: {}}).reason,
+    'MISSING_BILLING_EVIDENCE'
+  );
+  const unacceptedBilling = validateRepositoryGatePolicy(factoryBillingClaim, {
+    evidenceByRef: {[citedAuditRef]: unacceptedAudit}
+  });
+  assert.equal(unacceptedBilling.valid, false);
+  assert.equal(unacceptedBilling.reason, 'UNACCEPTED_BILLING_EVIDENCE');
+  assert.equal(unacceptedBilling.liveMutation, false);
+  const unacceptedEval = evaluatePolicyClaimEvidence(factoryBillingClaim, {[citedAuditRef]: unacceptedAudit});
+  assert.equal(unacceptedEval.verified, false);
+  assert.equal(unacceptedEval.readOnly, true);
+  assert.equal(unacceptedEval.liveMutation, false);
+  assert.equal(unacceptedEval.reason, 'UNACCEPTED_BILLING_EVIDENCE');
+  assert.equal(unacceptedEval.policy, null);
+  const acceptedBillingReceipt = {
+    schemaVersion: 1,
+    repository: 'Jamula/SoftwareFactory',
+    repositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
+    evidenceRef: citedAuditRef,
+    summary: {
+      accepted: true,
+      billedAccountIsolated: false,
+      perRepoQuotaVerified: true,
+      zeroOverageHardStopVerified: true
+    }
+  };
+  const acceptedBilling = validateRepositoryGatePolicy(factoryBillingClaim, {
+    evidenceByRef: {[citedAuditRef]: acceptedBillingReceipt}
+  });
+  assert.equal(acceptedBilling.valid, true);
+  assert.equal(acceptedBilling.policy.billingAttribution.perRepoQuotaVerified, true);
+  assert.equal(acceptedBilling.policy.billingAttribution.zeroOverageHardStopVerified, true);
+  assert.equal(
+    evaluatePolicyClaimEvidence(factoryBillingClaim, {[citedAuditRef]: acceptedBillingReceipt}).reason,
+    'BILLING_EVIDENCE_ACCEPTED'
+  );
+  const unmetClaimReceipt = {
+    ...acceptedBillingReceipt,
+    summary: {...acceptedBillingReceipt.summary, perRepoQuotaVerified: false}
+  };
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {evidenceByRef: {[citedAuditRef]: unmetClaimReceipt}}).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {
+      evidenceByRef: {[citedAuditRef]: {...acceptedBillingReceipt, repositoryId: CONSUMER_REPO_ID}}
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {
+      evidenceByRef: {[citedAuditRef]: {...acceptedBillingReceipt, repository: 'Jamula/Spellbook'}}
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {
+      evidenceByRef: {[citedAuditRef]: {...acceptedBillingReceipt, summary: {accepted: true}}}
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy({
+      ...factoryBillingClaim,
+      billingAttribution: {
+        ...factoryBillingClaim.billingAttribution,
+        billedAccountIsolated: true
+      }
+    }, {evidenceByRef: {[citedAuditRef]: acceptedBillingReceipt}}).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {
+      evidenceByRef: {
+        [citedAuditRef]: {
+          ...acceptedBillingReceipt,
+          summary: {...acceptedBillingReceipt.summary, zeroOverageHardStopVerified: false}
+        }
+      }
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {
+      evidenceByRef: {
+        [citedAuditRef]: {
+          ...acceptedBillingReceipt,
+          summary: {...acceptedBillingReceipt.summary, accepted: false}
+        }
+      }
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {
+      evidenceByRef: {
+        [citedAuditRef]: {
+          ...acceptedBillingReceipt,
+          schemaVersion: 2
+        }
+      }
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {
+      evidenceByRef: {
+        [citedAuditRef]: {
+          ...acceptedBillingReceipt,
+          evidenceRef: 'docs/evidence/other.json'
+        }
+      }
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {
+      evidenceByRef: {
+        [citedAuditRef]: {
+          ...acceptedBillingReceipt,
+          summary: {...acceptedBillingReceipt.summary, billedAccountIsolated: 'yes'}
+        }
+      }
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {evidenceByRef: null}).reason,
+    'INVALID_GATE_POLICY_OPTIONS'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {evidenceByRef: new Proxy({}, {})}).reason,
+    'INVALID_GATE_POLICY_OPTIONS'
+  );
+  assert.equal(
+    validateRepositoryGatePolicy(factoryBillingClaim, {evidenceByRef: {'../escape.json': acceptedBillingReceipt}}).reason,
+    'INVALID_GATE_POLICY_OPTIONS'
+  );
+  const getterOptions = {};
+  let getterInvoked = false;
+  Object.defineProperty(getterOptions, 'expectedRepositoryId', {
+    enumerable: true,
+    get() {
+      getterInvoked = true;
+      throw new Error('options getter invoked');
+    }
+  });
+  assert.equal(
+    evaluatePolicyClaimEvidence(factoryBillingClaim, {[citedAuditRef]: acceptedBillingReceipt}, getterOptions).reason,
+    'INVALID_GATE_POLICY_OPTIONS'
+  );
+  assert.equal(getterInvoked, false);
+  assert.equal(
+    evaluatePolicyClaimEvidence(factoryBillingClaim, {[citedAuditRef]: acceptedBillingReceipt}, new Proxy({}, {})).reason,
+    'INVALID_GATE_POLICY_OPTIONS'
+  );
+  let inheritedEvidenceInvoked = false;
+  Object.defineProperty(Object.prototype, 'evidenceByRef', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      inheritedEvidenceInvoked = true;
+      throw new Error('inherited evidence getter');
+    }
+  });
+  try {
+    assert.equal(validateRepositoryGatePolicy(factoryBillingClaim, {}).reason, 'MISSING_BILLING_EVIDENCE');
+    assert.equal(inheritedEvidenceInvoked, false);
+  } finally {
+    delete Object.prototype.evidenceByRef;
+  }
+  const coreCited = {
+    version: 1,
+    repository: 'Jamula/SoftwareFactory',
+    repositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
+    defaultBranch: 'main',
+    mergeMethod: 'squash',
+    mode: 'shadow',
+    killSwitch: false,
+    requireFormalApproval: true,
+    checks: [...DEFAULT_FACTORY_REQUIRED_CHECKS],
+    reviewers: ['cyrusjamula'],
+    coverage: {line: 98, branch: 95},
+    owners: [{prefix: 'docs/', owner: 'cyrusjamula'}],
+    maxActive: 4,
+    creditLimit: 100,
+    riskClasses: ['low', 'high'],
+    protectedPaths: ['config'],
+    billingAttribution: factoryBillingClaim.billingAttribution
+  };
+  assert.equal(
+    parseRepositoryGatePolicyJson(JSON.stringify(coreCited), {
+      expectedRepositoryId: SOFTWARE_FACTORY_REPOSITORY_ID,
+      evidenceByRef: {[citedAuditRef]: unacceptedAudit}
+    }).reason,
+    'UNACCEPTED_BILLING_EVIDENCE'
   );
 
   // Claiming billedAccountIsolated, perRepoQuotaVerified, or zeroOverageHardStopVerified without safe quotaEvidenceRef fails closed
@@ -1568,6 +1814,9 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
 
 test('rejects nested accessors/proxies in core envelopes and enforces reviewers, owners, main health, BEHIND, renames, rollup, CodeQL, and exact-head coverage in evaluateShadowPullRequestsForPolicy', () => {
   const sfPolicy = JSON.parse(readFileSync(new URL('../../.github/softwarefactory-policy.json', import.meta.url), 'utf8'));
+  // Checked-in policy requires formal approval. This fixture restores the Copilot-comment
+  // path only so unrelated gate coverage still reaches its own reason codes.
+  sfPolicy.requireFormalApproval = false;
 
   // Nested getter/proxy traps inside legacy core-envelope fields never execute
   let getterTraps = 0;
