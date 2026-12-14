@@ -10,6 +10,7 @@ import {promisify} from 'node:util';
 
 const execFileAsync = promisify(execFile);
 import {
+  PINNED_FACTORY_POLICY_SCAN_INSTALL_SHA256,
   PINNED_FACTORY_POLICY_SCAN_RUN_SHA256,
   PINNED_GHAW_DETECTION_CONCLUSION_SCRIPT_SHA256,
   PINNED_GHAW_RELEASE,
@@ -1717,6 +1718,46 @@ test('enforces exact SHA-256 normalized script digest on run: scan-output produc
     lockYamlSource: customPolicyFixture.lockYamlSource,
     trustedPolicyScanRunSha256s: [customPolicyDigest]
   }).valid, true);
+});
+
+test('allows only the pinned policy-scan install before the canonical scan', () => {
+  const markdownSource = readFileSync(resolve(repoRoot, '.github/workflows/factory-orchestrator.md'), 'utf8');
+  const trackedLock = readFileSync(resolve(repoRoot, '.github/workflows/factory-orchestrator.lock.yml'), 'utf8');
+  const installScript = [
+    'set -euo pipefail',
+    'npm ci --ignore-scripts',
+    'test -d node_modules',
+    'test -d node_modules/yaml'
+  ].join('\n');
+  assert.equal(computeNormalizedScriptSha256(installScript), PINNED_FACTORY_POLICY_SCAN_INSTALL_SHA256);
+  const tracked = verifyGhAwWorkflowLock({markdownSource, lockYamlSource: trackedLock});
+  assert.equal(tracked.valid, true, tracked.reason);
+  assert.equal(tracked.liveDispatch, false);
+  assert.equal(tracked.liveMerge, false);
+  const lockLf = trackedLock.replace(/\r\n/g, '\n');
+  const installStep = '      - name: Install locked policy-scan dependencies\n        run: |\n          set -euo pipefail\n          npm ci --ignore-scripts\n';
+  assert.equal(lockLf.includes(installStep), true);
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: lockLf.replace(
+      'npm ci --ignore-scripts\n          test -d node_modules\n          test -d node_modules/yaml\n      - name: Verify non-mutation',
+      'npm ci\n          test -d node_modules\n          test -d node_modules/yaml\n      - name: Verify non-mutation'
+    )
+  }).reason, 'MISSING_THREAT_SCAN_GATE');
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: lockLf.replace(
+      '      - name: Install locked policy-scan dependencies\n        run: |',
+      '      - name: Install locked policy-scan dependencies\n        env:\n          NODE_OPTIONS: --require=/tmp/evil.cjs\n        run: |'
+    )
+  }).reason, 'MISSING_THREAT_SCAN_GATE');
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: lockLf.replace(
+      '      - name: Install locked policy-scan dependencies\n        run: |',
+      '      - name: Install locked policy-scan dependencies\n        if: always()\n        run: |'
+    )
+  }).reason, 'MISSING_THREAT_SCAN_GATE');
 });
 
 test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery schedule, and zero untrusted PR-text interpolation', () => {

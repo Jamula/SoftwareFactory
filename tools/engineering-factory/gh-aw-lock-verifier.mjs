@@ -15,6 +15,8 @@ export const PINNED_GHAW_DETECTION_CONCLUSION_SCRIPT_SHA256 =
   '63f302c76492b6bde7052889282d030724cde0379ba2b3e38f16882d956c1972';
 export const PINNED_FACTORY_POLICY_SCAN_RUN_SHA256 =
   '14409625c91fc1059b4e3c8a4964ed9f6db84071545b169d6dbc56e47fcd5d22';
+export const PINNED_FACTORY_POLICY_SCAN_INSTALL_SHA256 =
+  'd2c3a16448bec5d31083cd4413cf3082525c0573acac1d2e86793a439147669d';
 
 const MAX_SOURCE_CHARS = 262144;
 const FORBIDDEN_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
@@ -2057,6 +2059,14 @@ export function verifyGhAwWorkflowLock(input) {
               return deny('MISSING_THREAT_SCAN_GATE');
             }
             const normalizedRunSha = computeNormalizedScriptSha256(step.run);
+            const isPinnedPolicyInstall = canRegisterPolicyScanProducer &&
+              step.if === undefined &&
+              step.env === undefined &&
+              normalizedRunSha === PINNED_FACTORY_POLICY_SCAN_INSTALL_SHA256;
+            if (isPinnedPolicyInstall) {
+              precedingDetectionPrereqs.actionsTamperFree = false;
+              continue;
+            }
             let runSafeForDetectionModules = normalizedRunSha === PINNED_CLEAR_AGENT_USAGE_RUN_SHA256;
             if (step.id === 'detection_guard') {
               const guardDep = resolveValidDetectionGuardDep(step);

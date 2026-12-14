@@ -240,6 +240,12 @@ jobs:
         with:
           node-version: '26.13.1'
           package-manager-cache: false
+      - name: Install locked policy-scan dependencies
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          test -d node_modules
+          test -d node_modules/yaml
       - name: Verify non-mutation and protected-control-plane posture
         id: policy_scan
         run: |
