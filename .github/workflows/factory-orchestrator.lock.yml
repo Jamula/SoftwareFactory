@@ -132,17 +132,6 @@ jobs:
             FACTORY_CHECKOUT_SHA="$(git rev-parse HEAD)"
             test "$FACTORY_CHECKOUT_SHA" = "$GITHUB_WORKFLOW_SHA"
             export FACTORY_CHECKOUT_SHA
-            case "$GITHUB_EVENT_NAME" in
-              issues)
-                node tools/engineering-factory/run.mjs --reconcile-issue
-                ;;
-              workflow_run|push)
-                node tools/engineering-factory/run.mjs --reconcile-event
-                ;;
-              schedule|workflow_dispatch)
-                node tools/engineering-factory/run.mjs --inventory
-                ;;
-            esac
             SNAPSHOT_WORK_FILE="${RUNNER_TEMP:-/tmp}/factory-event-journal-snapshot.json"
             CURSOR_WORK_FILE="${RUNNER_TEMP:-/tmp}/factory-recovery-cursor.json"
             HANDOFF_FILE="${RUNNER_TEMP:-/tmp}/factory-work-queue-handoff.json"

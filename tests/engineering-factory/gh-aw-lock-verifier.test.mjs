@@ -2573,9 +2573,10 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
   assert.ok(evalScript.includes('test -d node_modules/yaml'));
   assert.equal(scanScript.includes('npm ci'), false);
   const evalCommands = evalScript.replace(/\r/g, '');
-  assert.match(evalCommands, /issues\)\n\s*node tools\/engineering-factory\/run\.mjs --reconcile-issue/);
-  assert.match(evalCommands, /workflow_run\|push\)\n\s*node tools\/engineering-factory\/run\.mjs --reconcile-event/);
-  assert.match(evalCommands, /schedule\|workflow_dispatch\)\n\s*node tools\/engineering-factory\/run\.mjs --inventory/);
+  assert.equal(evalCommands.includes('node tools/engineering-factory/run.mjs --reconcile-issue'), false);
+  assert.equal(evalCommands.includes('node tools/engineering-factory/run.mjs --reconcile-event'), false);
+  assert.equal(evalCommands.includes('node tools/engineering-factory/run.mjs --inventory'), false);
+  assert.match(evalCommands, /reconcileShadowOrchestratorRun/);
   assert.equal(evalCommands.includes('pull_request_target'), false);
 
   const prHeadSha = 'b'.repeat(40);
@@ -2775,7 +2776,7 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
     assert.equal(scheduleRun.status, 0, scheduleRun.stderr);
     assert.doesNotMatch(scheduleRun.stdout, /"SHADOW_PLAN"/);
     assert.match(scheduleRun.stdout, /"recoveredCount":2/);
-    assert.match(scheduleRun.stdout, /"reason":"SHADOW_RECONCILED"/);
+    assert.equal((scheduleRun.stdout.match(/"reason":"SHADOW_RECONCILED"/g) ?? []).length, 1);
 
     const ghOutScan = join(tmpDir, 'github_output_scan.txt');
     writeFileSync(ghOutScan, '', 'utf8');
@@ -2894,8 +2895,8 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
         encoding: 'utf8'
       });
       assert.equal(reconciledRun.status, 0, reconciledRun.stderr);
-      assert.match(reconciledRun.stdout, /"reconciled":true/);
-      assert.match(reconciledRun.stdout, /"reason":"SHADOW_RECONCILED"/);
+      assert.equal((reconciledRun.stdout.match(/"reconciled":true/g) ?? []).length, 1);
+      assert.equal((reconciledRun.stdout.match(/"reason":"SHADOW_RECONCILED"/g) ?? []).length, 1);
       assert.match(reconciledRun.stdout, new RegExp(`"kind":"${expectedKind}"`));
 
       // Persist via safe-outputs CAS to origin, then replay same deliveryId on a brand-new runner2Dir!
@@ -2908,6 +2909,8 @@ test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, e
         encoding: 'utf8'
       });
       assert.equal(replayOnFreshRunner.status, 0, replayOnFreshRunner.stderr);
+      assert.doesNotMatch(replayOnFreshRunner.stdout, /"reconciled":true/);
+      assert.doesNotMatch(replayOnFreshRunner.stdout, /"reason":"SHADOW_RECONCILED"/);
       assert.match(replayOnFreshRunner.stdout, /"reconciled":false/);
       assert.match(replayOnFreshRunner.stdout, /"reason":"DUPLICATE_DELIVERY"/);
     }
