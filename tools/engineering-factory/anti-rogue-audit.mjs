@@ -636,10 +636,22 @@ export function parseRepositoryGatePolicyJson(rawJson, options = {}) {
 }
 
 export function evaluatePolicyClaimEvidence(rawPolicy, evidenceByRef, options = {}) {
-  const parsed = validateRepositoryGatePolicy(
-    rawPolicy,
-    evidenceByRef === undefined ? options : {...options, evidenceByRef}
-  );
+  if (!exactRecord(options, [], ['expectedRepositoryId']) ||
+      (options.expectedRepositoryId !== undefined && !positiveInt(options.expectedRepositoryId)) ||
+      (evidenceByRef !== undefined && !validEvidenceByRef(evidenceByRef))) {
+    return Object.freeze({
+      verified: false,
+      shadow: true,
+      readOnly: true,
+      liveMutation: false,
+      reason: 'INVALID_GATE_POLICY_OPTIONS',
+      policy: null
+    });
+  }
+  const gateOptions = {};
+  if (options.expectedRepositoryId !== undefined) gateOptions.expectedRepositoryId = options.expectedRepositoryId;
+  if (evidenceByRef !== undefined) gateOptions.evidenceByRef = evidenceByRef;
+  const parsed = validateRepositoryGatePolicy(rawPolicy, gateOptions);
   if (!parsed.valid) {
     return Object.freeze({
       verified: false,

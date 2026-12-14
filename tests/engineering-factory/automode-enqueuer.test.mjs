@@ -1493,7 +1493,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     assert.deepEqual(JSON.parse(staleReplay.stdout), {
       action: 'SKIP',
       number: 180,
-      reason: 'INDEPENDENT_REVIEW_REQUIRED'
+      reason: 'FORMAL_HUMAN_APPROVAL_REQUIRED'
     });
 
     // 2. Write job rejects dismissed exact-head Copilot review, and preserves active actionable Copilot summary across DISMISSED
@@ -1525,7 +1525,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     assert.deepEqual(JSON.parse(dismissedReplay.stdout), {
       action: 'SKIP',
       number: 180,
-      reason: 'INDEPENDENT_REVIEW_REQUIRED'
+      reason: 'FORMAL_HUMAN_APPROVAL_REQUIRED'
     });
 
     const actionableThenDismissedReplay = runApplyReplay(
@@ -1631,9 +1631,30 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       });
     }
 
-    // 3b. Write job leaves ordinary .cs implementation/test files unaffected when exact-head Copilot review is clear
+    // 3b. Ordinary .cs files are not protected-path blocks once an allowlisted human approves the exact head
     const ordinaryCsReplay = runApplyReplay(
-      {author: {__typename: 'User', login: 'cyrusjamula'}},
+      {
+        author: {__typename: 'Bot', login: 'copilot-swe-agent'},
+        reviews: {
+          pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [
+            {
+              databaseId: 8001,
+              state: 'COMMENTED',
+              body: CLEAR_COPILOT_BODY,
+              commit: {oid: HEAD_A},
+              author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer'}
+            },
+            {
+              databaseId: 8013,
+              state: 'APPROVED',
+              body: 'Independent owner approval on exact head',
+              commit: {oid: HEAD_A},
+              author: {__typename: 'User', login: 'cyrusjamula'}
+            }
+          ]
+        }
+      },
       [
         'src/SoftwareFactory.Agents/MafCli.cs',
         'tests/SoftwareFactory.Agents.Tests/SpecialistWorkflowAndCliTests.cs'
@@ -1820,7 +1841,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     assert.equal(evalSummary.baseBranch, 'main');
     assert.equal(evalSummary.enqueueCount, 0);
     assert.deepEqual(evalSummary.decisions, [
-      {number: 181, action: 'SKIP', reason: 'INDEPENDENT_REVIEW_REQUIRED'},
+      {number: 181, action: 'SKIP', reason: 'FORMAL_HUMAN_APPROVAL_REQUIRED'},
       {number: 182, action: 'SKIP', reason: 'REVIEWS_INCOMPLETE'},
       {number: 183, action: 'SKIP', reason: 'INVALID_PR_IDENTITY'},
       {number: 184, action: 'SKIP', reason: 'DRAFT_PR'},
@@ -2027,8 +2048,21 @@ test('supports caller repository policy parameterization from .github/softwarefa
   assert.equal(parsedCheckedIn.valid, true);
 
   // Jamula/SoftwareFactory checked-in policy works in raw object, JSON string, and pre-validated normalized forms
+  const formallyApprovedPr = makeEligiblePr({
+    reviews: [
+      ...makeEligiblePr().reviews,
+      {
+        id: 5091,
+        reviewerLogin: 'cyrusjamula',
+        reviewerIsBot: false,
+        state: 'APPROVED',
+        commitOid: HEAD_A,
+        body: 'Independent owner approval on exact head'
+      }
+    ]
+  });
   for (const policyInput of [checkedInRawPolicy, checkedInRawJson, parsedCheckedIn.policy]) {
-    const sfRes = evaluateAutomodePullRequests(makeInput([makeEligiblePr()], {policy: policyInput}));
+    const sfRes = evaluateAutomodePullRequests(makeInput([formallyApprovedPr], {policy: policyInput}));
     assert.equal(sfRes.active, true);
     assert.equal(sfRes.enqueue.length, 1);
     assert.equal(sfRes.decisions[0].reason, 'ELIGIBLE');
@@ -2329,7 +2363,7 @@ test('supports caller repository policy parameterization from .github/softwarefa
   const copilotExcludedRes = evaluateAutomodePullRequests(
     makeInput([makeEligiblePr()], {policy: sfNoCopilotReviewer})
   );
-  assert.equal(copilotExcludedRes.decisions[0].reason, 'INDEPENDENT_REVIEW_REQUIRED');
+  assert.equal(copilotExcludedRes.decisions[0].reason, 'FORMAL_HUMAN_APPROVAL_REQUIRED');
 
   const copilotExcludedActionable = evaluateAutomodePullRequests(
     makeInput([

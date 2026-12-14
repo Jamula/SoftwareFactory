@@ -1140,6 +1140,12 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
   chainWithPolicy.policy = sfPolicy;
   chainWithPolicy.stages.eventDelivery.repository = 'Jamula/SoftwareFactory';
   chainWithPolicy.stages.eventDelivery.baseBranch = 'main';
+  chainWithPolicy.stages.independentReview.authorIdentity = 'independent-author';
+  chainWithPolicy.stages.independentReview.reviewerIdentity = 'cyrusjamula';
+  chainWithPolicy.stages.independentReview.authorizedReviewers = [
+    'cyrusjamula',
+    'copilot-pull-request-reviewer[bot]'
+  ];
   chainWithPolicy.stages.independentReview.reviewState = 'APPROVED';
   assert.equal(verifyCausalProvenanceChain(chainWithPolicy).valid, true);
 
@@ -1460,6 +1466,24 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
   );
   assert.equal(
     validateRepositoryGatePolicy(factoryBillingClaim, {evidenceByRef: {'../escape.json': acceptedBillingReceipt}}).reason,
+    'INVALID_GATE_POLICY_OPTIONS'
+  );
+  const getterOptions = {};
+  let getterInvoked = false;
+  Object.defineProperty(getterOptions, 'expectedRepositoryId', {
+    enumerable: true,
+    get() {
+      getterInvoked = true;
+      throw new Error('options getter invoked');
+    }
+  });
+  assert.equal(
+    evaluatePolicyClaimEvidence(factoryBillingClaim, {[citedAuditRef]: acceptedBillingReceipt}, getterOptions).reason,
+    'INVALID_GATE_POLICY_OPTIONS'
+  );
+  assert.equal(getterInvoked, false);
+  assert.equal(
+    evaluatePolicyClaimEvidence(factoryBillingClaim, {[citedAuditRef]: acceptedBillingReceipt}, new Proxy({}, {})).reason,
     'INVALID_GATE_POLICY_OPTIONS'
   );
   const coreCited = {
