@@ -32,7 +32,7 @@ All fields and bounds are exact. The issue URL, number, open state, `owner-setti
 
 ## Live Chat Architecture Boundary (#202)
 
-The Board remains static and read-only. The current owner decisions are: Local Canvas identity; local GitHub Copilot only when availability is independently verified; no model call before included capacity and a `$0` hard stop are verified; human-confirmed writes require a separate approval; and ephemeral transcripts with public SoftwareFactory data only. These decisions are a design boundary, not provisioning or execution authorization. The Pages CSP permits no chat/provider proxy origin beyond the checked-in allowlist. Credentials, static token entry, `localStorage`, external hosting, provider calls, live writes, and spend remain disabled until separately approved and reviewed evidence exists.
+The Board remains static and read-only. Phase 1 adds only a disabled-by-default Local Canvas shell; the static Pages bundle emits no chat markup, request endpoint, provider origin, or credential path. Local Canvas can use an optional host-mediated GitHub Copilot adapter only when the host independently supplies fresh included-capacity and `$0` hard-stop receipts, while keeping the transcript in memory and limiting the session to read-only text plus same-repository review links. The Pages CSP is unchanged and permits no chat/provider proxy origin beyond the checked-in allowlist. Credentials, static token entry, `localStorage`, external hosting, provider calls, live writes, and spend remain disabled. Live Pages/provider hosting and any human-confirmed write capability remain separate owner gates requiring reviewed authorization.
 
 ## Local Build & Preview
 
