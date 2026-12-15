@@ -19,7 +19,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Workflow guide](workflows.md) | CI maintainers | Inventory of the current GitHub Actions / `gh-aw` workflows, `Default-Branch-Ruleset` `28054442`, and poison-safe CI caching |
+| [Workflow guide](workflows.md) | CI maintainers | Inventory of the current GitHub Actions / `gh-aw` workflows, solo-maintainer `Default-Branch-Ruleset` `28054442` (`0` native approvals; exact-head summary, checks, threads, coverage, no bypass, and Merge Queue retained), and poison-safe CI caching |
 | [GitHub Agentic Workflows (`gh-aw`) orchestration](gh-aw-orchestration.md) | Orchestration engineers | `github/gh-aw` (`v1.2.2+`) `.md` → `.lock.yml` SHA-256 verification, `safe-outputs`, and `refs/heads/work-queue` non-force git-ref CAS |
 | [GitHub-hosted Copilot pilot](github-hosted-copilot-pilot.md) | Operators / billing owners | `#105` provider-level `$0` overage hard-stops (`1 AI credit = $0.01`), native `copilot-swe-agent[bot]` / Cloud Automations smoke receipts |
 | [Cloud Agent admission gate and unified CLI](cloud-agent-admission.md) | Orchestration engineers | `#7` fail-closed non-estimated AI-credit admission gate, `#194` universal GitHub-native issue claim lock (`#209` `337d25c`), worker ladder (`1→12`), and unified `run.mjs` CLI |
@@ -51,7 +51,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, repo-context usage attribution vs. account-level `$0` billing boundary, Live Board `#kpi-grid` cards (`#222`) & `stdio` / loopback HTTP MCP (`.vscode/mcp.json`, `#215`/`#221`), and offline vs. planned centralized Kaizen learning (`#213`/`#219`; `#205` live transport planned) |
+| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, source-checked reusable receipt/output fields (`#225`/`#226`), repo-context usage attribution vs. account-level `$0` billing boundary, Live Board `#kpi-grid` cards (`#222`) & `stdio` / loopback HTTP MCP (`.vscode/mcp.json`, `#215`/`#221`), and offline vs. planned centralized Kaizen learning (`#213`/`#219`; `#205` live transport planned) |
 | [Local development and observability](local-development.md) | Developers / operators | Aspire `17.0.0` AppHost (`apphost.cs`), loopback OTLP traces/metrics/logs, and zero-Python verification |
 | [Local Aspire synthetic smoke](aspire-synthetic-smoke.md) | Developers | Step-by-step local Aspire AppHost launch, `STOPPED` + `LOCAL_SDK_SHUTDOWN_COMPLETE` markers, and clean stop |
 | [Local telemetry acceptance](aspire-telemetry-acceptance.md) | Platform engineers | `#17` / `#118` Linux ZIP export, Windows HTTPS API readback, and `Run`-mode SQLite metric persistence verification |
@@ -71,7 +71,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (shipped vs. planned): portable `softwarefactory-onboard` package (`#212`), universal claim lock (`#209`), reusable workflows & reviewer allowlists (`#208`/`#220`), durable `"go"` gate, Live Board `#kpi-grid` (`#222`), and `1`-commit rollback |
+| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (shipped vs. planned): portable `softwarefactory-onboard` package (`#212`), universal claim lock (`#209`), reusable workflows & reviewer allowlists (`#208`/`#220`), policy-driven Automode (`#225`), optional callers/local MCP (`#226`), solo-maintainer owner-attested control-plane policy, durable `"go"` gate, Live Board `#kpi-grid` (`#222`), and `1`-commit rollback |
 | [Consumer onboarding reference](consumer-onboarding.md) | Repository owners / maintainers | `#13` 3-stage onboarding rubric (`Discovery <=5 min` → `Stage 1 Shadow PR <=15 min` → `Stage 2 @copilot Merge`), public/private matrix, and `M03` Spellbook / `M04` FamilyTree / `M05` FamilyHub pilot gates |
 | [Consumer adoption contract](consumer-adoption-contract.md) | Security / consumer leads | Version-1 onboarding package verification, dual 40-hex SHA pins (`consumer-shadow-tests.yml`), 6 shadow denials, and `1`-commit independent rollback |
 
