@@ -324,6 +324,19 @@ export function buildFactoryBoardChatEnvelope(
   ) {
     return null;
   }
+  if (
+    !milestones.every(
+      (milestone) =>
+        Number.isSafeInteger(milestone?.openIssues) &&
+        milestone.openIssues >= 0 &&
+        Number.isSafeInteger(milestone.closedIssues) &&
+        milestone.closedIssues >= 0 &&
+        Number.isSafeInteger(milestone.activePulls) &&
+        milestone.activePulls >= 0,
+    )
+  ) {
+    return null;
+  }
   const totals = safeChatTotals(rawTotals);
   if (!totals) return null;
   const project = (items, pick, cap) => {
@@ -342,14 +355,7 @@ export function buildFactoryBoardChatEnvelope(
     milestones,
     (milestone) => {
       const title = publicChatText(milestone?.title);
-      const safeCounters =
-        Number.isSafeInteger(milestone?.openIssues) &&
-        milestone.openIssues >= 0 &&
-        Number.isSafeInteger(milestone.closedIssues) &&
-        milestone.closedIssues >= 0 &&
-        Number.isSafeInteger(milestone.activePulls) &&
-        milestone.activePulls >= 0;
-      return milestone && Number.isSafeInteger(milestone.number) && title && safeCounters
+      return milestone && Number.isSafeInteger(milestone.number) && title
         ? {
             number: milestone.number,
             title,
@@ -393,7 +399,7 @@ export function buildFactoryBoardChatEnvelope(
   if (
     rawBoundary !== null &&
     rawBoundary !== undefined &&
-    (typeof rawBoundary !== "string" || Number.isNaN(parseStrictIsoMs(rawBoundary)))
+    (typeof rawBoundary !== "string" || !Number.isFinite(parseStrictIsoMs(rawBoundary)))
   ) {
     return null;
   }
@@ -7809,6 +7815,7 @@ export function initFactoryBoardClient(win) {
     let chatGeneration = 0;
     let renderedChatMessages = 0;
     let chatAbortController = null;
+    let chatStateReady = false;
     const chatEnabled = !isStaticPages &&
       doc.body.getAttribute("data-chat-enabled") === "true";
     const chatInput = el("chat-input");
@@ -7818,10 +7825,11 @@ export function initFactoryBoardClient(win) {
     const chatTranscript = el("chat-transcript");
     const setChatBusy = (busy) => {
       state.chatBusy = busy;
-      chatInput.disabled = busy || !chatEnabled;
+      chatInput.disabled = busy || !chatEnabled || !chatStateReady;
       chatSubmit.disabled =
         busy ||
         !chatEnabled ||
+        !chatStateReady ||
         state.chatTurnCount >= FACTORY_BOARD_CHAT_LIMITS.maxTurns;
       chatClear.disabled = busy || state.chatMessages.length === 0;
     };
@@ -7888,7 +7896,7 @@ export function initFactoryBoardClient(win) {
     };
     chatForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (!chatEnabled || state.chatBusy) return;
+      if (!chatEnabled || !chatStateReady || state.chatBusy) return;
       const message = String(chatInput.value ?? "").trim();
       if (!validChatText(message, FACTORY_BOARD_CHAT_LIMITS.maxMessageChars)) {
         chatStatus.textContent =
@@ -7922,6 +7930,12 @@ export function initFactoryBoardClient(win) {
           state.chatTurnCount = payload.turnCount;
         }
         if (!response.ok) {
+          if (
+            payload.error === "CHAT_HOST_TIMEOUT" ||
+            payload.error === "CHAT_HOST_UNVERIFIED"
+          ) {
+            chatStateReady = false;
+          }
           chatStatus.textContent = payload.error
             ? `${payload.error}: ${payload.message ?? "Chat request was refused."}`
             : "CHAT_PROVIDER_UNAVAILABLE: Chat request was refused.";
@@ -7982,15 +7996,16 @@ export function initFactoryBoardClient(win) {
             payload.poisoned === false
           ) {
             state.chatTurnCount = payload.turnCount;
+            chatStateReady = true;
             chatStatus.textContent =
               payload.turnCount >= FACTORY_BOARD_CHAT_LIMITS.maxTurns
                 ? "CHAT_TURN_LIMIT: Close and reopen the Canvas for a new session."
                 : "Ready for read-only questions; fresh host-verified capacity is required.";
           } else if (payload?.poisoned === true) {
+            chatStateReady = false;
             chatStatus.textContent =
               "CHAT_HOST_UNVERIFIED: Close and reopen the Canvas before chatting.";
-            chatInput.disabled = true;
-            chatSubmit.disabled = true;
+            setChatBusy(false);
             return;
           } else {
             throw new Error("CHAT_STATE_INVALID");
@@ -7998,10 +8013,10 @@ export function initFactoryBoardClient(win) {
           setChatBusy(false);
         })
         .catch(() => {
+          chatStateReady = false;
           chatStatus.textContent =
             "CHAT_STATE_UNVERIFIED: Close and reopen the Canvas before chatting.";
-          chatInput.disabled = true;
-          chatSubmit.disabled = true;
+          setChatBusy(false);
         });
     }
   }
@@ -9532,11 +9547,7 @@ async function callBoundedChatHost(
   }
   const controller = new AbortController();
   const onAbort = () => controller.abort(externalSignal?.reason);
-  if (externalSignal?.aborted) {
-    controller.abort(externalSignal.reason);
-  } else {
-    externalSignal?.addEventListener("abort", onAbort, { once: true });
-  }
+  externalSignal?.addEventListener("abort", onAbort, { once: true });
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;
@@ -9584,13 +9595,14 @@ async function callBoundedChatHost(
   }
 }
 
-async function waitForChatSnapshot(snapshotPromise, { timeoutMs, externalSignal }) {
+async function waitForChatSnapshot(startRefresh, { timeoutMs, externalSignal }) {
   if (externalSignal?.aborted) {
     throw Object.assign(new Error("CHAT_REQUEST_CANCELLED"), {
       code: "CHAT_REQUEST_CANCELLED",
     });
   }
   let timer = null;
+  let abortHandler = null;
   const timeout = new Promise((resolve, reject) => {
     timer = setTimeout(() => {
       reject(
@@ -9602,21 +9614,29 @@ async function waitForChatSnapshot(snapshotPromise, { timeoutMs, externalSignal 
     timer.unref?.();
   });
   const abort = new Promise((resolve, reject) => {
-    externalSignal?.addEventListener(
-      "abort",
-      () =>
-        reject(
-          Object.assign(new Error("CHAT_REQUEST_CANCELLED"), {
-            code: "CHAT_REQUEST_CANCELLED",
-          }),
-        ),
-      { once: true },
-    );
+    abortHandler = () =>
+      reject(
+        Object.assign(new Error("CHAT_REQUEST_CANCELLED"), {
+          code: "CHAT_REQUEST_CANCELLED",
+        }),
+      );
+    externalSignal?.addEventListener("abort", abortHandler, { once: true });
+  });
+  const snapshotPromise = Promise.resolve().then(() => {
+    if (externalSignal?.aborted) {
+      throw Object.assign(new Error("CHAT_REQUEST_CANCELLED"), {
+        code: "CHAT_REQUEST_CANCELLED",
+      });
+    }
+    return startRefresh();
   });
   try {
     return await Promise.race([snapshotPromise, timeout, abort]);
   } finally {
     if (timer !== null) clearTimeout(timer);
+    if (abortHandler !== null) {
+      externalSignal?.removeEventListener("abort", abortHandler);
+    }
   }
 }
 
@@ -9968,19 +9988,6 @@ export async function startLoopbackBoardServer({
           });
           return;
         }
-        const hostAcquire = hostCoordinator.tryAcquire();
-        if (!hostAcquire.ok) {
-          sendJson(res, hostAcquire.reason === "CHAT_BUSY" ? 409 : 503, {
-            error: hostAcquire.reason,
-            message:
-              hostAcquire.reason === "CHAT_BUSY"
-                ? "The shared Local Canvas host adapter is already busy."
-                : "A shared host call failed; reopen the affected Canvas session.",
-            turnCount: chatTurnCount,
-            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
-          });
-          return;
-        }
         const precheck = evaluateFactoryBoardChatRequest(body, {
           enabled: true,
           evidence: null,
@@ -9996,13 +10003,28 @@ export async function startLoopbackBoardServer({
           });
           return;
         }
+        const hostAcquire = hostCoordinator.tryAcquire();
+        if (!hostAcquire.ok) {
+          sendJson(res, hostAcquire.reason === "CHAT_BUSY" ? 409 : 503, {
+            error: hostAcquire.reason,
+            message:
+              hostAcquire.reason === "CHAT_BUSY"
+                ? "The shared Local Canvas host adapter is already busy."
+                : "A shared host call failed; reopen the affected Canvas session.",
+            turnCount: chatTurnCount,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          });
+          return;
+        }
         chatInFlight = true;
         const requestController = new AbortController();
         const cancelRequest = () => requestController.abort(new Error("CHAT_REQUEST_CANCELLED"));
-        req.once("aborted", cancelRequest);
-        res.once("close", () => {
+        const cancelResponse = () => {
           if (!res.writableEnded) cancelRequest();
-        });
+        };
+        req.once("aborted", cancelRequest);
+        res.once("close", cancelResponse);
+        if (req.aborted || res.destroyed) cancelRequest();
         try {
           const requestedAtMs = Date.now();
           let evidence;
@@ -10052,7 +10074,7 @@ export async function startLoopbackBoardServer({
           if (!snapshot) {
             try {
               snapshot = (
-                await waitForChatSnapshot(poller.refresh(), {
+                await waitForChatSnapshot(() => poller.refresh(), {
                   timeoutMs: chatHostTimeoutMs,
                   externalSignal: requestController.signal,
                 })
@@ -10155,6 +10177,7 @@ export async function startLoopbackBoardServer({
           });
         } finally {
           req.removeListener("aborted", cancelRequest);
+          res.removeListener("close", cancelResponse);
           chatInFlight = false;
           if (!hostCoordinator.state().poisoned) {
             hostCoordinator.release();
@@ -10253,6 +10276,7 @@ export function createBoardInstanceManager({
   startServer = startLoopbackBoardServer,
   chatTransport,
   chatBudgetProvider,
+  chatHostTimeoutMs = DEFAULT_CHAT_HOST_TIMEOUT_MS,
   timers,
   onLog,
   observe = noopObserve,
@@ -10310,6 +10334,7 @@ export function createBoardInstanceManager({
               chatTransport,
               chatBudgetProvider,
               chatHostCoordinator,
+              chatHostTimeoutMs,
               timers,
               onLog,
               observe,

@@ -8,6 +8,7 @@ import {
   FACTORY_BOARD_CHAT_LIMITS,
   buildFactoryBoardChatEnvelope,
   buildFactoryBoardSnapshot,
+  createBoardInstanceManager,
   evaluateFactoryBoardChatRequest,
   initFactoryBoardClient,
   renderBoardHtml,
@@ -369,6 +370,47 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
   const malformedTotals = structuredClone(snapshot);
   malformedTotals.totals.issuesOpen = "1";
   assert.equal(buildFactoryBoardChatEnvelope(requestValue, malformedTotals, nowMs), null);
+  for (const field of ["openIssues", "closedIssues", "activePulls"]) {
+    const malformedCounter = structuredClone(snapshot);
+    malformedCounter.milestones[0][field] = ["secret"];
+    assert.equal(
+      buildFactoryBoardChatEnvelope(requestValue, malformedCounter, nowMs),
+      null,
+      field,
+    );
+  }
+  const invalidBoundary = structuredClone(snapshot);
+  invalidBoundary.mergedHistoryBoundaryAt = "private-secret";
+  assert.equal(buildFactoryBoardChatEnvelope(requestValue, invalidBoundary, nowMs), null);
+  const impossibleBoundary = structuredClone(snapshot);
+  impossibleBoundary.mergedHistoryBoundaryAt = "2026-02-30T00:00:00Z";
+  assert.equal(
+    buildFactoryBoardChatEnvelope(requestValue, impossibleBoundary, nowMs),
+    null,
+  );
+  const invalidProjectedRow = structuredClone(snapshot);
+  invalidProjectedRow.openPulls[0].number = null;
+  const omittedEnvelope = buildFactoryBoardChatEnvelope(
+    requestValue,
+    invalidProjectedRow,
+    nowMs,
+  );
+  assert.equal(omittedEnvelope.untrustedPublicContext.openPulls.length, 0);
+  assert.equal(omittedEnvelope.untrustedPublicContext.completeness.omitted.openPulls, 1);
+  const invalidMergedRow = structuredClone(snapshot);
+  invalidMergedRow.mergedPulls = [
+    { number: null, title: "Rejected merged row", mergedAt: new Date(nowMs).toISOString() },
+  ];
+  const mergedOmissions = buildFactoryBoardChatEnvelope(
+    requestValue,
+    invalidMergedRow,
+    nowMs,
+  );
+  assert.equal(mergedOmissions.untrustedPublicContext.mergedPulls.length, 0);
+  assert.equal(
+    mergedOmissions.untrustedPublicContext.completeness.omitted.mergedPulls,
+    1,
+  );
 
   const invalidFreshness = Proxy.revocable({}, {});
   invalidFreshness.revoke();
@@ -487,6 +529,29 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     }),
     null,
   );
+  const revokedLinks = Proxy.revocable([], {});
+  revokedLinks.revoke();
+  assert.equal(
+    validateFactoryBoardChatResponse({
+      answer: "Read only.",
+      suggestedLinks: revokedLinks.proxy,
+    }),
+    null,
+  );
+  const revokedBudget = Proxy.revocable(evidenceAt(nowMs).budgetReceipt, {});
+  revokedBudget.revoke();
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), {
+      enabled: true,
+      evidence: {
+        budgetReceipt: revokedBudget.proxy,
+        hardStopReceipt: evidenceAt(nowMs).hardStopReceipt,
+      },
+      nowMs,
+      turnNumber: 1,
+    }).reason,
+    "BUDGET_UNVERIFIED",
+  );
 });
 
 test("one host-mediated request runs at a time and turns remain bounded", async () => {
@@ -551,6 +616,105 @@ test("one host-mediated request runs at a time and turns remain bounded", async 
   }
 });
 
+test("Canvas instances share one adapter lock and poisoned host state", async () => {
+  let release;
+  let entered;
+  const enteredCall = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const blockingCall = new Promise((resolve) => {
+    release = resolve;
+  });
+  const manager = createBoardInstanceManager({
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: async () => {
+      entered();
+      await blockingCall;
+      return { answer: "Shared adapter.", suggestedLinks: [] };
+    },
+  });
+  try {
+    const firstOpen = await manager.openInstance({ instanceId: "shared-a" });
+    const secondOpen = await manager.openInstance({ instanceId: "shared-b" });
+    const tokenFor = async (url) => {
+      const html = await (await fetch(url)).text();
+      return /data-board-token="([a-f0-9]+)"/.exec(html)[1];
+    };
+    const firstToken = await tokenFor(firstOpen.url);
+    const secondToken = await tokenFor(secondOpen.url);
+    const first = fetch(`${firstOpen.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": firstToken,
+      },
+      body: JSON.stringify(validRequest("First Canvas.")),
+    });
+    await enteredCall;
+    const second = await fetch(`${secondOpen.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": secondToken,
+      },
+      body: JSON.stringify(validRequest("Second Canvas.")),
+    });
+    assert.equal(second.status, 409);
+    assert.equal((await second.json()).error, "CHAT_BUSY");
+    release();
+    assert.equal((await first).status, 200);
+  } finally {
+    release();
+    await manager.closeAll();
+  }
+
+  let timedOutSettled = false;
+  const poisonManager = createBoardInstanceManager({
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: () => new Promise((resolve) => {
+      setTimeout(() => {
+        timedOutSettled = true;
+        resolve({ answer: "Late result.", suggestedLinks: [] });
+      }, 80);
+    }),
+    chatHostTimeoutMs: 10,
+  });
+  try {
+    const open = await poisonManager.openInstance({ instanceId: "poison-a" });
+    const html = await (await fetch(open.url)).text();
+    const token = /data-board-token="([a-f0-9]+)"/.exec(html)[1];
+    const timedOut = await fetch(`${open.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": token,
+      },
+      body: JSON.stringify(validRequest()),
+    });
+    assert.equal(timedOut.status, 502);
+    assert.equal((await timedOut.json()).error, "CHAT_HOST_TIMEOUT");
+    const reopened = await poisonManager.openInstance({ instanceId: "poison-b" });
+    const reopenedHtml = await (await fetch(reopened.url)).text();
+    const reopenedToken = /data-board-token="([a-f0-9]+)"/.exec(reopenedHtml)[1];
+    const retry = await fetch(`${reopened.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": reopenedToken,
+      },
+      body: JSON.stringify(validRequest("Must not retry.")),
+    });
+    assert.equal(retry.status, 503);
+    assert.equal((await retry.json()).error, "CHAT_HOST_UNVERIFIED");
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    assert.equal(timedOutSettled, true);
+  } finally {
+    await poisonManager.closeAll();
+  }
+});
+
 test("server chat payload, identity, timeout, and failure paths fail closed", async () => {
   let budgetCalls = 0;
   let transportCalls = 0;
@@ -593,6 +757,7 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     });
     assert.equal(wrongRepo.status, 403);
     assert.equal((await wrongRepo.json()).error, "REPOSITORY_UNVERIFIED");
+    assert.equal((await postChat(wrongBody.server)).status, 200);
   } finally {
     await wrongBody.server.close();
   }
@@ -614,7 +779,13 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatTransport: ({ signal }) => {
       timedOutTransportSignal = signal;
-      return new Promise(() => {});
+      return new Promise((resolve) => {
+        signal.addEventListener(
+          "abort",
+          () => resolve({ answer: "Late timeout result.", suggestedLinks: [] }),
+          { once: true },
+        );
+      });
     },
     chatHostTimeoutMs: 20,
   });
@@ -744,6 +915,52 @@ test("server revalidates receipts after snapshot work and rejects invalid host c
   }
 });
 
+test("cold snapshot waits are bounded by cancellation and do not invoke the adapter", async () => {
+  let transportCalls = 0;
+  let markBudgetEntered;
+  const budgetEntered = new Promise((resolve) => {
+    markBudgetEntered = resolve;
+  });
+  const neverRefreshes = new Promise(() => {});
+  const server = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => neverRefreshes,
+    chatBudgetProvider: ({ nowMs }) => {
+      markBudgetEntered();
+      return evidenceAt(nowMs);
+    },
+    chatTransport: async () => {
+      transportCalls += 1;
+      return { answer: "Must not run.", suggestedLinks: [] };
+    },
+    chatHostTimeoutMs: 20,
+  });
+  try {
+    const timedOut = await postChat(server);
+    assert.equal(timedOut.status, 503);
+    assert.equal((await timedOut.json()).error, "CHAT_CONTEXT_UNVERIFIED");
+    assert.equal(transportCalls, 0);
+
+    const controller = new AbortController();
+    const cancelled = fetch(`${server.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": server.boardToken,
+      },
+      body: JSON.stringify(validRequest("Cancel cold refresh.")),
+      signal: controller.signal,
+    });
+    await budgetEntered;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+    await assert.rejects(cancelled);
+    assert.equal(transportCalls, 0);
+  } finally {
+    await server.close();
+  }
+});
+
 test("chat failures do not persist or export prompts and the client clears on page exit", async () => {
   const uniquePrompt = "unique ephemeral question 202";
   const logs = [];
@@ -825,6 +1042,8 @@ test("browser chat shell handles a verified host response", async () => {
           : null;
   let throwChat = false;
   let initialChatTurn = 0;
+  let initialPoisoned = false;
+  let stateMalformed = false;
   let stateFetchFailure = false;
   let chatResult = {
     ok: true,
@@ -859,11 +1078,14 @@ test("browser chat shell handles a verified host response", async () => {
         if (stateFetchFailure) throw new Error("state unavailable");
         return {
           ok: true,
-          json: async () => ({
-            turnCount: initialChatTurn,
-            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
-            poisoned: false,
-          }),
+          json: async () =>
+            stateMalformed
+              ? { turnCount: -1 }
+              : {
+                  turnCount: initialChatTurn,
+                  maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+                  poisoned: initialPoisoned,
+                },
         };
       }
       if (throwChat) throw new Error("host failed");
@@ -881,6 +1103,9 @@ test("browser chat shell handles a verified host response", async () => {
   const input = getNode("chat-input");
   const form = getNode("chat-form");
   const status = getNode("chat-status");
+  assert.match(status.textContent, /Ready for read-only questions/);
+  assert.equal(input.disabled, false);
+  assert.equal(getNode("chat-submit").disabled, false);
 
   input.value = "   ";
   await form.trigger("submit");
@@ -924,6 +1149,19 @@ test("browser chat shell handles a verified host response", async () => {
   assert.match(status.textContent, /CHAT_PROVIDER_UNAVAILABLE/);
 
   throwChat = false;
+  chatResult = {
+    ok: false,
+    payload: { error: "BUDGET_UNVERIFIED", message: "Refused.", turnCount: 1 },
+  };
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    input.value = `Bounded refusal ${attempt}.`;
+    await form.trigger("submit");
+  }
+  assert.equal(
+    client.state.chatMessages.length,
+    FACTORY_BOARD_CHAT_LIMITS.maxRetainedMessages,
+  );
+
   client.state.chatTurnCount = FACTORY_BOARD_CHAT_LIMITS.maxTurns;
   input.value = "One too many.";
   await form.trigger("submit");
@@ -942,10 +1180,42 @@ test("browser chat shell handles a verified host response", async () => {
   assert.equal(exhaustedClient.state.chatTurnCount, FACTORY_BOARD_CHAT_LIMITS.maxTurns);
   assert.match(status.textContent, /CHAT_TURN_LIMIT/);
 
+  initialChatTurn = 0;
+  initialPoisoned = true;
+  initFactoryBoardClient(win);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(status.textContent, /CHAT_HOST_UNVERIFIED/);
+  assert.equal(input.disabled, true);
+  assert.equal(getNode("chat-submit").disabled, true);
+
+  initialPoisoned = false;
+  stateMalformed = true;
+  initFactoryBoardClient(win);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(status.textContent, /CHAT_STATE_UNVERIFIED/);
+
   stateFetchFailure = true;
   initFactoryBoardClient(win);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.match(status.textContent, /CHAT_STATE_UNVERIFIED/);
+  assert.equal(input.disabled, true);
+  assert.equal(getNode("chat-submit").disabled, true);
+
+  stateFetchFailure = false;
+  stateMalformed = false;
+  chatResult = {
+    ok: false,
+    payload: {
+      error: "CHAT_HOST_TIMEOUT",
+      message: "Adapter timed out.",
+      turnCount: 1,
+    },
+  };
+  initFactoryBoardClient(win);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  input.value = "Timeout followed by a readiness refusal.";
+  await form.trigger("submit");
+  assert.match(status.textContent, /CHAT_HOST_TIMEOUT/);
   assert.equal(input.disabled, true);
   assert.equal(getNode("chat-submit").disabled, true);
 });
