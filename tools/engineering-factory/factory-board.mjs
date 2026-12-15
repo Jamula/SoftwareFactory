@@ -113,7 +113,7 @@ function validChatText(value, maxLength) {
     typeof value === "string" &&
     value.trim().length > 0 &&
     value.length <= maxLength &&
-    !RECEIPT_SECRET_PATTERN.test(value) &&
+    !CHAT_SECRET_PATTERN.test(value) &&
     !/[\0-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)
   );
 }
@@ -1061,6 +1061,19 @@ const RECEIPT_SECRET_PATTERN = new RegExp(
     "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}|" +
     "-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|" +
     "bearer\\s+[A-Za-z0-9._~+/=-]{8,}",
+  "i",
+);
+
+const CHAT_SECRET_PATTERN = new RegExp(
+  "gh[pousr]_[A-Za-z0-9_]{16,}|" +
+    "github_pat_[A-Za-z0-9_]{16,}|" +
+    "glpat-[A-Za-z0-9_-]{12,}|" +
+    "sk-(?:proj-|ant-|live-|test-)[A-Za-z0-9_-]{16,}|" +
+    "xox[baprs]-[A-Za-z0-9-]{10,}|" +
+    "AKIA[0-9A-Z]{16}|" +
+    "AIza[0-9A-Za-z_-]{20,}|" +
+    "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}|" +
+    "-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----",
   "i",
 );
 
@@ -6705,6 +6718,7 @@ const CLIENT_KPI_PRELUDE = [
   `const REPO_SLUG_PATTERN = ${REPO_SLUG_PATTERN.toString()};`,
   `const ISO_TZ_TIMESTAMP_PATTERN = ${ISO_TZ_TIMESTAMP_PATTERN.toString()};`,
   `const RECEIPT_SECRET_PATTERN = ${RECEIPT_SECRET_PATTERN.toString()};`,
+  `const CHAT_SECRET_PATTERN = ${CHAT_SECRET_PATTERN.toString()};`,
   `const FORBIDDEN_RECEIPT_PRIVACY_KEYS = new Set(${JSON.stringify([...FORBIDDEN_RECEIPT_PRIVACY_KEYS])});`,
   parseStrictIsoMs.toString(),
   readOwnPlainProp.toString(),
@@ -9881,7 +9895,10 @@ async function callBoundedChatHost(
     }
     return result;
   } catch (error) {
-    operation.finally(onUnderlyingSettle ?? (() => {})).catch(() => {});
+    operation.then(
+      (value) => onUnderlyingSettle?.(value, null),
+      (operationError) => onUnderlyingSettle?.(null, operationError),
+    ).catch(() => {});
     if (timedOut) {
       throw Object.assign(new Error("CHAT_HOST_TIMEOUT"), { code: "CHAT_HOST_TIMEOUT" });
     }
@@ -10431,8 +10448,11 @@ export async function startLoopbackBoardServer({
               {
                 timeoutMs: chatHostTimeoutMs,
                 externalSignal: requestController.signal,
-                onUnderlyingSettle: () =>
-                  hostCoordinator.release(hostAcquire.token),
+                onUnderlyingSettle: (lateReservation) => {
+                  const late = readChatQuotaReservation(lateReservation);
+                  late?.release();
+                  hostCoordinator.release(hostAcquire.token);
+                },
               },
             );
           } catch (error) {
@@ -10511,10 +10531,58 @@ export async function startLoopbackBoardServer({
             });
             return;
           }
+          try {
+            await callBoundedChatHost(
+              (args) => budgetReservation.commit(args),
+              {
+                authorityId: quotaAuthority.authorityId,
+              },
+              {
+                timeoutMs: chatHostTimeoutMs,
+                externalSignal: requestController.signal,
+                onUnderlyingSettle: () => {
+                  budgetReservation.release();
+                  hostCoordinator.release(hostAcquire.token);
+                },
+              },
+            );
+          } catch (error) {
+            chatHostPoisoned =
+              error?.code === "CHAT_HOST_TIMEOUT" ||
+              error?.code === "CHAT_HOST_CANCELLED";
+            if (chatHostPoisoned) {
+              hostCoordinator.poison(hostAcquire.token);
+              budgetReservation.poison();
+              releaseAfterUnderlyingSettle = true;
+            }
+            sendJson(res, 503, {
+              error: "BUDGET_UNVERIFIED",
+              message:
+                "The authoritative quota commitment did not complete successfully.",
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+            });
+            return;
+          }
+          const committedCheck = evaluateFactoryBoardChatRequest(body, {
+            enabled: true,
+            evidence,
+            nowMs: now(),
+            turnNumber: chatTurnCount + 1,
+            quotaAuthorityId: quotaAuthority.authorityId,
+          });
+          if (!committedCheck.ok) {
+            sendJson(res, committedCheck.statusCode, {
+              error: committedCheck.reason,
+              message: committedCheck.message,
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+            });
+            return;
+          }
           chatTurnCount += 1;
           let rawResponse;
           try {
-            budgetReservation.commit();
             rawResponse = await callBoundedChatHost(
               chatTransport,
               envelope,
@@ -10577,7 +10645,9 @@ export async function startLoopbackBoardServer({
           res.removeListener("close", cancelResponse);
           chatContextInFlight = false;
           chatInFlight = false;
-          budgetReservation?.release();
+          if (!releaseAfterUnderlyingSettle) {
+            budgetReservation?.release();
+          }
           if (!releaseAfterUnderlyingSettle) {
             hostCoordinator.release(hostAcquire.token);
           }

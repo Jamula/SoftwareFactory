@@ -94,12 +94,19 @@ function snapshotAt(nowMs) {
   );
 }
 
-function createTestQuotaAuthority(authorityId = "test-quota-authority") {
+function createTestQuotaAuthority(
+  authorityId = "test-quota-authority",
+  {
+    commit: commitImpl = () => {},
+    reserveDelay = null,
+  } = {},
+) {
   const reservations = new Map();
   return Object.freeze({
     authorityId,
     crossProcessExclusive: true,
     async reserve({ receipt, nowMs }) {
+      if (reserveDelay) await reserveDelay();
       const key = `${receipt.provider}\0${receipt.repositoryId}`;
       const available =
         receipt.remainingIncludedCalls - receipt.reservedIncludedCalls;
@@ -145,7 +152,8 @@ function createTestQuotaAuthority(authorityId = "test-quota-authority") {
       let committed = false;
       let released = false;
       return Object.freeze({
-        commit() {
+        async commit() {
+          await commitImpl();
           if (!released) committed = true;
         },
         poison() {},
@@ -164,6 +172,10 @@ function createTestQuotaAuthority(authorityId = "test-quota-authority") {
 
 async function openChatServer(options = {}) {
   const nowMs = Date.now();
+  const quotaAuthority =
+    options.chatQuotaAuthority ?? createTestQuotaAuthority();
+  const budgetProvider =
+    options.chatBudgetProvider ?? (({ nowMs }) => evidenceAt(nowMs));
   const server = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(nowMs),
@@ -178,10 +190,12 @@ async function openChatServer(options = {}) {
           },
         ],
       })),
-    chatBudgetProvider:
-      options.chatBudgetProvider ?? (({ nowMs }) => evidenceAt(nowMs)),
-    chatQuotaAuthority:
-      options.chatQuotaAuthority ?? createTestQuotaAuthority(),
+    chatBudgetProvider: async (args) => {
+      const evidence = await budgetProvider(args);
+      evidence.budgetReceipt.quotaAuthorityId = quotaAuthority.authorityId;
+      return evidence;
+    },
+    chatQuotaAuthority: quotaAuthority,
     intervalSeconds: 300,
   });
   return { server, nowMs };
@@ -876,13 +890,27 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     }),
     null,
   );
-  const secretLike = ["sk", "-", "1234567890123456"].join("");
+  const secretLike = ["sk", "-live-", "1234567890123456"].join("");
   assert.equal(
     validateFactoryBoardChatResponse({
       answer: `secret ${secretLike}`,
       suggestedLinks: [],
     }),
     null,
+  );
+  const benignAnswer = validateFactoryBoardChatResponse({
+    answer:
+      "Use bearer authentication to inspect the task-dependency-graph before reserving work.",
+    suggestedLinks: [],
+  });
+  assert.equal(benignAnswer?.answer.includes("bearer authentication"), true);
+  assert.equal(
+    buildFactoryBoardChatEnvelope(
+      validRequest("Explain bearer authentication and task-dependency-graph."),
+      snapshot,
+      nowMs,
+    )?.userMessage.includes("task-dependency-graph"),
+    true,
   );
   const iteratorLinks = [];
   iteratorLinks[Symbol.iterator] = function* () {
@@ -1332,6 +1360,123 @@ test("shared poison clears when aborted adapter ownership settles", async () => 
   } finally {
     await manager.closeAll();
     await server.close();
+  }
+});
+
+test("authoritative quota commit is awaited before transport and late settlement releases ownership", async () => {
+  let transportCalls = 0;
+  const rejectedAuthority = createTestQuotaAuthority("commit-rejected", {
+    commit: async () => {
+      throw new Error("commit failed");
+    },
+  });
+  const rejected = await openChatServer({
+    chatQuotaAuthority: rejectedAuthority,
+    chatTransport: async () => {
+      transportCalls += 1;
+      return { answer: "Must not run.", suggestedLinks: [] };
+    },
+  });
+  try {
+    const response = await postChat(rejected.server);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error, "BUDGET_UNVERIFIED");
+    assert.equal(transportCalls, 0);
+  } finally {
+    await rejected.server.close();
+  }
+
+  let releaseCommit;
+  const commitGate = new Promise((resolve) => {
+    releaseCommit = resolve;
+  });
+  const lateAuthority = createTestQuotaAuthority("commit-late", {
+    commit: () => commitGate,
+  });
+  const sharedTransport = async () => ({ answer: "Committed.", suggestedLinks: [] });
+  const sharedBudget = ({ nowMs }) => {
+    const evidence = evidenceAt(nowMs);
+    evidence.budgetReceipt.quotaAuthorityId = "commit-late";
+    return evidence;
+  };
+  const first = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatQuotaAuthority: lateAuthority,
+    chatBudgetProvider: sharedBudget,
+    chatTransport: sharedTransport,
+    chatHostTimeoutMs: 10,
+  });
+  const second = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatQuotaAuthority: lateAuthority,
+    chatBudgetProvider: sharedBudget,
+    chatTransport: sharedTransport,
+    chatHostTimeoutMs: 10,
+  });
+  try {
+    const timedOut = await postChat(first);
+    assert.equal(timedOut.status, 503);
+    assert.equal((await timedOut.json()).error, "BUDGET_UNVERIFIED");
+    const stillOwned = await postChat(second);
+    assert.equal(stillOwned.status, 503);
+    assert.equal((await stillOwned.json()).error, "CHAT_HOST_UNVERIFIED");
+    releaseCommit();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const state = await (
+      await fetch(`${second.url}api/chat/state`, {
+        headers: { "X-Factory-Board-Token": second.boardToken },
+      })
+    ).json();
+    assert.equal(state.poisoned, false);
+  } finally {
+    releaseCommit();
+    await Promise.all([first.close(), second.close()]);
+  }
+});
+
+test("late authoritative reserve results are released after cancellation", async () => {
+  let releaseReserve;
+  const reserveGate = new Promise((resolve) => {
+    releaseReserve = resolve;
+  });
+  const sharedAuthority = createTestQuotaAuthority("late-reserve", {
+    reserveDelay: () => reserveGate,
+  });
+  const sharedBudget = ({ nowMs }) => {
+    const evidence = evidenceAt(nowMs);
+    evidence.budgetReceipt.quotaAuthorityId = "late-reserve";
+    return evidence;
+  };
+  const sharedTransport = async () => ({ answer: "Reserved.", suggestedLinks: [] });
+  const first = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatQuotaAuthority: sharedAuthority,
+    chatBudgetProvider: sharedBudget,
+    chatTransport: sharedTransport,
+    chatHostTimeoutMs: 10,
+  });
+  const second = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatQuotaAuthority: sharedAuthority,
+    chatBudgetProvider: sharedBudget,
+    chatTransport: sharedTransport,
+    chatHostTimeoutMs: 10,
+  });
+  try {
+    const timedOut = await postChat(first);
+    assert.equal(timedOut.status, 503);
+    assert.equal((await timedOut.json()).error, "BUDGET_UNVERIFIED");
+    releaseReserve();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const recovered = await postChat(second);
+    assert.equal(recovered.status, 200);
+  } finally {
+    releaseReserve();
+    await Promise.all([first.close(), second.close()]);
   }
 });
 
