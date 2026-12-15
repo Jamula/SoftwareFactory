@@ -172,11 +172,13 @@ while strictly isolating `sourceKind: "historical-proxy"` from
 
 `verifyConsumerTelemetryConsent`, `verifyAndQuarantineConsumerReceipts`, and
 `aggregateCrossConsumerFactoryLearning` in `tools/engineering-factory/optimistic-improver.mjs`
-provide the offline, deterministic, fail-closed validation and cumulative learning
+provide default-off, offline, deterministic, fail-closed validation and cumulative learning
 evaluators for [#205](https://github.com/Jamula/SoftwareFactory/issues/205) (`shadow: true`,
-`readOnly: true`, `liveExport: false`, `transportStatus: "OFFLINE_SYNTHETIC_ONLY"`):
-Every emitted receipt, ingestion, repository-summary, aggregate, and advisory-proposal
-result carries `provenanceAuthentication.status: "NOT_AUTHENTICATED"` with
+`readOnly: true`, `liveExport: false`, `transportStatus: "OFFLINE_SYNTHETIC_ONLY"`).
+They do not provision or use a GitHub App, credentials, live workflow, external collector,
+provider call, telemetry export, or paid service, and do not activate a consumer or mutate
+policy. Every normalized receipt, ingestion, repository summary, aggregate, and advisory
+proposal carries `provenanceAuthentication.status: "NOT_AUTHENTICATED"` with
 `validationScope: "OFFLINE_FIELD_CONSISTENCY_ONLY"` and `authenticated`,
 `artifactProvenanceAuthenticated`, and `runnerProvenanceAuthenticated` all `false`.
 The evaluators validate only caller-supplied serialized fields and their internal
@@ -186,19 +188,26 @@ default-branch consent.
 
 - **Default-off, 1-commit-revocable consent (`verifyConsumerTelemetryConsent`):** Validates
   each repository's optional `telemetryLearning` declaration (`CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION = 1`)
-  from `policySource === "trusted-default-branch"` (rejecting PR-head or fork refs with
-  `UNTRUSTED_CONSENT_SOURCE` and rejecting all-zero 40-hex `policyCommitSha` placeholders as
-  `INVALID_CONSENT_CONTEXT`). Omitted or disabled consent evaluates as default-off
+  only when the asserted context is `policySource === "trusted-default-branch"`; this is a
+  field check, not trusted-host authentication. It also binds the repository numeric ID and
+  slug, including the reserved `Jamula/SoftwareFactory` ID/slug pair, and rejects PR-head/fork
+  refs with `UNTRUSTED_CONSENT_SOURCE` and all-zero 40-hex `policyCommitSha` placeholders with
+  `INVALID_CONSENT_CONTEXT`. Omitted or disabled learning consent is default-off
   (`CONSENT_DEFAULT_OFF`, or `SEPARATE_TELEMETRY_CONSENT_REQUIRED` when autonomous delivery
-  is authorized separately); flipping `enabled: false` or `revoked: true` on `defaultBranch`
-  revokes ingestion in one commit (`CONSENT_REVOKED`) without affecting local workflows.
+  is separately authorized): delivery authorization never implies telemetry or learning
+  consent. A repository owner's default-branch commit setting `enabled: false`,
+  `revoked: true`, or removing `telemetryLearning` is the one-commit opt-out
+  (`CONSENT_REVOKED` or default-off) without changing local workflows.
 - **Fail-closed receipt verification, privacy guard, & quarantine (`verifyAndQuarantineConsumerReceipts`):**
-  Validates `CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1` envelopes against registered
-  consumer identity, trusted per-consumer `requiredCoverage` floors (`CONSUMER_COVERAGE_GATE_WEAKENED`
-  if a receipt attempts to lower the consumer's policy coverage gate), `consentBinding.policyCommitSha`,
-  freshness/retention (`maxAgeMs` and per-consumer `consent.retentionDays` `1..90` days),
-  non-zero 40-hex `trustedWorkflowShas`, `pinnedWorkflowSha`, and `headCommitSha` (rejecting
-  all-zero `0{40}` placeholders fail-closed), strict `provenance.runnerEnvironment === executionReceipt.source`
+  Validates `CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1` envelopes, exact known fields,
+  registered consumer identity, and trusted per-consumer `requiredCoverage` floors
+  (`CONSUMER_COVERAGE_GATE_WEAKENED` if a receipt attempts to lower the consumer's policy
+  coverage gate). It binds `consentBinding.policyCommitSha` and `defaultBranchRef`, then
+  rejects future-dated, over-`maxAgeMs`, or over-retention receipts; retention is
+  `consent.retentionDays` from `1..90` days. Non-zero 40-hex `trustedWorkflowShas`,
+  `pinnedWorkflowSha`, and `headCommitSha` must be present (all-zero `0{40}` placeholders
+  fail closed). It verifies strict
+  `provenance.runnerEnvironment === executionReceipt.source`
   and `evidenceClass` alignment (`github-hosted` for `verified-autonomous-outcome` and
   `historical-github-proxy`; `synthetic` for `synthetic-fixture`, rejecting any mismatch as
   `SOURCE_PROVENANCE_MISMATCH`), exact-head W3C `traceparent`, `telemetry.mjs` `receiptStageRows`,
@@ -221,35 +230,45 @@ default-branch consent.
   `null`). A `runnerEnvironment: "github-hosted"` declaration, non-zero 40-hex SHA, trusted
   workflow allowlist match, `exactHeadVerified: true`, and matching W3C trace fields establish
   only consistency among asserted receipt fields. They are not authenticated GitHub-hosted
-  evidence. The legacy `acceptedVerified` output name is retained for backward compatibility
-  and means "field-consistent, policy-allowed, and unquarantined offline"; it must never be
+  evidence. Receipts for an unregistered or identity-mismatched repository
+  (`UNAUTHORIZED_REPOSITORY`, `PROVENANCE_IDENTITY_MISMATCH`) cannot enter that consumer's
+  aggregate; cross-repository/fork identity, called-workflow identity, and consent-binding
+  failures are quarantined rather than synthesized or downgraded into local evidence.
+  The legacy `acceptedVerified` output name is retained for backward compatibility and
+  means "field-consistent, policy-allowed, and unquarantined offline"; it must never be
   interpreted as hosted authentication. Field-consistent records partition cleanly across
   `acceptedVerified` (`verified-autonomous-outcome`), `quarantinedSynthetic`
   (`synthetic-fixture`), and `quarantinedHistoricalProxy` (`historical-github-proxy`, aligned
   with `#195` `reusable-kpi-telemetry.yml`), while malformed, unconsented, revoked, stale, or
   caller-asserted authentication fields land in `quarantinedRejected`.
-- **Verified GitHub billing attribution & unknown preservation (`BILLING_ATTRIBUTION_SCOPES`):**
-  Reusable `workflow_call` Actions compute and artifact/cache storage execute in the caller
-  repository's context and carry `repository` attribution (billed to the caller repository's
-  owning account, never `Jamula/SoftwareFactory`), whereas Copilot Cloud Sandboxes (which can
-  span multiple same-owner repositories or zero repositories) and GitHub AI Credits (`1` credit
-  = `$0.01`, grouped by `date, model, username` in the AI usage report and allocated by user or
+- **Billing attribution & unknown preservation (`BILLING_ATTRIBUTION_SCOPES`):**
+  Caller-declared reusable-`workflow_call` Actions compute and artifact storage may carry
+  `repository` attribution (billed to the caller repository's owning account, never
+  `Jamula/SoftwareFactory`), whereas Copilot Cloud Sandboxes (which can span multiple
+  same-owner repositories or zero repositories) and GitHub AI Credits (`1` credit = `$0.01`,
+  grouped by `date, model, username` in the AI usage report and allocated by user or
   license-granting organization in Cost Centers without a native `repository` column) are
-  account/org-pooled unless backed by an explicit per-task meter receipt. Whenever
+  account/org-pooled unless backed by an explicit per-task meter receipt. These remain
+  caller assertions in offline validation, not verified billing facts. Whenever
   `cloudSandbox.attributionScope` or `aiCredits.attributionScope` is `"account"` or
   `"unverified"`, numeric per-repository usage/spend fields must remain `null`
   (`UNVERIFIED_ZERO_OR_ATTRIBUTION_FORBIDDEN` on fabricated zeros), repository-attributed AI-credit
   totals fail closed to `null` if accumulation exceeds `Number.MAX_SAFE_INTEGER` (never coercing
   overflow or pooled/unknown billing into a fabricated number or `0`), and `perRepository`
-  billing summaries are never summed across independent repositories or accounts.
+  billing summaries are never summed across independent repositories or accounts. Other
+  absent or partially measured coverage, gate, stage-duration, rework, or SLO inputs remain
+  `null`/`unknown` and cannot support an "all SLOs within target" conclusion.
 - **Cumulative advisory factory learning (`aggregateCrossConsumerFactoryLearning`):**
   Summarizes each consented repository independently before checking recurring bottlenecks across
   peers, counts only explicit `stage === "acceptance"`, `outcome === "eligible"`, and
-  `reason === "NONE"` verified-gate outcomes toward `acceptedOutcomeCount`,
-  withholds proposals (`INSUFFICIENT_CROSS_CONSUMER_COHORT`) until `>= 2` active consented
-  repositories (`MIN_CROSS_CONSUMER_REPOSITORIES`) and `>= 5` verified accepted outcomes
-  (`MIN_COHORT_ACCEPTED_OUTCOMES`) are present, requires bottlenecks to recur across `>= 2`
-  repositories so single-repo skew cannot trigger factory changes, returns
+  `reason === "NONE"` field-consistent, verified-gate outcomes toward `acceptedOutcomeCount`;
+  synthetic, historical-proxy, rejected, and other-repository records do not contribute.
+  It withholds proposals (`INSUFFICIENT_CROSS_CONSUMER_COHORT`) until the configured minimum
+  (never below `MIN_CROSS_CONSUMER_REPOSITORIES = 2`) active consented repositories have
+  unquarantined records and the aggregate reaches `>= 5` accepted outcomes
+  (`MIN_COHORT_ACCEPTED_OUTCOMES`); those five outcomes are a total cohort threshold, not
+  five per repository. It requires bottlenecks to recur across that configured repository
+  minimum so single-repo skew cannot trigger factory changes, returns
   `INSUFFICIENT_MEASURED_SLO_EVIDENCE` (`NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS`) rather than
   claiming `ALL_SLOS_WITHIN_TARGET` whenever CI/merge durations, rework, or coverage remain
   unmeasured (and `NO_RECURRING_CROSS_CONSUMER_BOTTLENECKS` when an isolated single-repository
@@ -261,9 +280,12 @@ default-branch consent.
 
 ### 5.1 Pull-Only Transport, Least-Privilege Permissions, Retention, & Operational Ownership (`liveExport: false`)
 
-Only offline in-memory evaluators and synthetic fixtures are currently active
-(`transportStatus: "OFFLINE_SYNTHETIC_ONLY"`, `liveExport: false`). Any future live
-cross-repository ingestion must satisfy the following contract before enablement:
+Only offline in-memory evaluators and fixtures are currently active
+(`transportStatus: "OFFLINE_SYNTHETIC_ONLY"`, `liveExport: false`). There is no live
+GitHub App, credential, cross-repository workflow, external hosting target, telemetry export,
+provider integration, paid resource, or activated consumer in this implementation. The
+requirements below are a default-off future gate, not a claim that any transport exists or
+is approved.
 
 Authenticated provenance is an independent future capability, not an implication of
 successful offline quarantine. A live ingester would have to obtain the artifact and
@@ -273,34 +295,39 @@ supported provenance attestation, and re-check live default-branch consent befor
 could claim authenticated provenance. The offline evaluator has none of that authority and
 therefore always emits the explicit unauthenticated status above.
 
-- **Pull-only GitHub-hosted Actions artifact transport:** Consumer repositories never push
-  telemetry to `Jamula/SoftwareFactory` and never hold cross-repository write tokens or shared
-  secrets. Consumer-owned workflows invoke SHA-pinned `reusable-kpi-telemetry.yml@<40-hex-sha>`
+- **Future pull-only GitHub-hosted Actions artifact transport:** If separately enabled,
+  consumer repositories must never push telemetry to `Jamula/SoftwareFactory` and must
+  never hold cross-repository write tokens or shared secrets. Consumer-owned workflows would
+  invoke SHA-pinned `reusable-kpi-telemetry.yml@<40-hex-sha>`
   with caller permissions `contents: read`, `actions: read`, `issues: read`,
-  `pull-requests: read`, and `checks: read`; the reusable workflow checks out with
-  `persist-credentials: false`. They run
-  in the caller repository's own GitHub-hosted runner context and emit sanitized `<= 64 KiB`
-  JSON receipt artifacts strictly to the consumer's own Actions storage.
-  `Jamula/SoftwareFactory` runs on supported GitHub-hosted Actions runners (never a personal
-  laptop, open chat, or always-on local process) to pull consumer artifacts only after
-  re-verifying live default-branch consent.
-- **Least-privilege GitHub App permissions (`sharedAdminToken: false`):** Live cross-repository
-  pulls require a dedicated, owner-approved, read-only GitHub App installed per opted-in consumer
-  repository with `sharedAdminToken: false` and minimal permissions: `contents: read` (to verify
+  `pull-requests: read`, and `checks: read`; the reusable workflow would check out with
+  `persist-credentials: false`. It would run in the caller repository's own GitHub-hosted
+  runner context and emit sanitized `<= 64 KiB` JSON receipt artifacts strictly to the
+  consumer's own Actions storage.
+  `Jamula/SoftwareFactory` would run on supported GitHub-hosted Actions runners (never a
+  personal laptop, open chat, always-on local process, or external collector) to pull
+  consumer artifacts only after re-verifying live default-branch consent.
+- **Future least-privilege permissions (`sharedAdminToken: false`):** If an owner selects
+  GitHub App transport, live cross-repository pulls would require a dedicated, separately
+  approved, read-only App installed per opted-in consumer with `sharedAdminToken: false` and
+  minimal permissions: `contents: read` (to verify
   `.github/softwarefactory-policy.json` on the consumer's default branch), `actions: read` (to
   download consumer workflow artifacts), and `metadata: read` (with optional `attestations: read`
   if artifact provenance attestations are enabled). No personal access tokens, shared admin
   tokens, or consumer `write` scopes are permitted.
 - **Retention (`maxAgeMs` & `consent.retentionDays`) and 1-commit revocation semantics:**
-  Consumer workflows cap Actions artifact retention at `retention-days <= consent.retentionDays`
-  (`1..90` days), and `verifyAndQuarantineConsumerReceipts` enforces both caller `maxAgeMs` and
+  Future consumer workflows must cap Actions artifact retention at
+  `retention-days <= consent.retentionDays` (`1..90` days).
+  `verifyAndQuarantineConsumerReceipts` independently enforces both caller `maxAgeMs` and
   per-consumer `consent.retentionDays` (`nowMs - observedAtMs <= Math.min(maxAgeMs,
-  retentionDays * 86_400_000)` and `observedAtMs <= nowMs`), quarantining expired or future-dated
-  receipts as `STALE_OR_FUTURE_RECEIPT`. Consent is revocable in one default-branch commit
-  (`enabled: false`, `revoked: true`, or removing `telemetryLearning`) or by uninstalling the
-  read-only GitHub App; because every pull re-verifies default-branch consent before downloading
-  artifacts, revocation halts ingestion immediately without disrupting local consumer workflows
-  and excludes revoked repository cohorts from aggregation.
+  retentionDays * 86_400_000)` and `observedAtMs <= nowMs`), quarantining expired or
+  future-dated receipts as `STALE_OR_FUTURE_RECEIPT`. The offline consent evaluator already
+  treats `enabled: false`, `revoked: true`, or omitted `telemetryLearning` as an immediate
+  default-branch opt-out. In any later pull design, each pull must re-read and verify that
+  current default-branch policy before downloading artifacts; revocation would then stop the
+  next ingestion without disrupting local consumer workflows, and the revoked repository
+  would be excluded from aggregation. Uninstalling a separately approved read-only App would
+  additionally remove its transport authority.
 - **Consumer vs. SoftwareFactory operational ownership:**
   - *Consumer repository owner:* Owns default-branch `.github/softwarefactory-policy.json`
     (opt-in/revocation, `allowedCategories`, `retentionDays`, and local coverage/security/review
@@ -313,18 +340,26 @@ therefore always emits the explicit unauthenticated status above.
     (`1471342715`, `directMainMutation: false`, `autoPolicyMutation: false`,
     `consumerPolicyMutation: false`).
 - **Explicit unmet blockers (`#205` stays open; `liveExport: false`):**
-  1. **Owner approval & credential provisioning:** Separate owner approval and provisioning for
-     the least-privilege read-only cross-repository GitHub App (`sharedAdminToken: false`;
+  1. **Consumer owner consent:** Each participating repository owner must separately authorize
+     current default-branch `telemetryLearning.enabled: true`, categories, retention, and coverage
+     floors; consumer activation is not implied by this implementation or by autonomous-delivery
+     consent.
+  2. **SoftwareFactory and consumer owner transport authorization:** SoftwareFactory owners
+     must separately approve registration and protected workflow use; each consumer owner must
+     separately approve App installation and artifact access. No App, credential, token, secret,
+     or cross-repository authorization exists today (`sharedAdminToken: false`;
      `repoScopedLiveAuthVerified` remains `false`).
-  2. **Protected workflow approval:** Separate owner approval before adding or enabling any live
-     scheduled or `workflow_dispatch` cross-repository ingestion workflow under protected
-     `.github/workflows/`.
-  3. **Billing hold (`#105`) & GitHub Billing platform limits:** Active `$0.00` overage hold
-     ([#105](https://github.com/Jamula/SoftwareFactory/issues/105)) and GitHub Billing's lack of
-     native per-repository AI-credit / multi-repo Cloud Sandbox columns (per-repository AI-credit
-     totals remain `null` unless backed by authoritative per-task meter receipts).
-  4. **Supported hosting & live consumer cohort:** Supported GitHub-hosted execution and live
-     default-branch `telemetryLearning.enabled: true` enrollment across `>= 2` consumer
-     repositories producing `>= 5` verified autonomous outcomes (no personal laptop or unapproved
-     paid collector hosting).
+  3. **Supported hosting and provenance:** A future live path requires supported GitHub-hosted
+     execution plus authenticated repository/run/artifact provenance and a protected
+     `.github/workflows/` owner approval. A personal laptop, open chat, always-on local process,
+     external collector, or provider call is not an accepted host or transport.
+  4. **Live cohort and policy gate evidence:** At least two independently consented consumers
+     and five authenticated autonomous accepted outcomes are required before a live cohort can
+     be claimed; all existing offline, synthetic, and historical-proxy evidence remains
+     quarantined from that claim.
+  5. **Budget and platform attribution:** The [#105](https://github.com/Jamula/SoftwareFactory/issues/105)
+     `$0.00` overage hard stop remains authoritative, and GitHub Billing lacks native
+     per-repository AI-credit / multi-repo Cloud Sandbox columns. Per-repository AI-credit
+     totals stay `null` unless backed by an authoritative per-task meter receipt; no paid
+     hosting, external service, or estimated-spend exception is permitted.
 

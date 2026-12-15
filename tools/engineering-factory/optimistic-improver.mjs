@@ -2134,7 +2134,9 @@ export function verifyConsumerTelemetryConsent(consent, context) {
       !positiveInt(consent.retentionDays) ||
       consent.retentionDays > 90 ||
       !denseDataArray(consent.allowedCategories, 8) ||
-      consent.allowedCategories.length === 0 ||
+      (consent.enabled &&
+        !(hasOwnEnumerableData(consent, 'revoked') && consent.revoked === true) &&
+        consent.allowedCategories.length === 0) ||
       !consent.allowedCategories.every(cat => consentCategorySet.has(cat)) ||
       new Set(consent.allowedCategories).size !== consent.allowedCategories.length ||
       (hasOwnEnumerableData(consent, 'revoked') && typeof consent.revoked !== 'boolean')) {
@@ -2209,11 +2211,15 @@ function validateBillingAttribution(billing) {
         actionsCompute.attributionScope !== 'unverified') ||
       (actionsCompute.billedEntityScope !== 'caller-owner-account' &&
         actionsCompute.billedEntityScope !== 'unknown') ||
+      (actionsCompute.attributionScope === 'repository') !==
+        (actionsCompute.billedEntityScope === 'caller-owner-account') ||
       !exactRecord(artifactStorage, ['attributionScope', 'billedEntityScope']) ||
       (artifactStorage.attributionScope !== 'repository' &&
         artifactStorage.attributionScope !== 'unverified') ||
       (artifactStorage.billedEntityScope !== 'caller-owner-account-pooled' &&
         artifactStorage.billedEntityScope !== 'unknown') ||
+      (artifactStorage.attributionScope === 'repository') !==
+        (artifactStorage.billedEntityScope === 'caller-owner-account-pooled') ||
       !exactRecord(cloudSandbox, ['attributionScope', 'sandboxSeconds']) ||
       !billingScopeSet.has(cloudSandbox.attributionScope) ||
       (cloudSandbox.sandboxSeconds !== null && !nonnegInt(cloudSandbox.sandboxSeconds)) ||
@@ -2819,11 +2825,14 @@ function summarizeConsentedRepository(repositoryId, records) {
     : coverageKnownCount > 0 && coverageKnownCount === records.length
       ? 'passed'
       : 'unknown';
+  const ciEvidenceComplete = records.length > 0 && ciDurations.length === records.length;
+  const mergeEvidenceComplete = records.length > 0 && mergeDurations.length === records.length;
+  const reworkEvidenceComplete = records.length > 0 && reworkMeasuredUnits === records.length;
   const sloEvidenceComplete =
     records.length > 0 &&
-    ciDurations.length === records.length &&
-    mergeDurations.length === records.length &&
-    reworkMeasuredUnits === records.length &&
+    ciEvidenceComplete &&
+    mergeEvidenceComplete &&
+    reworkEvidenceComplete &&
     coverageStatus === 'passed';
 
   const comparableDriftCount = comparableAbsRevisedDrifts.length;
@@ -2843,8 +2852,8 @@ function summarizeConsentedRepository(repositoryId, records) {
     provenanceAuthentication: OFFLINE_PROVENANCE_AUTHENTICATION,
     verifiedReceiptCount: records.length,
     acceptedOutcomeCount,
-    ciP50Ms: nearestRankPercentile(ciDurations, 0.5),
-    mergeP95Ms: nearestRankPercentile(mergeDurations, 0.95),
+    ciP50Ms: ciEvidenceComplete ? nearestRankPercentile(ciDurations, 0.5) : null,
+    mergeP95Ms: mergeEvidenceComplete ? nearestRankPercentile(mergeDurations, 0.95) : null,
     absForecastDriftP50Ms: nearestRankPercentile(comparableAbsRevisedDrifts, 0.5),
     forecastDrift: Object.freeze({
       acceptedObservationCount: acceptedDriftObservationCount,
@@ -2858,7 +2867,7 @@ function summarizeConsentedRepository(repositoryId, records) {
       calibrationStatus,
       calibratedAccuracyEstablished: false
     }),
-    reworkRateBps: reworkMeasuredUnits > 0
+    reworkRateBps: reworkEvidenceComplete
       ? Math.round((totalReworkRounds * 10_000) / reworkMeasuredUnits)
       : null,
     blockedGateCount,
