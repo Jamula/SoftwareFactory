@@ -220,6 +220,13 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
     turnNumber: 1,
   };
   assert.equal(evaluateFactoryBoardChatRequest(validRequest(), base).ok, true);
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), {
+      ...base,
+      enabled: false,
+    }).reason,
+    "CHAT_DISABLED",
+  );
 
   const wrongRepo = evaluateFactoryBoardChatRequest(
     { ...validRequest(), repo: "Jamula/FamilyTree" },
@@ -282,6 +289,10 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
     evaluateFactoryBoardChatRequest(validRequest("   "), base).reason,
     "PROMPT_REJECTED",
   );
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest("bad\u0001text"), base).reason,
+    "PROMPT_REJECTED",
+  );
 });
 
 test("chat prompt isolates untrusted snapshot injection and constrains responses to safe links", () => {
@@ -330,10 +341,40 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
   assert.equal(partialEnvelope.untrustedPublicContext.completeness.partial, true);
   assert.equal(partialEnvelope.untrustedPublicContext.completeness.mergedPullsTruncated, true);
   assert.equal(partialEnvelope.untrustedPublicContext.completeness.omitted.milestones, 1);
+  const oversizedContext = structuredClone(snapshot);
+  oversizedContext.milestones = Array.from({ length: 12 }, (_unused, index) => ({
+    ...oversizedContext.milestones[0],
+    number: index + 1,
+    title: `${index}${"m".repeat(500)}`,
+  }));
+  oversizedContext.openPulls = Array.from({ length: 16 }, (_unused, index) => ({
+    ...oversizedContext.openPulls[0],
+    number: index + 100,
+    title: `${index}${"p".repeat(500)}`,
+  }));
+  oversizedContext.mergedPulls = Array.from({ length: 8 }, (_unused, index) => ({
+    number: index + 200,
+    title: `${index}${"r".repeat(500)}`,
+    mergedAt: new Date(nowMs).toISOString(),
+  }));
+  assert.equal(
+    buildFactoryBoardChatEnvelope(requestValue, oversizedContext, nowMs),
+    null,
+  );
 
   const unsafeTotals = structuredClone(snapshot);
   unsafeTotals.totals.secret = "private";
   assert.equal(buildFactoryBoardChatEnvelope(requestValue, unsafeTotals, nowMs), null);
+  const malformedTotals = structuredClone(snapshot);
+  malformedTotals.totals.issuesOpen = "1";
+  assert.equal(buildFactoryBoardChatEnvelope(requestValue, malformedTotals, nowMs), null);
+
+  const invalidFreshness = Proxy.revocable({}, {});
+  invalidFreshness.revoke();
+  assert.equal(
+    buildFactoryBoardChatEnvelope(requestValue, snapshot, nowMs, invalidFreshness.proxy),
+    null,
+  );
 
   let milestoneGets = 0;
   const accessorSnapshot = snapshotAt(nowMs);
@@ -420,6 +461,28 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     validateFactoryBoardChatResponse({
       answer: "Read only.",
       suggestedLinks: [{ label: "Encoded", url: encodedSecret }],
+    }),
+    null,
+  );
+  assert.equal(
+    validateFactoryBoardChatResponse({
+      answer: "Read only.",
+      suggestedLinks: [
+        {
+          label: "Bad encoding",
+          url: `https://github.com/${DEFAULT_REPO}/issues/202?q=%E0%A4%A`,
+        },
+      ],
+    }),
+    null,
+  );
+  assert.equal(
+    validateFactoryBoardChatResponse({
+      answer: "Read only.",
+      suggestedLinks: Array.from({ length: 5 }, () => ({
+        label: "Too many",
+        url: `https://github.com/${DEFAULT_REPO}/issues/202`,
+      })),
     }),
     null,
   );
@@ -760,6 +823,8 @@ test("browser chat shell handles a verified host response", async () => {
           ? "false"
           : null;
   let throwChat = false;
+  let initialChatTurn = 0;
+  let stateFetchFailure = false;
   let chatResult = {
     ok: true,
     payload: {
@@ -790,7 +855,14 @@ test("browser chat shell handles a verified host response", async () => {
     fetch: async (path) => {
       if (path === "/api/state") return { ok: false };
       if (path === "/api/chat/state") {
-        return { ok: true, json: async () => ({ turnCount: 0, maxTurns: 8 }) };
+        if (stateFetchFailure) throw new Error("state unavailable");
+        return {
+          ok: true,
+          json: async () => ({
+            turnCount: initialChatTurn,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          }),
+        };
       }
       if (throwChat) throw new Error("host failed");
       return {
@@ -862,4 +934,16 @@ test("browser chat shell handles a verified host response", async () => {
   listeners.get("pagehide")();
   assert.equal(client.state.chatMessages.length, 0);
 
+  initialChatTurn = FACTORY_BOARD_CHAT_LIMITS.maxTurns;
+  const exhaustedClient = initFactoryBoardClient(win);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(exhaustedClient.state.chatTurnCount, FACTORY_BOARD_CHAT_LIMITS.maxTurns);
+  assert.match(status.textContent, /CHAT_TURN_LIMIT/);
+
+  stateFetchFailure = true;
+  initFactoryBoardClient(win);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(status.textContent, /CHAT_STATE_UNVERIFIED/);
+  assert.equal(input.disabled, true);
+  assert.equal(getNode("chat-submit").disabled, true);
 });
