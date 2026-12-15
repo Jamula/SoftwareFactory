@@ -321,6 +321,7 @@ export function evaluateCollectedOnboarding({
   evidenceJson,
   pinnedFactorySha,
   stackProfile,
+  ownerAuthorized,
   nowMs = Date.now()
 }) {
   if (collected?.valid !== true || typeof evidenceJson !== 'string' ||
@@ -386,7 +387,7 @@ export function evaluateCollectedOnboarding({
         repositoryId: metadata.repositoryId,
         defaultBranch: metadata.defaultBranch,
         headSha: metadata.headSha,
-        ownerAuthorized: true,
+        ownerAuthorized: ownerAuthorized === true,
         inventoryComplete: true,
         observedAtMs: metadata.observedAtMs
       },
@@ -444,9 +445,30 @@ export function writeReviewArtifacts(result, directory) {
     stage1Reason: result.stage1.reason,
     repository: result.stage1.repository,
     repositoryId: result.stage1.repositoryId,
+    classification: 'blocked-owner-action-required',
+    stage0Ready: true,
+    stage1DisabledPlanReady: true,
+    liveActivation: false,
+    liveMutations: 0,
+    deployments: 0,
     copiedEngineFiles: result.stage1.copiedEngineFiles,
     overwrittenExistingFiles: result.stage1.overwrittenExistingFiles,
+    gateRegressions: 0,
     plannedFileCount: result.stage1.plannedFiles.length,
+    rollbackPlan: result.stage1.rollbackPlan,
+    ownerGoGate: {
+      ready: false,
+      accepted: false,
+      reason: 'LIVE_GO_TRANSITION_UNIMPLEMENTED',
+      targetStage: 'live-autonomous-delivery'
+    },
+    hostingGate: {
+      ready: false,
+      accepted: false,
+      reason: 'LIVE_HOSTED_CONSUMER_RECEIPT_REQUIRED',
+      supportedTargetVisibility: 'public',
+      privateTargetsSupported: false
+    },
     readinessReport: result.stage0.readinessReport
   }, null, 2)}\n`, 'utf8');
   writeFileSync(join(directory, 'planned-files.json'),
@@ -507,6 +529,10 @@ export async function runCollector({
     pinnedFactorySha:
       environment.PINNED_FACTORY_SHA ?? eventInputs.pinned_factory_sha,
     stackProfile: environment.STACK_PROFILE ?? eventInputs.stack_profile,
+    ownerAuthorized:
+      environment.ONBOARDING_OWNER_AUTHORIZED === 'true' ||
+      eventInputs.owner_authorized === true ||
+      eventInputs.owner_authorized === 'true',
     nowMs: evaluationNowMs
   });
   const directory = join(environment.RUNNER_TEMP ?? '.', 'softwarefactory-onboarding-review');

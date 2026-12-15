@@ -248,6 +248,16 @@ come from that owner-approved target-scoped boundary; an absent or unauthorized
 token is a fail-closed blocker rather than a reason to broaden this workflow's
 SoftwareFactory token.
 
+The collector independently requires the dispatch's `owner_authorized` value
+to be exactly true instead of inferring authorization from the presence of
+owner-managed evaluation evidence. A successful artifact is classified as
+`blocked-owner-action-required` and records `0` copied engine files,
+overwrites, gate regressions, live mutations, and deployments, plus the
+one-commit rollback plan. It explicitly records both remaining gates:
+`LIVE_GO_TRANSITION_UNIMPLEMENTED` for live owner-go and
+`LIVE_HOSTED_CONSUMER_RECEIPT_REQUIRED` for authenticated hosted-consumer
+proof. This receipt is review evidence, not activation authorization.
+
 Before the agent or detection job is schedulable, the custom
 `pre-inference-admission` prerequisite requires the owner-managed
 `FACTORY_GHAW_ONBOARDING_ADMISSION_EVIDENCE` repository secret. Its compact
