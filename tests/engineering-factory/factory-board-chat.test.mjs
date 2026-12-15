@@ -1291,6 +1291,26 @@ test("chat failures do not persist or export prompts and the client clears on pa
     assert.match(client, /addEventListener\("pagehide", clearChat\)/);
     assert.match(client, /state\.chatMessages = \[\]/);
     assert.doesNotThrow(() => new Function(client));
+    const linkedClientResponse = new Function(
+      "window",
+      `${client.slice(0, client.lastIndexOf("\n(function initFactoryBoardClient"))}
+       return validateFactoryBoardChatResponse({
+         answer: "Linked response",
+         suggestedLinks: [{
+           label: "Review issue",
+           url: "https://github.com/${DEFAULT_REPO}/issues/202"
+         }]
+       });`,
+    )({});
+    assert.deepEqual(linkedClientResponse, {
+      answer: "Linked response",
+      suggestedLinks: [
+        {
+          label: "Review issue",
+          url: `https://github.com/${DEFAULT_REPO}/issues/202`,
+        },
+      ],
+    });
   } finally {
     await server.close();
   }

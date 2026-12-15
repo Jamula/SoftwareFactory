@@ -6661,6 +6661,7 @@ const CLIENT_KPI_PRELUDE = [
   validateBoardTelemetryReceipt.toString(),
   computeBoardKpiCards.toString(),
   safeGitHubRepoUrl.toString(),
+  safeGitHubReviewUrl.toString(),
   exactDataObject.toString(),
   plainDenseDataArray.toString(),
   validChatText.toString(),
