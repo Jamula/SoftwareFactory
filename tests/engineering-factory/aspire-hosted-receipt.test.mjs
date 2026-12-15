@@ -36,11 +36,12 @@ function cloneReceipt() {
 }
 
 function loadRepoManifests() {
+  const readLf = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
   return {
-    appHostSource: readFileSync(resolve('apphost.cs'), 'utf8'),
-    agentsCsprojSource: readFileSync(resolve('src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj'), 'utf8'),
-    localOtlpBootstrapSource: readFileSync(resolve('src/SoftwareFactory.Agents/Telemetry/LocalOtlpBootstrap.cs'), 'utf8'),
-    telemetrySource: readFileSync(resolve('src/SoftwareFactory.Agents/Telemetry/SoftwareFactoryTelemetry.cs'), 'utf8')
+    appHostSource: readLf(resolve('apphost.cs')),
+    agentsCsprojSource: readLf(resolve('src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj')),
+    localOtlpBootstrapSource: readLf(resolve('src/SoftwareFactory.Agents/Telemetry/LocalOtlpBootstrap.cs')),
+    telemetrySource: readLf(resolve('src/SoftwareFactory.Agents/Telemetry/SoftwareFactoryTelemetry.cs'))
   };
 }
 
@@ -134,6 +135,18 @@ test('accepts valid candidate variants for loopback hosts, Linux API readback, E
   const verdict = verifyCrossOsAspireRuntimeEvidence(candidate);
   assert.equal(verdict.valid, true);
   assert.equal(verdict.reason, 'CROSS_OS_HOSTED_ASPIRE_VERIFIED');
+
+  const currentToolchain = cloneReceipt();
+  const currentHead = 'a'.repeat(40);
+  currentToolchain.headSha = currentHead;
+  currentToolchain.platforms.linux.headSha = currentHead;
+  currentToolchain.platforms.windows.headSha = currentHead;
+  currentToolchain.mafReadiness.headSha = currentHead;
+  currentToolchain.platforms.linux.dotnetVersion = PINNED_HOSTED_RUNTIME_TOOLCHAIN.dotnetVersion;
+  currentToolchain.platforms.windows.dotnetVersion = PINNED_HOSTED_RUNTIME_TOOLCHAIN.dotnetVersion;
+  const currentVerdict = verifyCrossOsAspireRuntimeEvidence(currentToolchain);
+  assert.equal(currentVerdict.valid, true);
+  assert.equal(currentVerdict.reason, 'CROSS_OS_HOSTED_ASPIRE_VERIFIED');
 });
 
 test('rejects proxies, revoked proxies, getters, non-plain prototypes, symbols, and malformed arrays without executing traps', () => {
@@ -622,7 +635,7 @@ test('verifyMafSourceManifests fails closed on malformed inputs, retired GitHub 
   eofDirectiveOnly.appHostSource = '#:package Aspire.Hosting.AppHost@17.0.0';
   assert.equal(verifyMafSourceManifests(eofDirectiveOnly).reason, 'MAF_ACTIVITY_SOURCE_UNREADY');
 
-  for (const mutate of [
+  for (const [mutationIndex, mutate] of [
     m => { m.appHostSource = 'var b = 1;'; },
     m => { m.appHostSource = 'var b = 1'; },
     m => { m.appHostSource = 'bad\rcarriage'; },
@@ -753,10 +766,10 @@ test('verifyMafSourceManifests fails closed on malformed inputs, retired GitHub 
     m => { m.agentsCsprojSource = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'; },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('<PropertyGroup>', '<PropertyGroup Condition="false">'); },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('<ItemGroup>', '<Target Name="Override">'); },
-    m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('<TargetFramework>net10.0</TargetFramework>', '<TargetFrameworks>net10.0</TargetFrameworks>'); },
-    m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('<TargetFramework>net10.0</TargetFramework>', '<TargetFramework Condition="false">net10.0</TargetFramework>'); },
-    m => { m.agentsCsprojSource = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0'; },
-    m => { m.agentsCsprojSource = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework'; },
+    m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('<TargetFramework>net11.0</TargetFramework>', '<TargetFrameworks>net11.0</TargetFrameworks>'); },
+    m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('<TargetFramework>net11.0</TargetFramework>', '<TargetFramework Condition="false">net11.0</TargetFramework>'); },
+    m => { m.agentsCsprojSource = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0'; },
+    m => { m.agentsCsprojSource = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework'; },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('</TargetFramework>', '</Mismatch>'); },
     m => {
       // Unallowlisted or altered MSBuild properties (e.g. EnableDefaultCompileItems or OutputType) must fail closed.
@@ -804,13 +817,13 @@ test('verifyMafSourceManifests fails closed on malformed inputs, retired GitHub 
         .replace('<ItemGroup>', '<!-- <ItemGroup>')
         .replace('</ItemGroup>', '</ItemGroup> -->');
     },
-    m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('net10.0', 'net8.0'); },
+    m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('net11.0', 'net8.0'); },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('<CopilotSkipCliDownload>true</CopilotSkipCliDownload>', '<CopilotSkipCliDownload>false</CopilotSkipCliDownload>'); },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('<CopilotSkipCliDownload>true</CopilotSkipCliDownload>', ''); },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('/>', '></PackageReference>'); },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('Version="1.28.0" />', 'Broken="true" />'); },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('Version="1.28.0" />', 'Version="1.28.0" Condition="false" />'); },
-    m => { m.agentsCsprojSource = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><CopilotSkipCliDownload>true</CopilotSkipCliDownload></PropertyGroup></Project>'; },
+    m => { m.agentsCsprojSource = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><CopilotSkipCliDownload>true</CopilotSkipCliDownload></PropertyGroup></Project>'; },
     m => { m.agentsCsprojSource = m.agentsCsprojSource.replace('Version="1.28.0"', 'Version="1.27.0"'); },
     m => {
       m.agentsCsprojSource = m.agentsCsprojSource.replaceAll(
@@ -1058,11 +1071,11 @@ test('verifyMafSourceManifests fails closed on malformed inputs, retired GitHub 
     m => { m.localOtlpBootstrapSource = m.localOtlpBootstrapSource.replaceAll('AgentsSourceName', 'OtherSource'); },
     m => { m.localOtlpBootstrapSource = m.localOtlpBootstrapSource.replace('TryGetValue("OTEL_EXPORTER_OTLP_ENDPOINT"', 'TryGetValue("NONE"'); },
     m => { m.localOtlpBootstrapSource = m.localOtlpBootstrapSource.replace('TryGetValue("OTEL_EXPORTER_OTLP_HEADERS"', 'TryGetValue("NONE"'); }
-  ]) {
+  ].entries()) {
     const manifests = loadRepoManifests();
     mutate(manifests);
     const res = verifyMafSourceManifests(manifests);
-    assert.equal(res.valid, false);
+    assert.equal(res.valid, false, `mutation ${mutationIndex} unexpectedly verified: ${res.reason}`);
     assert.equal(res.reason, 'MAF_ACTIVITY_SOURCE_UNREADY');
   }
 });

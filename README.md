@@ -4,7 +4,7 @@
 
 SoftwareFactory is an Apache-2.0, policy-driven autonomous software delivery engine orchestrated natively on GitHub. It eliminates idle handoff time between approved issues, specialist execution, exact-head validation, independent review, and protected Squash Merge Queue integration without weakening repository-specific security, coverage, budget, or release gates.
 
-> **Current maturity (`0.1.0`): all `10 / 10` original `M01` foundation issues are closed, but `M01` live exit acceptance is not complete (`0 / 3` unattended cycles in the recorded readiness audit); `M02` `.NET 10` + Microsoft Agent Framework `1.28.0` GA inner engine is shipped.** GitHub is the orchestrator. The pinned `github/gh-aw` (`v1.2.2+`) outer workflow is registered and `FACTORY_GHAW_ENABLED=true` as of `2026-12-12`, but its implemented modes remain `shadow` / `smoke` / `verify-lock`; `FACTORY_AUTOMODE_ENABLED=false`, and recent scheduled shadow evaluation failed before completing. This is not proof of live dispatch, merge, capacity, cost, or operator success. All evaluators remain deterministic and fail-closed (`$0` unapproved incremental spend), and an eligible shadow result is never live authorization.
+> **Current maturity (`0.1.0`): all `10 / 10` original `M01` foundation issues are closed, but `M01` live exit acceptance is not complete (`0 / 3` unattended cycles in the recorded readiness audit); `M02` `.NET 11` + Microsoft Agent Framework `1.28.0` GA inner engine is shipped.** GitHub is the orchestrator. The pinned `github/gh-aw` (`v1.2.2+`) outer workflow is registered and `FACTORY_GHAW_ENABLED=true` as of `2026-12-12`, but its implemented modes remain `shadow` / `smoke` / `verify-lock`; `FACTORY_AUTOMODE_ENABLED=false`, and recent scheduled shadow evaluation failed before completing. This is not proof of live dispatch, merge, capacity, cost, or operator success. All evaluators remain deterministic and fail-closed (`$0` unapproved incremental spend), and an eligible shadow result is never live authorization.
 
 ![Target architecture: one shared versioned core with independently pinned consumer adapters, project policy and CI](docs/images/github-orchestration-v2.svg)
 
@@ -45,7 +45,7 @@ In the decentralized lifecycle on `main`, the portable `softwarefactory-onboard`
 | Opt a new or existing repository into SoftwareFactory (zero-copy) | [Decentralized onboarding guide](docs/onboarding.md), [Consumer onboarding reference](docs/consumer-onboarding.md), [Consumer adoption contract](docs/consumer-adoption-contract.md) |
 | Track delivery KPIs, SLOs, and decentralized telemetry receipts | [KPI & telemetry specification](docs/kpi-metrics.md), [Engineering metric contract](docs/engineering-metric-contract.md), [Verified outcome reporting](docs/verified-outcome-reporting.md) |
 | Full documentation index across all guides | [Documentation index](docs/readme.md) |
-| Run the Node `26.13.1` and `.NET 10.0.404` suites locally | [Quickstart](docs/quickstart.md), [Contributing](CONTRIBUTING.md) |
+| Run the Node `26.13.1` and `.NET 11.0.101` suites locally | [Quickstart](docs/quickstart.md), [Contributing](CONTRIBUTING.md) |
 | Aspire `17.0.0` local development and OpenTelemetry | [Local development and observability](docs/local-development.md) |
 | Understand module boundaries and inner/outer orchestration | [Architecture](docs/architecture.md), [MAF inner orchestration](docs/maf-inner-orchestration.md), [gh-aw orchestration](docs/gh-aw-orchestration.md) |
 | Follow the issue-to-merge state machine | [Delivery lifecycle](docs/delivery-lifecycle.md), [Operations](docs/operations.md) |
@@ -59,7 +59,7 @@ In the decentralized lifecycle on `main`, the portable `softwarefactory-onboard`
 
 | Metric | Objective |
 | --- | --- |
-| Source line / branch coverage | `>=98%` / `>=95%` per executable component and overall in `Jamula/SoftwareFactory` (Node `26.13.1` + `.NET 10.0.404`); consumer baseline `>=95%` / `>=90%` or stricter local gates |
+| Source line / branch coverage | `>=98%` / `>=95%` per executable component and overall in `Jamula/SoftwareFactory` (Node `26.13.1` + `.NET 11.0.101`); consumer baseline `>=95%` / `>=90%` or stricter local gates |
 | Eligible work dispatch / merge | `p95 <= 2 minutes` each |
 | Full required automated CI | `p50 < 75 seconds` from candidate event to last required automated check |
 | Small PR turnaround | `p50 <= 10 minutes` creation to merge; `<= 2 minutes` merge to verified `main` |
@@ -72,7 +72,7 @@ See [Engineering standards](docs/engineering-standards.md) and [KPI & telemetry 
 | Milestone | Scope & current status on `main` |
 | --- | --- |
 | **`M01`** | **Autonomous SoftwareFactory**: `github/gh-aw` (`v1.2.2+`) `.lock.yml` + `safe-outputs` + `tools.work-queue` non-force git-ref CAS on `refs/heads/work-queue` + native `copilot-swe-agent[bot]` + GitHub Native Squash Merge Queue (`ALLGREEN`) — **all `10 / 10` original foundation issues are closed**, including owner-closed [#10](https://github.com/Jamula/SoftwareFactory/issues/10), but the recorded readiness receipt still has `accepted: false`, `m01ExitEvidenceReady: false`, and `0 / 3` unattended cycles. |
-| **`M02`** | **Fast SoftwareFactory**: **`.NET 10.0.404` + Microsoft Agent Framework `1.28.0` GA** (`Microsoft.Agents.AI`, `Microsoft.Agents.AI.Workflows`, `Microsoft.Agents.AI.GitHub.Copilot` in `src/SoftwareFactory.Agents/`, superseding the earlier optional Rust execution-engine experiment and retired July 2026 GitHub Models), poison-safe exact-lockfile `~/.npm` + `NuGet` + `Aspire.Cli 17.0.0` CI caching ([#15](https://github.com/Jamula/SoftwareFactory/issues/15) / [#174](https://github.com/Jamula/SoftwareFactory/pull/174)), `factory-board` live Canvas ([#135](https://github.com/Jamula/SoftwareFactory/issues/135)), 9-link W3C `traceparent` anti-rogue audit & Kaizen loop ([#137](https://github.com/Jamula/SoftwareFactory/issues/137)), and MCP multi-agent connector ([#136](https://github.com/Jamula/SoftwareFactory/issues/136)). |
+| **`M02`** | **Fast SoftwareFactory**: **`.NET 11.0.101` + Microsoft Agent Framework `1.28.0` GA** (`Microsoft.Agents.AI`, `Microsoft.Agents.AI.Workflows`, `Microsoft.Agents.AI.GitHub.Copilot` in `src/SoftwareFactory.Agents/`, superseding the earlier optional Rust execution-engine experiment and retired July 2026 GitHub Models), poison-safe exact-lockfile `~/.npm` + `NuGet` + `Aspire.Cli 17.0.0` CI caching ([#15](https://github.com/Jamula/SoftwareFactory/issues/15) / [#174](https://github.com/Jamula/SoftwareFactory/pull/174)), `factory-board` live Canvas ([#135](https://github.com/Jamula/SoftwareFactory/issues/135)), 9-link W3C `traceparent` anti-rogue audit & Kaizen loop ([#137](https://github.com/Jamula/SoftwareFactory/issues/137)), and MCP multi-agent connector ([#136](https://github.com/Jamula/SoftwareFactory/issues/136)). |
 | **`M03`** | **Consumer #1 — `Jamula/Spellbook`** ([#13](https://github.com/Jamula/SoftwareFactory/issues/13) shared onboarding contract closed; [#11](https://github.com/Jamula/SoftwareFactory/issues/11) `M03.02 P0` pilot): `>=97%` line / `>=90%` branch app coverage, WebKit/iOS/release gates, `2`-agent cap, independent `1`-commit rollback. |
 | **`M04`** | **Consumer #2 — `Jamula/FamilyTree`** ([#36](https://github.com/Jamula/SoftwareFactory/issues/36), `M04.01 P1`): `>=95%` line / `>=90%` branch coverage, genealogy private-data isolation; gated on `M01` (`#10`), `#13`, and `#11` Spellbook. |
 | **`M05`** | **Consumer #3 — `Jamula/FamilyHub`** ([#12](https://github.com/Jamula/SoftwareFactory/issues/12), `M05.01 P1`): currently `CONSUMER_FROZEN` behind migration completion & explicit owner freeze lift (`migrationFreezeClear: true`), formal exact-head `APPROVED` review, strict base freshness (`main`/`squash` live repo; `trunk`/`merge` in synthetic `example/family-hub` fixture only), production isolation, and `M03` + `M04` acceptance. |
@@ -81,13 +81,13 @@ See [roadmap v2](docs/roadmap.md) for complete entry/exit gates and historical m
 
 ## Local validation
 
-Use the CI-pinned **Node.js `26.13.1`** and **`.NET SDK 10.0.404`** toolchains:
+Use the CI-pinned **Node.js `26.13.1`** and **`.NET SDK 11.0.101`** toolchains:
 
 ```sh
 # 1. Install locked Node dependencies (OpenTelemetry + Cobertura) and enforce >=98% line / >=95% branch coverage across all 70+ .mjs components
 npm ci --ignore-scripts && npm run test:coverage
 
-# 2. Run the .NET 10.0.404 Microsoft Agent Framework 1.28.0 GA specialist test suite (18 xUnit tests; add -p:CollectCoverage=true for Coverlet 98%/95% gate)
+# 2. Run the .NET 11.0.101 Microsoft Agent Framework 1.28.0 GA specialist test suite (18 xUnit tests; add -p:CollectCoverage=true for Coverlet 98%/95% gate)
 dotnet test tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj --configuration Release
 
 # 3. Run the deterministic synthetic factory CLI smoke check
@@ -108,4 +108,4 @@ Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The initial eva
 
 ## Platform standards
 
-**Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET 10.0.404`) orchestrates both the Node `synthetic-shadow` resource and the `.NET 10` `maf-specialist-shadow` resource for optional local development and GitHub-hosted Linux/Windows CI runtime verification ([#17](https://github.com/Jamula/SoftwareFactory/issues/17) and [#118](https://github.com/Jamula/SoftwareFactory/issues/118), closed). **OpenTelemetry/OTLP** exports sanitized traces, metrics, and correlated structured logs over authenticated loopback only ([#9](https://github.com/Jamula/SoftwareFactory/issues/9), closed). No personal laptop or open chat is ever an operational dependency. See [local development](docs/local-development.md).
+**Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET 11.0.101`) orchestrates both the Node `synthetic-shadow` resource and the `.NET 11` `maf-specialist-shadow` resource for optional local development and GitHub-hosted Linux/Windows CI runtime verification ([#17](https://github.com/Jamula/SoftwareFactory/issues/17) and [#118](https://github.com/Jamula/SoftwareFactory/issues/118), closed). **OpenTelemetry/OTLP** exports sanitized traces, metrics, and correlated structured logs over authenticated loopback only ([#9](https://github.com/Jamula/SoftwareFactory/issues/9), closed). No personal laptop or open chat is ever an operational dependency. See [local development](docs/local-development.md).

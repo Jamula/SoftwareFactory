@@ -213,7 +213,7 @@ function makeHealthyMainInput() {
       },
       dotnetCoverage: {
         head: MAIN_SHA,
-        sdkVersion: '10.0.404',
+        sdkVersion: '11.0.101',
         expectedComponents: ['SoftwareFactory.Agents'],
         components: [
           {
@@ -303,7 +303,7 @@ function makeHealthyCandidate() {
     },
     dotnetCoverage: {
       head: CAND_SHA,
-      sdkVersion: '10.0.404',
+      sdkVersion: '11.0.101',
       expectedComponents: ['SoftwareFactory.Agents'],
       components: [
         {
@@ -1276,7 +1276,7 @@ test('fails closed on fork PR skipped runtime checks, summary-only review findin
   assert.equal(auditProtectedMainAndCandidateGates(mgMissingRequired).reason, 'MERGE_GROUP_CHECKS_FAILED');
 });
 
-test('enforces >=98% line and >=95% branch coverage on every JS and .NET 10 C# component without rounding up', () => {
+test('enforces >=98% line and >=95% branch coverage on every JS and .NET 11 C# component without rounding up', () => {
   // Exact fractional minimumCoverage (98.07% where 98.07 * 10000 === 980700.0000000001 in IEEE-754 float)
   const exactFractionalTarget = makeHealthyMainInput();
   exactFractionalTarget.ruleset.minimumCoverage = 98.07;

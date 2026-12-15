@@ -34,14 +34,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '11.0.101'
           cache: false
       - name: Verify exact candidate head and pinned .NET SDK
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "11.0.101"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "Candidate $EXPECTED_HEAD"
       - name: Restore locked NuGet packages (read-only)
@@ -50,14 +50,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: sf-dotnet-agents-nuget-v1-${{ runner.os }}-${{ runner.arch }}-dotnet-10.0.404-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', 'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
+          key: sf-dotnet-agents-nuget-v1-${{ runner.os }}-${{ runner.arch }}-dotnet-11.0.101-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', 'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
       - name: Restore and save locked NuGet packages (protected main)
         id: nuget-cache-main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: sf-dotnet-agents-nuget-v1-${{ runner.os }}-${{ runner.arch }}-dotnet-10.0.404-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', 'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
+          key: sf-dotnet-agents-nuget-v1-${{ runner.os }}-${{ runner.arch }}-dotnet-11.0.101-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', 'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
       - name: Restore and build .NET MAF agents and Aspire AppHost
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
@@ -121,14 +121,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '11.0.101'
           cache: false
       - name: Verify exact candidate head and pinned .NET SDK
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((dotnet --version).Trim() -ne '10.0.404') { throw 'SDK version mismatch' }
+          if ((dotnet --version).Trim() -ne '11.0.101') { throw 'SDK version mismatch' }
           $actual = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_HEAD) { throw 'Candidate mismatch' }
           Write-Host "Candidate $actual"
@@ -138,14 +138,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: sf-dotnet-agents-nuget-v1-${{ runner.os }}-${{ runner.arch }}-dotnet-10.0.404-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', 'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
+          key: sf-dotnet-agents-nuget-v1-${{ runner.os }}-${{ runner.arch }}-dotnet-11.0.101-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', 'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
       - name: Restore and save locked NuGet packages (protected main)
         id: nuget-cache-main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: sf-dotnet-agents-nuget-v1-${{ runner.os }}-${{ runner.arch }}-dotnet-10.0.404-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', 'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
+          key: sf-dotnet-agents-nuget-v1-${{ runner.os }}-${{ runner.arch }}-dotnet-11.0.101-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', 'tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
       - name: Restore and build .NET MAF agents and Aspire AppHost
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
