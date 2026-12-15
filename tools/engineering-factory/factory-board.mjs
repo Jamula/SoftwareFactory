@@ -423,7 +423,7 @@ export function validateFactoryBoardChatResponse(
   for (const link of value.suggestedLinks) {
     if (!exactDataObject(link, ["label", "url"])) return null;
     if (!validChatText(link.url, 512)) return null;
-    let decodedUrl = link.url;
+    let decodedUrl;
     try {
       decodedUrl = decodeURIComponent(link.url);
     } catch {
