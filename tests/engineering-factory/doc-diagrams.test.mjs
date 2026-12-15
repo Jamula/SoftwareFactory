@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -262,4 +262,39 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (l
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('front-door guides match the solo-maintainer governance and merged receipt contract', () => {
+  const readRepoFile = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  const readme = readRepoFile('README.md');
+  const docsIndex = readRepoFile('docs/readme.md');
+  const onboarding = readRepoFile('docs/onboarding.md');
+  const kpi = readRepoFile('docs/kpi-metrics.md');
+
+  assert.match(readme, /Decentralized onboarding guide/);
+  assert.match(readme, /KPI & telemetry specification/);
+  assert.match(docsIndex, /Decentralized onboarding/);
+  assert.match(docsIndex, /KPI & telemetry spec/);
+
+  assert.match(onboarding, /required_approving_review_count: 0/);
+  assert.match(onboarding, /no second maintainer exists/);
+  assert.match(onboarding, /exact-head Copilot summary/);
+  assert.match(onboarding, /owner-attested\/manual, not autonomous/);
+  assert.match(onboarding, /54c0273a15823fe80ce9b5037cc898e5d0977059/);
+  assert.match(onboarding, /fe21aeaad7f079512328e27e384b4509033da2a9/);
+
+  for (const field of [
+    'policyCommitSha',
+    'consentBinding',
+    'provenance',
+    'executionReceipt',
+    'billingAttribution',
+    'historicalProxySummary',
+    'learning_loop_shared'
+  ]) {
+    assert.match(kpi, new RegExp(`\\b${field}\\b`), `missing documented receipt field ${field}`);
+  }
+  assert.match(kpi, /status: "DISABLED_BY_POLICY".*not measured/s);
+  assert.match(kpi, /implementation and deterministic-test evidence/);
+  assert.match(kpi, /neither provides live autonomy or hosted receipt evidence/);
 });
