@@ -2315,7 +2315,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
 
   for (const invalidRepository of [
     { databaseId: FACTORY_REPOSITORY_ID + 1, visibility: "PUBLIC" },
-    { databaseId: FACTORY_REPOSITORY_ID, visibility: "PRIVATE" },
+    { databaseId: FACTORY_REPOSITORY_ID, visibility: "INTERNAL" },
     { databaseId: FACTORY_REPOSITORY_ID },
     {},
   ]) {
@@ -2422,8 +2422,8 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
     /GH_GRAPHQL_ERRORS/,
   );
   for (const identity of [
-    { databaseId: FACTORY_REPOSITORY_ID, visibility: "PRIVATE" },
     { databaseId: FACTORY_REPOSITORY_ID, visibility: undefined },
+    { databaseId: FACTORY_REPOSITORY_ID, visibility: "UNKNOWN" },
   ]) {
     await assert.rejects(
       () =>
@@ -2435,6 +2435,38 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
         }),
       /GH_REPOSITORY_ID_UNVERIFIED/,
     );
+  }
+  for (const visibility of ["PRIVATE", "INTERNAL"]) {
+    const authenticatedSnapshot = await fetchViaGhGraphql({
+      owner: "Jamula",
+      name: "SoftwareFactory",
+      execGh: async (args) => {
+        if (args.some((arg) => arg.startsWith("cursor="))) {
+          return JSON.stringify({
+            data: {
+              repository: {
+                databaseId: FACTORY_REPOSITORY_ID,
+                visibility,
+                issues: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [{ number: 501, title: `${visibility} issue`, state: "OPEN" }],
+                },
+              },
+            },
+          });
+        }
+        return JSON.stringify({
+          data: {
+            repository: {
+              ...validInitialRepoWithNext,
+              visibility,
+            },
+          },
+        });
+      },
+    });
+    assert.equal(authenticatedSnapshot.repositoryVisibility, visibility.toLowerCase());
+    assert.equal(authenticatedSnapshot.issues[0].title, `${visibility} issue`);
   }
   await assert.rejects(
     () =>

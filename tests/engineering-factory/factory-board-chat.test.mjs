@@ -156,6 +156,56 @@ test("Local Canvas chat defaults off and never appears in the static Pages bundl
     await server.close();
   }
 });
+
+test("authenticated private and internal snapshots remain readable only while chat is disabled", async () => {
+  for (const visibility of ["private", "internal"]) {
+    const disabledSnapshot = snapshotAt(Date.now());
+    disabledSnapshot.repositoryVisibility = visibility;
+    const disabled = await startLoopbackBoardServer({
+      repo: DEFAULT_REPO,
+      fetchSnapshot: async () => disabledSnapshot,
+    });
+    try {
+      const state = await (await fetch(`${disabled.url}api/state`)).json();
+      assert.equal(state.snapshot.repositoryVisibility, visibility);
+      assert.equal(state.snapshot.milestones[0].issues[0].number, 202);
+      const refused = await postChat(disabled);
+      assert.equal(refused.status, 503);
+      assert.equal((await refused.json()).error, "CHAT_DISABLED");
+    } finally {
+      await disabled.close();
+    }
+  }
+
+  let transportCalls = 0;
+  const privateSnapshot = snapshotAt(Date.now());
+  privateSnapshot.repositoryVisibility = "private";
+  const enabled = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => privateSnapshot,
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: async () => {
+      transportCalls += 1;
+      return { answer: "Must not expose private titles.", suggestedLinks: [] };
+    },
+  });
+  try {
+    const refused = await postChat(enabled);
+    assert.equal(refused.status, 503);
+    assert.equal((await refused.json()).error, "CHAT_CONTEXT_UNVERIFIED");
+    assert.equal(transportCalls, 0);
+  } finally {
+    await enabled.close();
+  }
+
+  const publicServer = await openChatServer();
+  try {
+    assert.equal((await postChat(publicServer.server)).status, 200);
+  } finally {
+    await publicServer.server.close();
+  }
+});
+
 test("chat authorization, origin, CSP, and secret rejection fail closed", async () => {
   const { server } = await openChatServer();
   try {

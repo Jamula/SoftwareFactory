@@ -3619,8 +3619,12 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
       : hardStopValidation.receipt;
 
   const rawRateLimit = readOwnPlainProp(raw, "rateLimit");
-  const repositoryVisibility =
-    readOwnPlainProp(raw, "repositoryVisibility") === "public" ? "public" : null;
+  const rawRepositoryVisibility = readOwnPlainProp(raw, "repositoryVisibility");
+  const repositoryVisibility = ["public", "private", "internal"].includes(
+    rawRepositoryVisibility,
+  )
+    ? rawRepositoryVisibility
+    : null;
   const humanDecisionEvidence = buildHumanDecisionEvidence({
     decisionIssues: rawDecisionIssues,
     decisionIssuesTruncated,
@@ -3994,6 +3998,7 @@ async function paginateGraphqlIssues({
   timeoutMs,
   maxIssuePages,
   expectedRepositoryId,
+  expectedVisibility,
 }) {
   let hasNextPage = initialPageInfo.hasNextPage === true;
   let cursor = typeof initialPageInfo.endCursor === "string" ? initialPageInfo.endCursor : "";
@@ -4025,7 +4030,7 @@ async function paginateGraphqlIssues({
     const pageRepository = parsed?.data?.repository;
     if (
       pageRepository?.databaseId !== expectedRepositoryId ||
-      pageRepository?.visibility !== "PUBLIC"
+      pageRepository?.visibility !== expectedVisibility
     ) {
       throw new Error("GH_REPOSITORY_IDENTITY_UNVERIFIED");
     }
@@ -4077,7 +4082,7 @@ export async function fetchViaGhGraphql({
   if (
     !Number.isSafeInteger(repoNode.databaseId) ||
     repoNode.databaseId <= 0 ||
-    repoNode.visibility !== "PUBLIC"
+    !["PUBLIC", "PRIVATE", "INTERNAL"].includes(repoNode.visibility)
   ) {
     throw new Error("GH_REPOSITORY_ID_UNVERIFIED");
   }
@@ -4097,6 +4102,7 @@ export async function fetchViaGhGraphql({
       timeoutMs,
       maxIssuePages,
       expectedRepositoryId: repoNode.databaseId,
+      expectedVisibility: repoNode.visibility,
     }),
     paginateGraphqlIssues({
       owner,
@@ -4108,6 +4114,7 @@ export async function fetchViaGhGraphql({
       timeoutMs,
       maxIssuePages,
       expectedRepositoryId: repoNode.databaseId,
+      expectedVisibility: repoNode.visibility,
     }),
   ]);
 
@@ -4227,7 +4234,7 @@ function mapGraphqlClosingRefs(nodes) {
 
   return {
     repositoryId: repoNode.databaseId,
-    repositoryVisibility: repoNode.visibility === "PUBLIC" ? "public" : null,
+    repositoryVisibility: repoNode.visibility.toLowerCase(),
     defaultBranch,
     milestones,
     issues: [...issueMap.values()],
