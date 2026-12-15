@@ -19,7 +19,7 @@ import {
 function evidenceAt(nowMs) {
   return {
     budgetReceipt: {
-      receiptId: "local-chat-budget-202",
+      receiptId: `local-chat-budget-202-${nowMs}`,
       provider: "github-copilot",
       repositoryId: FACTORY_REPOSITORY_ID,
       includedQuotaVerified: true,
@@ -905,6 +905,126 @@ test("one host-mediated request runs at a time and turns remain bounded", async 
   }
 });
 
+test("budget receipt capacity is consumed once and cannot be reused", async () => {
+  const nowMs = Date.now();
+  const receipt = evidenceAt(nowMs);
+  receipt.budgetReceipt.remainingIncludedCalls = 1;
+  let calls = 0;
+  const { server } = await openChatServer({
+    chatBudgetProvider: () => structuredClone(receipt),
+    chatTransport: async () => {
+      calls += 1;
+      return { answer: "One reserved call.", suggestedLinks: [] };
+    },
+  });
+  try {
+    assert.equal((await postChat(server, validRequest("First use."))).status, 200);
+    const reused = await postChat(server, validRequest("Duplicate receipt use."));
+    assert.equal(reused.status, 503);
+    assert.equal((await reused.json()).error, "BUDGET_UNVERIFIED");
+    assert.equal(calls, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("independent servers and managers coordinate one shared adapter", async () => {
+  let release;
+  let entered;
+  const enteredCall = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const blockingCall = new Promise((resolve) => {
+    release = resolve;
+  });
+  const sharedTransport = async () => {
+    entered();
+    await blockingCall;
+    return { answer: "Shared transport.", suggestedLinks: [] };
+  };
+  const first = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: sharedTransport,
+  });
+  const second = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: sharedTransport,
+  });
+  try {
+    const firstCall = postChat(first);
+    await enteredCall;
+    const secondCall = await postChat(second);
+    assert.equal(secondCall.status, 409);
+    assert.equal((await secondCall.json()).error, "CHAT_BUSY");
+    release();
+    assert.equal((await firstCall).status, 200);
+  } finally {
+    release();
+    await Promise.all([first.close(), second.close()]);
+  }
+
+  let managerRelease;
+  let managerEntered;
+  const managerEnteredCall = new Promise((resolve) => {
+    managerEntered = resolve;
+  });
+  const managerBlockingCall = new Promise((resolve) => {
+    managerRelease = resolve;
+  });
+  const managerTransport = async () => {
+    managerEntered();
+    await managerBlockingCall;
+    return { answer: "Shared managers.", suggestedLinks: [] };
+  };
+  const firstManager = createBoardInstanceManager({
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: managerTransport,
+  });
+  const secondManager = createBoardInstanceManager({
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: managerTransport,
+  });
+  try {
+    const firstOpen = await firstManager.openInstance({ instanceId: "manager-a" });
+    const secondOpen = await secondManager.openInstance({ instanceId: "manager-b" });
+    const tokenFor = async (url) => {
+      const html = await (await fetch(url)).text();
+      return /data-board-token="([a-f0-9]+)"/.exec(html)[1];
+    };
+    const firstToken = await tokenFor(firstOpen.url);
+    const secondToken = await tokenFor(secondOpen.url);
+    const firstCall = fetch(`${firstOpen.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": firstToken,
+      },
+      body: JSON.stringify(validRequest("First manager.")),
+    });
+    await managerEnteredCall;
+    const secondCall = await fetch(`${secondOpen.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": secondToken,
+      },
+      body: JSON.stringify(validRequest("Second manager.")),
+    });
+    assert.equal(secondCall.status, 409);
+    managerRelease();
+    assert.equal((await firstCall).status, 200);
+  } finally {
+    managerRelease();
+    await Promise.all([firstManager.closeAll(), secondManager.closeAll()]);
+  }
+});
+
 test("Canvas instances share one adapter lock and poisoned host state", async () => {
   let release;
   let entered;
@@ -1005,7 +1125,7 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
         headers: { "X-Factory-Board-Token": reopenedToken },
       })
     ).json();
-    assert.equal(reopenedState.poisoned, false);
+    assert.equal(reopenedState.poisoned, true);
     const retry = await fetch(`${reopened.url}api/chat`, {
       method: "POST",
       headers: {
@@ -1014,8 +1134,8 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
       },
       body: JSON.stringify(validRequest("Must not retry.")),
     });
-    assert.equal(retry.status, 409);
-    assert.equal((await retry.json()).error, "CHAT_BUSY");
+    assert.equal(retry.status, 503);
+    assert.equal((await retry.json()).error, "CHAT_HOST_UNVERIFIED");
     releaseTimedOut();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(timedOutSettled, true);

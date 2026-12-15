@@ -9695,8 +9695,14 @@ function readBoundedBody(req, maxBytes = MAX_POST_BYTES) {
   });
 }
 
+const CHAT_HOST_COORDINATORS = new WeakMap();
+
 function createChatHostCoordinator() {
   let owner = null;
+  let poisoned = false;
+  const reservations = new Map();
+  const receiptKey = (receipt) =>
+    `${receipt.provider}\0${receipt.repositoryId}\0${receipt.receiptId}`;
   return Object.freeze({
     tryAcquire() {
       if (owner !== null) return { ok: false, reason: "CHAT_BUSY" };
@@ -9704,9 +9710,71 @@ function createChatHostCoordinator() {
       return { ok: true, reason: "CHAT_HOST_ACQUIRED", token: owner };
     },
     release(token) {
-      if (owner === token) owner = null;
+      if (owner === token) {
+        owner = null;
+        poisoned = false;
+      }
+    },
+    poison() {
+      poisoned = true;
+    },
+    state() {
+      return { poisoned };
+    },
+    reserveReceipt(receipt, nowMs) {
+      for (const [key, entry] of reservations) {
+        if (nowMs - entry.observedMs > 60_000) reservations.delete(key);
+      }
+      const key = receiptKey(receipt);
+      const fingerprint =
+        `${receipt.observedMs}\0${receipt.remainingIncludedCalls}\0` +
+        `${receipt.reservedIncludedCalls}`;
+      const available =
+        receipt.remainingIncludedCalls - receipt.reservedIncludedCalls;
+      const existing = reservations.get(key);
+      if (existing && existing.fingerprint !== fingerprint) {
+        return null;
+      }
+      const entry = existing ?? {
+        fingerprint,
+        observedMs: receipt.observedMs,
+        available,
+        consumed: 0,
+      };
+      if (
+        entry.available !== available ||
+        entry.consumed >= entry.available
+      ) {
+        return null;
+      }
+      entry.consumed += 1;
+      reservations.set(key, entry);
+      let committed = false;
+      let released = false;
+      return Object.freeze({
+        commit() {
+          if (!released) committed = true;
+        },
+        release() {
+          if (!released && !committed) {
+            entry.consumed -= 1;
+            if (entry.consumed === 0) reservations.delete(key);
+          }
+          released = true;
+        },
+      });
     },
   });
+}
+
+function resolveChatHostCoordinator(chatTransport, explicitCoordinator) {
+  if (explicitCoordinator) return explicitCoordinator;
+  if (typeof chatTransport !== "function") return createChatHostCoordinator();
+  const existing = CHAT_HOST_COORDINATORS.get(chatTransport);
+  if (existing) return existing;
+  const coordinator = createChatHostCoordinator();
+  CHAT_HOST_COORDINATORS.set(chatTransport, coordinator);
+  return coordinator;
 }
 
 async function callBoundedChatHost(
@@ -9934,7 +10002,10 @@ export async function startLoopbackBoardServer({
   frameAncestors = standalone ? ["'none'"] : DEFAULT_CANVAS_FRAME_ANCESTORS,
 } = {}) {
   const runtimeTimers = timers ?? { setInterval, clearInterval };
-  const hostCoordinator = chatHostCoordinator ?? createChatHostCoordinator();
+  const hostCoordinator = resolveChatHostCoordinator(
+    chatTransport,
+    chatHostCoordinator,
+  );
   const frameAncestorsDirective =
     Array.isArray(frameAncestors) && frameAncestors.length > 0
       ? frameAncestors.join(" ")
@@ -10077,7 +10148,7 @@ export async function startLoopbackBoardServer({
         sendJson(res, 200, {
           turnCount: chatTurnCount,
           maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
-          poisoned: chatHostPoisoned,
+          poisoned: chatHostPoisoned || hostCoordinator.state().poisoned,
         });
         return;
       }
@@ -10148,7 +10219,7 @@ export async function startLoopbackBoardServer({
           });
           return;
         }
-        if (chatHostPoisoned) {
+        if (chatHostPoisoned || hostCoordinator.state().poisoned) {
           sendJson(res, 503, {
             error: "CHAT_HOST_UNVERIFIED",
             message: "A host call exceeded its deadline; reopen the Canvas before retrying.",
@@ -10210,6 +10281,7 @@ export async function startLoopbackBoardServer({
         res.once("close", cancelResponse);
         if (req.aborted || res.destroyed) cancelRequest();
         let releaseAfterUnderlyingSettle = false;
+        let budgetReservation = null;
         try {
           const requestedAtMs = now();
           let evidence;
@@ -10234,6 +10306,7 @@ export async function startLoopbackBoardServer({
               error?.code === "CHAT_HOST_CANCELLED"
             ) {
               chatHostPoisoned = true;
+              hostCoordinator.poison();
               releaseAfterUnderlyingSettle = true;
               budgetHostError = error.code;
             }
@@ -10241,6 +10314,7 @@ export async function startLoopbackBoardServer({
           }
           if (requestController.signal.aborted) {
             chatHostPoisoned = true;
+            hostCoordinator.poison();
             return;
           }
           if (budgetHostError === "CHAT_HOST_TIMEOUT") {
@@ -10262,6 +10336,16 @@ export async function startLoopbackBoardServer({
             sendJson(res, check.statusCode, {
               error: check.reason,
               message: check.message,
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+            });
+            return;
+          }
+          budgetReservation = hostCoordinator.reserveReceipt(evidence.budgetReceipt, now());
+          if (!budgetReservation) {
+            sendJson(res, 503, {
+              error: "BUDGET_UNVERIFIED",
+              message: "Fresh included capacity is exhausted or was already reserved.",
               turnCount: chatTurnCount,
               maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
             });
@@ -10324,6 +10408,7 @@ export async function startLoopbackBoardServer({
           chatTurnCount += 1;
           let rawResponse;
           try {
+            budgetReservation.commit();
             rawResponse = await callBoundedChatHost(
               chatTransport,
               envelope,
@@ -10339,6 +10424,7 @@ export async function startLoopbackBoardServer({
               error?.code === "CHAT_HOST_CANCELLED"
             ) {
               chatHostPoisoned = true;
+              hostCoordinator.poison();
               releaseAfterUnderlyingSettle = true;
             }
             sendJson(res, 502, {
@@ -10357,6 +10443,7 @@ export async function startLoopbackBoardServer({
           }
           if (requestController.signal.aborted) {
             chatHostPoisoned = true;
+            hostCoordinator.poison();
             return;
           }
           const response = validateFactoryBoardChatResponse(rawResponse, normalizedRepo);
@@ -10379,6 +10466,7 @@ export async function startLoopbackBoardServer({
           res.removeListener("close", cancelResponse);
           chatContextInFlight = false;
           chatInFlight = false;
+          budgetReservation?.release();
           if (!releaseAfterUnderlyingSettle) {
             hostCoordinator.release(hostAcquire.token);
           }
@@ -10483,7 +10571,7 @@ export function createBoardInstanceManager({
   onLog,
   observe = noopObserve,
 } = {}) {
-  const chatHostCoordinator = createChatHostCoordinator();
+  const chatHostCoordinator = resolveChatHostCoordinator(chatTransport);
   const instances = new Map();
   const pendingOpens = new Map();
 
