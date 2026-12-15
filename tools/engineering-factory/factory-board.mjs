@@ -541,6 +541,12 @@ export function buildFactoryBoardChatEnvelope(
   ) {
     return null;
   }
+  const totalsInventoryVerified = isValidBoardTotals(
+    totals,
+    openPulls,
+    readOwnPlainProp(snapshot, "mainBranch"),
+    readOwnPlainProp(snapshot, "source"),
+  );
   const untrustedPublicContext = {
     repo: DEFAULT_REPO,
     repositoryId: FACTORY_REPOSITORY_ID,
@@ -565,6 +571,7 @@ export function buildFactoryBoardChatEnvelope(
         mergedPulls: projectedMergedPulls.cappedCount,
       },
       ciTotalsVerified:
+        totalsInventoryVerified &&
         snapshotPartial === false &&
         snapshotTruncated === false &&
         projectedOpenPulls.rejectedCount === 0 &&
@@ -8249,7 +8256,7 @@ export function initFactoryBoardClient(win) {
         } else if (payload?.poisoned === true) {
           chatStateReady = false;
           chatPersistentRefusal =
-            "CHAT_HOST_UNVERIFIED: Wait for authoritative host cleanup; restart the host session if cleanup cannot finish.";
+            "CHAT_HOST_UNVERIFIED: Close and reopen this Canvas after authoritative cleanup completes; restart the host session if cleanup cannot finish.";
           chatStatus.textContent = chatPersistentRefusal;
           setChatBusy(false);
           return;
@@ -10423,7 +10430,7 @@ export async function startLoopbackBoardServer({
           sendJson(res, 503, {
             error: "CHAT_HOST_UNVERIFIED",
             message:
-              "A host call exceeded its deadline. Wait for authoritative cleanup to finish; restart the host session if cleanup cannot finish.",
+              "A host call exceeded its deadline. Close and reopen this Canvas after authoritative cleanup completes; restart the host session if cleanup cannot finish.",
             turnCount: chatTurnCount,
             maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
           });
@@ -10556,7 +10563,7 @@ export async function startLoopbackBoardServer({
             sendJson(res, 502, {
               error: "CHAT_HOST_TIMEOUT",
               message:
-                "The host-mediated budget verifier exceeded its deadline. Wait for authoritative cleanup; restart the host session if cleanup cannot finish.",
+                "The host-mediated budget verifier exceeded its deadline. Close and reopen this Canvas after authoritative cleanup completes; restart the host session if cleanup cannot finish.",
               turnCount: chatTurnCount,
               maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
             });
@@ -10772,7 +10779,7 @@ export async function startLoopbackBoardServer({
                   : "CHAT_PROVIDER_UNAVAILABLE",
               message:
                 error?.code === "CHAT_HOST_TIMEOUT"
-                  ? "The host-mediated adapter exceeded its deadline. Wait for authoritative cleanup; restart the host session if cleanup cannot finish."
+                  ? "The host-mediated adapter exceeded its deadline. Close and reopen this Canvas after authoritative cleanup completes; restart the host session if cleanup cannot finish."
                   : "The host-mediated local Copilot adapter did not return a response.",
               turnCount: chatTurnCount,
               maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,

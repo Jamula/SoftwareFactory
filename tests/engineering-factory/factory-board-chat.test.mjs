@@ -711,6 +711,28 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     incompleteCiEnvelope.untrustedPublicContext.completeness.ciTotalsVerified,
     false,
   );
+  const contradictoryTotals = structuredClone(snapshot);
+  contradictoryTotals.openPulls = [];
+  const contradictoryEnvelope = buildFactoryBoardChatEnvelope(
+    requestValue,
+    contradictoryTotals,
+    nowMs,
+  );
+  assert.equal(
+    contradictoryEnvelope.untrustedPublicContext.completeness.ciTotalsVerified,
+    false,
+  );
+  const malformedRollup = structuredClone(snapshot);
+  malformedRollup.openPulls[0].ci.total = -1;
+  const malformedRollupEnvelope = buildFactoryBoardChatEnvelope(
+    requestValue,
+    malformedRollup,
+    nowMs,
+  );
+  assert.equal(
+    malformedRollupEnvelope.untrustedPublicContext.completeness.ciTotalsVerified,
+    false,
+  );
   const knownFailureCi = structuredClone(incompleteCi);
   knownFailureCi.openPulls[0].ci.state = "FAIL";
   const knownFailureEnvelope = buildFactoryBoardChatEnvelope(
@@ -2037,13 +2059,13 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     assert.equal(timedOut.status, 502);
     const timedOutPayload = await timedOut.json();
     assert.equal(timedOutPayload.error, "CHAT_HOST_TIMEOUT");
-    assert.match(timedOutPayload.message, /Wait for authoritative cleanup/);
+    assert.match(timedOutPayload.message, /Close and reopen this Canvas/);
     assert.equal(timedOutTransportSignal.aborted, true);
     const poisoned = await postChat(timeout);
     assert.equal(poisoned.status, 503);
     const poisonedPayload = await poisoned.json();
     assert.equal(poisonedPayload.error, "CHAT_HOST_UNVERIFIED");
-    assert.match(poisonedPayload.message, /Wait for authoritative cleanup/);
+    assert.match(poisonedPayload.message, /Close and reopen this Canvas/);
   } finally {
     await timeout.close();
   }
@@ -2545,7 +2567,8 @@ test("browser chat shell handles a verified host response", async () => {
     ok: false,
     payload: {
       error: "CHAT_HOST_TIMEOUT",
-      message: "Adapter timed out.",
+      message:
+        "Close and reopen this Canvas after authoritative cleanup completes; restart the host session if cleanup cannot finish.",
       turnCount: 1,
     },
   };
@@ -2558,6 +2581,7 @@ test("browser chat shell handles a verified host response", async () => {
   assert.equal(getNode("chat-submit").disabled, true);
   await getNode("chat-clear").trigger("click");
   assert.match(status.textContent, /CHAT_HOST_TIMEOUT/);
+  assert.match(status.textContent, /Close and reopen this Canvas/);
   assert.equal(input.disabled, true);
   assert.equal(getNode("chat-submit").disabled, true);
 });
