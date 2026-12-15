@@ -23,6 +23,7 @@ function evidenceAt(nowMs) {
       provider: "github-copilot",
       repositoryId: FACTORY_REPOSITORY_ID,
       quotaAuthorityId: "test-quota-authority",
+      accountId: "included-account",
       includedQuotaVerified: true,
       quotaRevision: 1,
       acknowledgedIncludedCalls: 0,
@@ -37,6 +38,8 @@ function evidenceAt(nowMs) {
     hardStopReceipt: {
       receiptId: "local-chat-hard-stop-202",
       provider: "github-copilot",
+      quotaAuthorityId: "test-quota-authority",
+      accountId: "included-account",
       includedOnly: true,
       overageDisabled: true,
       hardStopEnforced: true,
@@ -106,6 +109,7 @@ function createTestQuotaAuthority(
   const reservations = new Map();
   return Object.freeze({
     authorityId,
+    accountId: "included-account",
     crossProcessExclusive: true,
     async reserve({ receipt, nowMs }) {
       if (reserveDelay) await reserveDelay();
@@ -179,6 +183,8 @@ async function openChatServer(options = {}) {
   const nowMs = Date.now();
   const quotaAuthority =
     options.chatQuotaAuthority ?? createTestQuotaAuthority();
+  const adapterIdentity =
+    options.chatAdapterIdentity ?? { accountId: "included-account" };
   const budgetProvider =
     options.chatBudgetProvider ?? (({ nowMs }) => evidenceAt(nowMs));
   const server = await startLoopbackBoardServer({
@@ -198,9 +204,12 @@ async function openChatServer(options = {}) {
     chatBudgetProvider: async (args) => {
       const evidence = await budgetProvider(args);
       evidence.budgetReceipt.quotaAuthorityId = quotaAuthority.authorityId;
+      evidence.hardStopReceipt.quotaAuthorityId = quotaAuthority.authorityId;
+      evidence.hardStopReceipt.accountId = quotaAuthority.accountId;
       return evidence;
     },
     chatQuotaAuthority: quotaAuthority,
+    chatAdapterIdentity: adapterIdentity,
     intervalSeconds: 300,
   });
   return { server, nowMs };
@@ -277,6 +286,7 @@ test("authenticated private and internal snapshots remain readable only while ch
     fetchSnapshot: async () => privateSnapshot,
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatQuotaAuthority: createTestQuotaAuthority(),
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: async () => {
       transportCalls += 1;
       return { answer: "Must not expose private titles.", suggestedLinks: [] };
@@ -335,6 +345,21 @@ test("chat authorization, origin, CSP, and secret rejection fail closed", async 
     } finally {
       await unverifiedAuthority.close();
     }
+  }
+  const mismatchedIdentity = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatQuotaAuthority: createTestQuotaAuthority(),
+    chatAdapterIdentity: { accountId: "different-account" },
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: async () => ({ answer: "Must not run.", suggestedLinks: [] }),
+  });
+  try {
+    const refused = await postChat(mismatchedIdentity);
+    assert.equal(refused.status, 503);
+    assert.equal((await refused.json()).error, "CHAT_ACCOUNT_UNVERIFIED");
+  } finally {
+    await mismatchedIdentity.close();
   }
 
   const { server } = await openChatServer();
@@ -458,6 +483,8 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
     nowMs,
     turnNumber: 1,
     quotaAuthorityId: "test-quota-authority",
+    accountId: "included-account",
+    accountId: "included-account",
   };
   assert.equal(evaluateFactoryBoardChatRequest(validRequest(), base).ok, true);
   assert.equal(
@@ -498,6 +525,24 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
       evidence: wrongAuthority,
     }).reason,
     "BUDGET_UNVERIFIED",
+  );
+  const wrongBudgetAccount = evidenceAt(nowMs);
+  wrongBudgetAccount.budgetReceipt.accountId = "different-account";
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), {
+      ...base,
+      evidence: wrongBudgetAccount,
+    }).reason,
+    "BUDGET_UNVERIFIED",
+  );
+  const wrongHardStopAccount = evidenceAt(nowMs);
+  wrongHardStopAccount.hardStopReceipt.accountId = "different-account";
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), {
+      ...base,
+      evidence: wrongHardStopAccount,
+    }).reason,
+    "HARD_STOP_UNVERIFIED",
   );
 
   for (const capacity of [
@@ -632,6 +677,32 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
   );
   assert.equal(
     incompleteCiEnvelope.untrustedPublicContext.completeness.ciTotalsVerified,
+    false,
+  );
+  const knownFailureCi = structuredClone(incompleteCi);
+  knownFailureCi.openPulls[0].ci.state = "FAIL";
+  const knownFailureEnvelope = buildFactoryBoardChatEnvelope(
+    requestValue,
+    knownFailureCi,
+    nowMs,
+  );
+  assert.equal(
+    knownFailureEnvelope.untrustedPublicContext.openPulls[0].ci,
+    "FAIL",
+  );
+  assert.equal(
+    knownFailureEnvelope.untrustedPublicContext.openPulls[0].ciComplete,
+    false,
+  );
+  const truncatedSnapshot = structuredClone(snapshot);
+  truncatedSnapshot.truncated = true;
+  truncatedSnapshot.partial = true;
+  assert.equal(
+    buildFactoryBoardChatEnvelope(
+      requestValue,
+      truncatedSnapshot,
+      nowMs,
+    ).untrustedPublicContext.completeness.ciTotalsVerified,
     false,
   );
   for (const visibility of [null, "private"]) {
@@ -1200,7 +1271,7 @@ test("independent servers and managers coordinate one shared adapter", async () 
   sharedReceipt.budgetReceipt.remainingIncludedCalls = 1;
   const firstTransport = (...args) => sharedTransport(...args);
   const secondTransport = (...args) => sharedTransport(...args);
-  const adapterIdentity = {};
+  const adapterIdentity = { accountId: "included-account" };
   const firstBudgetProvider = () => structuredClone(sharedReceipt);
   const secondBudgetProvider = () => structuredClone(sharedReceipt);
   const sharedQuotaAuthority = createTestQuotaAuthority();
@@ -1260,7 +1331,7 @@ test("independent servers and managers coordinate one shared adapter", async () 
   managerReceipt.budgetReceipt.remainingIncludedCalls = 1;
   const firstManagerTransport = (...args) => managerTransport(...args);
   const secondManagerTransport = (...args) => managerTransport(...args);
-  const managerAdapterIdentity = {};
+  const managerAdapterIdentity = { accountId: "included-account" };
   const firstManagerBudgetProvider = () => structuredClone(managerReceipt);
   const secondManagerBudgetProvider = () => structuredClone(managerReceipt);
   const managerQuotaAuthority = createTestQuotaAuthority();
@@ -1344,6 +1415,8 @@ test("shared poison clears when aborted adapter ownership settles", async () => 
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatQuotaAuthority: sharedQuotaAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
@@ -1351,6 +1424,7 @@ test("shared poison clears when aborted adapter ownership settles", async () => 
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatQuotaAuthority: sharedQuotaAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
@@ -1418,13 +1492,16 @@ test("authoritative quota commit is awaited before transport and late settlement
   const sharedBudget = ({ nowMs }) => {
     const evidence = evidenceAt(nowMs);
     evidence.budgetReceipt.quotaAuthorityId = "commit-late";
+    evidence.hardStopReceipt.quotaAuthorityId = "commit-late";
     return evidence;
   };
   const first = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: lateAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatBudgetProvider: sharedBudget,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
@@ -1432,7 +1509,9 @@ test("authoritative quota commit is awaited before transport and late settlement
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: lateAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatBudgetProvider: sharedBudget,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
@@ -1467,9 +1546,22 @@ test("authoritative quota commit is awaited before transport and late settlement
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => staleSnapshot,
     chatQuotaAuthority: staleAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatBudgetProvider: ({ nowMs }) => {
       const evidence = evidenceAt(nowMs);
       evidence.budgetReceipt.quotaAuthorityId = "stale-after-commit";
+      evidence.hardStopReceipt.quotaAuthorityId = "stale-after-commit";
+      assert.equal(
+        evaluateFactoryBoardChatRequest(validRequest(), {
+          enabled: true,
+          evidence,
+          nowMs,
+          turnNumber: 1,
+          quotaAuthorityId: "stale-after-commit",
+          accountId: "included-account",
+        }).ok,
+        true,
+      );
       return evidence;
     },
     chatTransport: async () => {
@@ -1477,10 +1569,25 @@ test("authoritative quota commit is awaited before transport and late settlement
       return { answer: "Must not run.", suggestedLinks: [] };
     },
   });
+  const staleEvidence = evidenceAt(Date.now());
+  staleEvidence.budgetReceipt.quotaAuthorityId = "stale-after-commit";
+  staleEvidence.hardStopReceipt.quotaAuthorityId = "stale-after-commit";
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), {
+      enabled: true,
+      evidence: staleEvidence,
+      nowMs: Date.now(),
+      turnNumber: 1,
+      quotaAuthorityId: "stale-after-commit",
+      accountId: "included-account",
+    }).ok,
+    true,
+  );
   try {
     const staleResponse = await postChat(staleServer);
     assert.equal(staleResponse.status, 503);
-    assert.equal((await staleResponse.json()).error, "CHAT_CONTEXT_UNVERIFIED");
+    const stalePayload = await staleResponse.json();
+    assert.equal(stalePayload.error, "CHAT_CONTEXT_UNVERIFIED", JSON.stringify(stalePayload));
     assert.equal(staleTransportCalls, 0);
   } finally {
     await staleServer.close();
@@ -1498,6 +1605,7 @@ test("late authoritative reserve results are released after cancellation", async
   const sharedBudget = ({ nowMs }) => {
     const evidence = evidenceAt(nowMs);
     evidence.budgetReceipt.quotaAuthorityId = "late-reserve";
+    evidence.hardStopReceipt.quotaAuthorityId = "late-reserve";
     return evidence;
   };
   const sharedTransport = async () => ({ answer: "Reserved.", suggestedLinks: [] });
@@ -1505,6 +1613,7 @@ test("late authoritative reserve results are released after cancellation", async
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: sharedAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatBudgetProvider: sharedBudget,
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
@@ -1513,6 +1622,7 @@ test("late authoritative reserve results are released after cancellation", async
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: sharedAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatBudgetProvider: sharedBudget,
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
@@ -1543,9 +1653,11 @@ test("authoritative cleanup is awaited and failures retain poisoned ownership", 
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: authority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatBudgetProvider: ({ nowMs }) => {
       const evidence = evidenceAt(nowMs);
       evidence.budgetReceipt.quotaAuthorityId = "cleanup-failure";
+      evidence.hardStopReceipt.quotaAuthorityId = "cleanup-failure";
       return evidence;
     },
     chatTransport: async () => ({ answer: "Answer.", suggestedLinks: [] }),
@@ -1566,6 +1678,60 @@ test("authoritative cleanup is awaited and failures retain poisoned ownership", 
   } finally {
     await server.close();
   }
+
+  let releaseCleanup;
+  const cleanupGate = new Promise((resolve) => {
+    releaseCleanup = resolve;
+  });
+  const lateAuthority = createTestQuotaAuthority("cleanup-late", {
+    release: () => cleanupGate,
+  });
+  const sharedIdentity = { accountId: "included-account" };
+  const sharedBudget = ({ nowMs }) => {
+    const evidence = evidenceAt(nowMs);
+    evidence.budgetReceipt.quotaAuthorityId = "cleanup-late";
+    evidence.hardStopReceipt.quotaAuthorityId = "cleanup-late";
+    return evidence;
+  };
+  const sharedTransport = async () => ({ answer: "Clean.", suggestedLinks: [] });
+  const first = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatQuotaAuthority: lateAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
+    chatAdapterIdentity: sharedIdentity,
+    chatBudgetProvider: sharedBudget,
+    chatTransport: sharedTransport,
+    chatHostTimeoutMs: 10,
+  });
+  const second = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatQuotaAuthority: lateAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
+    chatAdapterIdentity: sharedIdentity,
+    chatBudgetProvider: sharedBudget,
+    chatTransport: sharedTransport,
+    chatHostTimeoutMs: 10,
+  });
+  try {
+    const firstResponse = await postChat(first);
+    assert.equal(firstResponse.status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const blocked = await (
+      await fetch(`${second.url}api/chat/state`, {
+        headers: { "X-Factory-Board-Token": second.boardToken },
+      })
+    ).json();
+    assert.equal(blocked.poisoned, true);
+    releaseCleanup();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const recovered = await postChat(second);
+    assert.equal(recovered.status, 200);
+  } finally {
+    releaseCleanup();
+    await Promise.all([first.close(), second.close()]);
+  }
 });
 
 test("Canvas instances share one adapter lock and poisoned host state", async () => {
@@ -1582,6 +1748,7 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatQuotaAuthority: sharedQuotaAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: async () => {
       entered();
       await blockingCall;
@@ -1639,6 +1806,7 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatQuotaAuthority: poisonQuotaAuthority,
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: () => new Promise((resolve) => {
       transportCalls += 1;
       if (transportCalls === 1) {
@@ -1805,6 +1973,7 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatQuotaAuthority: createTestQuotaAuthority(),
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: ({ signal }) => {
       timedOutTransportSignal = signal;
       return new Promise((resolve) => {
@@ -1835,6 +2004,7 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: () => new Promise(() => {}),
     chatQuotaAuthority: createTestQuotaAuthority(),
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: async () => {
       budgetTransportCalls += 1;
       return { answer: "Must not run.", suggestedLinks: [] };
@@ -1862,6 +2032,7 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatQuotaAuthority: createTestQuotaAuthority(),
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: ({ signal }) => {
       cancelEntered();
       return new Promise((resolve) => {
@@ -1918,6 +2089,7 @@ test("server revalidates receipts after snapshot work and rejects invalid host c
     },
     chatBudgetProvider: () => evidenceAt(receiptMs),
     chatQuotaAuthority: createTestQuotaAuthority(),
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: async () => {
       modelCalls += 1;
       return { answer: "Must not run.", suggestedLinks: [] };
@@ -1974,6 +2146,7 @@ test("server revalidates receipts after snapshot work and rejects invalid host c
       chatBudgetProvider:
         current.chatBudgetProvider ?? (({ nowMs }) => evidenceAt(nowMs)),
       chatQuotaAuthority: createTestQuotaAuthority(),
+      chatAdapterIdentity: { accountId: "included-account" },
       chatTransport:
         current.chatTransport ??
         (async () => ({ answer: "Valid.", suggestedLinks: [] })),
@@ -2010,6 +2183,7 @@ test("cold snapshot waits are bounded by cancellation and do not invoke the adap
       return evidenceAt(nowMs);
     },
     chatQuotaAuthority: createTestQuotaAuthority(),
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: async () => {
       transportCalls += 1;
       return { answer: "Must not run.", suggestedLinks: [] };
@@ -2056,6 +2230,7 @@ test("chat failures do not persist or export prompts and the client clears on pa
     fetchSnapshot: async () => snapshotAt(nowMs),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatQuotaAuthority: createTestQuotaAuthority(),
+    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: async () => ({
       answer: "Ephemeral answer.",
       suggestedLinks: [],

@@ -539,7 +539,7 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
     inventoryIncomplete: true,
   });
   assert.deepEqual(normalizeCheckRollup({ state: "SUCCESS", contexts: [] }), {
-    state: "PASS",
+    state: "UNKNOWN",
     total: 0,
     passed: 0,
     failed: 0,
@@ -633,6 +633,14 @@ test("normalizeCheckRollup, combineRestChecksAndStatus, normalizeReviewStatus, a
       contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
     }),
     { state: "FAIL", total: 60, passed: 1, failed: 0, pending: 0, truncated: true, inventoryIncomplete: true },
+  );
+  assert.deepEqual(
+    normalizeCheckRollup({ state: "SUCCESS", totalCount: 0, contexts: [] }),
+    { state: "UNKNOWN", total: 0, passed: 0, failed: 0, pending: 0, truncated: false, inventoryIncomplete: true },
+  );
+  assert.deepEqual(
+    normalizeCheckRollup({ state: "FAILURE", totalCount: 0, contexts: [] }),
+    { state: "FAIL", total: 0, passed: 0, failed: 0, pending: 0, truncated: false, inventoryIncomplete: true },
   );
   assert.deepEqual(
     normalizeCheckRollup({
