@@ -133,6 +133,7 @@ test("Local Canvas chat defaults off and never appears in the static Pages bundl
     /id="chat-transcript"[^>]+role="log"[^>]+aria-live="polite"[^>]+tabindex="0"/,
   );
   assert.match(html, /sent to the explicitly enabled host-mediated Copilot adapter/);
+  assert.match(html, /\.chat-links a \{ display: inline-flex; align-items: center; min-height: 36px;/);
   assert.doesNotMatch(html, /localStorage|sessionStorage/);
 
   const pagesHtml = renderBoardHtml({ repo: DEFAULT_REPO, staticPages: true });
@@ -214,6 +215,59 @@ test("chat authorization, origin, CSP, and secret rejection fail closed", async 
   }
 });
 
+test("chat state endpoint refuses disabled loopback configurations without host calls", async () => {
+  let budgetCalls = 0;
+  let transportCalls = 0;
+  const chatBudgetProvider = () => {
+    budgetCalls += 1;
+    return evidenceAt(Date.now());
+  };
+  const chatTransport = async () => {
+    transportCalls += 1;
+    return { answer: "Must not run.", suggestedLinks: [] };
+  };
+  const enabled = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider,
+    chatTransport,
+  });
+  const consumer = await startLoopbackBoardServer({
+    repo: "Jamula/FamilyTree",
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider,
+    chatTransport,
+  });
+  const missingAdapters = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+  });
+  try {
+    for (const headers of [
+      {},
+      { "X-Factory-Board-Token": "invalid" },
+    ]) {
+      const response = await fetch(`${enabled.url}api/chat/state`, { headers });
+      assert.equal(response.status, 403);
+      assert.equal((await response.json()).error, "CHAT_DISABLED");
+    }
+    const consumerResponse = await fetch(`${consumer.url}api/chat/state`, {
+      headers: { "X-Factory-Board-Token": consumer.boardToken },
+    });
+    assert.equal(consumerResponse.status, 403);
+    assert.equal((await consumerResponse.json()).error, "CHAT_DISABLED");
+    const adapterResponse = await fetch(`${missingAdapters.url}api/chat/state`, {
+      headers: { "X-Factory-Board-Token": missingAdapters.boardToken },
+    });
+    assert.equal(adapterResponse.status, 403);
+    assert.equal((await adapterResponse.json()).error, "CHAT_DISABLED");
+    assert.equal(budgetCalls, 0);
+    assert.equal(transportCalls, 0);
+  } finally {
+    await Promise.all([enabled.close(), consumer.close(), missingAdapters.close()]);
+  }
+});
+
 test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat", () => {
   const nowMs = Date.parse("2026-12-15T12:00:00Z");
   const base = {
@@ -288,6 +342,31 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
     }).reason,
     "BUDGET_UNVERIFIED",
   );
+  const revokedOptions = Proxy.revocable(base, {});
+  revokedOptions.revoke();
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), revokedOptions.proxy).reason,
+    "CHAT_DISABLED",
+  );
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), null).reason,
+    "CHAT_DISABLED",
+  );
+  let optionsGetterReads = 0;
+  const accessorOptions = { ...base };
+  Object.defineProperty(accessorOptions, "evidence", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      optionsGetterReads += 1;
+      throw new Error("options getter must not execute");
+    },
+  });
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), accessorOptions).reason,
+    "CHAT_DISABLED",
+  );
+  assert.equal(optionsGetterReads, 0);
   assert.equal(
     evaluateFactoryBoardChatRequest(validRequest("   "), base).reason,
     "PROMPT_REJECTED",
@@ -559,6 +638,41 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
       ],
     }),
     null,
+  );
+  for (const url of [
+    `https://github.com/${DEFAULT_REPO}/issues/new?title=write`,
+    `https://github.com/${DEFAULT_REPO}/settings`,
+    `https://github.com/${DEFAULT_REPO}/issues/202?title=write`,
+    `https://github.com/${DEFAULT_REPO}/pull/276/files?diff=split`,
+  ]) {
+    assert.equal(
+      validateFactoryBoardChatResponse({
+        answer: "Read only.",
+        suggestedLinks: [{ label: "Review", url }],
+      }),
+      null,
+      url,
+    );
+  }
+  assert.deepEqual(
+    validateFactoryBoardChatResponse({
+      answer: "Read only.",
+      suggestedLinks: [
+        {
+          label: "Files",
+          url: `https://github.com/${DEFAULT_REPO}/pull/276/files`,
+        },
+      ],
+    }),
+    {
+      answer: "Read only.",
+      suggestedLinks: [
+        {
+          label: "Files",
+          url: `https://github.com/${DEFAULT_REPO}/pull/276/files`,
+        },
+      ],
+    },
   );
   assert.equal(
     validateFactoryBoardChatResponse({
@@ -933,6 +1047,29 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     await timeout.close();
   }
 
+  let budgetTransportCalls = 0;
+  const budgetTimeout = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: () => new Promise(() => {}),
+    chatTransport: async () => {
+      budgetTransportCalls += 1;
+      return { answer: "Must not run.", suggestedLinks: [] };
+    },
+    chatHostTimeoutMs: 20,
+  });
+  try {
+    const timedOut = await postChat(budgetTimeout);
+    assert.equal(timedOut.status, 502);
+    assert.equal((await timedOut.json()).error, "CHAT_HOST_TIMEOUT");
+    assert.equal(budgetTransportCalls, 0);
+    const poisoned = await postChat(budgetTimeout);
+    assert.equal(poisoned.status, 503);
+    assert.equal((await poisoned.json()).error, "CHAT_HOST_UNVERIFIED");
+  } finally {
+    await budgetTimeout.close();
+  }
+
   let cancelEntered;
   const enteredCancellation = new Promise((resolve) => {
     cancelEntered = resolve;
@@ -985,24 +1122,30 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
 
 test("server revalidates receipts after snapshot work and rejects invalid host context", async () => {
   let modelCalls = 0;
-  const nearExpiry = Date.now() - 59_980;
+  let refreshCalls = 0;
+  let clockMs = Date.parse("2026-12-15T12:00:00Z");
+  const receiptMs = clockMs;
   const server = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      return snapshotAt(Date.now());
+      refreshCalls += 1;
+      clockMs += 60_001;
+      return snapshotAt(clockMs);
     },
-    chatBudgetProvider: () => evidenceAt(nearExpiry),
+    chatBudgetProvider: () => evidenceAt(receiptMs),
     chatTransport: async () => {
       modelCalls += 1;
       return { answer: "Must not run.", suggestedLinks: [] };
     },
+    now: () => clockMs,
+    startPolling: false,
   });
   try {
     const response = await postChat(server);
     assert.equal(response.status, 503);
     const payload = await response.json();
-    assert.match(payload.error, /^(?:BUDGET_UNVERIFIED|HARD_STOP_UNVERIFIED)$/);
+    assert.equal(payload.error, "BUDGET_UNVERIFIED");
+    assert.equal(refreshCalls, 1);
     assert.equal(modelCalls, 0);
   } finally {
     await server.close();
@@ -1061,16 +1204,23 @@ test("server revalidates receipts after snapshot work and rejects invalid host c
 
 test("cold snapshot waits are bounded by cancellation and do not invoke the adapter", async () => {
   let transportCalls = 0;
-  let markBudgetEntered;
-  const budgetEntered = new Promise((resolve) => {
-    markBudgetEntered = resolve;
+  let budgetCalls = 0;
+  let markFirstBudgetEntered;
+  let markSecondBudgetEntered;
+  const firstBudgetEntered = new Promise((resolve) => {
+    markFirstBudgetEntered = resolve;
+  });
+  const secondBudgetEntered = new Promise((resolve) => {
+    markSecondBudgetEntered = resolve;
   });
   const neverRefreshes = new Promise(() => {});
   const server = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => neverRefreshes,
     chatBudgetProvider: ({ nowMs }) => {
-      markBudgetEntered();
+      budgetCalls += 1;
+      if (budgetCalls === 1) markFirstBudgetEntered();
+      if (budgetCalls === 2) markSecondBudgetEntered();
       return evidenceAt(nowMs);
     },
     chatTransport: async () => {
@@ -1080,7 +1230,9 @@ test("cold snapshot waits are bounded by cancellation and do not invoke the adap
     chatHostTimeoutMs: 20,
   });
   try {
-    const timedOut = await postChat(server);
+    const timedOutStart = postChat(server);
+    await firstBudgetEntered;
+    const timedOut = await timedOutStart;
     assert.equal(timedOut.status, 503);
     assert.equal((await timedOut.json()).error, "CHAT_CONTEXT_UNVERIFIED");
     assert.equal(transportCalls, 0);
@@ -1095,7 +1247,7 @@ test("cold snapshot waits are bounded by cancellation and do not invoke the adap
       body: JSON.stringify(validRequest("Cancel cold refresh.")),
       signal: controller.signal,
     });
-    await budgetEntered;
+    await secondBudgetEntered;
     await new Promise((resolve) => setTimeout(resolve, 0));
     controller.abort();
     await assert.rejects(cancelled);
@@ -1293,7 +1445,10 @@ test("browser chat shell handles a verified host response", async () => {
   throwChat = true;
   input.value = "Retry after transport failure.";
   await form.trigger("submit");
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.match(status.textContent, /CHAT_PROVIDER_UNAVAILABLE/);
+  assert.equal(client.state.chatTurnCount, 0);
+  assert.equal(input.disabled, false);
 
   throwChat = false;
   chatResult = {
@@ -1362,6 +1517,10 @@ test("browser chat shell handles a verified host response", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   input.value = "Timeout followed by a readiness refusal.";
   await form.trigger("submit");
+  assert.match(status.textContent, /CHAT_HOST_TIMEOUT/);
+  assert.equal(input.disabled, true);
+  assert.equal(getNode("chat-submit").disabled, true);
+  await getNode("chat-clear").trigger("click");
   assert.match(status.textContent, /CHAT_HOST_TIMEOUT/);
   assert.equal(input.disabled, true);
   assert.equal(getNode("chat-submit").disabled, true);
