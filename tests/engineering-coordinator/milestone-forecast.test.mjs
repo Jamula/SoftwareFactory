@@ -97,6 +97,13 @@ const createValidRecord = (overrides = {}) => {
   return res.record;
 };
 
+const casFence = (record, overrides = {}) => ({
+  expectedVersion: record.recordVersion,
+  expectedChainHeadDigest: record.chainHeadDigest,
+  expectedRecordDigest: record.recordDigest,
+  ...overrides
+});
+
 const makeComparableOutcomes = (count, overrides = {}) =>
   Array.from({length: count}, (_, idx) => ({
     repositoryId: 4201,
@@ -429,7 +436,7 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
         basisDigest: BASIS_B
       })
     },
-    {expectedVersion: 0, expectedChainHeadDigest: genesis.chainHeadDigest, expectedRecordDigest: genesis.recordDigest}
+    casFence(genesis, {expectedVersion: 0, expectedChainHeadDigest: genesis.chainHeadDigest, expectedRecordDigest: genesis.recordDigest})
   );
   assert.equal(rev1.valid, true);
   assert.equal(rev1.scopeChanged, false);
@@ -456,7 +463,7 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
         comparableOutcomeCount: 3
       })
     },
-    {expectedVersion: 1}
+    casFence(rev1.record, {expectedVersion: 1})
   );
   assert.equal(rev2.valid, true);
   assert.equal(rev2.scopeChanged, true);
@@ -479,20 +486,20 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
   const stale = appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1004),
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 5 * DAY_MS})
-  }, {expectedVersion: 1});
+  }, casFence(rev2.record, {expectedVersion: 1}));
   assert.equal(stale.valid, false);
   assert.equal(stale.reason, 'STALE_WRITE_CONFLICT');
 
   const wrongChain = appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1004),
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 5 * DAY_MS})
-  }, {expectedVersion: 2, expectedChainHeadDigest: 'f'.repeat(64)});
+  }, casFence(rev2.record, {expectedVersion: 2, expectedChainHeadDigest: 'f'.repeat(64)}));
   assert.equal(wrongChain.reason, 'REVISION_CONFLICT');
 
   const wrongRecDigest = appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1004),
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 5 * DAY_MS})
-  }, {expectedVersion: 2, expectedRecordDigest: 'f'.repeat(64)});
+  }, casFence(rev2.record, {expectedVersion: 2, expectedRecordDigest: 'f'.repeat(64)}));
   assert.equal(wrongRecDigest.reason, 'REVISION_CONFLICT');
 
   assert.equal(appendForecastRevision(rev2.record, {}, null).reason, 'INVALID_CAS_OPTIONS');
@@ -501,24 +508,159 @@ test('appendForecastRevision preserves immutable baseline across revisions and s
   assert.equal(appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 3 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1005),
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 3 * DAY_MS})
-  }, {expectedVersion: 2}).reason, 'INVALID_REVISION_INPUT');
+  }, casFence(rev2.record, {expectedVersion: 2})).reason, 'INVALID_REVISION_INPUT');
   assert.equal(appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: ZERO_SHA40, writer: trustedWriter(1005),
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 5 * DAY_MS})
-  }, {expectedVersion: 2}).reason, 'INVALID_REVISION_INPUT');
+  }, casFence(rev2.record, {expectedVersion: 2})).reason, 'INVALID_REVISION_INPUT');
   assert.equal(appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: HEAD_C, writer: {...trustedWriter(1005), actorType: 'unknown-bot'},
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 5 * DAY_MS})
-  }, {expectedVersion: 2}).reason, 'UNTRUSTED_WRITER');
+  }, casFence(rev2.record, {expectedVersion: 2})).reason, 'UNTRUSTED_WRITER');
   assert.equal(appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1005),
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 6 * DAY_MS})
-  }, {expectedVersion: 2}).reason, 'FUTURE_FORECAST_TIMESTAMP');
+  }, casFence(rev2.record, {expectedVersion: 2})).reason, 'FUTURE_FORECAST_TIMESTAMP');
   assert.equal(appendForecastRevision(rev2.record, {
     recordedAtMs: BASE_TIME + 5 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1005),
     reasonCode: 'SCOPE_CHANGE', forecast: baseForecast({forecastedAtMs: BASE_TIME + 5 * DAY_MS}),
     scope: {issueNumbers: [], dependencies: [], acceptanceCriteriaCount: 1, acceptanceCriteriaDigest: CRITERIA_V1}
-  }, {expectedVersion: 2}).reason, 'INVALID_SCOPE');
+  }, casFence(rev2.record, {expectedVersion: 2})).reason, 'INVALID_SCOPE');
+});
+
+test('CAS mutations fail closed on writer and option proxies or getters without authenticating writers', () => {
+  const genesis = createValidRecord();
+  const revision = {
+    recordedAtMs: BASE_TIME + DAY_MS,
+    headSha: HEAD_B,
+    writer: trustedWriter(1020),
+    reasonCode: 'CAPACITY_UPDATE',
+    forecast: baseForecast({forecastedAtMs: BASE_TIME + DAY_MS})
+  };
+  const outcome = {
+    status: 'overdue',
+    recordedAtMs: BASE_TIME + DAY_MS,
+    writer: trustedWriter(1021)
+  };
+
+  const proxyWriter = new Proxy(trustedWriter(1020), {});
+  assert.equal(appendForecastRevision(genesis, {
+    ...revision,
+    writer: proxyWriter
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'INVALID_WRITER');
+  assert.equal(recordMilestoneOutcome(genesis, {
+    ...outcome,
+    writer: proxyWriter
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'INVALID_WRITER');
+
+  let getterReads = 0;
+  const writerWithGetter = trustedWriter(1020);
+  Object.defineProperty(writerWithGetter, 'workflowRunId', {
+    enumerable: true,
+    get() {
+      getterReads += 1;
+      throw new Error('writer getter must not execute');
+    }
+  });
+  assert.equal(appendForecastRevision(genesis, {
+    ...revision,
+    writer: writerWithGetter
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'INVALID_WRITER');
+  assert.equal(recordMilestoneOutcome(genesis, {
+    ...outcome,
+    writer: writerWithGetter
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'INVALID_WRITER');
+  assert.equal(getterReads, 0);
+
+  const casWithGetter = {};
+  Object.defineProperty(casWithGetter, 'expectedVersion', {
+    enumerable: true,
+    get() {
+      getterReads += 1;
+      throw new Error('CAS getter must not execute');
+    }
+  });
+  assert.equal(appendForecastRevision(genesis, revision, new Proxy({expectedVersion: 0}, {})).reason,
+    'INVALID_CAS_OPTIONS');
+  assert.equal(appendForecastRevision(genesis, revision, casWithGetter).reason, 'INVALID_CAS_OPTIONS');
+  assert.equal(recordMilestoneOutcome(genesis, outcome, casWithGetter).reason, 'INVALID_CAS_OPTIONS');
+  assert.equal(getterReads, 0);
+
+  const wrongChain = appendForecastRevision(genesis, revision, {
+    expectedVersion: 0,
+    expectedChainHeadDigest: 'f'.repeat(64),
+    expectedRecordDigest: genesis.recordDigest
+  });
+  const wrongRecord = recordMilestoneOutcome(genesis, outcome, {
+    expectedVersion: 0,
+    expectedChainHeadDigest: genesis.chainHeadDigest,
+    expectedRecordDigest: 'f'.repeat(64)
+  });
+  assert.equal(wrongChain.valid, false);
+  assert.equal(wrongChain.reason, 'REVISION_CONFLICT');
+  assert.equal(wrongRecord.valid, false);
+  assert.equal(wrongRecord.reason, 'REVISION_CONFLICT');
+  assert.equal(wrongChain.digestAuthenticatesWriter, false);
+  assert.equal(wrongRecord.digestAuthenticatesWriter, false);
+  assert.equal(wrongChain.record, null);
+  assert.equal(wrongRecord.record, null);
+});
+
+test('ledger transitions reject reused or regressing writer provenance', () => {
+  const genesis = createValidRecord({
+    writer: trustedWriter(1100, 2)
+  });
+  const makeRevision = writer => ({
+    recordedAtMs: BASE_TIME + DAY_MS,
+    headSha: HEAD_B,
+    writer,
+    reasonCode: 'CAPACITY_UPDATE',
+    forecast: baseForecast({forecastedAtMs: BASE_TIME + DAY_MS})
+  });
+  const makeOutcome = writer => ({
+    status: 'overdue',
+    recordedAtMs: BASE_TIME + DAY_MS,
+    writer
+  });
+
+  for (const writer of [
+    trustedWriter(1100, 2),
+    trustedWriter(1099, 9),
+    trustedWriter(1100, 1)
+  ]) {
+    const revisionResult = appendForecastRevision(
+      genesis,
+      makeRevision(writer),
+      casFence(genesis, {expectedVersion: 0})
+    );
+    const outcomeResult = recordMilestoneOutcome(
+      genesis,
+      makeOutcome(writer),
+      casFence(genesis, {expectedVersion: 0})
+    );
+    assert.equal(revisionResult.reason, 'WRITER_PROVENANCE_REGRESSION');
+    assert.equal(outcomeResult.reason, 'WRITER_PROVENANCE_REGRESSION');
+    assert.equal(revisionResult.digestAuthenticatesWriter, false);
+    assert.equal(outcomeResult.digestAuthenticatesWriter, false);
+  }
+
+  const advanced = appendForecastRevision(
+    genesis,
+    makeRevision(trustedWriter(1100, 3)),
+    casFence(genesis, {expectedVersion: 0})
+  );
+  assert.equal(advanced.valid, true);
+  const verified = verifyMilestoneForecastRecord(advanced.record);
+  assert.equal(verified.valid, true);
+  assert.equal(verified.writerProvenanceConsistent, true);
+  assert.equal(verified.digestAuthenticatesWriter, false);
+
+  const tamperedReuse = JSON.parse(JSON.stringify(advanced.record));
+  tamperedReuse.revisions[0].writer = trustedWriter(1100, 2);
+  assert.equal(
+    verifyMilestoneForecastRecord(tamperedReuse).reason,
+    'WRITER_PROVENANCE_REGRESSION'
+  );
 });
 
 test('verifyMilestoneForecastRecord detects baseline, scope, chain, outcome, and proxy tampering', () => {
@@ -527,7 +669,7 @@ test('verifyMilestoneForecastRecord detects baseline, scope, chain, outcome, and
     recordedAtMs: BASE_TIME + DAY_MS, headSha: HEAD_B, writer: trustedWriter(1002),
     reasonCode: 'CAPACITY_UPDATE',
     forecast: baseForecast({forecastedAtMs: BASE_TIME + DAY_MS, projectedAcceptanceMs: BASE_TIME + 11 * DAY_MS})
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
 
   const clone = () => JSON.parse(JSON.stringify(rev1));
 
@@ -609,8 +751,8 @@ test('verifyMilestoneForecastRecord detects baseline, scope, chain, outcome, and
   assert.equal(verifyMilestoneForecastRecord(badClosureTs).reason, 'INVALID_OUTCOME_STATE');
 
   // appendForecastRevision and recordMilestoneOutcome reject tampered records immediately
-  assert.equal(appendForecastRevision(badBaseline, {}, {expectedVersion: 1}).reason, 'TAMPERED_BASELINE');
-  assert.equal(recordMilestoneOutcome(badRecordDigest, {}, {expectedVersion: 1}).reason, 'TAMPERED_HISTORY');
+  assert.equal(appendForecastRevision(badBaseline, {}, casFence(badBaseline, {expectedVersion: 1})).reason, 'TAMPERED_BASELINE');
+  assert.equal(recordMilestoneOutcome(badRecordDigest, {}, casFence(badRecordDigest, {expectedVersion: 1})).reason, 'TAMPERED_HISTORY');
 });
 
 test('recordMilestoneOutcome distinguishes verified acceptance from issue closure and enforces terminal fencing', () => {
@@ -623,7 +765,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
     writer: trustedWriter(1010),
     githubIssuesClosedAtMs: BASE_TIME + 9 * DAY_MS,
     reasonCode: 'AWAITING_EXACT_HEAD_ACCEPTANCE'
-  }, {expectedVersion: 0});
+  }, casFence(genesis, {expectedVersion: 0}));
   assert.equal(closed.valid, true);
   assert.equal(closed.status, 'closed_unaccepted');
   assert.equal(closed.hasVerifiedAcceptance, false);
@@ -633,7 +775,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
   // Reject missing closure timestamp on closed_unaccepted
   assert.equal(recordMilestoneOutcome(genesis, {
     status: 'closed_unaccepted', recordedAtMs: BASE_TIME + DAY_MS, writer: trustedWriter(1011)
-  }, {expectedVersion: 0}).reason, 'MISSING_ISSUE_CLOSURE_TIMESTAMP');
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'MISSING_ISSUE_CLOSURE_TIMESTAMP');
 
   // Finding (3): reject all-zero 40-hex commit sentinel for verified acceptance
   assert.equal(recordMilestoneOutcome(closed.record, {
@@ -647,7 +789,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 1}).reason, 'INVALID_OUTCOME_STATE');
+  }, casFence(closed.record, {expectedVersion: 1})).reason, 'INVALID_OUTCOME_STATE');
 
   // Finding (2): reject verified acceptance preceding latest forecast revision (e.g. acceptance at +115 after revision at +120)
   const revisedAt120 = appendForecastRevision(genesis, {
@@ -659,7 +801,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
       forecastedAtMs: BASE_TIME + 120,
       projectedAcceptanceMs: BASE_TIME + 10 * DAY_MS
     })
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
   assert.equal(recordMilestoneOutcome(revisedAt120, {
     status: 'accepted',
     recordedAtMs: BASE_TIME + 125,
@@ -671,7 +813,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 1}).reason, 'ACCEPTANCE_PRECEDES_LATEST_FORECAST');
+  }, casFence(revisedAt120, {expectedVersion: 1})).reason, 'ACCEPTANCE_PRECEDES_LATEST_FORECAST');
 
   // Reject unverified acceptance (review or checks missing)
   assert.equal(recordMilestoneOutcome(closed.record, {
@@ -685,7 +827,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 1}).reason, 'UNVERIFIED_ACCEPTANCE');
+  }, casFence(closed.record, {expectedVersion: 1})).reason, 'UNVERIFIED_ACCEPTANCE');
 
   // Reject incomplete scope acceptance
   assert.equal(recordMilestoneOutcome(closed.record, {
@@ -699,7 +841,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205]
     }
-  }, {expectedVersion: 1}).reason, 'INCOMPLETE_ACCEPTANCE_SCOPE');
+  }, casFence(closed.record, {expectedVersion: 1})).reason, 'INCOMPLETE_ACCEPTANCE_SCOPE');
 
   // Reject actualAcceptance attached to non-accepted status
   assert.equal(recordMilestoneOutcome(genesis, {
@@ -713,7 +855,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 0}).reason, 'INVALID_OUTCOME_STATE');
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'INVALID_OUTCOME_STATE');
 
   // Reject malformed actualAcceptance shape
   assert.equal(recordMilestoneOutcome(genesis, {
@@ -721,7 +863,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
     recordedAtMs: BASE_TIME + DAY_MS,
     writer: trustedWriter(1015),
     actualAcceptance: null
-  }, {expectedVersion: 0}).reason, 'INVALID_OUTCOME_STATE');
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'INVALID_OUTCOME_STATE');
 
   // Valid verified acceptance preserving separate githubIssuesClosedAtMs
   const accepted = recordMilestoneOutcome(closed.record, {
@@ -736,7 +878,7 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
       requiredChecksPassed: true,
       verifiedIssueNumbers: [211, 201, 205]
     }
-  }, {expectedVersion: 1});
+  }, casFence(closed.record, {expectedVersion: 1}));
   assert.equal(accepted.valid, true);
   assert.equal(accepted.hasVerifiedAcceptance, true);
   assert.equal(accepted.record.outcome.actualAcceptance.acceptedAtMs, BASE_TIME + 11 * DAY_MS);
@@ -747,22 +889,22 @@ test('recordMilestoneOutcome distinguishes verified acceptance from issue closur
   assert.equal(appendForecastRevision(accepted.record, {
     recordedAtMs: BASE_TIME + 12 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(1017),
     reasonCode: 'RECALIBRATION', forecast: baseForecast({forecastedAtMs: BASE_TIME + 12 * DAY_MS})
-  }, {expectedVersion: 2}).reason, 'MILESTONE_TERMINAL');
+  }, casFence(accepted.record, {expectedVersion: 2})).reason, 'MILESTONE_TERMINAL');
 
   assert.equal(recordMilestoneOutcome(accepted.record, {
     status: 'cancelled', recordedAtMs: BASE_TIME + 12 * DAY_MS, writer: trustedWriter(1018)
-  }, {expectedVersion: 2}).reason, 'MILESTONE_TERMINAL');
+  }, casFence(accepted.record, {expectedVersion: 2})).reason, 'MILESTONE_TERMINAL');
 
   // Stale CAS, bad outcome input, untrusted writer
   assert.equal(recordMilestoneOutcome(genesis, {
     status: 'overdue', recordedAtMs: BASE_TIME + DAY_MS, writer: trustedWriter(1019)
-  }, {expectedVersion: 5}).reason, 'STALE_WRITE_CONFLICT');
+  }, casFence(genesis, {expectedVersion: 5})).reason, 'STALE_WRITE_CONFLICT');
   assert.equal(recordMilestoneOutcome(genesis, {
     status: 'invalid', recordedAtMs: BASE_TIME + DAY_MS, writer: trustedWriter(1019)
-  }, {expectedVersion: 0}).reason, 'INVALID_OUTCOME_INPUT');
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'INVALID_OUTCOME_INPUT');
   assert.equal(recordMilestoneOutcome(genesis, {
     status: 'overdue', recordedAtMs: BASE_TIME + DAY_MS, writer: {...trustedWriter(1019), source: 'chat'}
-  }, {expectedVersion: 0}).reason, 'UNTRUSTED_WRITER');
+  }, casFence(genesis, {expectedVersion: 0})).reason, 'UNTRUSTED_WRITER');
 });
 
 test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejects forks, stale writes, and baseline conflicts', () => {
@@ -771,12 +913,12 @@ test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejec
     recordedAtMs: BASE_TIME + 2 * DAY_MS, headSha: HEAD_B, writer: trustedWriter(2001),
     reasonCode: 'CAPACITY_UPDATE',
     forecast: baseForecast({forecastedAtMs: BASE_TIME + 2 * DAY_MS, projectedAcceptanceMs: BASE_TIME + 11 * DAY_MS})
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
   const rev2 = appendForecastRevision(rev1, {
     recordedAtMs: BASE_TIME + 4 * DAY_MS, headSha: HEAD_C, writer: trustedWriter(2002),
     reasonCode: 'DEPENDENCY_SHIFT',
     forecast: baseForecast({forecastedAtMs: BASE_TIME + 4 * DAY_MS, projectedAcceptanceMs: BASE_TIME + 13 * DAY_MS})
-  }, {expectedVersion: 1}).record;
+  }, casFence(rev1, {expectedVersion: 1})).record;
 
   // Identical -> NO_OP_IDENTICAL
   const same = reconcileMilestoneForecastHistory(rev1, rev1);
@@ -808,7 +950,7 @@ test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejec
         statisticalConfidence: false
       }
     })
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
   assert.equal(reconcileMilestoneForecastHistory(rev1, altRev1).reason, 'CONFLICTING_HISTORY_FORK');
 
   // Conflicting fork at higher version (diverged revision history) -> CONFLICTING_HISTORY_FORK
@@ -824,7 +966,7 @@ test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejec
         statisticalConfidence: false
       }
     })
-  }, {expectedVersion: 1}).record;
+  }, casFence(altRev1, {expectedVersion: 1})).record;
   assert.equal(reconcileMilestoneForecastHistory(rev1, altRev2).reason, 'CONFLICTING_HISTORY_FORK');
 
   // Finding (1) regression: divergent outcome histories MUST be rejected!
@@ -834,19 +976,19 @@ test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejec
     recordedAtMs: BASE_TIME + 2 * DAY_MS,
     writer: trustedWriter(2010),
     githubIssuesClosedAtMs: BASE_TIME + 2 * DAY_MS
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
   const overdueAtV1 = recordMilestoneOutcome(genesis, {
     status: 'overdue',
     recordedAtMs: BASE_TIME + 2 * DAY_MS,
     writer: trustedWriter(2011)
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
   const overdueThenRevAtV2 = appendForecastRevision(overdueAtV1, {
     recordedAtMs: BASE_TIME + 3 * DAY_MS,
     headSha: HEAD_B,
     writer: trustedWriter(2012),
     reasonCode: 'RECALIBRATION',
     forecast: baseForecast({forecastedAtMs: BASE_TIME + 3 * DAY_MS, projectedAcceptanceMs: BASE_TIME + 12 * DAY_MS})
-  }, {expectedVersion: 1}).record;
+  }, casFence(overdueAtV1, {expectedVersion: 1})).record;
   const divergentOutcomeReconcile = reconcileMilestoneForecastHistory(closedAtV1, overdueThenRevAtV2);
   assert.equal(divergentOutcomeReconcile.valid, false);
   assert.equal(divergentOutcomeReconcile.reason, 'CONFLICTING_HISTORY_FORK');
@@ -859,7 +1001,7 @@ test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejec
     writer: trustedWriter(2013),
     reasonCode: 'RECALIBRATION',
     forecast: baseForecast({forecastedAtMs: BASE_TIME + 3 * DAY_MS, projectedAcceptanceMs: BASE_TIME + 12 * DAY_MS})
-  }, {expectedVersion: 1}).record;
+  }, casFence(closedAtV1, {expectedVersion: 1})).record;
   const closedThenAccepted = recordMilestoneOutcome(closedThenRev, {
     status: 'accepted',
     recordedAtMs: BASE_TIME + 4 * DAY_MS,
@@ -872,7 +1014,7 @@ test('reconcileMilestoneForecastHistory accepts monotonic fast-forward and rejec
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 2}).record;
+  }, casFence(closedThenRev, {expectedVersion: 2})).record;
   const linearOutcomeFf = reconcileMilestoneForecastHistory(closedAtV1, closedThenAccepted);
   assert.equal(linearOutcomeFf.valid, true);
   assert.equal(linearOutcomeFf.action, 'FAST_FORWARD_ACCEPTED');
@@ -995,11 +1137,21 @@ test('evaluateForwardMilestoneForecast enforces insufficient-evidence and uncali
     ...validBase,
     comparableOutcomes: [
       ...makeComparableOutcomes(3, {closedOnly: true}),
-      {...makeComparableOutcomes(1)[0], milestoneId: 501, verifiedAccepted: false},
-      {...makeComparableOutcomes(1)[0], milestoneId: 502, scopeChanged: true}
+      {
+        ...makeComparableOutcomes(1)[0],
+        milestoneId: 501,
+        evidenceDigest: 'a'.repeat(64),
+        verifiedAccepted: false
+      },
+      {
+        ...makeComparableOutcomes(1)[0],
+        milestoneId: 502,
+        evidenceDigest: 'b'.repeat(64),
+        scopeChanged: true
+      }
     ]
   });
-  assert.equal(excludedOnly.valid, true);
+  assert.equal(excludedOnly.valid, true, excludedOnly.reason);
   assert.equal(excludedOnly.status, 'unknown');
   assert.equal(excludedOnly.reason, 'INSUFFICIENT_COMPARABLE_OUTCOMES');
   assert.equal(excludedOnly.excludedUnverifiedCount, 4);
@@ -1054,6 +1206,152 @@ test('evaluateForwardMilestoneForecast enforces insufficient-evidence and uncali
   assert.equal(evaluateForwardMilestoneForecast({
     ...validBase,
     comparableOutcomes: [{bad: true}]
+  }).reason, 'INVALID_COMPARABLE_OUTCOME');
+});
+
+test('forecast calibration distinguishes every 0..4 sample boundary from exploratory >=5 evidence', () => {
+  const input = {
+    repositoryId: 4201,
+    milestoneId: 211,
+    asOfMs: BASE_TIME,
+    scope: baseScope(),
+    remainingIssueCount: 3,
+    scopeDeltaIssues: 0,
+    blockedDependencies: [],
+    capacity: {verified: true, activeAgents: 2, maxAgents: 2, budgetVerified: true},
+    comparableOutcomes: []
+  };
+
+  const zero = evaluateForwardMilestoneForecast(input);
+  assert.equal(zero.valid, true);
+  assert.equal(zero.status, 'unknown');
+  assert.equal(zero.calibrationStatus, 'unknown');
+  assert.equal(zero.reason, 'INSUFFICIENT_COMPARABLE_OUTCOMES');
+  assert.equal(zero.comparableOutcomeCount, 0);
+  assert.equal(zero.projectedAcceptanceMs, null);
+  assert.equal(zero.calibratedAccuracyEstablished, false);
+  assert.equal(zero.sampleCountEstablishesAccuracy, false);
+
+  for (let count = 1; count < MIN_CALIBRATED_OUTCOMES; count++) {
+    const result = evaluateForwardMilestoneForecast({
+      ...input,
+      comparableOutcomes: makeComparableOutcomes(count)
+    });
+    assert.equal(result.valid, true, `sample count ${count}`);
+    assert.equal(result.status, 'uncalibrated', `sample count ${count}`);
+    assert.equal(result.calibrationStatus, 'uncalibrated', `sample count ${count}`);
+    assert.equal(result.reason, 'INSUFFICIENT_SAMPLE_UNCALIBRATED', `sample count ${count}`);
+    assert.equal(result.comparableOutcomeCount, count, `sample count ${count}`);
+    assert.equal(result.projectedAcceptanceMs, null, `sample count ${count}`);
+    assert.equal(result.confidenceBandMs, null, `sample count ${count}`);
+    assert.equal(result.uncalibratedScenarioRangeMs, null, `sample count ${count}`);
+    assert.equal(result.calibratedAccuracyEstablished, false, `sample count ${count}`);
+    assert.equal(result.sampleCountEstablishesAccuracy, false, `sample count ${count}`);
+  }
+
+  const five = evaluateForwardMilestoneForecast({
+    ...input,
+    comparableOutcomes: makeComparableOutcomes(MIN_CALIBRATED_OUTCOMES)
+  });
+  assert.equal(five.valid, true);
+  assert.equal(five.status, 'uncalibrated');
+  assert.equal(five.calibrationStatus, 'exploratory-uncalibrated');
+  assert.equal(five.reason, 'EXPLORATORY_FORECAST_UNCALIBRATED');
+  assert.equal(five.comparableOutcomeCount, MIN_CALIBRATED_OUTCOMES);
+  assert.equal(five.confidenceBandMs, null);
+  assert.equal(five.uncalibratedScenarioRangeMs.statisticalConfidence, false);
+  assert.equal(five.calibratedAccuracyEstablished, false);
+  assert.equal(five.sampleCountEstablishesAccuracy, false);
+
+  const closureIsNotAcceptance = evaluateForwardMilestoneForecast({
+    ...input,
+    comparableOutcomes: makeComparableOutcomes(MIN_CALIBRATED_OUTCOMES, {closedOnly: true})
+  });
+  assert.equal(closureIsNotAcceptance.comparableOutcomeCount, 0);
+  assert.equal(closureIsNotAcceptance.excludedUnverifiedCount, 5);
+  assert.equal(closureIsNotAcceptance.reason, 'INSUFFICIENT_COMPARABLE_OUTCOMES');
+
+  const unverifiedAcceptance = evaluateForwardMilestoneForecast({
+    ...input,
+    comparableOutcomes: makeComparableOutcomes(MIN_CALIBRATED_OUTCOMES, {verifiedAccepted: false})
+  });
+  assert.equal(unverifiedAcceptance.comparableOutcomeCount, 0);
+  assert.equal(unverifiedAcceptance.excludedUnverifiedCount, 5);
+  assert.equal(unverifiedAcceptance.reason, 'INSUFFICIENT_COMPARABLE_OUTCOMES');
+});
+
+test('forecast basis binds comparable evidence provenance and rejects proxy or getter evidence', () => {
+  const outcomes = makeComparableOutcomes(MIN_CALIBRATED_OUTCOMES);
+  const input = {
+    repositoryId: 4201,
+    milestoneId: 211,
+    asOfMs: BASE_TIME,
+    scope: baseScope(),
+    remainingIssueCount: 3,
+    scopeDeltaIssues: 0,
+    blockedDependencies: [],
+    capacity: {verified: true, activeAgents: 2, maxAgents: 2, budgetVerified: true},
+    comparableOutcomes: outcomes
+  };
+  const baseline = evaluateForwardMilestoneForecast(input);
+  const changedEvidenceDigest = evaluateForwardMilestoneForecast({
+    ...input,
+    comparableOutcomes: outcomes.map((outcome, index) =>
+      index === 0
+        ? {...outcome, evidenceDigest: 'f'.repeat(64)}
+        : outcome
+    )
+  });
+  assert.equal(baseline.valid, true);
+  assert.equal(changedEvidenceDigest.valid, true);
+  assert.equal(changedEvidenceDigest.projectedAcceptanceMs, baseline.projectedAcceptanceMs);
+  assert.notEqual(changedEvidenceDigest.basisDigest, baseline.basisDigest);
+  assert.equal(changedEvidenceDigest.digestAuthenticatesInputs, false);
+  assert.deepEqual(
+    changedEvidenceDigest.comparableEvidenceDigests,
+    ['f'.repeat(64), ...outcomes.slice(1).map(item => item.evidenceDigest)]
+  );
+
+  const duplicateEvidence = outcomes.map((outcome, index) =>
+    index === outcomes.length - 1
+      ? {...outcome, evidenceDigest: outcomes[0].evidenceDigest}
+      : outcome
+  );
+  assert.equal(
+    evaluateForwardMilestoneForecast({...input, comparableOutcomes: duplicateEvidence}).reason,
+    'DUPLICATE_COMPARABLE_EVIDENCE'
+  );
+
+  const reversed = evaluateForwardMilestoneForecast({
+    ...input,
+    comparableOutcomes: [...outcomes].reverse()
+  });
+  assert.equal(reversed.basisDigest, baseline.basisDigest);
+  assert.deepEqual(reversed.comparableEvidenceDigests, baseline.comparableEvidenceDigests);
+
+  assert.equal(evaluateForwardMilestoneForecast({
+    ...input,
+    comparableOutcomes: [new Proxy(outcomes[0], {}), ...outcomes.slice(1)]
+  }).reason, 'INVALID_COMPARABLE_OUTCOME');
+  assert.equal(evaluateForwardMilestoneForecast({
+    ...input,
+    comparableOutcomes: outcomes.map((outcome, index) => {
+      if (index !== 0) return outcome;
+      const getterOutcome = {...outcome};
+      Object.defineProperty(getterOutcome, 'evidenceDigest', {
+        enumerable: true,
+        get() {
+          throw new Error('evidence getter must not execute');
+        }
+      });
+      return getterOutcome;
+    })
+  }).reason, 'INVALID_COMPARABLE_OUTCOME');
+  assert.equal(evaluateForwardMilestoneForecast({
+    ...input,
+    comparableOutcomes: outcomes.map((outcome, index) =>
+      index === 0 ? {...outcome, evidenceDigest: ZERO_SHA64} : outcome
+    )
   }).reason, 'INVALID_COMPARABLE_OUTCOME');
 });
 
@@ -1146,7 +1444,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
         statisticalConfidence: false
       }
     })
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
 
   // Open milestone before deadline -> unmeasured
   const openDrift = measureMilestoneDeliveryDrift(revised, {asOfMs: BASE_TIME + 5 * DAY_MS});
@@ -1173,7 +1471,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
   // Explicit overdue outcome without asOfMs
   const explicitOverdue = recordMilestoneOutcome(revised, {
     status: 'overdue', recordedAtMs: BASE_TIME + 14 * DAY_MS, writer: trustedWriter(3002)
-  }, {expectedVersion: 1}).record;
+  }, casFence(revised, {expectedVersion: 1})).record;
   const overdueDrift = measureMilestoneDeliveryDrift(explicitOverdue);
   assert.equal(overdueDrift.milestoneState, 'overdue');
   assert.equal(overdueDrift.elapsedPastLatestForecastMs, null);
@@ -1181,7 +1479,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
   // Cancelled milestone
   const cancelled = recordMilestoneOutcome(revised, {
     status: 'cancelled', recordedAtMs: BASE_TIME + 6 * DAY_MS, writer: trustedWriter(3003)
-  }, {expectedVersion: 1}).record;
+  }, casFence(revised, {expectedVersion: 1})).record;
   assert.equal(measureMilestoneDeliveryDrift(cancelled).milestoneState, 'cancelled');
 
   // Closed without verified acceptance -> issue-closed-unaccepted, drift remains null!
@@ -1190,7 +1488,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
     recordedAtMs: BASE_TIME + 11 * DAY_MS,
     writer: trustedWriter(3004),
     githubIssuesClosedAtMs: BASE_TIME + 11 * DAY_MS
-  }, {expectedVersion: 1}).record;
+  }, casFence(revised, {expectedVersion: 1})).record;
   const closedDrift = measureMilestoneDeliveryDrift(closedUnaccepted);
   assert.equal(closedDrift.milestoneState, 'issue-closed-unaccepted');
   assert.equal(closedDrift.outcomeMeasured, false);
@@ -1212,7 +1510,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 2}).record;
+  }, casFence(closedUnaccepted, {expectedVersion: 2})).record;
   const drift = measureMilestoneDeliveryDrift(accepted);
   assert.equal(drift.valid, true);
   assert.equal(drift.milestoneState, 'accepted-complete');
@@ -1238,7 +1536,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
         statisticalConfidence: false
       }
     })
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
   const acceptedChanged = recordMilestoneOutcome(scopeChangedRec, {
     status: 'accepted',
     recordedAtMs: BASE_TIME + 15 * DAY_MS,
@@ -1250,7 +1548,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211, 220]
     }
-  }, {expectedVersion: 1}).record;
+  }, casFence(scopeChangedRec, {expectedVersion: 1})).record;
   const changedDrift = measureMilestoneDeliveryDrift(acceptedChanged);
   assert.equal(changedDrift.scopeChanged, true);
   assert.equal(changedDrift.comparableForCalibration, false);
@@ -1277,7 +1575,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 0}).record;
+  }, casFence(nullForecastRec, {expectedVersion: 0})).record;
   const nullDrift = measureMilestoneDeliveryDrift(acceptedNullForecast);
   assert.equal(nullDrift.valid, true);
   assert.equal(nullDrift.originalForecastDriftMs, null);
@@ -1297,7 +1595,7 @@ test('measureMilestoneDeliveryDrift reports signed drift separately from target 
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
   assert.equal(measureMilestoneDeliveryDrift(extremeAccepted).reason, 'DRIFT_OUT_OF_RANGE');
 
   // Invalid record / invalid options fail closed
@@ -1320,7 +1618,7 @@ test('buildConsentedForecastTelemetry enforces privacy/cost boundaries and integ
       },
       comparableOutcomeCount: 6
     })
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
   const accepted = recordMilestoneOutcome(revised, {
     status: 'accepted',
     recordedAtMs: BASE_TIME + 12 * DAY_MS,
@@ -1332,7 +1630,7 @@ test('buildConsentedForecastTelemetry enforces privacy/cost boundaries and integ
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 1}).record;
+  }, casFence(revised, {expectedVersion: 1})).record;
 
   const observedAtMs = BASE_TIME + 15 * DAY_MS;
   const builtVerified = buildConsentedForecastTelemetry({
@@ -1377,7 +1675,7 @@ test('buildConsentedForecastTelemetry enforces privacy/cost boundaries and integ
     recordedAtMs: BASE_TIME + 5 * DAY_MS,
     writer: trustedWriter(4003),
     githubIssuesClosedAtMs: BASE_TIME + 5 * DAY_MS
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesis, {expectedVersion: 0})).record;
 
   const synthTraceId = 'ffeeddccbbaa00998877665544332211';
   const synthSpanId = '8877665544332211';
@@ -1476,7 +1774,7 @@ test('buildConsentedForecastTelemetry rejects privacy violations, unconsented ca
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 0}).record;
+  }, casFence(createValidRecord(), {expectedVersion: 0})).record;
   const observedAtMs = BASE_TIME + 11 * DAY_MS;
 
   const baseInput = () => ({
@@ -1776,7 +2074,7 @@ test('accepted milestone telemetry is bound to the acceptance head for every evi
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 0}).record;
+  }, casFence(createValidRecord(), {expectedVersion: 0})).record;
   const verifiedInput = makeTelemetryInput({
     record: accepted, requiredCoverage: REQUIRED_COVERAGE, gateSummary: makeGateSummary()
   });
@@ -1869,6 +2167,8 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
     ...fastForward,
     chainHeadDigest: 'f'.repeat(64)
   };
+  const writerRegression = JSON.parse(JSON.stringify(fork));
+  writerRegression.revisions[0].writer.workflowRunId = 1000;
   const otherRepository = createValidRecord({repositoryId: 4202});
   const higherVersionFork = appendForecastRevision(fork, {
     recordedAtMs: BASE_TIME + 2 * DAY_MS,
@@ -1895,6 +2195,7 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
       {record: baseline, expectedReason: 'STALE_WRITE_CONFLICT'},
       {record: fork, expectedReason: 'CONFLICTING_HISTORY_FORK'},
       {record: tampered, expectedReason: 'TAMPERED_HISTORY'},
+      {record: writerRegression, expectedReason: 'WRITER_PROVENANCE_REGRESSION'},
       {record: otherRepository, expectedReason: 'IDENTITY_MISMATCH'}
     ]
   };
@@ -1905,19 +2206,28 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
   assert.equal(proof.readOnly, true);
   assert.equal(proof.liveMutation, false);
   assert.equal(proof.digestAuthenticatesWriter, false);
+  assert.equal(proof.writerProvenanceConsistent, true);
   assert.equal(proof.proofStatus, 'OFFLINE_REPLAY_ONLY');
   assert.equal(proof.hostedPersistenceVerified, false);
   assert.equal(proof.durableWriterAuthenticationVerified, false);
   assert.equal(proof.proof.acceptedRunCount, 2);
-  assert.equal(proof.proof.rejectedAttemptCount, 4);
+  assert.equal(proof.proof.rejectedAttemptCount, 5);
   assert.deepEqual(proof.proof.evidence, {
     staleWriteRejected: true,
     conflictingForkRejected: true,
     tamperedRecordRejected: true,
+    writerProvenanceRegressionRejected: true,
     repositoryIsolationRejected: true
   });
   assert.equal(Object.isFrozen(proof.proof), true);
   assert.equal(Object.isFrozen(proof.proof.acceptedSnapshots), true);
+  assert.deepEqual(proof.proof.acceptedSnapshots[1].writerProvenance, {
+    source: 'trusted-default-branch-workflow',
+    workflowRunId: 1002,
+    runAttempt: 1,
+    actorType: 'github-actions',
+    authenticated: false
+  });
   assert.equal(Object.isFrozen(proof.proof.evidence), true);
   assert.equal(proof.proof.digestAuthenticatesInputs, false);
   assert.match(proof.proof.proofDigest, /^[a-f0-9]{64}$/);
@@ -1942,11 +2252,11 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
     ]
   }).reason, 'INVALID_PERSISTENCE_PROOF_SNAPSHOT');
 
-  const laterBaseline = createValidRecord({writer: trustedWriter(1004)});
+  const laterBaseline = createValidRecord({writer: trustedWriter(1004, 1)});
   const earlierRevision = appendForecastRevision(laterBaseline, {
     recordedAtMs: BASE_TIME + DAY_MS,
     headSha: HEAD_B,
-    writer: trustedWriter(1002),
+    writer: trustedWriter(1004, 2),
     reasonCode: 'DEPENDENCY_SHIFT',
     forecast: baseForecast({
       forecastedAtMs: BASE_TIME + DAY_MS,
@@ -1961,7 +2271,7 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
     ...input,
     acceptedSnapshots: [
       {runId: 1004, runAttempt: 1, record: laterBaseline},
-      {runId: 1002, runAttempt: 1, record: earlierRevision}
+      {runId: 1004, runAttempt: 2, record: earlierRevision}
     ]
   }).reason, 'SNAPSHOT_RUN_ORDER_INVALID');
 
@@ -1983,7 +2293,7 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
     writer: trustedWriter(1006),
     githubIssuesClosedAtMs: BASE_TIME + 2 * DAY_MS,
     reasonCode: 'AWAITING_EXACT_HEAD_ACCEPTANCE'
-  }, {expectedVersion: 0}).record;
+  }, casFence(baseline, {expectedVersion: 0})).record;
   assert.equal(verifyMilestoneForecastPersistenceProof({
     ...input,
     acceptedSnapshots: [
@@ -2026,6 +2336,102 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
   }).reason, 'INVALID_PERSISTENCE_PROOF_INPUT');
 });
 
+test('persistence proof rejects spoofed writer provenance and unsafe snapshot shapes', () => {
+  const baseline = createValidRecord({writer: trustedWriter(9101, 2)});
+  const revision = appendForecastRevision(baseline, {
+    recordedAtMs: BASE_TIME + DAY_MS,
+    headSha: HEAD_B,
+    writer: trustedWriter(9102, 3),
+    reasonCode: 'DEPENDENCY_SHIFT',
+    forecast: baseForecast({
+      forecastedAtMs: BASE_TIME + DAY_MS,
+      projectedAcceptanceMs: BASE_TIME + 11 * DAY_MS
+    })
+  }, {
+    expectedVersion: 0,
+    expectedChainHeadDigest: baseline.chainHeadDigest,
+    expectedRecordDigest: baseline.recordDigest
+  }).record;
+  const fork = appendForecastRevision(baseline, {
+    recordedAtMs: BASE_TIME + DAY_MS,
+    headSha: HEAD_C,
+    writer: trustedWriter(9103),
+    reasonCode: 'RISK_REASSESSMENT',
+    forecast: baseForecast({forecastedAtMs: BASE_TIME + DAY_MS})
+  }, casFence(baseline, {expectedVersion: 0})).record;
+  const tampered = {
+    ...revision,
+    recordDigest: 'f'.repeat(64)
+  };
+  const writerRegression = JSON.parse(JSON.stringify(fork));
+  writerRegression.revisions[0].writer.workflowRunId = 9100;
+  const input = {
+    repositoryId: 4201,
+    milestoneId: 211,
+    acceptedSnapshots: [
+      {runId: 9101, runAttempt: 2, record: baseline},
+      {runId: 9102, runAttempt: 3, record: revision}
+    ],
+    rejectedSnapshots: [
+      {record: baseline, expectedReason: 'STALE_WRITE_CONFLICT'},
+      {record: fork, expectedReason: 'CONFLICTING_HISTORY_FORK'},
+      {record: tampered, expectedReason: 'TAMPERED_HISTORY'},
+      {record: writerRegression, expectedReason: 'WRITER_PROVENANCE_REGRESSION'},
+      {
+        record: createValidRecord({repositoryId: 4202, writer: trustedWriter(9104)}),
+        expectedReason: 'IDENTITY_MISMATCH'
+      }
+    ]
+  };
+
+  const proof = verifyMilestoneForecastPersistenceProof(input);
+  assert.equal(proof.valid, true);
+  assert.equal(proof.proofStatus, 'OFFLINE_REPLAY_ONLY');
+  assert.equal(proof.hostedPersistenceVerified, false);
+  assert.equal(proof.durableWriterAuthenticationVerified, false);
+  assert.equal(proof.digestAuthenticatesWriter, false);
+  assert.equal(proof.writerProvenanceConsistent, true);
+  assert.equal(proof.proof.evidence.writerProvenanceRegressionRejected, true);
+  assert.equal(proof.proof.acceptedSnapshots[0].recordVersion, 0);
+  assert.equal(proof.proof.acceptedSnapshots[1].recordVersion, 1);
+
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [
+      {...input.acceptedSnapshots[0], runAttempt: 1},
+      input.acceptedSnapshots[1]
+    ]
+  }).reason, 'SNAPSHOT_WRITER_MISMATCH');
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [
+      input.acceptedSnapshots[0],
+      {...input.acceptedSnapshots[1], runId: 9101}
+    ]
+  }).reason, 'SNAPSHOT_WRITER_MISMATCH');
+
+  assert.equal(verifyMilestoneForecastPersistenceProof(new Proxy(input, {})).reason,
+    'INVALID_PERSISTENCE_PROOF_INPUT');
+  const snapshotWithGetter = {record: baseline, runAttempt: 2};
+  Object.defineProperty(snapshotWithGetter, 'runId', {
+    enumerable: true,
+    get() {
+      throw new Error('snapshot getter must not execute');
+    }
+  });
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    acceptedSnapshots: [snapshotWithGetter, input.acceptedSnapshots[1]]
+  }).reason, 'INVALID_PERSISTENCE_PROOF_SNAPSHOT');
+  assert.equal(verifyMilestoneForecastPersistenceProof({
+    ...input,
+    rejectedSnapshots: [
+      new Proxy(input.rejectedSnapshots[0], {}),
+      ...input.rejectedSnapshots.slice(1)
+    ]
+  }).reason, 'INVALID_PERSISTENCE_PROOF_REJECTION');
+});
+
 test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 120-outcome telemetry privacy scoping', () => {
   // (1) Different genesis headSha produces distinct baselineDigest and blocks fast-forward reconciliation
   const genesisA = createValidRecord({headSha: HEAD_A});
@@ -2043,7 +2449,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
       forecastedAtMs: BASE_TIME + DAY_MS,
       projectedAcceptanceMs: BASE_TIME + 11 * DAY_MS
     })
-  }, {expectedVersion: 0}).record;
+  }, casFence(genesisB, {expectedVersion: 0})).record;
   assert.equal(revFromB.baselineHeadSha, HEAD_B);
   assert.equal(revFromB.headSha, HEAD_C);
   assert.equal(reconcileMilestoneForecastHistory(genesisA, revFromB).reason, 'BASELINE_CONFLICT');
@@ -2059,7 +2465,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
       status: i % 2 === 0 ? 'overdue' : 'open',
       recordedAtMs: BASE_TIME + (i + 1) * 1000,
       writer: trustedWriter(7000 + i)
-    }, {expectedVersion: i});
+    }, casFence(outcomeRec, {expectedVersion: i}));
     assert.equal(res.valid, true, `outcome ${i + 1} failed: ${res.reason}`);
     outcomeRec = res.record;
   }
@@ -2071,7 +2477,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
     status: 'overdue',
     recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
     writer: trustedWriter(7999)
-  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  }, casFence(outcomeRec, {expectedVersion: MAX_HISTORY_ENTRIES}));
   assert.equal(outcome257.valid, false);
   assert.equal(outcome257.reason, 'OUTCOME_HISTORY_LIMIT_REACHED');
 
@@ -2080,7 +2486,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
     recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
     writer: trustedWriter(7997),
     githubIssuesClosedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000
-  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  }, casFence(outcomeRec, {expectedVersion: MAX_HISTORY_ENTRIES}));
   assert.equal(closed257.valid, false);
   assert.equal(closed257.reason, 'OUTCOME_HISTORY_LIMIT_REACHED');
 
@@ -2090,7 +2496,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
     recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
     writer: trustedWriter(7998),
     reasonCode: 'OWNER_CANCELLED'
-  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  }, casFence(outcomeRec, {expectedVersion: MAX_HISTORY_ENTRIES}));
   assert.equal(cancelled257.valid, true, `expected 257th cancelled outcome to succeed, got ${cancelled257.reason}`);
   assert.equal(cancelled257.record.outcomeHistory.length, MAX_HISTORY_ENTRIES + 1);
   assert.equal(cancelled257.record.outcomeHistory[MAX_HISTORY_ENTRIES].previousEntryDigest, outcomeRec.chainHeadDigest);
@@ -2101,7 +2507,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
     status: 'overdue',
     recordedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 2) * 1000,
     writer: trustedWriter(7996)
-  }, {expectedVersion: MAX_HISTORY_ENTRIES + 1}).reason, 'MILESTONE_TERMINAL');
+  }, casFence(cancelled257.record, {expectedVersion: MAX_HISTORY_ENTRIES + 1})).reason, 'MILESTONE_TERMINAL');
 
   // Reserved terminal slot 257 permits valid terminal `accepted` on the same 256-entry ledger,
   // preserving all 256 prior ancestry entries, fast-forwarding cleanly, and measuring drift
@@ -2117,7 +2523,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  }, casFence(outcomeRec, {expectedVersion: MAX_HISTORY_ENTRIES}));
   assert.equal(accepted257.valid, true, `expected 257th accepted outcome to succeed, got ${accepted257.reason}`);
   assert.equal(accepted257.record.outcomeHistory.length, MAX_HISTORY_ENTRIES + 1);
   assert.equal(accepted257.record.outcomeHistory[MAX_HISTORY_ENTRIES].previousEntryDigest, outcomeRec.chainHeadDigest);
@@ -2140,7 +2546,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: MAX_HISTORY_ENTRIES + 1}).reason, 'MILESTONE_TERMINAL');
+  }, casFence(accepted257.record, {expectedVersion: MAX_HISTORY_ENTRIES + 1})).reason, 'MILESTONE_TERMINAL');
 
   // Forged 257th non-accepted entry is rejected fail-closed by verifyMilestoneForecastRecord
   const forged257 = JSON.parse(JSON.stringify(accepted257.record));
@@ -2160,7 +2566,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
         forecastedAtMs: ts,
         projectedAcceptanceMs: BASE_TIME + 10 * DAY_MS
       })
-    }, {expectedVersion: i});
+    }, casFence(revRec, {expectedVersion: i}));
     assert.equal(res.valid, true, `revision ${i + 1} failed: ${res.reason}`);
     revRec = res.record;
   }
@@ -2175,7 +2581,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
       forecastedAtMs: BASE_TIME + (MAX_HISTORY_ENTRIES + 1) * 1000,
       projectedAcceptanceMs: BASE_TIME + 10 * DAY_MS
     })
-  }, {expectedVersion: MAX_HISTORY_ENTRIES});
+  }, casFence(revRec, {expectedVersion: MAX_HISTORY_ENTRIES}));
   assert.equal(rev257.valid, false);
   assert.equal(rev257.reason, 'REVISION_HISTORY_LIMIT_REACHED');
 
@@ -2186,7 +2592,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
       status: i % 2 === 0 ? 'overdue' : 'open',
       recordedAtMs: BASE_TIME + (i + 1) * 1000,
       writer: trustedWriter(9000 + i)
-    }, {expectedVersion: i}).record;
+    }, casFence(rec120, {expectedVersion: i})).record;
   }
   const acceptedAt120 = BASE_TIME + 12 * DAY_MS;
   rec120 = recordMilestoneOutcome(rec120, {
@@ -2200,7 +2606,7 @@ test('regressions: genesis baselineHeadSha binding, 256-entry history cap, and 1
       requiredChecksPassed: true,
       verifiedIssueNumbers: [201, 205, 211]
     }
-  }, {expectedVersion: 119}).record;
+  }, casFence(rec120, {expectedVersion: 119})).record;
   assert.equal(rec120.outcomeHistory.length, 120);
 
   const observedAtMs = acceptedAt120 + DAY_MS;
