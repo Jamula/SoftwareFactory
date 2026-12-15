@@ -85,6 +85,29 @@ Current read-only lifecycle boundaries (intentionally fail-closed):
 - **Per-repo board reads require explicit read-only transport injection:** `get_factory_board_snapshot` (the canonical board/status tool) binds strictly to the enrolled `repositoryId` and defaults to `BOARD_TRANSPORT_REQUIRED` (`0` live network calls in the default CLI).
 - **No cross-repo telemetry export over MCP:** `select_scoped_guidance_and_lessons` isolates guidance and lessons per `repositoryId` (`CROSS_REPO_DATA_REJECTED` on cross-repo content), and OTLP export is restricted to authenticated local loopback (`telemetryExportAllowed: false`). Cross-repo sanitized KPI/Kaizen receipt ingestion is tracked separately outside this read-only connector.
 
+### 5. Implemented local proof vs. owner-gated live proof
+
+| Boundary | Implemented local proof | Not implemented or accepted as live proof |
+| --- | --- | --- |
+| HTTP transport | Numeric loopback bind only; strict `Host` / `Origin` checks, credential-header rejection, `Content-Type` enforcement, read-only `/healthz`, and a `65,536` UTF-8-byte ceiling are covered by offline and live-loopback tests. | Any non-loopback listener, public DNS/edge route, reverse proxy, TLS termination, or remote reachability. `remoteHostingAccepted` remains `false`. |
+| Client E2E | The stdio subprocess path and Streamable HTTP initialize / `tools/list` / read-only tool-call flow are tested. The HTTP client subprocess runs from an unrelated temporary working directory without importing or copying this repository; this is topology evidence, not remote-host proof. | A cloud or zero-local-checkout consumer reaching an owner-operated endpoint. No endpoint or client has been selected. |
+| Provider reads | Default board access performs no provider calls and returns `BOARD_TRANSPORT_REQUIRED`; an injected synthetic transport is repository-bound, and identity spoofing cannot call it. | Live GitHub or other provider calls, credential provisioning, repository scopes, or a trusted production transport injection. |
+| Telemetry | Synthetic traces, metrics, and correlated logs are accepted only through authenticated loopback OTLP. Cross-repo consent is default-off and an enabled request fails closed as `CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE`. | A cross-repository telemetry destination, field allowlist, retention policy, authenticated export path, or live receipt claim. |
+
+Re-run the zero-copy local client proof and focused security boundaries without network access:
+
+```bash
+node --test tests/engineering-factory/mcp-agent-connector.test.mjs
+```
+
+No test in this package authorizes a live endpoint. Record each of the following owner decisions before any corresponding live proof:
+
+1. **Remote hosting:** approve the hosting operator/provider, exact endpoint and DNS ownership, bind/TLS/termination and reverse-proxy trust model, strict `Host` / mandatory-`Origin` allowlists, allowed client classes and repository IDs, a `$0` spend ceiling, and the operational owner. Keep `remoteHostingAccepted: false` until the approval names the deployed boundary.
+2. **Authentication:** approve Bearer as the remote scheme or select an alternative; name the credential issuer, repository-specific scopes, distribution/rotation/revocation process, and secret-storage owner. Credential material is never stored in this repository or inferred from repository names.
+3. **Remote client E2E:** approve the specific client/consumer, enrolled repository identity, endpoint, bounded test window, expected read-only calls, and failure cases. Only then may a separately secured remote endpoint replace the current loopback configuration for that test.
+4. **Provider access:** separately approve live read-only board/provider calls, permitted APIs, credential scopes, accountable operator, target repositories, and the `$0` hard stop. The default CLI remains transport-free unless and until that exact injection is implemented and reviewed.
+5. **Cross-repo telemetry:** obtain separate per-repository owner consent naming only sanitized aggregate fields, destination, retention, access, revocation, transport security, and the consuming owner. This consent is distinct from delivery `"go"` and does not activate when only the local loopback OTLP tests pass.
+
 ---
 
 ## Architectural Boundaries
@@ -149,9 +172,9 @@ Current read-only lifecycle boundaries (intentionally fail-closed):
 
 ---
 
-## `.NET 10` `Microsoft.Extensions.AI` (`IChatClient`) & `Microsoft.Agents.AI` Bridge
+## `.NET 11` `Microsoft.Extensions.AI` (`IChatClient`) & `Microsoft.Agents.AI` Bridge
 
-In `M02`, inner specialist orchestration runs on `.NET 10` with **Microsoft Agent Framework** (`Microsoft.Agents.AI` and `Microsoft.Agents.AI.Workflows` `1.28.0+` GA, paired with `Microsoft.Agents.AI.GitHub.Copilot` and local **Aspire 17** `ActivitySource` OTLP spans):
+In `M02`, inner specialist orchestration runs on `.NET 11` with **Microsoft Agent Framework** (`Microsoft.Agents.AI` and `Microsoft.Agents.AI.Workflows` `1.28.0+` GA, paired with `Microsoft.Agents.AI.GitHub.Copilot` and local **Aspire 17** `ActivitySource` OTLP spans):
 
 - `Microsoft.Extensions.AI.IChatClient` and `AIAgent` workers consume SoftwareFactory's MCP tools as read-only context providers (`adapter: "microsoft-agents-ai-ichatclient"` or `"microsoft-extensions-ai-ichatclient"`).
 - Note that GitHub Models was retired in July 2026; `IChatClient` pipelines bind only to supported Copilot (`Microsoft.Agents.AI.GitHub.Copilot`) or separately owner-authorized vendor adapters that pass `validateMultiAgentConnectorConfig`.

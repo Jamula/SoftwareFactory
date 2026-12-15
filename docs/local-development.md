@@ -1,15 +1,15 @@
 # Local development and observability
 
-Owner standard: **Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET SDK 10.0.404`) for local and hosted synthetic orchestration, and **OpenTelemetry (OTLP)** for traces, metrics, and correlated structured logs ([#17](https://github.com/Jamula/SoftwareFactory/issues/17), [#118](https://github.com/Jamula/SoftwareFactory/issues/118), [#9](https://github.com/Jamula/SoftwareFactory/issues/9) — all closed and verified on GitHub-hosted Linux and Windows runners in [`docs/evidence/m01-02-hosted-aspire-receipts.json`](evidence/m01-02-hosted-aspire-receipts.json)).
+Owner standard: **Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET SDK 11.0.101`) for local and hosted synthetic orchestration, and **OpenTelemetry (OTLP)** for traces, metrics, and correlated structured logs ([#17](https://github.com/Jamula/SoftwareFactory/issues/17), [#118](https://github.com/Jamula/SoftwareFactory/issues/118), [#9](https://github.com/Jamula/SoftwareFactory/issues/9) — all closed and verified on GitHub-hosted Linux and Windows runners in [`docs/evidence/m01-02-hosted-aspire-receipts.json`](evidence/m01-02-hosted-aspire-receipts.json)).
 
 ## Shipped local and hosted synthetic topology
 
-![Shipped local and hosted synthetic Aspire 17.0.0 topology showing apphost.cs orchestrating Node 26 synthetic-shadow and .NET 10 maf-specialist-shadow over authenticated loopback OTLP](images/diagrams/local-dev-aspire-topology.svg)
+![Shipped local and hosted synthetic Aspire 17.0.0 topology showing apphost.cs orchestrating Node 26 synthetic-shadow and .NET 11 maf-specialist-shadow over authenticated loopback OTLP](images/diagrams/local-dev-aspire-topology.svg)
 
 `apphost.cs` orchestrates two explicit-start synthetic shadow resources without Docker, external collectors, retired July 2026 GitHub Models packages, or live GitHub mutations:
 
 1. **`synthetic-shadow` (`tools/engineering-factory/aspire-telemetry-smoke.mjs` on Node.js `26.13.1`)**: Keeps `core.mjs` and pure evaluators free of telemetry side effects while `local-otel-sdk.mjs` + `telemetry.mjs` export sanitized spans (`factory.evaluate`), counters (`factory.stage.count`), histograms (`factory.stage.duration`), and correlated structured logs (`factory.stage.completed`) over loopback HTTP/protobuf with `x-otlp-api-key` authentication and a 3-second request deadline.
-2. **`maf-specialist-shadow` (`src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj --smoke` on `.NET SDK 10.0.404` + Microsoft Agent Framework `1.28.0` GA)**: Emits W3C `traceparent`-correlated spans on `ActivitySource("Microsoft.Agents.AI.Workflows")` and `ActivitySource("SoftwareFactory.Agents")` via `LocalOtlpBootstrap` (`sf.stage`, `sf.lane`, `sf.superstep`, `sf.outcome`, `sf.reason`) when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, while remaining collector-free for headless unit/CLI runs.
+2. **`maf-specialist-shadow` (`src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj --smoke` on `.NET SDK 11.0.101` + Microsoft Agent Framework `1.28.0` GA)**: Emits W3C `traceparent`-correlated spans on `ActivitySource("Microsoft.Agents.AI.Workflows")` and `ActivitySource("SoftwareFactory.Agents")` via `LocalOtlpBootstrap` (`sf.stage`, `sf.lane`, `sf.superstep`, `sf.outcome`, `sf.reason`) when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, while remaining collector-free for headless unit/CLI runs.
 
 ## Local commands
 
@@ -17,7 +17,7 @@ Owner standard: **Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET SDK 10.0.404`
 # 1. Headless Node 26.13.1 suite + >=98% line / >=95% branch gate across all 70+ .mjs modules
 npm ci --ignore-scripts && npm run test:coverage
 
-# 2. Headless .NET 10.0.404 + MAF 1.28.0 GA specialist tests (18 xUnit tests + Coverlet 98%/95% gate)
+# 2. Headless .NET 11.0.101 + MAF 1.28.0 GA specialist tests (18 xUnit tests + Coverlet 98%/95% gate)
 dotnet test tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj --configuration Release -p:CollectCoverage=true
 
 # 3. Verify Aspire 17.0.0 AppHost restore & Release build (and launch locally when developer TLS is configured)
@@ -46,7 +46,7 @@ Use low-cardinality allowlists for metric labels; never attach raw repository/is
 
 ### Hosted Linux & Windows OTLP verification sequence diagram (`#17`, `#118`)
 
-> **Resource scope note:** Both hosted Aspire workflows (`validate.yml` and `windows-aspire.yml`) explicitly start and verify dashboard/SQLite telemetry reception for the Node **`synthetic-shadow`** resource; `maf-specialist-shadow` (`.NET 10.0.404` + MAF `1.28.0` GA) is registered with `WithExplicitStart()` and remains stopped during those hosted dashboard jobs (its headless smoke/benchmark runs in `dotnet-agents.yml`, and hosted dashboard telemetry verification for `maf-specialist-shadow` remains outstanding).
+> **Resource scope note:** Both hosted Aspire workflows (`validate.yml` and `windows-aspire.yml`) explicitly start and verify dashboard/SQLite telemetry reception for the Node **`synthetic-shadow`** resource; `maf-specialist-shadow` (`.NET 11.0.101` + MAF `1.28.0` GA) is registered with `WithExplicitStart()` and remains stopped during those hosted dashboard jobs (its headless smoke/benchmark runs in `dotnet-agents.yml`, and hosted dashboard telemetry verification for `maf-specialist-shadow` remains outstanding).
 
 ![Hosted Linux and Windows OTLP verification sequence diagram showing ephemeral PEM TLS generation, apphost.cs launch, synthetic-shadow drain, OS-specific trace readback, and SQLite metric verification](images/diagrams/local-dev-hosted-otlp-sequence.svg)
 
@@ -56,7 +56,7 @@ Use low-cardinality allowlists for metric labels; never attach raw repository/is
 
 ## Verification checklist
 
-- Headless Node (`70` `.mjs` components) and `.NET 10` (`SoftwareFactory.Agents`) suites pass independently at `>=98%` lines and `>=95%` branches, preserving stricter consumer gates (`M03` `Jamula/Spellbook` `>=97%/90%` → `M04` `Jamula/FamilyTree` `>=95%/90%` → `M05` `FamilyHub` migration-freeze + strict `trunk`).
+- Headless Node (`70` `.mjs` components) and `.NET 11` (`SoftwareFactory.Agents`) suites pass independently at `>=98%` lines and `>=95%` branches, preserving stricter consumer gates (`M03` `Jamula/Spellbook` `>=97%/90%` → `M04` `Jamula/FamilyTree` `>=95%/90%` → `M05` `FamilyHub` migration-freeze + strict `trunk`).
 - Hosted Linux (`validate.yml`) and Windows (`windows-aspire.yml`) runners launch `apphost.cs`, explicitly start the Node `synthetic-shadow` resource, verify `STOPPED` + `LOCAL_SDK_SHUTDOWN_COMPLETE`, validate trace/log correlation plus SQLite metric persistence, and shut down cleanly ([#17](https://github.com/Jamula/SoftwareFactory/issues/17), [#118](https://github.com/Jamula/SoftwareFactory/issues/118)); hosted dashboard telemetry verification for the `.NET` `maf-specialist-shadow` resource remains outstanding, and optional developer workstation preflight is tracked separately in [#66](https://github.com/Jamula/SoftwareFactory/issues/66) ([workstation compatibility](workstation-compatibility.md)).
 - Consumer adoption remains independently SHA-pinned and opt-in (`#13`), requiring no framework rewrite or shared credentials. See [Aspire consumer reference](aspire-consumer-reference.md).
 

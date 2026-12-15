@@ -6,7 +6,7 @@
   "mergeMethod": "squash",
   "mode": "shadow",
   "killSwitch": false,
-  "requireFormalApproval": true,
+  "requireFormalApproval": false,
   "telemetry": {
     "enabled": false,
     "shareSanitizedMetadataWithFactory": false

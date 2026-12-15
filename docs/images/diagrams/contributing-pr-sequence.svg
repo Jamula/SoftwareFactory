@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="516" height="1834" viewBox="0 0 516 1834" role="img" aria-labelledby="title desc">
 <title id="title">Contributor Pull Request to Squash Merge Queue Workflow</title>
-<desc id="desc">Sequence diagram showing contributor workflow from local Node 26.13.1 and .NET 10.0.404 validation through PR creation, optional consolidated HEAD_2 review repair with explicit re-review under review_on_push: false, and Squash Merge Queue integration.</desc>
+<desc id="desc">Sequence diagram showing contributor workflow from local Node 26.13.1 and .NET 11.0.101 validation through PR creation, optional consolidated HEAD_2 review repair with explicit re-review under review_on_push: false, and Squash Merge Queue integration.</desc>
 <defs>
   <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L8.5 3 L0 6 Z" fill="#4f667d"/></marker>
   <marker id="arrow-rev" markerWidth="9" markerHeight="9" refX="1" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8.5 0 L0 3 L8.5 6 Z" fill="#4f667d"/></marker>
@@ -22,7 +22,7 @@
 <text x="140.5" y="189.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">Agent</text>
 <rect x="263.0" y="152.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
 <text x="375.5" y="172.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">2. Local Toolchain (Node 26</text>
-<text x="375.5" y="189.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">+ .NET 10)</text>
+<text x="375.5" y="189.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">+ .NET 11)</text>
 <rect x="28.0" y="208.0" width="225.0" height="48" rx="8" fill="#e1eaf7" stroke="#6e8eb0" stroke-width="1.3"/>
 <text x="140.5" y="228.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">3. GitHub Pull Request</text>
 <text x="140.5" y="245.0" text-anchor="middle" font-size="13" font-weight="700" fill="#183047">(main)</text>
@@ -41,7 +41,7 @@
 <rect x="56.0" y="336.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
 <rect x="56.0" y="336.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
 <text x="68.0" y="353.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Local Toolchain (Node 26 +</text>
-<text x="68.0" y="370.5" font-size="13" font-weight="700" fill="#183047">.NET 10)</text>
+<text x="68.0" y="370.5" font-size="13" font-weight="700" fill="#183047">.NET 11)</text>
 <text x="68.0" y="396.0" font-size="14" font-weight="500" fill="#183047">Claim disjoint ownedPaths (0 overlap, &lt;=3 concurrent</text>
 <text x="68.0" y="414.5" font-size="14" font-weight="500" fill="#183047">worktrees)</text>
 <circle cx="34.0" cy="464.0" r="12" fill="#183047"/>
@@ -49,7 +49,7 @@
 <rect x="56.0" y="441.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
 <rect x="56.0" y="441.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
 <text x="68.0" y="458.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Local Toolchain (Node 26 +</text>
-<text x="68.0" y="475.5" font-size="13" font-weight="700" fill="#183047">.NET 10)</text>
+<text x="68.0" y="475.5" font-size="13" font-weight="700" fill="#183047">.NET 11)</text>
 <text x="68.0" y="501.0" font-size="14" font-weight="500" fill="#183047">npm ci --ignore-scripts &amp;&amp; npm run test:coverage</text>
 <text x="68.0" y="519.5" font-size="14" font-weight="500" fill="#183047">(&gt;=98%/95%)</text>
 <circle cx="34.0" cy="569.0" r="12" fill="#183047"/>
@@ -57,7 +57,7 @@
 <rect x="56.0" y="546.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
 <rect x="56.0" y="546.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
 <text x="68.0" y="563.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Local Toolchain (Node 26 +</text>
-<text x="68.0" y="580.5" font-size="13" font-weight="700" fill="#183047">.NET 10)</text>
+<text x="68.0" y="580.5" font-size="13" font-weight="700" fill="#183047">.NET 11)</text>
 <text x="68.0" y="606.0" font-size="14" font-weight="500" fill="#183047">dotnet test --configuration Release</text>
 <text x="68.0" y="624.5" font-size="14" font-weight="500" fill="#183047">-p:CollectCoverage=true (&gt;=98%/95%)</text>
 <circle cx="34.0" cy="674.0" r="12" fill="#183047"/>
@@ -65,7 +65,7 @@
 <rect x="56.0" y="651.0" width="444.0" height="95.0" rx="9" fill="#ffffff" stroke="#8fa3b8" stroke-width="1.4"/>
 <rect x="56.0" y="651.0" width="444.0" height="42.0" rx="9" fill="#e4edf7" stroke="#8fa3b8" stroke-width="1"/>
 <text x="68.0" y="668.5" font-size="13" font-weight="700" fill="#183047">Contributor / Lane Agent -&gt; Local Toolchain (Node 26 +</text>
-<text x="68.0" y="685.5" font-size="13" font-weight="700" fill="#183047">.NET 10)</text>
+<text x="68.0" y="685.5" font-size="13" font-weight="700" fill="#183047">.NET 11)</text>
 <text x="68.0" y="711.0" font-size="14" font-weight="500" fill="#183047">node tools/engineering-factory/run.mjs --smoke &amp;&amp;</text>
 <text x="68.0" y="729.5" font-size="14" font-weight="500" fill="#183047">clean temp coverage files</text>
 <circle cx="34.0" cy="770.5" r="12" fill="#183047"/>

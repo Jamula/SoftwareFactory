@@ -132,7 +132,7 @@ jobs:
           printf 'validate stage timing: job=linux-aspire-runtime npm_cache_hit=%s npm_ci_ms=%s\n' "$npm_hit" "$((npm_end - npm_start))"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '11.0.101'
           cache: false
       - name: Restore locked NuGet and Aspire.Cli cache (read-only)
         id: aspire-cache-restore
@@ -142,7 +142,7 @@ jobs:
           path: |
             ${{ runner.temp }}/nuget-packages
             ${{ runner.temp }}/aspire-cli-feed
-          key: sf-aspire-nuget-v2-${{ runner.os }}-${{ runner.arch }}-dotnet-10.0.404-aspire-17.0.0-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
+          key: sf-aspire-nuget-v2-${{ runner.os }}-${{ runner.arch }}-dotnet-11.0.101-aspire-17.0.0-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
       - name: Restore and save locked NuGet and Aspire.Cli cache (protected main)
         id: aspire-cache-main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715'
@@ -151,7 +151,7 @@ jobs:
           path: |
             ${{ runner.temp }}/nuget-packages
             ${{ runner.temp }}/aspire-cli-feed
-          key: sf-aspire-nuget-v2-${{ runner.os }}-${{ runner.arch }}-dotnet-10.0.404-aspire-17.0.0-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
+          key: sf-aspire-nuget-v2-${{ runner.os }}-${{ runner.arch }}-dotnet-11.0.101-aspire-17.0.0-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}
       - name: Restore and build the pinned Aspire AppHost
         env:
           DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -162,7 +162,7 @@ jobs:
           set -euo pipefail
           stage_start="$(date +%s%3N)"
           sdk_version="$(dotnet --version)"
-          test "$sdk_version" = 10.0.404
+          test "$sdk_version" = 11.0.101
           tool_dir="$RUNNER_TEMP/softwarefactory-aspire-tools"
           feed_dir="$RUNNER_TEMP/aspire-cli-feed"
           export ASPIRE_HOME="$RUNNER_TEMP/softwarefactory-aspire"

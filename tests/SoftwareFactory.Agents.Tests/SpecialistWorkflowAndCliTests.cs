@@ -95,6 +95,14 @@ public sealed class SpecialistWorkflowAndCliTests
         Assert.Equal("CONTRACT_NULL", nullContractReceipt.Decision.ReasonCode);
         Assert.Equal(0, nullContractReceipt.Invocations.CoderInvocations);
 
+        WorkItemContract invalidContract = ContractAndOwnershipTests.ValidFactoryContract(issueNumber: 0);
+        WorkflowExecutionReceipt invalidContractReceipt = await SpecialistWorkflowEngine.ExecuteAsync(
+            new WorkItemEnvelope { Contract = invalidContract, TrustedRepositoryId = invalidContract.RepositoryId },
+            cleanClient);
+        Assert.Equal("blocked", invalidContractReceipt.Decision.Outcome);
+        Assert.Equal("INVALID_ISSUE_NUMBER", invalidContractReceipt.Decision.ReasonCode);
+        Assert.Equal(0, invalidContractReceipt.Invocations.CoderInvocations);
+
         // Planner returns an out-of-lane path:
         using var roguePlannerClient = new CustomOfflineStubChatClient("{\"Role\":\"planner\",\"CandidateRepositoryId\":1471342715,\"ProposedPaths\":[\"docs/escape.md\"],\"LineCoveragePct\":99,\"BranchCoveragePct\":98,\"TestsPassed\":true,\"SecurityClear\":true,\"ReviewClear\":true,\"Repairable\":false,\"ReasonCode\":\"STAGE_OK\"}");
         WorkItemContract contract = ContractAndOwnershipTests.ValidFactoryContract();

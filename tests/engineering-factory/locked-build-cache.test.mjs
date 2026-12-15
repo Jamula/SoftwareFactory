@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
  deriveCiCacheKeys,
+ deriveHistoricalCiCacheKeys,
  hashLockedContent,
  lockedBuildCache,
  verifyCiCacheEntry
 } from '../../tools/engineering-factory/locked-build-cache.mjs';
-const e=()=>({repositoryId:1471342715,trustedSource:true,complete:true,os:'win32',arch:'x64',node:'26.13.1',dotnet:'10.0.404',aspire:'17.0.0',lockDigest:'a'.repeat(64),configDigest:'b'.repeat(64),toolchainDigest:'c'.repeat(64)});
+const e=()=>({repositoryId:1471342715,trustedSource:true,complete:true,os:'win32',arch:'x64',node:'26.13.1',dotnet:'11.0.101',aspire:'17.0.0',lockDigest:'a'.repeat(64),configDigest:'b'.repeat(64),toolchainDigest:'c'.repeat(64)});
 test('exact locked inputs are deterministic and every identity change invalidates the key',()=>{
  const a=lockedBuildCache(e());assert.equal(a.reason,'CACHE_KEY_ONLY');assert.match(a.key,/^factory-locked-v1-[a-f0-9]{64}$/);assert.equal(a.reuse,false);assert.equal(a.skipRequiredChecks,false);assert.deepEqual(a,lockedBuildCache(e()));
  for(const change of [{os:'linux'},{arch:'arm64'},{node:'26.13.2'},{dotnet:'10.0.405'},{aspire:'17.0.1'},{lockDigest:'d'.repeat(64)},{configDigest:'d'.repeat(64)},{toolchainDigest:'d'.repeat(64)}])assert.notEqual(lockedBuildCache({...e(),...change}).key,a.key);
@@ -30,13 +31,13 @@ const ciInput = (overrides = {}) => ({
  rid: 'linux-x64',
  node: '26.13.1',
  npmCiFlags: '--ignore-scripts',
- dotnet: '10.0.404',
+ dotnet: '11.0.101',
  apphostConfiguration: 'Release',
  aspire: '17.0.0',
  packageJsonDigest: hashLockedContent('{"name":"softwarefactory","private":true}'),
  packageLockDigest: hashLockedContent('{"name":"softwarefactory","lockfileVersion":3}'),
  apphostDigest: hashLockedContent('#:package Aspire.Hosting.AppHost@17.0.0'),
- globalJsonDigest: hashLockedContent('{"sdk":{"version":"10.0.404","rollForward":"disable"}}'),
+ globalJsonDigest: hashLockedContent('{"sdk":{"version":"11.0.101","rollForward":"disable"}}'),
  ...overrides
 });
 
@@ -63,7 +64,7 @@ test('deriveCiCacheKeys derives OS-scoped exact-input keys for npm ci, NuGet/App
   assert.equal(derived.skipRequiredChecks, false);
  }
  assert.match(linux.keys.npmCi, /^sf-npm-ci-v1-linux-x64-node-26\.13\.1-[a-f0-9]{64}$/);
- assert.match(linux.keys.nugetApphost, /^sf-nuget-apphost-v1-linux-x64-dotnet-10\.0\.404-release-[a-f0-9]{64}$/);
+ assert.match(linux.keys.nugetApphost, /^sf-nuget-apphost-v1-linux-x64-dotnet-11\.0\.101-release-[a-f0-9]{64}$/);
  assert.match(linux.keys.aspireCli, /^sf-aspire-cli-v1-linux-x64-aspire-17\.0\.0-[a-f0-9]{64}$/);
  assert.match(windows.keys.aspireCli, /^sf-aspire-cli-v1-win-x64-aspire-17\.0\.0-[a-f0-9]{64}$/);
  assert.notEqual(linux.keys.npmCi, windows.keys.npmCi);
@@ -142,6 +143,27 @@ test('deriveCiCacheKeys fails closed on malformed inputs, fork/untrusted provena
  }
 });
 
+test('deriveHistoricalCiCacheKeys replays only the exact committed legacy receipt without weakening current admission', () => {
+ const legacy = ciInput({
+  dotnet: '10.0.404',
+  packageJsonDigest: 'e3ffa929bb19b28fcbd745d0f878ba3ddb51ec63d8da51af55361347f6dbd32e',
+  packageLockDigest: 'ae80cdec747d0677107e59b4166376a7c5a759c0c14517e0bc2273b4e46aff4d',
+  apphostDigest: '4dafbbf0fc8844d107640e39cd04b13af03eacb045adf443635407e4fa3975f7',
+  globalJsonDigest: '3d8b00074b0d3c97f6dd0862c3426d5e83ca6a796100cde5ddb097d75a8462d6'
+ });
+ assert.equal(deriveCiCacheKeys(legacy).reason, 'TOOLCHAIN_OR_OS_DRIFT');
+ const replayed = deriveHistoricalCiCacheKeys(legacy);
+ assert.equal(replayed.reason, 'EXACT_CACHE_KEYS_DERIVED');
+ assert.equal(replayed.dotnet, '10.0.404');
+ assert.match(replayed.keys.nugetApphost, /dotnet-10\.0\.404-release-/);
+ assert.equal(
+  deriveHistoricalCiCacheKeys({...legacy, packageLockDigest: '0'.repeat(64)}).reason,
+  'HISTORICAL_CACHE_RECEIPT_DRIFT'
+ );
+ assert.equal(deriveHistoricalCiCacheKeys(ciInput()).reason, 'HISTORICAL_CACHE_RECEIPT_DRIFT');
+ assert.equal(deriveHistoricalCiCacheKeys(new Proxy(legacy, {})).reason, 'INPUT_UNKNOWN');
+});
+
 test('verifyCiCacheEntry verifies all three CI bottleneck targets across linux-x64 and win-x64 and rejects poisoning, drift, mismatch, and untrusted writers', () => {
  for (const rid of ['linux-x64', 'win-x64']) {
   const expected = ciInput({rid});
@@ -159,7 +181,7 @@ test('verifyCiCacheEntry verifies all three CI bottleneck targets across linux-x
     rid,
     node: '26.13.1',
     npmCiFlags: '--ignore-scripts',
-    dotnet: '10.0.404',
+    dotnet: '11.0.101',
     apphostConfiguration: 'Release',
     aspire: '17.0.0',
     inputDigest: derived.inputDigests[target],
@@ -244,7 +266,7 @@ test('verifyCiCacheEntry verifies all three CI bottleneck targets across linux-x
   rid: 'linux-x64',
   node: '26.13.1',
   npmCiFlags: '--ignore-scripts',
-  dotnet: '10.0.404',
+  dotnet: '11.0.101',
   apphostConfiguration: 'Release',
   aspire: '17.0.0',
   inputDigest: derived.inputDigests.npmCi,
