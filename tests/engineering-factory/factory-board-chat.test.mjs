@@ -340,7 +340,8 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
   const partialEnvelope = buildFactoryBoardChatEnvelope(requestValue, partial, nowMs);
   assert.equal(partialEnvelope.untrustedPublicContext.completeness.partial, true);
   assert.equal(partialEnvelope.untrustedPublicContext.completeness.mergedPullsTruncated, true);
-  assert.equal(partialEnvelope.untrustedPublicContext.completeness.omitted.milestones, 1);
+  assert.equal(partialEnvelope.untrustedPublicContext.completeness.omitted.milestones, 0);
+  assert.equal(partialEnvelope.untrustedPublicContext.completeness.capped.milestones, 1);
   const oversizedContext = structuredClone(snapshot);
   oversizedContext.milestones = Array.from({ length: 12 }, (_unused, index) => ({
     ...oversizedContext.milestones[0],
@@ -861,6 +862,7 @@ test("browser chat shell handles a verified host response", async () => {
           json: async () => ({
             turnCount: initialChatTurn,
             maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+            poisoned: false,
           }),
         };
       }
