@@ -58,3 +58,81 @@ jobs:
       factory_ref: e4f970140a047d2231da93d0417f4841b87ea589
       enabled: false
       artifact_name: softwarefactory-reusable-board-shadow-smoke
+  verify-reusable-replay-receipts:
+    needs:
+      - pinned-automode-policy-shadow
+      - pinned-kpi-telemetry-shadow
+      - pinned-board-bundle-shadow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download reusable workflow receipts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: softwarefactory-reusable-*-shadow-smoke
+          path: ${{ runner.temp }}/sf-reusable-replay-evidence
+      - name: Verify reusable workflow outputs and receipts
+        shell: bash
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/sf-reusable-replay-evidence
+          AUTOMODE_STATUS: ${{ needs.pinned-automode-policy-shadow.outputs.status }}
+          KPI_STATUS: ${{ needs.pinned-kpi-telemetry-shadow.outputs.status }}
+          BOARD_STATUS: ${{ needs.pinned-board-bundle-shadow.outputs.status }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+
+          const evidence = [
+            {
+              artifact: 'softwarefactory-reusable-automode-shadow-smoke',
+              file: 'automode-shadow-receipt.json',
+              status: process.env.AUTOMODE_STATUS
+            },
+            {
+              artifact: 'softwarefactory-reusable-kpi-shadow-smoke',
+              file: 'kpi-telemetry-receipt.json',
+              status: process.env.KPI_STATUS
+            },
+            {
+              artifact: 'softwarefactory-reusable-board-shadow-smoke',
+              file: 'board-status-receipt.json',
+              status: process.env.BOARD_STATUS
+            }
+          ];
+          const root = String(process.env.EVIDENCE_DIR ?? '');
+          if (!root) throw new Error('REUSABLE_REPLAY_EVIDENCE_DIR_MISSING');
+
+          for (const expected of evidence) {
+            if (expected.status !== 'DISABLED_BY_POLICY') {
+              throw new Error(`REUSABLE_REPLAY_OUTPUT_MISMATCH:${expected.artifact}`);
+            }
+            const receipt = JSON.parse(
+              readFileSync(join(root, expected.artifact, expected.file), 'utf8')
+            );
+            if (receipt?.status !== expected.status ||
+                receipt?.shadow !== true ||
+                receipt?.readOnly !== true ||
+                receipt?.liveMutation !== false) {
+              throw new Error(`REUSABLE_REPLAY_RECEIPT_INVALID:${expected.artifact}`);
+            }
+            if (expected.artifact.includes('-automode-') && receipt.active !== false) {
+              throw new Error('REUSABLE_AUTOMODE_RECEIPT_ACTIVE');
+            }
+            if (expected.artifact.includes('-kpi-') &&
+                (receipt.localArtifactOnly !== true ||
+                 receipt.externalExportPerformed !== false ||
+                 receipt.learningLoopShared !== false ||
+                 receipt.incrementalBilledUsdCents !== null ||
+                 receipt.billingAccountingStatus !== 'unverified')) {
+              throw new Error('REUSABLE_KPI_RECEIPT_NOT_SHADOW_ONLY');
+            }
+            if (expected.artifact.includes('-board-') && receipt.bundleReady !== false) {
+              throw new Error('REUSABLE_BOARD_RECEIPT_ACTIVE');
+            }
+          }
+          EOF

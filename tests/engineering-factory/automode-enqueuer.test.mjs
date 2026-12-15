@@ -2107,6 +2107,12 @@ test('supports caller repository policy parameterization from .github/softwarefa
     'package-lock.json',
     'package.json'
   ];
+  assert.deepEqual(
+    checkedInRawPolicy.owners
+      .filter(entry => !entry.prefix.endsWith('/'))
+      .map(entry => ({prefix: entry.prefix, owner: entry.owner})),
+    rootControlPlaneFiles.map(prefix => ({prefix, owner: 'cyrusjamula'}))
+  );
   for (const file of rootControlPlaneFiles) {
     const rootPolicyRes = evaluateAutomodePullRequests(makeInput([
       makeEligiblePr({
@@ -2125,6 +2131,25 @@ test('supports caller repository policy parameterization from .github/softwarefa
     ], {policy: checkedInRawPolicy}));
     assert.equal(rootPolicyRes.enqueue.length, 1, file);
     assert.equal(rootPolicyRes.decisions[0].reason, 'ELIGIBLE', file);
+  }
+  for (const file of ['README.md', 'package.json.backup']) {
+    const unmappedRootRes = evaluateAutomodePullRequests(makeInput([
+      makeEligiblePr({
+        files: [file],
+        reviews: [
+          {
+            id: 5090,
+            reviewerLogin: 'cyrusjamula',
+            reviewerIsBot: false,
+            state: 'APPROVED',
+            commitOid: HEAD_A,
+            body: 'Unmapped root file remains blocked'
+          }
+        ]
+      })
+    ], {policy: checkedInRawPolicy}));
+    assert.equal(unmappedRootRes.enqueue.length, 0, file);
+    assert.equal(unmappedRootRes.decisions[0].reason, 'PATH_OWNERSHIP_UNKNOWN', file);
   }
 
   // Consumer repository policy (custom repository, repositoryId, baseBranch, requiredChecks, coveragePolicy, protectedPaths)
