@@ -98,6 +98,8 @@ function createTestQuotaAuthority(
   authorityId = "test-quota-authority",
   {
     commit: commitImpl = () => {},
+    poison: poisonImpl = () => {},
+    release: releaseImpl = () => {},
     reserveDelay = null,
   } = {},
 ) {
@@ -156,8 +158,11 @@ function createTestQuotaAuthority(
           await commitImpl();
           if (!released) committed = true;
         },
-        poison() {},
-        release() {
+        async poison() {
+          await poisonImpl();
+        },
+        async release() {
+          await releaseImpl();
           if (!released && entry.owner === token) {
             if (!committed) entry.consumedSinceAcknowledgement -= 1;
             else entry.totalConsumed += 1;
@@ -612,6 +617,22 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
   assert.equal(
     envelope.untrustedPublicContext.generatedAt,
     snapshot.generatedAt,
+  );
+  const incompleteCi = structuredClone(snapshot);
+  incompleteCi.openPulls[0].ci.state = "PASS";
+  incompleteCi.openPulls[0].ci.truncated = true;
+  const incompleteCiEnvelope = buildFactoryBoardChatEnvelope(
+    requestValue,
+    incompleteCi,
+    nowMs,
+  );
+  assert.equal(
+    incompleteCiEnvelope.untrustedPublicContext.openPulls[0].ci,
+    "UNVERIFIED",
+  );
+  assert.equal(
+    incompleteCiEnvelope.untrustedPublicContext.completeness.ciTotalsVerified,
+    false,
   );
   for (const visibility of [null, "private"]) {
     const nonPublic = structuredClone(snapshot);
@@ -1434,6 +1455,36 @@ test("authoritative quota commit is awaited before transport and late settlement
     releaseCommit();
     await Promise.all([first.close(), second.close()]);
   }
+
+  const staleSnapshot = snapshotAt(Date.now());
+  let staleTransportCalls = 0;
+  const staleAuthority = createTestQuotaAuthority("stale-after-commit", {
+    commit: async () => {
+      staleSnapshot.generatedAt = new Date(Date.now() - 301_000).toISOString();
+    },
+  });
+  const staleServer = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => staleSnapshot,
+    chatQuotaAuthority: staleAuthority,
+    chatBudgetProvider: ({ nowMs }) => {
+      const evidence = evidenceAt(nowMs);
+      evidence.budgetReceipt.quotaAuthorityId = "stale-after-commit";
+      return evidence;
+    },
+    chatTransport: async () => {
+      staleTransportCalls += 1;
+      return { answer: "Must not run.", suggestedLinks: [] };
+    },
+  });
+  try {
+    const staleResponse = await postChat(staleServer);
+    assert.equal(staleResponse.status, 503);
+    assert.equal((await staleResponse.json()).error, "CHAT_CONTEXT_UNVERIFIED");
+    assert.equal(staleTransportCalls, 0);
+  } finally {
+    await staleServer.close();
+  }
 });
 
 test("late authoritative reserve results are released after cancellation", async () => {
@@ -1477,6 +1528,43 @@ test("late authoritative reserve results are released after cancellation", async
   } finally {
     releaseReserve();
     await Promise.all([first.close(), second.close()]);
+  }
+});
+
+test("authoritative cleanup is awaited and failures retain poisoned ownership", async () => {
+  let releaseAttempts = 0;
+  const authority = createTestQuotaAuthority("cleanup-failure", {
+    release: async () => {
+      releaseAttempts += 1;
+      throw new Error("release failed");
+    },
+  });
+  const server = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatQuotaAuthority: authority,
+    chatBudgetProvider: ({ nowMs }) => {
+      const evidence = evidenceAt(nowMs);
+      evidence.budgetReceipt.quotaAuthorityId = "cleanup-failure";
+      return evidence;
+    },
+    chatTransport: async () => ({ answer: "Answer.", suggestedLinks: [] }),
+  });
+  try {
+    const response = await postChat(server);
+    assert.equal(response.status, 200);
+    const state = await (
+      await fetch(`${server.url}api/chat/state`, {
+        headers: { "X-Factory-Board-Token": server.boardToken },
+      })
+    ).json();
+    assert.equal(state.poisoned, true);
+    assert.equal(releaseAttempts, 1);
+    const retry = await postChat(server);
+    assert.equal(retry.status, 503);
+    assert.equal((await retry.json()).error, "CHAT_HOST_UNVERIFIED");
+  } finally {
+    await server.close();
   }
 });
 

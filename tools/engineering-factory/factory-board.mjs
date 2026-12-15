@@ -445,6 +445,9 @@ export function buildFactoryBoardChatEnvelope(
     openPulls,
     (pull) => {
       const title = publicChatText(pull?.title);
+      const ciComplete =
+        pull?.ci?.truncated === false &&
+        pull.ci.inventoryIncomplete === false;
       return pull && Number.isSafeInteger(pull.number) && title
         ? {
             number: pull.number,
@@ -452,7 +455,10 @@ export function buildFactoryBoardChatEnvelope(
             isDraft: pull.isDraft === true,
             reviewStatus: publicChatText(pull.reviewStatus),
             mergeStateStatus: publicChatText(pull.mergeStateStatus),
-            ci: publicChatText(pull.ci?.state),
+            ci: ciComplete ? publicChatText(pull.ci?.state) : "UNVERIFIED",
+            ciComplete,
+            ciTruncated: pull.ci?.truncated === true,
+            ciInventoryIncomplete: pull.ci?.inventoryIncomplete === true,
           }
         : null;
     },
@@ -535,6 +541,9 @@ export function buildFactoryBoardChatEnvelope(
         openPulls: projectedOpenPulls.cappedCount,
         mergedPulls: projectedMergedPulls.cappedCount,
       },
+      ciTotalsVerified:
+        openPulls.length === projectedOpenPulls.items.length &&
+        projectedOpenPulls.items.every((pull) => pull.ciComplete),
     },
     milestones: projectedMilestones.items,
     issues: projectedIssues.items,
@@ -9895,10 +9904,13 @@ async function callBoundedChatHost(
     }
     return result;
   } catch (error) {
-    operation.then(
-      (value) => onUnderlyingSettle?.(value, null),
-      (operationError) => onUnderlyingSettle?.(null, operationError),
-    ).catch(() => {});
+    const deferredSettlement = timedOut || externalSignal?.aborted;
+    if (deferredSettlement) {
+      operation.then(
+        (value) => onUnderlyingSettle?.(value, null),
+        (operationError) => onUnderlyingSettle?.(null, operationError),
+      ).catch(() => {});
+    }
     if (timedOut) {
       throw Object.assign(new Error("CHAT_HOST_TIMEOUT"), { code: "CHAT_HOST_TIMEOUT" });
     }
@@ -10376,6 +10388,32 @@ export async function startLoopbackBoardServer({
         if (req.aborted || res.destroyed) cancelRequest();
         let releaseAfterUnderlyingSettle = false;
         let budgetReservation = null;
+        const cleanupQuotaOwnership = async (reservation, shouldPoison) => {
+          if (!reservation) {
+            hostCoordinator.release(hostAcquire.token);
+            return true;
+          }
+          try {
+            if (shouldPoison) {
+              await callBoundedChatHost(
+                () => reservation.poison(),
+                {},
+                { timeoutMs: chatHostTimeoutMs, externalSignal: null },
+              );
+            }
+            await callBoundedChatHost(
+              () => reservation.release(),
+              {},
+              { timeoutMs: chatHostTimeoutMs, externalSignal: null },
+            );
+          } catch {
+            chatHostPoisoned = true;
+            hostCoordinator.poison(hostAcquire.token);
+            return false;
+          }
+          hostCoordinator.release(hostAcquire.token);
+          return true;
+        };
         try {
           const requestedAtMs = now();
           let evidence;
@@ -10448,10 +10486,9 @@ export async function startLoopbackBoardServer({
               {
                 timeoutMs: chatHostTimeoutMs,
                 externalSignal: requestController.signal,
-                onUnderlyingSettle: (lateReservation) => {
+                onUnderlyingSettle: async (lateReservation) => {
                   const late = readChatQuotaReservation(lateReservation);
-                  late?.release();
-                  hostCoordinator.release(hostAcquire.token);
+                  await cleanupQuotaOwnership(late, false);
                 },
               },
             );
@@ -10540,9 +10577,8 @@ export async function startLoopbackBoardServer({
               {
                 timeoutMs: chatHostTimeoutMs,
                 externalSignal: requestController.signal,
-                onUnderlyingSettle: () => {
-                  budgetReservation.release();
-                  hostCoordinator.release(hostAcquire.token);
+                onUnderlyingSettle: async () => {
+                  await cleanupQuotaOwnership(budgetReservation, false);
                 },
               },
             );
@@ -10552,7 +10588,6 @@ export async function startLoopbackBoardServer({
               error?.code === "CHAT_HOST_CANCELLED";
             if (chatHostPoisoned) {
               hostCoordinator.poison(hostAcquire.token);
-              budgetReservation.poison();
               releaseAfterUnderlyingSettle = true;
             }
             sendJson(res, 503, {
@@ -10580,18 +10615,37 @@ export async function startLoopbackBoardServer({
             });
             return;
           }
+          const committedSnapshot = poller.getState().snapshot;
+          const committedEnvelope = buildFactoryBoardChatEnvelope(
+            check.request,
+            committedSnapshot,
+            now(),
+            {
+              paused: poller.getState().config.paused,
+              intervalSeconds: poller.getState().config.intervalSeconds,
+            },
+          );
+          if (!committedEnvelope) {
+            sendJson(res, 503, {
+              error: "CHAT_CONTEXT_UNVERIFIED",
+              message:
+                "Board evidence became stale or unverified while quota was committed.",
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+            });
+            return;
+          }
           chatTurnCount += 1;
           let rawResponse;
           try {
             rawResponse = await callBoundedChatHost(
               chatTransport,
-              envelope,
+              committedEnvelope,
               {
                 timeoutMs: chatHostTimeoutMs,
                 externalSignal: requestController.signal,
-                onUnderlyingSettle: () => {
-                  budgetReservation.release();
-                  hostCoordinator.release(hostAcquire.token);
+                onUnderlyingSettle: async () => {
+                  await cleanupQuotaOwnership(budgetReservation, true);
                 },
               },
             );
@@ -10602,7 +10656,6 @@ export async function startLoopbackBoardServer({
             ) {
               chatHostPoisoned = true;
               hostCoordinator.poison(hostAcquire.token);
-              budgetReservation.poison();
               releaseAfterUnderlyingSettle = true;
             }
             sendJson(res, 502, {
@@ -10622,7 +10675,6 @@ export async function startLoopbackBoardServer({
           if (requestController.signal.aborted) {
             chatHostPoisoned = true;
             hostCoordinator.poison(hostAcquire.token);
-            budgetReservation.poison();
             return;
           }
           const response = validateFactoryBoardChatResponse(rawResponse, normalizedRepo);
@@ -10646,10 +10698,7 @@ export async function startLoopbackBoardServer({
           chatContextInFlight = false;
           chatInFlight = false;
           if (!releaseAfterUnderlyingSettle) {
-            budgetReservation?.release();
-          }
-          if (!releaseAfterUnderlyingSettle) {
-            hostCoordinator.release(hostAcquire.token);
+            await cleanupQuotaOwnership(budgetReservation, false);
           }
         }
         return;
