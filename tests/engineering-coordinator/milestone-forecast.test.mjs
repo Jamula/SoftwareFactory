@@ -1438,6 +1438,74 @@ test('buildConsentedForecastTelemetry enforces privacy/cost boundaries and integ
     quarantine.acceptedVerified[0].forecastDriftSummary,
     builtVerified.receipt.forecastDriftSummary
   );
+
+  const mixedBillingPairs = [
+    {
+      actionsCompute: {attributionScope: 'repository', billedEntityScope: 'unknown'},
+      artifactStorage: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account-pooled'}
+    },
+    {
+      actionsCompute: {attributionScope: 'unverified', billedEntityScope: 'caller-owner-account'},
+      artifactStorage: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account-pooled'}
+    },
+    {
+      actionsCompute: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account'},
+      artifactStorage: {attributionScope: 'repository', billedEntityScope: 'unknown'}
+    },
+    {
+      actionsCompute: {attributionScope: 'repository', billedEntityScope: 'caller-owner-account'},
+      artifactStorage: {attributionScope: 'unverified', billedEntityScope: 'caller-owner-account-pooled'}
+    }
+  ];
+  const mixedReceiptResults = mixedBillingPairs.map((pairs, index) => {
+    const billingAttribution = {
+      ...builtVerified.receipt.billingAttribution,
+      ...pairs
+    };
+    const producer = buildConsentedForecastTelemetry({
+      record: accepted,
+      consent: makeConsent(),
+      consentContext: makeConsentContext(),
+      receiptId: `forecast-mixed-producer-${index}`,
+      evidenceClass: 'verified-autonomous-outcome',
+      observedAtMs,
+      provenance: {
+        runnerEnvironment: 'github-hosted',
+        calledWorkflowId: 'reusable-kpi-telemetry',
+        pinnedWorkflowSha: WORKFLOW_SHA,
+        headCommitSha: HEAD_C,
+        exactHeadVerified: true,
+        traceparent: TRACEPARENT
+      },
+      executionReceipt: makeExecutionReceipt({observedMs: observedAtMs}),
+      billingAttribution,
+      gateSummary: makeGateSummary(),
+      requiredCoverage: REQUIRED_COVERAGE
+    });
+    assert.equal(producer.valid, false);
+    assert.equal(producer.reason, 'INVALID_BILLING_ATTRIBUTION');
+    return {
+      ...builtVerified.receipt,
+      receiptId: `forecast-mixed-ingester-${index}`,
+      billingAttribution
+    };
+  });
+  const mixedPairQuarantine = verifyAndQuarantineConsumerReceipts({
+    nowMs: observedAtMs + 60_000,
+    maxAgeMs: 7 * DAY_MS,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [{
+      ...makeConsentContext(),
+      requiredCoverage: REQUIRED_COVERAGE,
+      telemetryLearning: makeConsent()
+    }],
+    receipts: mixedReceiptResults
+  });
+  assert.equal(mixedPairQuarantine.acceptedVerified.length, 0);
+  assert.deepEqual(
+    mixedPairQuarantine.quarantinedRejected.map(row => row.quarantineReason),
+    mixedBillingPairs.map(() => 'INVALID_BILLING_ATTRIBUTION')
+  );
 });
 
 test('buildConsentedForecastTelemetry rejects synthetic receipts with a github-hosted runner', () => {

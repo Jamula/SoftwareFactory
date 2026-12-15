@@ -195,9 +195,12 @@ default-branch consent.
   `INVALID_CONSENT_CONTEXT`. Omitted or disabled learning consent is default-off
   (`CONSENT_DEFAULT_OFF`, or `SEPARATE_TELEMETRY_CONSENT_REQUIRED` when autonomous delivery
   is separately authorized): delivery authorization never implies telemetry or learning
-  consent. A repository owner's default-branch commit setting `enabled: false`,
-  `revoked: true`, or removing `telemetryLearning` is the one-commit opt-out
-  (`CONSENT_REVOKED` or default-off) without changing local workflows.
+  consent. The supported gate-policy one-commit opt-outs are setting
+  `telemetryLearning.enabled: false` or removing the `telemetryLearning` block entirely;
+  `validateRepositoryGatePolicy` does not accept a `revoked` key in that persisted policy.
+  The offline receipt/evaluator contract separately accepts `revoked: true` as a synthetic
+  or in-memory revocation assertion and reports `CONSENT_REVOKED`; that flag is not a
+  supported repository policy-writing instruction.
 - **Fail-closed receipt verification, privacy guard, & quarantine (`verifyAndQuarantineConsumerReceipts`):**
   Validates `CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1` envelopes, exact known fields,
   registered consumer identity, and trusted per-consumer `requiredCoverage` floors
@@ -321,12 +324,15 @@ therefore always emits the explicit unauthenticated status above.
   `verifyAndQuarantineConsumerReceipts` independently enforces both caller `maxAgeMs` and
   per-consumer `consent.retentionDays` (`nowMs - observedAtMs <= Math.min(maxAgeMs,
   retentionDays * 86_400_000)` and `observedAtMs <= nowMs`), quarantining expired or
-  future-dated receipts as `STALE_OR_FUTURE_RECEIPT`. The offline consent evaluator already
-  treats `enabled: false`, `revoked: true`, or omitted `telemetryLearning` as an immediate
-  default-branch opt-out. In any later pull design, each pull must re-read and verify that
-  current default-branch policy before downloading artifacts; revocation would then stop the
-  next ingestion without disrupting local consumer workflows, and the revoked repository
-  would be excluded from aggregation. Uninstalling a separately approved read-only App would
+  future-dated receipts as `STALE_OR_FUTURE_RECEIPT`. The supported default-branch policy
+  opt-outs are `telemetryLearning.enabled: false` or removing the entire
+  `telemetryLearning` block. The offline evaluator additionally recognizes `revoked: true`
+  on caller-supplied, in-memory consent objects and reports `CONSENT_REVOKED`; that flag is
+  not accepted by `validateRepositoryGatePolicy` and must not be committed as the repository
+  policy. In any later pull design, each pull must re-read and verify the current supported
+  default-branch policy before downloading artifacts; a supported opt-out would stop the
+  next ingestion without disrupting local consumer workflows, and that repository would be
+  excluded from aggregation. Uninstalling a separately approved read-only App would
   additionally remove its transport authority.
 - **Consumer vs. SoftwareFactory operational ownership:**
   - *Consumer repository owner:* Owns default-branch `.github/softwarefactory-policy.json`
