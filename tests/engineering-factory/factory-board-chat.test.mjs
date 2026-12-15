@@ -52,6 +52,7 @@ function validRequest(message = "Summarize the verified board state.") {
 function snapshotAt(nowMs) {
   return buildFactoryBoardSnapshot(
     {
+      repositoryVisibility: "public",
       milestones: [
         { number: 1, title: "M01 - Autonomous SoftwareFactory", state: "OPEN" },
       ],
@@ -329,6 +330,14 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     envelope.untrustedPublicContext.generatedAt,
     snapshot.generatedAt,
   );
+  for (const visibility of [null, "private"]) {
+    const nonPublic = structuredClone(snapshot);
+    nonPublic.repositoryVisibility = visibility;
+    assert.equal(
+      buildFactoryBoardChatEnvelope(requestValue, nonPublic, nowMs),
+      null,
+    );
+  }
 
   const titleInjected = structuredClone(snapshot);
   titleInjected.milestones[0].title =
@@ -393,6 +402,34 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
   const invalidBoundary = structuredClone(snapshot);
   invalidBoundary.mergedHistoryBoundaryAt = "private-secret";
   assert.equal(buildFactoryBoardChatEnvelope(requestValue, invalidBoundary, nowMs), null);
+  for (const labelIssue of [
+    { labelsIncomplete: true, labelsTruncated: false, labels: ["M01"] },
+    { labelsIncomplete: false, labelsTruncated: true, labels: ["M01"] },
+    {
+      labelsIncomplete: undefined,
+      labelsTruncated: undefined,
+      labels: ["M01"],
+    },
+    { labelsIncomplete: false, labelsTruncated: null, labels: ["M01"] },
+    {
+      labelsIncomplete: false,
+      labelsTruncated: false,
+      labels: Array.from({ length: 9 }, (_unused, index) => `label-${index}`),
+    },
+  ]) {
+    const incompleteLabels = structuredClone(snapshot);
+    Object.assign(incompleteLabels.milestones[0].issues[0], labelIssue);
+    const result = buildFactoryBoardChatEnvelope(
+      requestValue,
+      incompleteLabels,
+      nowMs,
+    );
+    assert.equal(
+      result.untrustedPublicContext.issues.length,
+      0,
+    );
+    assert.equal(result.untrustedPublicContext.completeness.omitted.issues, 1);
+  }
   const impossibleBoundary = structuredClone(snapshot);
   impossibleBoundary.mergedHistoryBoundaryAt = "2026-02-30T00:00:00Z";
   assert.equal(
@@ -736,16 +773,17 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
 
   let timedOutSettled = false;
   let transportCalls = 0;
+  let releaseTimedOut;
   const poisonManager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
     chatTransport: () => new Promise((resolve) => {
       transportCalls += 1;
       if (transportCalls === 1) {
-        setTimeout(() => {
+        releaseTimedOut = () => {
           timedOutSettled = true;
           resolve({ answer: "Late result.", suggestedLinks: [] });
-        }, 80);
+        };
         return;
       }
       resolve({ answer: "Recovered shared adapter.", suggestedLinks: [] });
@@ -791,7 +829,8 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
     });
     assert.equal(retry.status, 409);
     assert.equal((await retry.json()).error, "CHAT_BUSY");
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    releaseTimedOut();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(timedOutSettled, true);
     const recovered = await fetch(`${reopened.url}api/chat`, {
       method: "POST",
@@ -803,6 +842,7 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
     });
     assert.equal(recovered.status, 200);
   } finally {
+    releaseTimedOut?.();
     await poisonManager.closeAll();
   }
 });
@@ -1060,6 +1100,9 @@ test("cold snapshot waits are bounded by cancellation and do not invoke the adap
     controller.abort();
     await assert.rejects(cancelled);
     assert.equal(transportCalls, 0);
+    const afterAbort = await postChat(server, validRequest("After cancellation."));
+    assert.equal(afterAbort.status, 503);
+    assert.equal((await afterAbort.json()).error, "CHAT_CONTEXT_UNVERIFIED");
   } finally {
     await server.close();
   }

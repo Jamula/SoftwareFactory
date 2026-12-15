@@ -303,6 +303,7 @@ export function buildFactoryBoardChatEnvelope(
     !isPlainSnapshotData(snapshot) ||
     snapshot.repo !== DEFAULT_REPO ||
     snapshot.repositoryId !== FACTORY_REPOSITORY_ID ||
+    snapshot.repositoryVisibility !== "public" ||
     snapshot.readOnly !== true ||
     snapshot.verified !== true ||
     !classifyBoardSnapshotFreshness(snapshot, {
@@ -425,14 +426,15 @@ export function buildFactoryBoardChatEnvelope(
         issue.number < 1 ||
         !title ||
         !state ||
-        !plainDenseDataArray(rawLabels, 100)
+        !plainDenseDataArray(rawLabels, 100) ||
+        issue.labelsIncomplete !== false ||
+        issue.labelsTruncated !== false ||
+        rawLabels.length > 8
       ) {
         return null;
       }
-      const labels = rawLabels
-        .slice(0, 8)
-        .map((label) => publicChatText(label))
-        .filter(Boolean);
+      const labels = rawLabels.map((label) => publicChatText(label));
+      if (labels.some((label) => !label)) return null;
       return {
         number: issue.number,
         title,
@@ -1990,7 +1992,7 @@ const HUMAN_DECISION_MARKER_KEYS = Object.freeze([
 const GRAPHQL_SNAPSHOT_QUERY = [
   "query($owner:String!,$name:String!){",
   "repository(owner:$owner,name:$name){",
-  "databaseId",
+  "databaseId visibility",
   "defaultBranchRef{name target{... on Commit{oid statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}",
   "milestones(first:100,states:[OPEN,CLOSED]){pageInfo{hasNextPage} nodes{number title state dueOn closedAt}}",
   `decisionIssues:issues(first:50,states:[OPEN],labels:["${HUMAN_DECISION_SOURCE_LABEL}"],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title state url updatedAt labels(first:20){pageInfo{hasNextPage} nodes{name}}}}`,
@@ -3577,6 +3579,8 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
       : hardStopValidation.receipt;
 
   const rawRateLimit = readOwnPlainProp(raw, "rateLimit");
+  const repositoryVisibility =
+    readOwnPlainProp(raw, "repositoryVisibility") === "public" ? "public" : null;
   const humanDecisionEvidence = buildHumanDecisionEvidence({
     decisionIssues: rawDecisionIssues,
     decisionIssuesTruncated,
@@ -3587,6 +3591,7 @@ export function buildFactoryBoardSnapshot(raw, options = {}) {
   return {
     repo,
     repositoryId: effectiveRepoId,
+    repositoryVisibility,
     source,
     readOnly: true,
     verified: true,
@@ -4168,6 +4173,7 @@ function mapGraphqlClosingRefs(nodes) {
 
   return {
     repositoryId: repoNode.databaseId,
+    repositoryVisibility: repoNode.visibility === "PUBLIC" ? "public" : null,
     defaultBranch,
     milestones,
     issues: [...issueMap.values()],
@@ -4466,6 +4472,8 @@ export async function fetchViaPublicRest({
     repositoryMetadata.full_name.toLowerCase() === `${owner}/${name}`.toLowerCase()
       ? repositoryMetadata.id
       : null;
+  const repositoryVisibility =
+    repositoryId !== null && repositoryMetadata.visibility === "public" ? "public" : null;
   const milestonesPaged = await getPaginatedArray("/milestones?state=all");
   const [issuesPaged, openPullsPaged, closedMergedPaged, decisionIssueSource] = await Promise.all([
     getPaginatedArray("/issues?state=all"),
@@ -4602,6 +4610,7 @@ export async function fetchViaPublicRest({
 
   return {
     repositoryId,
+    repositoryVisibility,
     milestones,
     issues,
     openPulls,
@@ -8841,6 +8850,7 @@ export function createStaticPagesHost(
       {
         truncated: partial,
         repositoryId: repositoryIdentity?.repositoryId ?? null,
+        repositoryVisibility: repositoryIdentity?.repositoryVisibility ?? null,
         defaultBranch:
           repositoryIdentity !== null
             ? {
@@ -9006,6 +9016,8 @@ export function createStaticPagesHost(
             const repositoryId = repositoryMetadata?.id;
             const fullName = repositoryMetadata?.full_name;
             const defaultBranch = repositoryMetadata?.default_branch;
+            const repositoryVisibility =
+              repositoryMetadata?.visibility === "public" ? "public" : null;
             if (
               Number.isSafeInteger(repositoryId) &&
               repositoryId > 0 &&
@@ -9031,6 +9043,7 @@ export function createStaticPagesHost(
                 ) {
                   repositoryIdentity = {
                     repositoryId,
+                    repositoryVisibility,
                     defaultBranch,
                     headSha,
                   };
@@ -9590,6 +9603,7 @@ async function callBoundedChatHost(
   { timeoutMs, externalSignal, onUnderlyingSettle },
 ) {
   if (externalSignal?.aborted) {
+    onUnderlyingSettle?.();
     throw Object.assign(new Error("CHAT_HOST_CANCELLED"), { code: "CHAT_HOST_CANCELLED" });
   }
   const controller = new AbortController();

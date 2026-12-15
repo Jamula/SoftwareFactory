@@ -1886,6 +1886,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
     data: {
       repository: {
         databaseId: FACTORY_REPOSITORY_ID,
+        visibility: "PUBLIC",
         milestones: {
           pageInfo: { hasNextPage: false },
           nodes: [{ number: 2, title: "M01 - Autonomous SoftwareFactory", state: "OPEN" }],
@@ -2038,6 +2039,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(ghSnap.ok, true);
   assert.equal(ghSnap.source, "gh-graphql");
   assert.equal(ghSnap.repositoryId, FACTORY_REPOSITORY_ID);
+  assert.equal(ghSnap.repositoryVisibility, "public");
   assert.equal(ghSnap.totals.openPulls, 2);
   assert.equal(ghSnap.humanDecisionEvidence.complete, true);
   assert.equal(ghSnap.humanDecisionEvidence.receipts[0].receiptId, "202-graphql");
@@ -2593,11 +2595,13 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
           ? JSON.stringify({
               id: FACTORY_REPOSITORY_ID,
               full_name: "Jamula/SoftwareFactory",
+              visibility: "public",
             })
           : "[]",
       ),
   });
   assert.equal(identifiedRestRaw.repositoryId, FACTORY_REPOSITORY_ID);
+  assert.equal(identifiedRestRaw.repositoryVisibility, "public");
 
   const fallbackSnap = await fetchFactoryBoardSnapshot({
     repo: DEFAULT_REPO,
