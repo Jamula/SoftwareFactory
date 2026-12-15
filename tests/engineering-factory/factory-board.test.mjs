@@ -4699,6 +4699,7 @@ test("startFactoryBoardExtension and extension.mjs register canvas, forward logs
   assert.equal(boot.canvas.id, CANVAS_ID);
   assert.equal(Object.hasOwn(capturedManagerOptions, "chatTransport"), false);
   assert.equal(Object.hasOwn(capturedManagerOptions, "chatBudgetProvider"), false);
+  assert.equal(Object.hasOwn(capturedManagerOptions, "chatQuotaAuthority"), false);
   assert.equal(Object.hasOwn(capturedManagerOptions, "chatAdapterIdentity"), false);
   assert.equal(capturedJoinOptions.canvases.definitions.length, 1);
   capturedOnLog("runtime warning", { level: "warning", ephemeral: true });

@@ -177,7 +177,13 @@ function readChatOptions(value) {
   ) {
     return null;
   }
-  const allowed = new Set(["enabled", "evidence", "nowMs", "turnNumber"]);
+  const allowed = new Set([
+    "enabled",
+    "evidence",
+    "nowMs",
+    "turnNumber",
+    "quotaAuthorityId",
+  ]);
   try {
     if (Object.getPrototypeOf(value) !== Object.prototype) return null;
     const keys = Reflect.ownKeys(value);
@@ -251,6 +257,7 @@ export function evaluateFactoryBoardChatRequest(body, options = {}) {
       "receiptId",
       "provider",
       "repositoryId",
+      "quotaAuthorityId",
       "includedQuotaVerified",
       "quotaRevision",
       "acknowledgedIncludedCalls",
@@ -266,6 +273,8 @@ export function evaluateFactoryBoardChatRequest(body, options = {}) {
     !/^[A-Za-z0-9._:-]{1,120}$/.test(budget.receiptId) ||
     budget.provider !== CHAT_PROVIDER ||
     budget.repositoryId !== FACTORY_REPOSITORY_ID ||
+    typeof safeOptions.quotaAuthorityId !== "string" ||
+    budget.quotaAuthorityId !== safeOptions.quotaAuthorityId ||
     budget.includedQuotaVerified !== true ||
     !Number.isSafeInteger(budget.quotaRevision) ||
     budget.quotaRevision < 1 ||
@@ -9705,11 +9714,9 @@ function readBoundedBody(req, maxBytes = MAX_POST_BYTES) {
 
 const CHAT_HOST_ADAPTER_COORDINATORS = new WeakMap();
 const CHAT_HOST_RECEIPT_COORDINATORS = new WeakMap();
-
 function createChatHostCoordinator() {
   let owner = null;
   let poisoned = false;
-  const reservations = new Map();
   return Object.freeze({
     tryAcquire() {
       if (owner !== null) return { ok: false, reason: "CHAT_BUSY" };
@@ -9730,79 +9737,60 @@ function createChatHostCoordinator() {
     state() {
       return { poisoned };
     },
-    reserveReceipt(receipt, nowMs) {
-      const key = `${receipt.provider}\0${receipt.repositoryId}`;
-      const available =
-        receipt.remainingIncludedCalls - receipt.reservedIncludedCalls;
-      let entry = reservations.get(key);
-      if (
-        !entry ||
-        receipt.quotaRevision > entry.quotaRevision
-      ) {
-        const acknowledged = receipt.acknowledgedIncludedCalls;
-        if (
-          entry &&
-          acknowledged < entry.acknowledgedIncludedCalls
-        ) {
-          return null;
-        }
-        const totalConsumed = Math.max(
-          entry?.totalConsumed ?? 0,
-          acknowledged,
-        );
-        entry = {
-          quotaRevision: receipt.quotaRevision,
-          receiptId: receipt.receiptId,
-          acknowledgedIncludedCalls: acknowledged,
-          available,
-          consumedSinceAcknowledgement: Math.max(
-            0,
-            totalConsumed - acknowledged,
-          ),
-          totalConsumed,
-          owner: null,
-          poisoned: false,
-        };
-        reservations.set(key, entry);
-      } else if (
-        receipt.quotaRevision < entry.quotaRevision ||
-        entry.receiptId !== receipt.receiptId ||
-        entry.available !== available ||
-        entry.acknowledgedIncludedCalls !== receipt.acknowledgedIncludedCalls
-      ) {
-        return null;
-      }
-      if (
-        receipt.observedMs < nowMs - 60_000 ||
-        entry.owner !== null ||
-        entry.consumedSinceAcknowledgement >= entry.available
-      ) {
-        return null;
-      }
-      const token = {};
-      entry.owner = token;
-      entry.consumedSinceAcknowledgement += 1;
-      let committed = false;
-      let released = false;
-      return Object.freeze({
-        commit() {
-          if (!released) committed = true;
-        },
-        poison() {
-          if (!released && entry.owner === token) entry.poisoned = true;
-        },
-        release() {
-          if (!released && entry.owner === token) {
-            if (!committed) entry.consumedSinceAcknowledgement -= 1;
-            else entry.totalConsumed += 1;
-            entry.owner = null;
-            entry.poisoned = false;
-          }
-          released = true;
-        },
-      });
-    },
   });
+}
+
+function readChatQuotaAuthority(value) {
+  if (
+    isNodeProxy(value) ||
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    return null;
+  }
+  const id = readOwnPlainProp(value, "authorityId");
+  const reserve = readOwnPlainProp(value, "reserve");
+  const crossProcessExclusive = readOwnPlainProp(
+    value,
+    "crossProcessExclusive",
+  );
+  if (
+    typeof id !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,120}$/.test(id) ||
+    crossProcessExclusive !== true ||
+    typeof reserve !== "function"
+  ) {
+    return null;
+  }
+  return { authorityId: id, reserve: reserve.bind(value) };
+}
+
+function readChatQuotaReservation(value) {
+  if (
+    isNodeProxy(value) ||
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    return null;
+  }
+  const commit = readOwnPlainProp(value, "commit");
+  const release = readOwnPlainProp(value, "release");
+  const poison = readOwnPlainProp(value, "poison");
+  if (
+    typeof commit !== "function" ||
+    typeof release !== "function" ||
+    typeof poison !== "function"
+  ) {
+    return null;
+  }
+  return {
+    commit: commit.bind(value),
+    release: release.bind(value),
+    poison: poison.bind(value),
+  };
 }
 
 function resolveChatHostCoordinator(
@@ -10061,6 +10049,7 @@ export async function startLoopbackBoardServer({
   fetchSnapshot = fetchFactoryBoardSnapshot,
   chatTransport,
   chatBudgetProvider,
+  chatQuotaAuthority,
   chatAdapterIdentity,
   chatHostCoordinator,
   chatHostTimeoutMs = DEFAULT_CHAT_HOST_TIMEOUT_MS,
@@ -10080,6 +10069,7 @@ export async function startLoopbackBoardServer({
     chatAdapterIdentity,
     chatHostCoordinator,
   );
+  const quotaAuthority = readChatQuotaAuthority(chatQuotaAuthority);
   const frameAncestorsDirective =
     Array.isArray(frameAncestors) && frameAncestors.length > 0
       ? frameAncestors.join(" ")
@@ -10108,7 +10098,8 @@ export async function startLoopbackBoardServer({
     chatEnabled:
       normalizedRepo === DEFAULT_REPO &&
       typeof chatTransport === "function" &&
-      typeof chatBudgetProvider === "function",
+      typeof chatBudgetProvider === "function" &&
+      quotaAuthority !== null,
   });
   const clientJs = `${CLIENT_KPI_PRELUDE}\n(${initFactoryBoardClient.toString()})(window);\n`;
 
@@ -10209,7 +10200,8 @@ export async function startLoopbackBoardServer({
           req.headers["x-factory-board-token"] !== boardToken ||
           normalizedRepo !== DEFAULT_REPO ||
           typeof chatTransport !== "function" ||
-          typeof chatBudgetProvider !== "function"
+          typeof chatBudgetProvider !== "function" ||
+          quotaAuthority === null
         ) {
           sendJson(res, 403, {
             error: "CHAT_DISABLED",
@@ -10293,6 +10285,16 @@ export async function startLoopbackBoardServer({
           });
           return;
         }
+        if (quotaAuthority === null) {
+          sendJson(res, 503, {
+            error: "CHAT_QUOTA_AUTHORITY_UNVERIFIED",
+            message:
+              "Chat requires an explicit cross-process-exclusive quota reservation authority.",
+            turnCount: chatTurnCount,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          });
+          return;
+        }
         if (chatHostPoisoned || hostCoordinator.state().poisoned) {
           sendJson(res, 503, {
             error: "CHAT_HOST_UNVERIFIED",
@@ -10325,6 +10327,7 @@ export async function startLoopbackBoardServer({
           evidence: null,
           nowMs: now(),
           turnNumber: chatTurnCount + 1,
+          quotaAuthorityId: quotaAuthority.authorityId,
         });
         if (precheck.reason !== "BUDGET_UNVERIFIED") {
           sendJson(res, precheck.statusCode, {
@@ -10405,6 +10408,7 @@ export async function startLoopbackBoardServer({
             evidence,
             nowMs: now(),
             turnNumber: chatTurnCount + 1,
+            quotaAuthorityId: quotaAuthority.authorityId,
           });
           if (!check.ok) {
             sendJson(res, check.statusCode, {
@@ -10415,11 +10419,38 @@ export async function startLoopbackBoardServer({
             });
             return;
           }
-          budgetReservation = hostCoordinator.reserveReceipt(evidence.budgetReceipt, now());
+          let rawBudgetReservation;
+          try {
+            rawBudgetReservation = await callBoundedChatHost(
+              quotaAuthority.reserve,
+              {
+                authorityId: quotaAuthority.authorityId,
+                receipt: evidence.budgetReceipt,
+                nowMs: now(),
+              },
+              {
+                timeoutMs: chatHostTimeoutMs,
+                externalSignal: requestController.signal,
+                onUnderlyingSettle: () =>
+                  hostCoordinator.release(hostAcquire.token),
+              },
+            );
+          } catch (error) {
+            if (
+              error?.code === "CHAT_HOST_TIMEOUT" ||
+              error?.code === "CHAT_HOST_CANCELLED"
+            ) {
+              chatHostPoisoned = true;
+              hostCoordinator.poison(hostAcquire.token);
+              releaseAfterUnderlyingSettle = true;
+            }
+          }
+          budgetReservation = readChatQuotaReservation(rawBudgetReservation);
           if (!budgetReservation) {
             sendJson(res, 503, {
               error: "BUDGET_UNVERIFIED",
-              message: "Fresh included capacity is exhausted or was already reserved.",
+              message:
+                "The authoritative quota reservation failed closed or was exhausted.",
               turnCount: chatTurnCount,
               maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
             });
@@ -10469,6 +10500,7 @@ export async function startLoopbackBoardServer({
             evidence,
             nowMs: now(),
             turnNumber: chatTurnCount + 1,
+            quotaAuthorityId: quotaAuthority.authorityId,
           });
           if (!finalCheck.ok) {
             sendJson(res, finalCheck.statusCode, {
@@ -10645,6 +10677,7 @@ export function createBoardInstanceManager({
   startServer = startLoopbackBoardServer,
   chatTransport,
   chatBudgetProvider,
+  chatQuotaAuthority,
   chatAdapterIdentity,
   chatHostTimeoutMs = DEFAULT_CHAT_HOST_TIMEOUT_MS,
   timers,
@@ -10707,6 +10740,7 @@ export function createBoardInstanceManager({
               fetchSnapshot,
               chatTransport,
               chatBudgetProvider,
+              chatQuotaAuthority,
               chatAdapterIdentity,
               chatHostCoordinator,
               chatHostTimeoutMs,

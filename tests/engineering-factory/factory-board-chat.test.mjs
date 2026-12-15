@@ -22,6 +22,7 @@ function evidenceAt(nowMs) {
       receiptId: "local-chat-budget-202",
       provider: "github-copilot",
       repositoryId: FACTORY_REPOSITORY_ID,
+      quotaAuthorityId: "test-quota-authority",
       includedQuotaVerified: true,
       quotaRevision: 1,
       acknowledgedIncludedCalls: 0,
@@ -93,6 +94,74 @@ function snapshotAt(nowMs) {
   );
 }
 
+function createTestQuotaAuthority(authorityId = "test-quota-authority") {
+  const reservations = new Map();
+  return Object.freeze({
+    authorityId,
+    crossProcessExclusive: true,
+    async reserve({ receipt, nowMs }) {
+      const key = `${receipt.provider}\0${receipt.repositoryId}`;
+      const available =
+        receipt.remainingIncludedCalls - receipt.reservedIncludedCalls;
+      let entry = reservations.get(key);
+      if (!entry || receipt.quotaRevision > entry.quotaRevision) {
+        const acknowledged = receipt.acknowledgedIncludedCalls;
+        if (entry && acknowledged < entry.acknowledgedIncludedCalls) return null;
+        const totalConsumed = Math.max(
+          entry?.totalConsumed ?? 0,
+          acknowledged,
+        );
+        entry = {
+          quotaRevision: receipt.quotaRevision,
+          receiptId: receipt.receiptId,
+          acknowledgedIncludedCalls: acknowledged,
+          available,
+          consumedSinceAcknowledgement: Math.max(
+            0,
+            totalConsumed - acknowledged,
+          ),
+          totalConsumed,
+          owner: null,
+        };
+        reservations.set(key, entry);
+      } else if (
+        receipt.quotaRevision < entry.quotaRevision ||
+        entry.receiptId !== receipt.receiptId ||
+        entry.available !== available ||
+        entry.acknowledgedIncludedCalls !== receipt.acknowledgedIncludedCalls
+      ) {
+        return null;
+      }
+      if (
+        receipt.observedMs < nowMs - 60_000 ||
+        entry.owner !== null ||
+        entry.consumedSinceAcknowledgement >= entry.available
+      ) {
+        return null;
+      }
+      const token = {};
+      entry.owner = token;
+      entry.consumedSinceAcknowledgement += 1;
+      let committed = false;
+      let released = false;
+      return Object.freeze({
+        commit() {
+          if (!released) committed = true;
+        },
+        poison() {},
+        release() {
+          if (!released && entry.owner === token) {
+            if (!committed) entry.consumedSinceAcknowledgement -= 1;
+            else entry.totalConsumed += 1;
+            entry.owner = null;
+          }
+          released = true;
+        },
+      });
+    },
+  });
+}
+
 async function openChatServer(options = {}) {
   const nowMs = Date.now();
   const server = await startLoopbackBoardServer({
@@ -111,6 +180,8 @@ async function openChatServer(options = {}) {
       })),
     chatBudgetProvider:
       options.chatBudgetProvider ?? (({ nowMs }) => evidenceAt(nowMs)),
+    chatQuotaAuthority:
+      options.chatQuotaAuthority ?? createTestQuotaAuthority(),
     intervalSeconds: 300,
   });
   return { server, nowMs };
@@ -186,6 +257,7 @@ test("authenticated private and internal snapshots remain readable only while ch
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => privateSnapshot,
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatQuotaAuthority: createTestQuotaAuthority(),
     chatTransport: async () => {
       transportCalls += 1;
       return { answer: "Must not expose private titles.", suggestedLinks: [] };
@@ -209,6 +281,43 @@ test("authenticated private and internal snapshots remain readable only while ch
 });
 
 test("chat authorization, origin, CSP, and secret rejection fail closed", async () => {
+  for (const authority of [
+    undefined,
+    {
+      authorityId: "not-exclusive",
+      crossProcessExclusive: false,
+      reserve: async () => null,
+    },
+  ]) {
+    let budgetCalls = 0;
+    let transportCalls = 0;
+    const unverifiedAuthority = await startLoopbackBoardServer({
+      repo: DEFAULT_REPO,
+      fetchSnapshot: async () => snapshotAt(Date.now()),
+      chatQuotaAuthority: authority,
+      chatBudgetProvider: () => {
+        budgetCalls += 1;
+        return evidenceAt(Date.now());
+      },
+      chatTransport: async () => {
+        transportCalls += 1;
+        return { answer: "Must not run.", suggestedLinks: [] };
+      },
+    });
+    try {
+      const refused = await postChat(unverifiedAuthority);
+      assert.equal(refused.status, 503);
+      assert.equal(
+        (await refused.json()).error,
+        "CHAT_QUOTA_AUTHORITY_UNVERIFIED",
+      );
+      assert.equal(budgetCalls, 0);
+      assert.equal(transportCalls, 0);
+    } finally {
+      await unverifiedAuthority.close();
+    }
+  }
+
   const { server } = await openChatServer();
   try {
     const page = await fetch(server.url);
@@ -329,6 +438,7 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
     evidence: evidenceAt(nowMs),
     nowMs,
     turnNumber: 1,
+    quotaAuthorityId: "test-quota-authority",
   };
   assert.equal(evaluateFactoryBoardChatRequest(validRequest(), base).ok, true);
   assert.equal(
@@ -359,6 +469,15 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
   paid.budgetReceipt.unapprovedSpendUsdCents = 1;
   assert.equal(
     evaluateFactoryBoardChatRequest(validRequest(), { ...base, evidence: paid }).reason,
+    "BUDGET_UNVERIFIED",
+  );
+  const wrongAuthority = evidenceAt(nowMs);
+  wrongAuthority.budgetReceipt.quotaAuthorityId = "other-authority";
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest(), {
+      ...base,
+      evidence: wrongAuthority,
+    }).reason,
     "BUDGET_UNVERIFIED",
   );
 
@@ -840,6 +959,7 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
       },
       nowMs,
       turnNumber: 1,
+      quotaAuthorityId: "test-quota-authority",
     }).reason,
     "BUDGET_UNVERIFIED",
   );
@@ -1034,10 +1154,12 @@ test("independent servers and managers coordinate one shared adapter", async () 
   const adapterIdentity = {};
   const firstBudgetProvider = () => structuredClone(sharedReceipt);
   const secondBudgetProvider = () => structuredClone(sharedReceipt);
+  const sharedQuotaAuthority = createTestQuotaAuthority();
   const first = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: firstBudgetProvider,
+    chatQuotaAuthority: sharedQuotaAuthority,
     chatAdapterIdentity: adapterIdentity,
     chatTransport: firstTransport,
   });
@@ -1045,15 +1167,25 @@ test("independent servers and managers coordinate one shared adapter", async () 
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: secondBudgetProvider,
+    chatQuotaAuthority: sharedQuotaAuthority,
     chatAdapterIdentity: adapterIdentity,
     chatTransport: secondTransport,
   });
   try {
     const firstCall = postChat(first);
-    await enteredCall;
+    const enteredOutcome = await Promise.race([
+      enteredCall.then(() => ({ entered: true })),
+      firstCall.then(async (response) => ({
+        entered: false,
+        status: response.status,
+        payload: await response.json(),
+      })),
+    ]);
+    assert.equal(enteredOutcome.entered, true, JSON.stringify(enteredOutcome));
     const secondCall = await postChat(second);
-    assert.equal(secondCall.status, 409);
-    assert.equal((await secondCall.json()).error, "CHAT_BUSY");
+    const secondPayload = await secondCall.json();
+    assert.equal(secondCall.status, 409, JSON.stringify(secondPayload));
+    assert.equal(secondPayload.error, "CHAT_BUSY");
     release();
     assert.equal((await firstCall).status, 200);
   } finally {
@@ -1082,15 +1214,18 @@ test("independent servers and managers coordinate one shared adapter", async () 
   const managerAdapterIdentity = {};
   const firstManagerBudgetProvider = () => structuredClone(managerReceipt);
   const secondManagerBudgetProvider = () => structuredClone(managerReceipt);
+  const managerQuotaAuthority = createTestQuotaAuthority();
   const firstManager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: firstManagerBudgetProvider,
+    chatQuotaAuthority: managerQuotaAuthority,
     chatAdapterIdentity: managerAdapterIdentity,
     chatTransport: firstManagerTransport,
   });
   const secondManager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: secondManagerBudgetProvider,
+    chatQuotaAuthority: managerQuotaAuthority,
     chatAdapterIdentity: managerAdapterIdentity,
     chatTransport: secondManagerTransport,
   });
@@ -1111,7 +1246,19 @@ test("independent servers and managers coordinate one shared adapter", async () 
       },
       body: JSON.stringify(validRequest("First manager.")),
     });
-    await managerEnteredCall;
+    const managerEnteredOutcome = await Promise.race([
+      managerEnteredCall.then(() => ({ entered: true })),
+      firstCall.then(async (response) => ({
+        entered: false,
+        status: response.status,
+        payload: await response.json(),
+      })),
+    ]);
+    assert.equal(
+      managerEnteredOutcome.entered,
+      true,
+      JSON.stringify(managerEnteredOutcome),
+    );
     const secondCall = await fetch(`${secondOpen.url}api/chat`, {
       method: "POST",
       headers: {
@@ -1142,16 +1289,19 @@ test("shared poison clears when aborted adapter ownership settles", async () => 
       );
     });
   };
+  const sharedQuotaAuthority = createTestQuotaAuthority();
   const server = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatQuotaAuthority: sharedQuotaAuthority,
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
   const manager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatQuotaAuthority: sharedQuotaAuthority,
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
@@ -1194,9 +1344,11 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
   const blockingCall = new Promise((resolve) => {
     release = resolve;
   });
+  const sharedQuotaAuthority = createTestQuotaAuthority();
   const manager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatQuotaAuthority: sharedQuotaAuthority,
     chatTransport: async () => {
       entered();
       await blockingCall;
@@ -1220,7 +1372,15 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
       },
       body: JSON.stringify(validRequest("First Canvas.")),
     });
-    await enteredCall;
+    const enteredOutcome = await Promise.race([
+      enteredCall.then(() => ({ entered: true })),
+      first.then(async (response) => ({
+        entered: false,
+        status: response.status,
+        payload: await response.json(),
+      })),
+    ]);
+    assert.equal(enteredOutcome.entered, true, JSON.stringify(enteredOutcome));
     const second = await fetch(`${secondOpen.url}api/chat`, {
       method: "POST",
       headers: {
@@ -1241,9 +1401,11 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
   let timedOutSettled = false;
   let transportCalls = 0;
   let releaseTimedOut;
+  const poisonQuotaAuthority = createTestQuotaAuthority();
   const poisonManager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatQuotaAuthority: poisonQuotaAuthority,
     chatTransport: () => new Promise((resolve) => {
       transportCalls += 1;
       if (transportCalls === 1) {
@@ -1409,6 +1571,7 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatQuotaAuthority: createTestQuotaAuthority(),
     chatTransport: ({ signal }) => {
       timedOutTransportSignal = signal;
       return new Promise((resolve) => {
@@ -1438,6 +1601,7 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: () => new Promise(() => {}),
+    chatQuotaAuthority: createTestQuotaAuthority(),
     chatTransport: async () => {
       budgetTransportCalls += 1;
       return { answer: "Must not run.", suggestedLinks: [] };
@@ -1464,6 +1628,7 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatQuotaAuthority: createTestQuotaAuthority(),
     chatTransport: ({ signal }) => {
       cancelEntered();
       return new Promise((resolve) => {
@@ -1519,6 +1684,7 @@ test("server revalidates receipts after snapshot work and rejects invalid host c
       return snapshotAt(clockMs);
     },
     chatBudgetProvider: () => evidenceAt(receiptMs),
+    chatQuotaAuthority: createTestQuotaAuthority(),
     chatTransport: async () => {
       modelCalls += 1;
       return { answer: "Must not run.", suggestedLinks: [] };
@@ -1574,6 +1740,7 @@ test("server revalidates receipts after snapshot work and rejects invalid host c
           : snapshotAt(Date.now()),
       chatBudgetProvider:
         current.chatBudgetProvider ?? (({ nowMs }) => evidenceAt(nowMs)),
+      chatQuotaAuthority: createTestQuotaAuthority(),
       chatTransport:
         current.chatTransport ??
         (async () => ({ answer: "Valid.", suggestedLinks: [] })),
@@ -1609,6 +1776,7 @@ test("cold snapshot waits are bounded by cancellation and do not invoke the adap
       if (budgetCalls === 2) markSecondBudgetEntered();
       return evidenceAt(nowMs);
     },
+    chatQuotaAuthority: createTestQuotaAuthority(),
     chatTransport: async () => {
       transportCalls += 1;
       return { answer: "Must not run.", suggestedLinks: [] };
@@ -1654,6 +1822,7 @@ test("chat failures do not persist or export prompts and the client clears on pa
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(nowMs),
     chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatQuotaAuthority: createTestQuotaAuthority(),
     chatTransport: async () => ({
       answer: "Ephemeral answer.",
       suggestedLinks: [],
