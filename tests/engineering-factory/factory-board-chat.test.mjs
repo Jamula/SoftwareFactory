@@ -24,6 +24,7 @@ function evidenceAt(nowMs) {
       repositoryId: FACTORY_REPOSITORY_ID,
       includedQuotaVerified: true,
       quotaRevision: 1,
+      acknowledgedIncludedCalls: 0,
       remainingIncludedCalls: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
       reservedIncludedCalls: 0,
       includedOnly: true,
@@ -909,13 +910,14 @@ test("one host-mediated request runs at a time and turns remain bounded", async 
 test("budget revisions reconcile capacity without allowing replayed quota", async () => {
   const nowMs = Date.now();
   const observations = [
-    { revision: 10, receiptId: "revision-10", remaining: 2 },
-    { revision: 9, receiptId: "revision-9", remaining: 100 },
-    { revision: 10, receiptId: "revision-10-reissued", remaining: 2 },
-    { revision: 10, receiptId: "revision-10", remaining: 1 },
-    { revision: 11, receiptId: "revision-11", remaining: 3 },
-    { revision: 11, receiptId: "revision-11", remaining: 3 },
-    { revision: 11, receiptId: "revision-11", remaining: 3 },
+    { revision: 10, receiptId: "revision-10", remaining: 2, acknowledged: 0 },
+    { revision: 9, receiptId: "revision-9", remaining: 100, acknowledged: 0 },
+    { revision: 10, receiptId: "revision-10-reissued", remaining: 2, acknowledged: 0 },
+    { revision: 11, receiptId: "revision-11", remaining: 1, acknowledged: 1 },
+    { revision: 12, receiptId: "revision-12", remaining: 3, acknowledged: 2 },
+    { revision: 12, receiptId: "revision-12", remaining: 3, acknowledged: 2 },
+    { revision: 12, receiptId: "revision-12", remaining: 3, acknowledged: 2 },
+    { revision: 12, receiptId: "revision-12", remaining: 3, acknowledged: 2 },
   ];
   let observation = 0;
   let calls = 0;
@@ -926,6 +928,7 @@ test("budget revisions reconcile capacity without allowing replayed quota", asyn
       const receipt = evidenceAt(nowMs + observation);
       receipt.budgetReceipt.receiptId = next.receiptId;
       receipt.budgetReceipt.quotaRevision = next.revision;
+      receipt.budgetReceipt.acknowledgedIncludedCalls = next.acknowledged;
       receipt.budgetReceipt.remainingIncludedCalls = next.remaining;
       return receipt;
     },
@@ -939,22 +942,24 @@ test("budget revisions reconcile capacity without allowing replayed quota", asyn
     for (const message of [
       "Late revision 9.",
       "Reissued revision 10.",
-      "Changed revision 10.",
     ]) {
       const refused = await postChat(server, validRequest(message));
       assert.equal(refused.status, 503);
       assert.equal((await refused.json()).error, "BUDGET_UNVERIFIED");
     }
     assert.equal(calls, 1);
-    assert.equal((await postChat(server, validRequest("Advance to 11."))).status, 200);
+    assert.equal((await postChat(server, validRequest("Acknowledge use in 11."))).status, 200);
     assert.equal(calls, 2);
-    const secondUse = await postChat(server, validRequest("Replay revision 11."));
-    assert.equal(secondUse.status, 200);
+    assert.equal((await postChat(server, validRequest("Advance to 12."))).status, 200);
     assert.equal(calls, 3);
+    assert.equal((await postChat(server, validRequest("Second use at 12."))).status, 200);
+    assert.equal(calls, 4);
+    assert.equal((await postChat(server, validRequest("Third use at 12."))).status, 200);
+    assert.equal(calls, 5);
     const exhausted = await postChat(server, validRequest("Historical use retained."));
     assert.equal(exhausted.status, 503);
     assert.equal((await exhausted.json()).error, "BUDGET_UNVERIFIED");
-    assert.equal(calls, 3);
+    assert.equal(calls, 5);
   } finally {
     await server.close();
   }
@@ -978,17 +983,21 @@ test("independent servers and managers coordinate one shared adapter", async () 
   sharedReceipt.budgetReceipt.remainingIncludedCalls = 1;
   const firstTransport = (...args) => sharedTransport(...args);
   const secondTransport = (...args) => sharedTransport(...args);
-  const sharedBudgetProvider = () => structuredClone(sharedReceipt);
+  const adapterIdentity = {};
+  const firstBudgetProvider = () => structuredClone(sharedReceipt);
+  const secondBudgetProvider = () => structuredClone(sharedReceipt);
   const first = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: sharedBudgetProvider,
+    chatBudgetProvider: firstBudgetProvider,
+    chatAdapterIdentity: adapterIdentity,
     chatTransport: firstTransport,
   });
   const second = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: sharedBudgetProvider,
+    chatBudgetProvider: secondBudgetProvider,
+    chatAdapterIdentity: adapterIdentity,
     chatTransport: secondTransport,
   });
   try {
@@ -1022,15 +1031,19 @@ test("independent servers and managers coordinate one shared adapter", async () 
   managerReceipt.budgetReceipt.remainingIncludedCalls = 1;
   const firstManagerTransport = (...args) => managerTransport(...args);
   const secondManagerTransport = (...args) => managerTransport(...args);
-  const managerBudgetProvider = () => structuredClone(managerReceipt);
+  const managerAdapterIdentity = {};
+  const firstManagerBudgetProvider = () => structuredClone(managerReceipt);
+  const secondManagerBudgetProvider = () => structuredClone(managerReceipt);
   const firstManager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: managerBudgetProvider,
+    chatBudgetProvider: firstManagerBudgetProvider,
+    chatAdapterIdentity: managerAdapterIdentity,
     chatTransport: firstManagerTransport,
   });
   const secondManager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: managerBudgetProvider,
+    chatBudgetProvider: secondManagerBudgetProvider,
+    chatAdapterIdentity: managerAdapterIdentity,
     chatTransport: secondManagerTransport,
   });
   try {

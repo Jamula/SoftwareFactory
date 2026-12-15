@@ -253,6 +253,7 @@ export function evaluateFactoryBoardChatRequest(body, options = {}) {
       "repositoryId",
       "includedQuotaVerified",
       "quotaRevision",
+      "acknowledgedIncludedCalls",
       "remainingIncludedCalls",
       "reservedIncludedCalls",
       "includedOnly",
@@ -268,6 +269,8 @@ export function evaluateFactoryBoardChatRequest(body, options = {}) {
     budget.includedQuotaVerified !== true ||
     !Number.isSafeInteger(budget.quotaRevision) ||
     budget.quotaRevision < 1 ||
+    !Number.isSafeInteger(budget.acknowledgedIncludedCalls) ||
+    budget.acknowledgedIncludedCalls < 0 ||
     !Number.isSafeInteger(budget.remainingIncludedCalls) ||
     budget.remainingIncludedCalls < 1 ||
     !Number.isSafeInteger(budget.reservedIncludedCalls) ||
@@ -9698,7 +9701,8 @@ function readBoundedBody(req, maxBytes = MAX_POST_BYTES) {
   });
 }
 
-const CHAT_HOST_COORDINATORS = new WeakMap();
+const CHAT_HOST_ADAPTER_COORDINATORS = new WeakMap();
+const CHAT_HOST_RECEIPT_COORDINATORS = new WeakMap();
 
 function createChatHostCoordinator() {
   let owner = null;
@@ -9733,11 +9737,23 @@ function createChatHostCoordinator() {
         !entry ||
         receipt.quotaRevision > entry.quotaRevision
       ) {
+        const acknowledged = receipt.acknowledgedIncludedCalls;
+        if (
+          entry &&
+          acknowledged < entry.acknowledgedIncludedCalls
+        ) {
+          return null;
+        }
         entry = {
           quotaRevision: receipt.quotaRevision,
           receiptId: receipt.receiptId,
+          acknowledgedIncludedCalls: acknowledged,
           available,
-          consumed: entry?.consumed ?? 0,
+          consumedSinceAcknowledgement: Math.max(
+            0,
+            (entry?.totalConsumed ?? 0) - acknowledged,
+          ),
+          totalConsumed: entry?.totalConsumed ?? 0,
           owner: null,
           poisoned: false,
         };
@@ -9745,20 +9761,21 @@ function createChatHostCoordinator() {
       } else if (
         receipt.quotaRevision < entry.quotaRevision ||
         entry.receiptId !== receipt.receiptId ||
-        entry.available !== available
+        entry.available !== available ||
+        entry.acknowledgedIncludedCalls !== receipt.acknowledgedIncludedCalls
       ) {
         return null;
       }
       if (
         receipt.observedMs < nowMs - 60_000 ||
         entry.owner !== null ||
-        entry.consumed >= entry.available
+        entry.consumedSinceAcknowledgement >= entry.available
       ) {
         return null;
       }
       const token = {};
       entry.owner = token;
-      entry.consumed += 1;
+      entry.consumedSinceAcknowledgement += 1;
       let committed = false;
       let released = false;
       return Object.freeze({
@@ -9770,7 +9787,8 @@ function createChatHostCoordinator() {
         },
         release() {
           if (!released && entry.owner === token) {
-            if (!committed) entry.consumed -= 1;
+            if (!committed) entry.consumedSinceAcknowledgement -= 1;
+            else entry.totalConsumed += 1;
             entry.owner = null;
             entry.poisoned = false;
           }
@@ -9784,6 +9802,7 @@ function createChatHostCoordinator() {
 function resolveChatHostCoordinator(
   chatTransport,
   chatBudgetProvider,
+  chatAdapterIdentity,
   explicitCoordinator,
 ) {
   if (explicitCoordinator) return explicitCoordinator;
@@ -9793,10 +9812,33 @@ function resolveChatHostCoordinator(
   ) {
     return createChatHostCoordinator();
   }
-  const existing = CHAT_HOST_COORDINATORS.get(chatBudgetProvider);
-  if (existing) return existing;
+  const adapterIdentity = chatAdapterIdentity ?? chatTransport;
+  if (
+    (typeof adapterIdentity !== "object" || adapterIdentity === null) &&
+    typeof adapterIdentity !== "function"
+  ) {
+    throw new Error("CHAT_ADAPTER_IDENTITY_UNVERIFIED");
+  }
+  const adapterCoordinator =
+    CHAT_HOST_ADAPTER_COORDINATORS.get(adapterIdentity);
+  const receiptCoordinator =
+    CHAT_HOST_RECEIPT_COORDINATORS.get(chatBudgetProvider);
+  if (
+    adapterCoordinator &&
+    receiptCoordinator &&
+    adapterCoordinator !== receiptCoordinator
+  ) {
+    throw new Error("CHAT_COORDINATOR_CONFLICT");
+  }
+  const existing = adapterCoordinator ?? receiptCoordinator;
+  if (existing) {
+    CHAT_HOST_ADAPTER_COORDINATORS.set(adapterIdentity, existing);
+    CHAT_HOST_RECEIPT_COORDINATORS.set(chatBudgetProvider, existing);
+    return existing;
+  }
   const coordinator = createChatHostCoordinator();
-  CHAT_HOST_COORDINATORS.set(chatBudgetProvider, coordinator);
+  CHAT_HOST_ADAPTER_COORDINATORS.set(adapterIdentity, coordinator);
+  CHAT_HOST_RECEIPT_COORDINATORS.set(chatBudgetProvider, coordinator);
   return coordinator;
 }
 
@@ -10013,6 +10055,7 @@ export async function startLoopbackBoardServer({
   fetchSnapshot = fetchFactoryBoardSnapshot,
   chatTransport,
   chatBudgetProvider,
+  chatAdapterIdentity,
   chatHostCoordinator,
   chatHostTimeoutMs = DEFAULT_CHAT_HOST_TIMEOUT_MS,
   timers,
@@ -10028,6 +10071,7 @@ export async function startLoopbackBoardServer({
   const hostCoordinator = resolveChatHostCoordinator(
     chatTransport,
     chatBudgetProvider,
+    chatAdapterIdentity,
     chatHostCoordinator,
   );
   const frameAncestorsDirective =
@@ -10595,6 +10639,7 @@ export function createBoardInstanceManager({
   startServer = startLoopbackBoardServer,
   chatTransport,
   chatBudgetProvider,
+  chatAdapterIdentity,
   chatHostTimeoutMs = DEFAULT_CHAT_HOST_TIMEOUT_MS,
   timers,
   onLog,
@@ -10603,6 +10648,7 @@ export function createBoardInstanceManager({
   const chatHostCoordinator = resolveChatHostCoordinator(
     chatTransport,
     chatBudgetProvider,
+    chatAdapterIdentity,
   );
   const instances = new Map();
   const pendingOpens = new Map();
@@ -10655,6 +10701,7 @@ export function createBoardInstanceManager({
               fetchSnapshot,
               chatTransport,
               chatBudgetProvider,
+              chatAdapterIdentity,
               chatHostCoordinator,
               chatHostTimeoutMs,
               timers,
