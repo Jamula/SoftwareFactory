@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { connect as netConnect } from 'node:net';
+import { tmpdir } from 'node:os';
 import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
 import {
@@ -3505,11 +3506,13 @@ test('handleMcpFetchRequest enforces MCP 2025-06-18 Streamable HTTP, loopback-on
 
   // With enrolled target repository + injected read-only boardTransport, verify target-repo board & cross-repo rejection
   const observedStages = [];
+  let boardTransportCalls = 0;
   const enrolledOpts = {
     context: {
       ...authorizedContext(),
       boardTransport: {
         request: async url => {
+          boardTransportCalls += 1;
           assert.match(url, /^https:\/\/api\.github\.com\/repos\/Synthetic\/Spellbook\//);
           return new Response('[]');
         }
@@ -3540,6 +3543,8 @@ test('handleMcpFetchRequest enforces MCP 2025-06-18 Streamable HTTP, loopback-on
   const sbBoardBody = await spellbookBoard.json();
   assert.equal(sbBoardBody.result.isError, false);
   assert.equal(sbBoardBody.result.structuredContent.repo, 'Synthetic/Spellbook');
+  const boardTransportCallsBeforeSpoof = boardTransportCalls;
+  assert.ok(boardTransportCallsBeforeSpoof > 0);
 
   const crossRepoNameSpoof = await postMcp(
     {
@@ -3555,6 +3560,7 @@ test('handleMcpFetchRequest enforces MCP 2025-06-18 Streamable HTTP, loopback-on
     enrolledOpts
   );
   assert.equal((await crossRepoNameSpoof.json()).result.structuredContent.reason, 'INVALID_BOARD_ARGUMENTS');
+  assert.equal(boardTransportCalls, boardTransportCallsBeforeSpoof);
 
   const stoppedHttp = await postMcp(
     { jsonrpc: '2.0', id: 'stop-1', method: 'tools/call', params: { name: 'get_repo_knowledge_map' } },
@@ -3685,6 +3691,114 @@ test('handleMcpFetchRequest fails closed on DNS rebinding, credentials, unsuppor
   }));
   assert.equal(brokenRes.status, 400);
   assert.equal((await brokenRes.json()).error.data.reason, 'MALFORMED_JSON');
+});
+
+test('a separate zero-checkout client completes MCP HTTP flow while remote hosting stays unaccepted', async () => {
+  const server = spawn(process.execPath, [
+    'bin/softwarefactory-mcp.mjs',
+    '--transport', 'http',
+    '--host', '127.0.0.1',
+    '--port', '0'
+  ], {
+    cwd: process.cwd(),
+    env: {},
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const serverClosed = new Promise(resolve => server.once('close', resolve));
+  let stderr = '';
+  try {
+    const listening = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error(`MCP HTTP server startup timeout: ${stderr}`)), 10_000);
+      server.once('error', reject);
+      server.stderr.on('data', chunk => {
+        stderr += chunk.toString('utf8');
+        let newline = stderr.indexOf('\n');
+        while (newline >= 0) {
+          const line = stderr.slice(0, newline).trim();
+          stderr = stderr.slice(newline + 1);
+          newline = stderr.indexOf('\n');
+          if (!line) continue;
+          const event = JSON.parse(line);
+          if (event.event === 'mcp-http-listening') {
+            clearTimeout(timeout);
+            resolve(event);
+            return;
+          }
+        }
+      });
+      server.once('close', code => {
+        clearTimeout(timeout);
+        reject(new Error(`MCP HTTP server exited before listening (${code}): ${stderr}`));
+      });
+    });
+
+    const clientScript = `
+      const [mcpUrl, healthzUrl] = process.argv.slice(1);
+      const healthResponse = await fetch(healthzUrl);
+      if (healthResponse.status !== 200) throw new Error('health failed');
+      const health = await healthResponse.json();
+      if (health.loopbackOnly !== true || health.remoteHostingAccepted !== false ||
+          health.readOnly !== true || health.allowDirectMergeOrPolicyWrite !== false) {
+        throw new Error('unexpected hosting boundary');
+      }
+      const post = async (id, method, params) => {
+        const response = await fetch(mcpUrl, {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            'content-type': 'application/json',
+            'mcp-protocol-version': '${MCP_PROTOCOL_VERSION}'
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method, params })
+        });
+        if (response.status !== 200) throw new Error(method + ' returned ' + response.status);
+        return response.json();
+      };
+      const initialize = await post(1, 'initialize', { protocolVersion: '${MCP_PROTOCOL_VERSION}' });
+      const tools = await post(2, 'tools/list');
+      const blockedBoardCall = await post(3, 'tools/call', {
+        name: 'get_factory_board_snapshot',
+        arguments: { repositoryId: ${FACTORY_REPO_ID}, repository: 'Jamula/SoftwareFactory' }
+      });
+      if (initialize.result.protocolVersion !== '${MCP_PROTOCOL_VERSION}' ||
+          tools.result.tools.length !== 8 ||
+          blockedBoardCall.result.structuredContent.reason !== 'BOARD_TRANSPORT_REQUIRED') {
+        throw new Error('unexpected MCP response');
+      }
+      process.stdout.write(JSON.stringify({
+        remoteHostingAccepted: health.remoteHostingAccepted,
+        toolCount: tools.result.tools.length,
+        boardReason: blockedBoardCall.result.structuredContent.reason
+      }));
+    `;
+    const client = spawnSync(process.execPath, [
+      '--input-type=module',
+      '--eval', clientScript,
+      listening.mcpUrl,
+      listening.healthzUrl
+    ], {
+      cwd: tmpdir(),
+      env: {},
+      encoding: 'utf8',
+      timeout: 15_000
+    });
+    assert.equal(client.status, 0, client.stderr);
+    assert.deepEqual(JSON.parse(client.stdout), {
+      remoteHostingAccepted: false,
+      toolCount: 8,
+      boardReason: 'BOARD_TRANSPORT_REQUIRED'
+    });
+  } finally {
+    server.kill('SIGTERM');
+    const closed = await Promise.race([
+      serverClosed.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 3_000))
+    ]);
+    if (!closed) {
+      server.kill('SIGKILL');
+      await serverClosed;
+    }
+  }
 });
 
 test('createMcpHttpServer and runMcpCli bind exclusively to loopback, enforce raw HTTP guards, and verify .vscode/mcp.json', async () => {
