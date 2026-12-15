@@ -9855,6 +9855,7 @@ export async function startLoopbackBoardServer({
   let expectedHost = "";
   let expectedOrigin = "";
   let chatInFlight = false;
+  let chatContextInFlight = false;
   let chatHostPoisoned = false;
   let chatTurnCount = 0;
 
@@ -10042,6 +10043,15 @@ export async function startLoopbackBoardServer({
           return;
         }
         if (chatInFlight) {
+          if (chatContextInFlight) {
+            sendJson(res, 503, {
+              error: "CHAT_CONTEXT_UNVERIFIED",
+              message: "Board snapshot acquisition is still pending or was cancelled.",
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+            });
+            return;
+          }
           sendJson(res, 409, {
             error: "CHAT_BUSY",
             message: "Only one Local Canvas chat request may run at a time.",
@@ -10133,6 +10143,7 @@ export async function startLoopbackBoardServer({
           }
           let snapshot = poller.getState().snapshot;
           if (!snapshot) {
+            chatContextInFlight = true;
             try {
               snapshot = (
                 await waitForChatSnapshot(() => poller.refresh(), {
@@ -10240,6 +10251,7 @@ export async function startLoopbackBoardServer({
         } finally {
           req.removeListener("aborted", cancelRequest);
           res.removeListener("close", cancelResponse);
+          chatContextInFlight = false;
           chatInFlight = false;
           if (!releaseAfterUnderlyingSettle) {
             hostCoordinator.release(hostAcquire.token);
