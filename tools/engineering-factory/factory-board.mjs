@@ -50,6 +50,8 @@ export const CANVAS_DESCRIPTION =
   "Live auto-refreshing milestone, issue, PR, CI, and merge-queue board for SoftwareFactory.";
 
 const MAX_POST_BYTES = 4096;
+const MAX_CHAT_POST_BYTES = 16_384;
+const DEFAULT_CHAT_HOST_TIMEOUT_MS = 5_000;
 const SSE_KEEPALIVE_MS = 15_000;
 const noopObserve = (_stage, work) => work();
 
@@ -62,6 +64,7 @@ export const FACTORY_BOARD_CHAT_LIMITS = Object.freeze({
 });
 
 const CHAT_PROVIDER = "github-copilot";
+const CHAT_REPO = DEFAULT_REPO;
 const CHAT_SYSTEM_INSTRUCTION = [
   "You are a read-only SoftwareFactory Live Board assistant.",
   "Use only the supplied public Jamula/SoftwareFactory metadata.",
@@ -107,11 +110,61 @@ function freshChatReceipt(value, nowMs) {
 function validChatText(value, maxLength) {
   return (
     typeof value === "string" &&
-    value.length > 0 &&
+    value.trim().length > 0 &&
     value.length <= maxLength &&
     !RECEIPT_SECRET_PATTERN.test(value) &&
     !/[\0-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)
   );
+}
+
+function plainDenseDataArray(value, maxLength = 500) {
+  if (isNodeProxy(value) || Array.isArray(value) === false) return false;
+  try {
+    if (
+      Object.getPrototypeOf(value) !== Array.prototype ||
+      value.length > maxLength ||
+      Reflect.ownKeys(value).length !== value.length + 1
+    ) {
+      return false;
+    }
+    return Array.from({ length: value.length }, (_unused, index) => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, index);
+      return Boolean(
+        descriptor?.enumerable &&
+          descriptor.configurable &&
+          Object.hasOwn(descriptor, "value"),
+      );
+    }).every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
+function safeChatTotals(value) {
+  const keys = [
+    "milestonesOpen",
+    "issuesOpen",
+    "issuesClosed",
+    "issuesTotal",
+    "completionPercent",
+    "openPulls",
+    "draftPulls",
+    "ciPassingPulls",
+    "ciPendingPulls",
+    "ciFailingPulls",
+    "ciUnknownPulls",
+    "approvedPulls",
+    "queuedPulls",
+    "mergedRecentPulls",
+  ];
+  if (!exactDataObject(value, keys)) return null;
+  const out = {};
+  for (const key of keys) {
+    const item = value[key];
+    if (item !== null && (!Number.isSafeInteger(item) || item < 0)) return null;
+    out[key] = item;
+  }
+  return out;
 }
 
 export function evaluateFactoryBoardChatRequest(body, options = {}) {
@@ -226,8 +279,19 @@ function publicChatText(value) {
     : "";
 }
 
-export function buildFactoryBoardChatEnvelope(request, snapshot, nowMs) {
+export function buildFactoryBoardChatEnvelope(
+  request,
+  snapshot,
+  nowMs,
+  freshnessOptions = {},
+) {
+  if (isNodeProxy(freshnessOptions) || !isPlainSnapshotData(freshnessOptions, 1)) {
+    return null;
+  }
+  const paused = readOwnPlainProp(freshnessOptions, "paused");
+  const intervalSeconds = readOwnPlainProp(freshnessOptions, "intervalSeconds");
   if (
+    isNodeProxy(snapshot) ||
     !exactDataObject(request, ["repo", "repositoryId", "message"]) ||
     request.repo !== DEFAULT_REPO ||
     request.repositoryId !== FACTORY_REPOSITORY_ID ||
@@ -235,30 +299,59 @@ export function buildFactoryBoardChatEnvelope(request, snapshot, nowMs) {
     !snapshot ||
     typeof snapshot !== "object" ||
     Array.isArray(snapshot) ||
-    isNodeProxy(snapshot) ||
     !isPlainSnapshotData(snapshot) ||
     snapshot.repo !== DEFAULT_REPO ||
     snapshot.repositoryId !== FACTORY_REPOSITORY_ID ||
     snapshot.readOnly !== true ||
     snapshot.verified !== true ||
-    !classifyBoardSnapshotFreshness(snapshot, { evalNowMs: nowMs }).verified
+    !classifyBoardSnapshotFreshness(snapshot, {
+      evalNowMs: nowMs,
+      paused,
+      intervalSeconds,
+    }).verified
   ) {
     return null;
   }
+  const milestones = readOwnPlainProp(snapshot, "milestones");
+  const openPulls = readOwnPlainProp(snapshot, "openPulls");
+  const mergedPulls = readOwnPlainProp(snapshot, "mergedPulls");
+  const rawTotals = readOwnPlainProp(snapshot, "totals");
+  if (
+    ![milestones, openPulls, mergedPulls].every(
+      (items) => plainDenseDataArray(items, 2_000) && isPlainSnapshotData(items, 1),
+    )
+  ) {
+    return null;
+  }
+  const totals = safeChatTotals(rawTotals);
+  if (!totals) return null;
   const project = (items, pick, cap) =>
-    Array.isArray(items)
-      ? items.slice(0, cap).flatMap((item) => {
-          const row = pick(item);
-          return row === null ? [] : [row];
-        })
-      : [];
+    items.slice(0, cap).flatMap((item) => {
+      const row = pick(item);
+      return row === null ? [] : [row];
+    });
   const untrustedPublicContext = {
     repo: DEFAULT_REPO,
     repositoryId: FACTORY_REPOSITORY_ID,
     generatedAt: snapshot.generatedAt,
-    totals: snapshot.totals ?? null,
+    totals,
+    completeness: {
+      partial: readOwnPlainProp(snapshot, "partial") === true,
+      truncated: readOwnPlainProp(snapshot, "truncated") === true,
+      mergedPullsTruncated:
+        readOwnPlainProp(snapshot, "mergedPullsTruncated") === true,
+      mergedHistoryBoundaryAt:
+        typeof readOwnPlainProp(snapshot, "mergedHistoryBoundaryAt") === "string"
+          ? readOwnPlainProp(snapshot, "mergedHistoryBoundaryAt")
+          : null,
+      omitted: {
+        milestones: Math.max(0, milestones.length - 12),
+        openPulls: Math.max(0, openPulls.length - 16),
+        mergedPulls: Math.max(0, mergedPulls.length - 8),
+      },
+    },
     milestones: project(
-      snapshot.milestones,
+      milestones,
       (milestone) => {
         const title = publicChatText(milestone?.title);
         return milestone && Number.isSafeInteger(milestone.number) && title
@@ -275,7 +368,7 @@ export function buildFactoryBoardChatEnvelope(request, snapshot, nowMs) {
       12,
     ),
     openPulls: project(
-      snapshot.openPulls,
+      openPulls,
       (pull) => {
         const title = publicChatText(pull?.title);
         return pull && Number.isSafeInteger(pull.number) && title
@@ -292,7 +385,7 @@ export function buildFactoryBoardChatEnvelope(request, snapshot, nowMs) {
       16,
     ),
     mergedPulls: project(
-      snapshot.mergedPulls,
+      mergedPulls,
       (pull) => {
         const title = publicChatText(pull?.title);
         return pull && Number.isSafeInteger(pull.number) && title
@@ -321,8 +414,7 @@ export function validateFactoryBoardChatResponse(
   if (
     !exactDataObject(value, ["answer", "suggestedLinks"]) ||
     !validChatText(value.answer, FACTORY_BOARD_CHAT_LIMITS.maxResponseChars) ||
-    isNodeProxy(value.suggestedLinks) ||
-    !Array.isArray(value.suggestedLinks) ||
+    !plainDenseDataArray(value.suggestedLinks, FACTORY_BOARD_CHAT_LIMITS.maxLinks) ||
     value.suggestedLinks.length > FACTORY_BOARD_CHAT_LIMITS.maxLinks
   ) {
     return null;
@@ -330,6 +422,14 @@ export function validateFactoryBoardChatResponse(
   const suggestedLinks = [];
   for (const link of value.suggestedLinks) {
     if (!exactDataObject(link, ["label", "url"])) return null;
+    if (!validChatText(link.url, 512)) return null;
+    let decodedUrl = link.url;
+    try {
+      decodedUrl = decodeURIComponent(link.url);
+    } catch {
+      return null;
+    }
+    if (!validChatText(decodedUrl, 512)) return null;
     const url = safeGitHubRepoUrl(link.url, repo);
     if (
       !validChatText(link.label, 120) ||
@@ -1800,6 +1900,7 @@ const HUMAN_DECISION_MARKER_KEYS = Object.freeze([
 const GRAPHQL_SNAPSHOT_QUERY = [
   "query($owner:String!,$name:String!){",
   "repository(owner:$owner,name:$name){",
+  "databaseId",
   "defaultBranchRef{name target{... on Commit{oid statusCheckRollup{state contexts(first:100){totalCount pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}",
   "milestones(first:100,states:[OPEN,CLOSED]){pageInfo{hasNextPage} nodes{number title state dueOn closedAt}}",
   `decisionIssues:issues(first:50,states:[OPEN],labels:["${HUMAN_DECISION_SOURCE_LABEL}"],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{number title state url updatedAt labels(first:20){pageInfo{hasNextPage} nodes{name}}}}`,
@@ -3830,6 +3931,9 @@ export async function fetchViaGhGraphql({
   assertGraphqlConnection(repoNode.closedIssues, { requireCursorWhenNext: true });
   assertGraphqlConnection(repoNode.openPulls);
   assertGraphqlConnection(repoNode.mergedPulls, { requirePageInfo: false });
+  if (!Number.isSafeInteger(repoNode.databaseId) || repoNode.databaseId <= 0) {
+    throw new Error("GH_REPOSITORY_ID_UNVERIFIED");
+  }
 
   const issueMap = new Map();
   addGraphqlIssueNodes(issueMap, repoNode.openIssues.nodes);
@@ -3973,6 +4077,7 @@ function mapGraphqlClosingRefs(nodes) {
   };
 
   return {
+    repositoryId: repoNode.databaseId,
     defaultBranch,
     milestones,
     issues: [...issueMap.values()],
@@ -4258,6 +4363,19 @@ export async function fetchViaPublicRest({
     return mapped;
   };
 
+  let repositoryMetadata = null;
+  try {
+    repositoryMetadata = await getJson("");
+  } catch (error) {
+    if (error?.code === "REST_RATE_LIMITED") throw error;
+  }
+  const repositoryId =
+    Number.isSafeInteger(repositoryMetadata?.id) &&
+    repositoryMetadata.id > 0 &&
+    typeof repositoryMetadata.full_name === "string" &&
+    repositoryMetadata.full_name.toLowerCase() === `${owner}/${name}`.toLowerCase()
+      ? repositoryMetadata.id
+      : null;
   const milestonesPaged = await getPaginatedArray("/milestones?state=all");
   const [issuesPaged, openPullsPaged, closedMergedPaged, decisionIssueSource] = await Promise.all([
     getPaginatedArray("/issues?state=all"),
@@ -4393,6 +4511,7 @@ export async function fetchViaPublicRest({
   }
 
   return {
+    repositoryId,
     milestones,
     issues,
     openPulls,
@@ -6397,6 +6516,7 @@ const CLIENT_KPI_PRELUDE = [
   computeBoardKpiCards.toString(),
   safeGitHubRepoUrl.toString(),
   exactDataObject.toString(),
+  plainDenseDataArray.toString(),
   validChatText.toString(),
   validateFactoryBoardChatResponse.toString(),
   computeBoardAttentionSummary.toString(),
@@ -7643,7 +7763,7 @@ export function initFactoryBoardClient(win) {
     updateSectionHtml("merged-prs-wrap", mergedPrsHtml);
   }
 
-  async function postJson(path, body) {
+  async function postJson(path, body, options = {}) {
     return fetchImpl(path, {
       method: "POST",
       headers: {
@@ -7651,12 +7771,15 @@ export function initFactoryBoardClient(win) {
         "X-Factory-Board-Token": boardToken,
       },
       body: JSON.stringify(body),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
   }
 
   const chatForm = el("chat-form");
   if (chatForm) {
     let chatGeneration = 0;
+    let renderedChatMessages = 0;
+    let chatAbortController = null;
     const chatEnabled = !isStaticPages &&
       doc.body.getAttribute("data-chat-enabled") === "true";
     const chatInput = el("chat-input");
@@ -7674,9 +7797,16 @@ export function initFactoryBoardClient(win) {
       chatClear.disabled = busy || state.chatMessages.length === 0;
     };
     const renderChat = () => {
-      chatTranscript.innerHTML = state.chatMessages.length === 0
-        ? '<div class="chat-empty">No transcript is retained outside this open Canvas.</div>'
-        : state.chatMessages.map((entry) =>
+      if (state.chatMessages.length === 0) {
+        chatTranscript.innerHTML =
+          '<div class="chat-empty">No transcript is retained outside this open Canvas.</div>';
+        renderedChatMessages = 0;
+        return;
+      }
+      if (renderedChatMessages === 0) {
+        chatTranscript.innerHTML = "";
+      }
+      const additions = state.chatMessages.slice(renderedChatMessages).map((entry) =>
             '<div class="chat-message ' +
             (entry.role === "user" ? "chat-user" : "chat-assistant") +
             '"><strong>' +
@@ -7697,11 +7827,19 @@ export function initFactoryBoardClient(win) {
               : "") +
             "</div>",
           ).join("");
+      chatTranscript.insertAdjacentHTML?.("beforeend", additions);
+      if (!chatTranscript.insertAdjacentHTML) {
+        chatTranscript.innerHTML += additions;
+      }
+      renderedChatMessages = state.chatMessages.length;
       chatClear.disabled = state.chatBusy || state.chatMessages.length === 0;
     };
     const clearChat = () => {
       chatGeneration += 1;
+      chatAbortController?.abort();
+      chatAbortController = null;
       state.chatMessages = [];
+      renderedChatMessages = 0;
       chatInput.value = "";
       chatStatus.textContent = !chatEnabled
         ? "CHAT_DISABLED: No host-mediated local GitHub Copilot adapter is enabled."
@@ -7729,22 +7867,32 @@ export function initFactoryBoardClient(win) {
       renderChat();
       setChatBusy(true);
       const requestGeneration = chatGeneration;
+      const AbortControllerImpl = win.AbortController ?? globalThis.AbortController;
+      chatAbortController = new AbortControllerImpl();
       chatStatus.textContent = "Verifying host capacity and zero-overage hard stop…";
       try {
         const response = await postJson("/api/chat", {
           repo: CHAT_REPO,
           repositoryId: FACTORY_REPOSITORY_ID,
           message,
-        });
+        }, { signal: chatAbortController.signal });
         const payload = await response.json();
         if (requestGeneration !== chatGeneration) return;
+        if (Number.isSafeInteger(payload.turnCount) &&
+          payload.turnCount >= 0 &&
+          payload.turnCount <= FACTORY_BOARD_CHAT_LIMITS.maxTurns) {
+          state.chatTurnCount = payload.turnCount;
+        }
         if (!response.ok) {
           chatStatus.textContent = payload.error
             ? `${payload.error}: ${payload.message ?? "Chat request was refused."}`
             : "CHAT_PROVIDER_UNAVAILABLE: Chat request was refused.";
           return;
         }
-        const result = validateFactoryBoardChatResponse(payload);
+        const result = validateFactoryBoardChatResponse({
+          answer: payload.answer,
+          suggestedLinks: payload.suggestedLinks,
+        });
         if (!result) {
           chatStatus.textContent =
             "CHAT_RESPONSE_UNVERIFIED: The host response failed the read-only contract.";
@@ -7768,6 +7916,9 @@ export function initFactoryBoardClient(win) {
       } finally {
         renderChat();
         setChatBusy(false);
+        if (requestGeneration === chatGeneration) {
+          chatAbortController = null;
+        }
       }
     });
     chatClear.addEventListener("click", clearChat);
@@ -7775,6 +7926,34 @@ export function initFactoryBoardClient(win) {
       win.addEventListener("pagehide", clearChat);
     }
     clearChat();
+    if (chatEnabled) {
+      setChatBusy(true);
+      chatStatus.textContent = "Verifying authoritative Local Canvas chat state…";
+      fetchImpl("/api/chat/state", {
+        headers: { "X-Factory-Board-Token": boardToken },
+      })
+        .then((response) => (response?.ok ? response.json() : null))
+        .then((payload) => {
+          if (
+            Number.isSafeInteger(payload?.turnCount) &&
+            payload.turnCount >= 0 &&
+            payload.turnCount <= FACTORY_BOARD_CHAT_LIMITS.maxTurns
+          ) {
+            state.chatTurnCount = payload.turnCount;
+            if (payload.turnCount >= FACTORY_BOARD_CHAT_LIMITS.maxTurns) {
+              chatStatus.textContent =
+                "CHAT_TURN_LIMIT: Close and reopen the Canvas for a new session.";
+            }
+          }
+          setChatBusy(false);
+        })
+        .catch(() => {
+          chatStatus.textContent =
+            "CHAT_STATE_UNVERIFIED: Close and reopen the Canvas before chatting.";
+          chatInput.disabled = true;
+          chatSubmit.disabled = true;
+        });
+    }
   }
 
   el("refresh-now").addEventListener("click", async () => {
@@ -8156,7 +8335,7 @@ export function renderBoardHtml({
         <button type="button" id="chat-clear" disabled>Clear transcript</button>
       </div>
       <p id="chat-status" class="meta-row" role="status" aria-live="polite">Checking host support…</p>
-      <div id="chat-transcript" class="chat-transcript" aria-label="Ephemeral chat transcript"></div>
+      <div id="chat-transcript" class="chat-transcript" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Ephemeral chat transcript" tabindex="0"></div>
       <form id="chat-form" class="chat-form">
         <label for="chat-input">Ask about this repository's public board metadata</label>
         <textarea id="chat-input" maxlength="${FACTORY_BOARD_CHAT_LIMITS.maxMessageChars}" rows="3" placeholder="Read-only question…" disabled></textarea>
@@ -9271,6 +9450,45 @@ function readBoundedBody(req, maxBytes = MAX_POST_BYTES) {
   });
 }
 
+async function callBoundedChatHost(call, args, { timeoutMs, externalSignal }) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal?.aborted) {
+    controller.abort(externalSignal.reason);
+  } else {
+    externalSignal?.addEventListener("abort", onAbort, { once: true });
+  }
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("CHAT_HOST_TIMEOUT"));
+  }, timeoutMs);
+  timeout.unref?.();
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => call({ ...args, signal: controller.signal })),
+      new Promise((resolve) => {
+        controller.signal.addEventListener(
+          "abort",
+          () => resolve(Promise.reject(controller.signal.reason ?? new Error("CHAT_HOST_ABORTED"))),
+          { once: true },
+        );
+      }),
+    ]);
+  } catch (error) {
+    if (timedOut) {
+      throw Object.assign(new Error("CHAT_HOST_TIMEOUT"), { code: "CHAT_HOST_TIMEOUT" });
+    }
+    if (externalSignal?.aborted) {
+      throw Object.assign(new Error("CHAT_HOST_CANCELLED"), { code: "CHAT_HOST_CANCELLED" });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    externalSignal?.removeEventListener("abort", onAbort);
+  }
+}
+
 const DEFAULT_CANVAS_FRAME_ANCESTORS = Object.freeze([
   "'self'",
   "tauri://localhost",
@@ -9380,6 +9598,7 @@ export async function startLoopbackBoardServer({
   fetchSnapshot = fetchFactoryBoardSnapshot,
   chatTransport,
   chatBudgetProvider,
+  chatHostTimeoutMs = DEFAULT_CHAT_HOST_TIMEOUT_MS,
   timers,
   onLog,
   observe = noopObserve,
@@ -9412,7 +9631,10 @@ export async function startLoopbackBoardServer({
     title: formatBoardTitleForRepo(normalizedRepo),
     repo: normalizedRepo,
     boardToken,
-    chatEnabled: normalizedRepo === DEFAULT_REPO && typeof chatTransport === "function",
+    chatEnabled:
+      normalizedRepo === DEFAULT_REPO &&
+      typeof chatTransport === "function" &&
+      typeof chatBudgetProvider === "function",
   });
   const clientJs = `${CLIENT_KPI_PRELUDE}\n(${initFactoryBoardClient.toString()})(window);\n`;
 
@@ -9420,6 +9642,7 @@ export async function startLoopbackBoardServer({
   let expectedOrigin = "";
   let chatInFlight = false;
   let chatTurnCount = 0;
+  let chatHostPoisoned = false;
 
   const unsubscribe = poller.subscribe((envelope) => {
     sseRegistry.broadcastState(`event: state\ndata: ${JSON.stringify(envelope)}\n\n`, envelope.seq);
@@ -9506,6 +9729,29 @@ export async function startLoopbackBoardServer({
         return;
       }
 
+      if (method === "GET" && pathname === "/api/chat/state") {
+        if (
+          req.headers["x-factory-board-token"] !== boardToken ||
+          normalizedRepo !== DEFAULT_REPO ||
+          typeof chatTransport !== "function" ||
+          typeof chatBudgetProvider !== "function"
+        ) {
+          sendJson(res, 403, {
+            error: "CHAT_DISABLED",
+            message: "Local Canvas chat is unavailable.",
+            turnCount: chatTurnCount,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          turnCount: chatTurnCount,
+          maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          poisoned: chatHostPoisoned,
+        });
+        return;
+      }
+
       if (method === "POST" && (pathname === "/api/refresh" || pathname === "/api/control")) {
         const contentType = req.headers["content-type"] ?? "";
         if (!/^application\/json\b/i.test(contentType)) {
@@ -9558,31 +9804,91 @@ export async function startLoopbackBoardServer({
           });
           return;
         }
-        const body = await readBoundedBody(req);
+        const body = await readBoundedBody(req, MAX_CHAT_POST_BYTES);
+        if (
+          normalizedRepo !== DEFAULT_REPO ||
+          typeof chatTransport !== "function" ||
+          typeof chatBudgetProvider !== "function"
+        ) {
+          sendJson(res, 503, {
+            error: "CHAT_DISABLED",
+            message: "Local Canvas chat requires an exact-repository host adapter.",
+            turnCount: chatTurnCount,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          });
+          return;
+        }
+        if (chatHostPoisoned) {
+          sendJson(res, 503, {
+            error: "CHAT_HOST_UNVERIFIED",
+            message: "A host call exceeded its deadline; reopen the Canvas before retrying.",
+            turnCount: chatTurnCount,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          });
+          return;
+        }
         if (chatInFlight) {
           sendJson(res, 409, {
             error: "CHAT_BUSY",
             message: "Only one Local Canvas chat request may run at a time.",
+            turnCount: chatTurnCount,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          });
+          return;
+        }
+        const precheck = evaluateFactoryBoardChatRequest(body, {
+          enabled: true,
+          evidence: null,
+          nowMs: Date.now(),
+          turnNumber: chatTurnCount + 1,
+        });
+        if (precheck.reason !== "BUDGET_UNVERIFIED") {
+          sendJson(res, precheck.statusCode, {
+            error: precheck.reason,
+            message: precheck.message,
+            turnCount: chatTurnCount,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
           });
           return;
         }
         chatInFlight = true;
+        const requestController = new AbortController();
+        const cancelRequest = () => requestController.abort(new Error("CHAT_REQUEST_CANCELLED"));
+        req.once("aborted", cancelRequest);
+        res.once("close", () => {
+          if (!res.writableEnded) cancelRequest();
+        });
         try {
           const requestedAtMs = Date.now();
-          let evidence = null;
-          if (typeof chatBudgetProvider === "function") {
-            try {
-              evidence = await chatBudgetProvider({
+          let evidence;
+          try {
+            evidence = await callBoundedChatHost(
+              chatBudgetProvider,
+              {
                 repo: normalizedRepo,
                 repositoryId: FACTORY_REPOSITORY_ID,
                 nowMs: requestedAtMs,
-              });
-            } catch {
-              evidence = null;
+              },
+              {
+                timeoutMs: chatHostTimeoutMs,
+                externalSignal: requestController.signal,
+              },
+            );
+          } catch (error) {
+            if (
+              error?.code === "CHAT_HOST_TIMEOUT" ||
+              error?.code === "CHAT_HOST_CANCELLED"
+            ) {
+              chatHostPoisoned = true;
             }
+            evidence = null;
+          }
+          if (requestController.signal.aborted) {
+            chatHostPoisoned = true;
+            return;
           }
           const check = evaluateFactoryBoardChatRequest(body, {
-            enabled: typeof chatTransport === "function",
+            enabled: true,
             evidence,
             nowMs: Date.now(),
             turnNumber: chatTurnCount + 1,
@@ -9591,6 +9897,8 @@ export async function startLoopbackBoardServer({
             sendJson(res, check.statusCode, {
               error: check.reason,
               message: check.message,
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
             });
             return;
           }
@@ -9602,23 +9910,69 @@ export async function startLoopbackBoardServer({
             check.request,
             snapshot,
             Date.now(),
+            {
+              paused: poller.getState().config.paused,
+              intervalSeconds: poller.getState().config.intervalSeconds,
+            },
           );
           if (!envelope) {
             sendJson(res, 503, {
               error: "CHAT_CONTEXT_UNVERIFIED",
               message: "A fresh, exact-repository read-only board snapshot is required.",
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+            });
+            return;
+          }
+          const finalCheck = evaluateFactoryBoardChatRequest(body, {
+            enabled: true,
+            evidence,
+            nowMs: Date.now(),
+            turnNumber: chatTurnCount + 1,
+          });
+          if (!finalCheck.ok) {
+            sendJson(res, finalCheck.statusCode, {
+              error: finalCheck.reason,
+              message: finalCheck.message,
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
             });
             return;
           }
           chatTurnCount += 1;
           let rawResponse;
           try {
-            rawResponse = await chatTransport(envelope);
-          } catch {
+            rawResponse = await callBoundedChatHost(
+              chatTransport,
+              envelope,
+              {
+                timeoutMs: chatHostTimeoutMs,
+                externalSignal: requestController.signal,
+              },
+            );
+          } catch (error) {
+            if (
+              error?.code === "CHAT_HOST_TIMEOUT" ||
+              error?.code === "CHAT_HOST_CANCELLED"
+            ) {
+              chatHostPoisoned = true;
+            }
             sendJson(res, 502, {
-              error: "CHAT_PROVIDER_UNAVAILABLE",
-              message: "The host-mediated local Copilot adapter did not return a response.",
+              error:
+                error?.code === "CHAT_HOST_TIMEOUT"
+                  ? "CHAT_HOST_TIMEOUT"
+                  : "CHAT_PROVIDER_UNAVAILABLE",
+              message:
+                error?.code === "CHAT_HOST_TIMEOUT"
+                  ? "The host-mediated adapter exceeded its deadline; reopen the Canvas."
+                  : "The host-mediated local Copilot adapter did not return a response.",
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
             });
+            return;
+          }
+          if (requestController.signal.aborted) {
+            chatHostPoisoned = true;
             return;
           }
           const response = validateFactoryBoardChatResponse(rawResponse, normalizedRepo);
@@ -9626,11 +9980,18 @@ export async function startLoopbackBoardServer({
             sendJson(res, 502, {
               error: "CHAT_RESPONSE_UNVERIFIED",
               message: "The host-mediated response did not satisfy the read-only contract.",
+              turnCount: chatTurnCount,
+              maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
             });
             return;
           }
-          sendJson(res, 200, response);
+          sendJson(res, 200, {
+            ...response,
+            turnCount: chatTurnCount,
+            maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
+          });
         } finally {
+          req.removeListener("aborted", cancelRequest);
           chatInFlight = false;
         }
         return;

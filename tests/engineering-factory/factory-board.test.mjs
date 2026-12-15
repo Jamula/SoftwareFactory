@@ -18,6 +18,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import {
+  FACTORY_REPOSITORY_ID,
+} from "../../tools/engineering-factory/consumer-onboarding.mjs";
+import {
   ATTENTION_ISSUE_LABEL_PATTERN,
   ATTENTION_PRIORITY_ORDER,
   BOARD_KPI_SLOS,
@@ -1882,6 +1885,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   const graphqlPayload = {
     data: {
       repository: {
+        databaseId: FACTORY_REPOSITORY_ID,
         milestones: {
           pageInfo: { hasNextPage: false },
           nodes: [{ number: 2, title: "M01 - Autonomous SoftwareFactory", state: "OPEN" }],
@@ -2033,6 +2037,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   });
   assert.equal(ghSnap.ok, true);
   assert.equal(ghSnap.source, "gh-graphql");
+  assert.equal(ghSnap.repositoryId, FACTORY_REPOSITORY_ID);
   assert.equal(ghSnap.totals.openPulls, 2);
   assert.equal(ghSnap.humanDecisionEvidence.complete, true);
   assert.equal(ghSnap.humanDecisionEvidence.receipts[0].receiptId, "202-graphql");
@@ -2198,6 +2203,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
       return JSON.stringify({
         data: {
           repository: {
+            databaseId: FACTORY_REPOSITORY_ID,
             defaultBranchRef: {
               name: "main",
               target: {
@@ -2255,6 +2261,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
       JSON.stringify({
         data: {
           repository: {
+            databaseId: FACTORY_REPOSITORY_ID,
             defaultBranchRef: { name: "trunk", target: { statusCheckRollup: { state: "PENDING", contexts: null } } },
             milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
             openIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
@@ -2276,6 +2283,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
       JSON.stringify({
         data: {
           repository: {
+            databaseId: FACTORY_REPOSITORY_ID,
             defaultBranchRef: { name: "main", target: { oid: "b".repeat(40), statusCheckRollup: null } },
             milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
             openIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
@@ -2289,6 +2297,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(missingRollupBranchRaw.defaultBranch.checkRollup, null);
 
   const validInitialRepoWithNext = {
+    databaseId: FACTORY_REPOSITORY_ID,
     milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
     openIssues: { pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] },
     closedIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
@@ -2575,6 +2584,20 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   assert.equal(restRaw.truncated, false);
   assert.equal(restRaw.decisionIssues.length, 1);
   assert.equal(restRaw.decisionIssuesTruncated, false);
+  const identifiedRestRaw = await fetchViaPublicRest({
+    owner: "Jamula",
+    name: "SoftwareFactory",
+    request: async (url) =>
+      new Response(
+        url === "https://api.github.com/repos/Jamula/SoftwareFactory"
+          ? JSON.stringify({
+              id: FACTORY_REPOSITORY_ID,
+              full_name: "Jamula/SoftwareFactory",
+            })
+          : "[]",
+      ),
+  });
+  assert.equal(identifiedRestRaw.repositoryId, FACTORY_REPOSITORY_ID);
 
   const fallbackSnap = await fetchFactoryBoardSnapshot({
     repo: DEFAULT_REPO,
@@ -2736,6 +2759,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
 
   // Authenticated gh success clears REST backoff state
   const emptyValidGqlRepo = {
+    databaseId: FACTORY_REPOSITORY_ID,
     milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
     openIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
     closedIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
@@ -2999,6 +3023,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   const gqlOk = JSON.stringify({
     data: {
       repository: {
+        databaseId: FACTORY_REPOSITORY_ID,
         milestones: emptyConn,
         openIssues: emptyConn,
         closedIssues: emptyConn,

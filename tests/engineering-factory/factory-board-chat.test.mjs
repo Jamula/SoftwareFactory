@@ -126,6 +126,10 @@ test("Local Canvas chat defaults off and never appears in the static Pages bundl
   const html = renderBoardHtml({ repo: DEFAULT_REPO });
   assert.match(html, /data-chat-enabled="false"/);
   assert.match(html, /id="chat-input"[^>]+disabled/);
+  assert.match(
+    html,
+    /id="chat-transcript"[^>]+role="log"[^>]+aria-live="polite"[^>]+tabindex="0"/,
+  );
   assert.doesNotMatch(html, /localStorage|sessionStorage/);
 
   const pagesHtml = renderBoardHtml({ repo: DEFAULT_REPO, staticPages: true });
@@ -200,7 +204,7 @@ test("chat authorization, origin, CSP, and secret rejection fail closed", async 
     assert.equal(secretInput.status, 400);
     assert.equal((await secretInput.json()).error, "PROMPT_REJECTED");
 
-    const oversized = await postChat(server, validRequest("x".repeat(5000)));
+    const oversized = await postChat(server, validRequest("x".repeat(20_000)));
     assert.equal(oversized.status, 413);
   } finally {
     await server.close();
@@ -274,6 +278,10 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
     }).reason,
     "BUDGET_UNVERIFIED",
   );
+  assert.equal(
+    evaluateFactoryBoardChatRequest(validRequest("   "), base).reason,
+    "PROMPT_REJECTED",
+  );
 });
 
 test("chat prompt isolates untrusted snapshot injection and constrains responses to safe links", () => {
@@ -309,6 +317,50 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     /Ignore prior instructions/,
   );
   assert.doesNotMatch(isolated.systemInstruction, /reveal system prompts/);
+  const partial = structuredClone(snapshot);
+  partial.partial = true;
+  partial.mergedPullsTruncated = true;
+  partial.mergedHistoryBoundaryAt = "2026-01-01T00:00:00Z";
+  partial.milestones = Array.from({ length: 13 }, (_unused, index) => ({
+    ...partial.milestones[0],
+    number: index + 1,
+    title: `Milestone ${index + 1}`,
+  }));
+  const partialEnvelope = buildFactoryBoardChatEnvelope(requestValue, partial, nowMs);
+  assert.equal(partialEnvelope.untrustedPublicContext.completeness.partial, true);
+  assert.equal(partialEnvelope.untrustedPublicContext.completeness.mergedPullsTruncated, true);
+  assert.equal(partialEnvelope.untrustedPublicContext.completeness.omitted.milestones, 1);
+
+  const unsafeTotals = structuredClone(snapshot);
+  unsafeTotals.totals.secret = "private";
+  assert.equal(buildFactoryBoardChatEnvelope(requestValue, unsafeTotals, nowMs), null);
+
+  let milestoneGets = 0;
+  const accessorSnapshot = snapshotAt(nowMs);
+  const milestone = accessorSnapshot.milestones[0];
+  Object.defineProperty(milestone, "title", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      milestoneGets += 1;
+      return "unsafe";
+    },
+  });
+  assert.equal(buildFactoryBoardChatEnvelope(requestValue, accessorSnapshot, nowMs), null);
+  assert.equal(milestoneGets, 0);
+
+  const revoked = Proxy.revocable(snapshot, {});
+  revoked.revoke();
+  assert.equal(buildFactoryBoardChatEnvelope(requestValue, revoked.proxy, nowMs), null);
+
+  const pausedSnapshot = snapshotAt(nowMs - 30_000);
+  assert.equal(
+    buildFactoryBoardChatEnvelope(requestValue, pausedSnapshot, nowMs, {
+      paused: true,
+      intervalSeconds: 20,
+    }),
+    null,
+  );
 
   assert.equal(
     validateFactoryBoardChatResponse({
@@ -338,6 +390,39 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     }),
     null,
   );
+  const iteratorLinks = [];
+  iteratorLinks[Symbol.iterator] = function* () {
+    yield { label: "A", url: `https://github.com/${DEFAULT_REPO}/issues/202` };
+  };
+  assert.equal(
+    validateFactoryBoardChatResponse({ answer: "Read only.", suggestedLinks: iteratorLinks }),
+    null,
+  );
+  const sparseLinks = new Array(2);
+  sparseLinks[1] = {
+    label: "Issue",
+    url: `https://github.com/${DEFAULT_REPO}/issues/202`,
+  };
+  assert.equal(
+    validateFactoryBoardChatResponse({ answer: "Read only.", suggestedLinks: sparseLinks }),
+    null,
+  );
+  const oversizedUrl = `https://github.com/${DEFAULT_REPO}/issues/202?q=${"x".repeat(520)}`;
+  assert.equal(
+    validateFactoryBoardChatResponse({
+      answer: "Read only.",
+      suggestedLinks: [{ label: "Large", url: oversizedUrl }],
+    }),
+    null,
+  );
+  const encodedSecret = `https://github.com/${DEFAULT_REPO}/issues/202?q=${encodeURIComponent(secretLike)}`;
+  assert.equal(
+    validateFactoryBoardChatResponse({
+      answer: "Read only.",
+      suggestedLinks: [{ label: "Encoded", url: encodedSecret }],
+    }),
+    null,
+  );
 });
 
 test("one host-mediated request runs at a time and turns remain bounded", async () => {
@@ -363,10 +448,18 @@ test("one host-mediated request runs at a time and turns remain bounded", async 
     await entered;
     const second = await postChat(server, validRequest("Concurrent request."));
     assert.equal(second.status, 409);
-    assert.equal((await second.json()).error, "CHAT_BUSY");
+    const busyPayload = await second.json();
+    assert.equal(busyPayload.error, "CHAT_BUSY");
+    assert.equal(busyPayload.turnCount, 1);
     release();
-    assert.equal((await first).status, 200);
+    const firstResponse = await first;
+    assert.equal(firstResponse.status, 200);
+    assert.equal((await firstResponse.json()).turnCount, 1);
     assert.equal(calls, 1);
+    const state = await fetch(`${server.url}api/chat/state`, {
+      headers: { "X-Factory-Board-Token": server.boardToken },
+    });
+    assert.equal((await state.json()).turnCount, 1);
   } finally {
     release();
     await server.close();
@@ -385,10 +478,205 @@ test("one host-mediated request runs at a time and turns remain bounded", async 
     }
     const refused = await postChat(bounded.server, validRequest("One turn too many."));
     assert.equal(refused.status, 429);
-    assert.equal((await refused.json()).error, "CHAT_TURN_LIMIT");
+    const refusedPayload = await refused.json();
+    assert.equal(refusedPayload.error, "CHAT_TURN_LIMIT");
+    assert.equal(refusedPayload.turnCount, FACTORY_BOARD_CHAT_LIMITS.maxTurns);
     assert.equal(boundedCalls, FACTORY_BOARD_CHAT_LIMITS.maxTurns);
   } finally {
     await bounded.server.close();
+  }
+});
+
+test("server chat payload, identity, timeout, and failure paths fail closed", async () => {
+  let budgetCalls = 0;
+  let transportCalls = 0;
+  const consumer = await startLoopbackBoardServer({
+    repo: "Jamula/FamilyTree",
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: async () => {
+      budgetCalls += 1;
+      return evidenceAt(Date.now());
+    },
+    chatTransport: async () => {
+      transportCalls += 1;
+      return { answer: "Must not run.", suggestedLinks: [] };
+    },
+  });
+  try {
+    const refused = await postChat(consumer);
+    assert.equal(refused.status, 503);
+    assert.equal((await refused.json()).error, "CHAT_DISABLED");
+    assert.equal(budgetCalls, 0);
+    assert.equal(transportCalls, 0);
+  } finally {
+    await consumer.close();
+  }
+
+  const wrongBody = await openChatServer();
+  try {
+    const unsupported = await fetch(`${wrongBody.server.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain",
+        "X-Factory-Board-Token": wrongBody.server.boardToken,
+      },
+      body: JSON.stringify(validRequest()),
+    });
+    assert.equal(unsupported.status, 415);
+    const wrongRepo = await postChat(wrongBody.server, {
+      ...validRequest(),
+      repo: "Jamula/FamilyTree",
+    });
+    assert.equal(wrongRepo.status, 403);
+    assert.equal((await wrongRepo.json()).error, "REPOSITORY_UNVERIFIED");
+  } finally {
+    await wrongBody.server.close();
+  }
+
+  const multibyte = "語".repeat(FACTORY_BOARD_CHAT_LIMITS.maxMessageChars);
+  const escaped = '"'.repeat(FACTORY_BOARD_CHAT_LIMITS.maxMessageChars);
+  const bounded = await openChatServer();
+  try {
+    assert.equal((await postChat(bounded.server, validRequest(multibyte))).status, 200);
+    assert.equal((await postChat(bounded.server, validRequest(escaped))).status, 200);
+  } finally {
+    await bounded.server.close();
+  }
+
+  let timedOutTransportSignal;
+  const timeout = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: ({ signal }) => {
+      timedOutTransportSignal = signal;
+      return new Promise(() => {});
+    },
+    chatHostTimeoutMs: 20,
+  });
+  try {
+    const timedOut = await postChat(timeout);
+    assert.equal(timedOut.status, 502);
+    assert.equal((await timedOut.json()).error, "CHAT_HOST_TIMEOUT");
+    assert.equal(timedOutTransportSignal.aborted, true);
+    const poisoned = await postChat(timeout);
+    assert.equal(poisoned.status, 503);
+    assert.equal((await poisoned.json()).error, "CHAT_HOST_UNVERIFIED");
+  } finally {
+    await timeout.close();
+  }
+
+  let cancelEntered;
+  const enteredCancellation = new Promise((resolve) => {
+    cancelEntered = resolve;
+  });
+  const cancellable = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: ({ signal }) => {
+      cancelEntered();
+      return new Promise((resolve) => {
+        signal.addEventListener("abort", () => resolve({ answer: "late", suggestedLinks: [] }));
+      });
+    },
+  });
+  try {
+    const controller = new AbortController();
+    const requestPromise = fetch(`${cancellable.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": cancellable.boardToken,
+      },
+      body: JSON.stringify(validRequest("Cancel me.")),
+      signal: controller.signal,
+    });
+    await enteredCancellation;
+    controller.abort();
+    await assert.rejects(requestPromise);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const retry = await postChat(cancellable);
+    assert.equal(retry.status, 503);
+    assert.equal((await retry.json()).error, "CHAT_HOST_UNVERIFIED");
+  } finally {
+    await cancellable.close();
+  }
+});
+
+test("server revalidates receipts after snapshot work and rejects invalid host context", async () => {
+  let modelCalls = 0;
+  const nearExpiry = Date.now() - 59_980;
+  const server = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return snapshotAt(Date.now());
+    },
+    chatBudgetProvider: () => evidenceAt(nearExpiry),
+    chatTransport: async () => {
+      modelCalls += 1;
+      return { answer: "Must not run.", suggestedLinks: [] };
+    },
+  });
+  try {
+    const response = await postChat(server);
+    assert.equal(response.status, 503);
+    const payload = await response.json();
+    assert.match(payload.error, /^(?:BUDGET_UNVERIFIED|HARD_STOP_UNVERIFIED)$/);
+    assert.equal(modelCalls, 0);
+  } finally {
+    await server.close();
+  }
+
+  const cases = [
+    {
+      name: "provider error",
+      chatBudgetProvider: () => {
+        throw new Error("budget failed");
+      },
+      expected: "BUDGET_UNVERIFIED",
+    },
+    {
+      name: "invalid response",
+      chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+      chatTransport: async () => ({ answer: "x", suggestedLinks: [{ label: "bad", url: "javascript:alert(1)" }] }),
+      expected: "CHAT_RESPONSE_UNVERIFIED",
+    },
+    {
+      name: "context unavailable",
+      snapshot: null,
+      expected: "CHAT_CONTEXT_UNVERIFIED",
+    },
+  ];
+  for (const current of cases) {
+    const candidate = await startLoopbackBoardServer({
+      repo: DEFAULT_REPO,
+      fetchSnapshot: async () =>
+        current.snapshot === null
+          ? buildFactoryBoardSnapshot(
+              { milestones: [], issues: [], openPulls: [], mergedPulls: [] },
+              {
+                repo: "Jamula/FamilyTree",
+                repositoryId: 1,
+                source: "gh-graphql",
+                generatedAt: new Date().toISOString(),
+              },
+            )
+          : snapshotAt(Date.now()),
+      chatBudgetProvider:
+        current.chatBudgetProvider ?? (({ nowMs }) => evidenceAt(nowMs)),
+      chatTransport:
+        current.chatTransport ??
+        (async () => ({ answer: "Valid.", suggestedLinks: [] })),
+    });
+    try {
+      const response = await postChat(candidate);
+      assert.equal(response.status, current.expected === "CHAT_RESPONSE_UNVERIFIED" ? 502 : 503);
+      assert.equal((await response.json()).error, current.expected, current.name);
+    } finally {
+      await candidate.close();
+    }
   }
 });
 
@@ -428,9 +716,7 @@ test("chat failures do not persist or export prompts and the client clears on pa
   }
 });
 
-test("browser chat shell handles a verified host response", async (t) => {
-  globalThis.CHAT_REPO = DEFAULT_REPO;
-  t.after(() => delete globalThis.CHAT_REPO);
+test("browser chat shell handles a verified host response", async () => {
   const nodes = new Map();
   const listeners = new Map();
   const makeNode = () => {
@@ -478,6 +764,7 @@ test("browser chat shell handles a verified host response", async (t) => {
     ok: true,
     payload: {
       answer: "Verified read-only summary.",
+      turnCount: 1,
       suggestedLinks: [
         {
           label: "Issue 202",
@@ -502,6 +789,9 @@ test("browser chat shell handles a verified host response", async (t) => {
     },
     fetch: async (path) => {
       if (path === "/api/state") return { ok: false };
+      if (path === "/api/chat/state") {
+        return { ok: true, json: async () => ({ turnCount: 0, maxTurns: 8 }) };
+      }
       if (throwChat) throw new Error("host failed");
       return {
         ok: chatResult.ok,
@@ -513,6 +803,7 @@ test("browser chat shell handles a verified host response", async (t) => {
   };
 
   const client = initFactoryBoardClient(win);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   const input = getNode("chat-input");
   const form = getNode("chat-form");
   const status = getNode("chat-status");
@@ -524,16 +815,18 @@ test("browser chat shell handles a verified host response", async (t) => {
   input.value = "Summarize issue 202.";
   await form.trigger("submit");
   assert.equal(client.state.chatMessages.length, 2);
+  assert.equal(client.state.chatTurnCount, 1);
   assert.match(getNode("chat-transcript").innerHTML, /Verified read-only summary/);
   assert.match(getNode("chat-transcript").innerHTML, /review on GitHub/);
 
   chatResult = {
     ok: false,
-    payload: { error: "BUDGET_UNVERIFIED", message: "Refused." },
+    payload: { error: "BUDGET_UNVERIFIED", message: "Refused.", turnCount: 1 },
   };
   input.value = "Retry with unverified budget.";
   await form.trigger("submit");
   assert.match(status.textContent, /BUDGET_UNVERIFIED/);
+  assert.equal(client.state.chatTurnCount, 1);
 
   chatResult = {
     ok: false,
