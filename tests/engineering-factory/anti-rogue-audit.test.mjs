@@ -1801,7 +1801,6 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     replayWf,
     /pinned-board-bundle-shadow:[\s\S]*?permissions:\n      contents: read\n      issues: read\n      pull-requests: read\n      checks: read\n      statuses: read\n/
   );
-
   const dependabot = readFileSync(new URL('../../.github/dependabot.yml', import.meta.url), 'utf8');
   assert.match(dependabot, /package-ecosystem: github-actions/);
   assert.match(dependabot, /interval: weekly/);
@@ -1810,6 +1809,23 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
 
   const boardWf = readFileSync(new URL('../../.github/workflows/reusable-board-pages.yml', import.meta.url), 'utf8');
   assert.match(boardWf, /FACTORY_BOARD_REPO/);
+});
+
+test('replay caller verifies all reusable workflow outputs and artifacts remain disabled and read-only', () => {
+  const replayWf = readFileSync(new URL('../../.github/workflows/reusable-replay-smoke.yml', import.meta.url), 'utf8');
+  assert.match(
+    replayWf,
+    /verify-reusable-replay-receipts:[\s\S]*?needs:\r?\n      - pinned-automode-policy-shadow\r?\n      - pinned-kpi-telemetry-shadow\r?\n      - pinned-board-bundle-shadow/
+  );
+  assert.match(replayWf, /pattern: softwarefactory-reusable-\*-shadow-smoke/);
+  for (const workflow of ['automode', 'kpi', 'board']) {
+    assert.match(replayWf, new RegExp(`${workflow.toUpperCase()}_STATUS: \\\$\\{\\{ needs\\.pinned-`));
+  }
+  assert.equal([...replayWf.matchAll(/receipt\?\.liveMutation !== false/g)].length, 1);
+  assert.equal([...replayWf.matchAll(/DISABLED_BY_POLICY/g)].length, 1);
+  assert.match(replayWf, /receipt\.externalExportPerformed !== false/);
+  assert.match(replayWf, /receipt\.incrementalBilledUsdCents !== null/);
+  assert.match(replayWf, /receipt\.billingAccountingStatus !== 'unverified'/);
 });
 
 test('rejects nested accessors/proxies in core envelopes and enforces reviewers, owners, main health, BEHIND, renames, rollup, CodeQL, and exact-head coverage in evaluateShadowPullRequestsForPolicy', () => {
