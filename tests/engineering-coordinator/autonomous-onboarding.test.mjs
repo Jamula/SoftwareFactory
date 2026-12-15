@@ -1475,7 +1475,11 @@ test('Stage 0 and Stage 1 preserve finite fractional coverage floors without rou
 });
 
 test('Stage 1 creates a disabled-at-rest zero-copy plan with one-commit rollback', () => {
-  for (const profile of ['baseline-95-90', 'web-genealogy-95-90']) {
+  for (const profile of [
+    'baseline-95-90',
+    'ios-webkit-97-90',
+    'web-genealogy-95-90'
+  ]) {
     const result = readyStage1(profile);
     assert.equal(result.valid, true);
     assert.equal(result.reason, 'AUTONOMOUS_STAGE1_DISABLED_PLAN_READY');
@@ -1491,6 +1495,19 @@ test('Stage 1 creates a disabled-at-rest zero-copy plan with one-commit rollback
     assert.ok(result.plannedFiles.every(file => !/\.(?:mjs|cs)$/i.test(file.path)));
     assert.deepEqual([...result.selectedComponents], [...REQUIRED_STAGE1_COMPONENTS, 'copilot-setup-steps']);
   }
+});
+
+test('Stage 1 cannot be planned when the privacy-isolation evidence is weak', () => {
+  const blocked = evaluateAutonomousStage0(stage0Fixture(
+    'web-genealogy-95-90',
+    {'evidence.privacy.privateDataExported': true}
+  ));
+  assert.equal(blocked.valid, false);
+  assert.equal(blocked.reason, 'PRIVACY_ISOLATION_REQUIRED');
+  assert.equal(
+    planAutonomousStage1Wiring(stage1Input(blocked)).reason,
+    'STAGE0_REQUIRED'
+  );
 });
 
 test('Stage 1 preserves accepted stricter AI-credit caps in the workflow contract', () => {

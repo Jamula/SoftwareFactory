@@ -20,6 +20,14 @@ const nextPage = response => /\brel="next"/.test(response.headers.get('link') ??
 const incomplete = (reason = 'DISCOVERY_INVENTORY_INCOMPLETE', extra = {}) =>
   Object.freeze({valid: false, ready: false, reason, ...extra});
 
+const blockedCollectorResult = reason => Object.freeze({
+  valid: false,
+  ready: false,
+  reason,
+  stage0: Object.freeze({valid: false, ready: false, reason}),
+  stage1: null
+});
+
 async function readJson(response) {
   if (!response?.body) throw new Error('READ_FAILED');
   const reader = response.body.getReader();
@@ -321,6 +329,7 @@ export function evaluateCollectedOnboarding({
   evidenceJson,
   pinnedFactorySha,
   stackProfile,
+  ownerAuthorized,
   nowMs = Date.now()
 }) {
   if (collected?.valid !== true || typeof evidenceJson !== 'string' ||
@@ -386,7 +395,7 @@ export function evaluateCollectedOnboarding({
         repositoryId: metadata.repositoryId,
         defaultBranch: metadata.defaultBranch,
         headSha: metadata.headSha,
-        ownerAuthorized: true,
+        ownerAuthorized: ownerAuthorized === true,
         inventoryComplete: true,
         observedAtMs: metadata.observedAtMs
       },
@@ -444,9 +453,30 @@ export function writeReviewArtifacts(result, directory) {
     stage1Reason: result.stage1.reason,
     repository: result.stage1.repository,
     repositoryId: result.stage1.repositoryId,
+    classification: 'blocked-owner-action-required',
+    stage0Ready: true,
+    stage1DisabledPlanReady: true,
+    liveActivation: false,
+    liveMutations: 0,
+    deployments: 0,
     copiedEngineFiles: result.stage1.copiedEngineFiles,
     overwrittenExistingFiles: result.stage1.overwrittenExistingFiles,
+    gateRegressions: 0,
     plannedFileCount: result.stage1.plannedFiles.length,
+    rollbackPlan: result.stage1.rollbackPlan,
+    ownerGoGate: {
+      ready: false,
+      accepted: false,
+      reason: 'LIVE_GO_TRANSITION_UNIMPLEMENTED',
+      targetStage: 'live-autonomous-delivery'
+    },
+    hostingGate: {
+      ready: false,
+      accepted: false,
+      reason: 'LIVE_HOSTED_CONSUMER_RECEIPT_REQUIRED',
+      supportedTargetVisibility: 'public',
+      privateTargetsSupported: false
+    },
     readinessReport: result.stage0.readinessReport
   }, null, 2)}\n`, 'utf8');
   writeFileSync(join(directory, 'planned-files.json'),
@@ -480,6 +510,37 @@ export async function runCollector({
   });
   const evaluationEvidenceJson =
     environment.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE ?? '';
+  const dispatchOwnerAuthorized =
+    eventInputs.owner_authorized === true ||
+    eventInputs.owner_authorized === 'true';
+  const dispatchRepository = eventInputs.target_repository;
+  const dispatchRepositoryId = Number(eventInputs.target_repository_id);
+  const targetRepository =
+    environment.TARGET_REPOSITORY ?? dispatchRepository;
+  const targetRepositoryId = Number(
+    environment.TARGET_REPOSITORY_ID ?? eventInputs.target_repository_id
+  );
+  const targetMatchesDispatch =
+    repoSlug(dispatchRepository) && positive(dispatchRepositoryId) &&
+    targetRepository === dispatchRepository &&
+    targetRepositoryId === dispatchRepositoryId;
+  let result;
+  if (!dispatchOwnerAuthorized) {
+    result = blockedCollectorResult('ONBOARDING_OWNER_AUTHORIZATION_REQUIRED');
+  } else if (!targetMatchesDispatch) {
+    result = blockedCollectorResult('DISPATCH_TARGET_MISMATCH');
+  }
+  if (result) {
+    const directory = join(
+      environment.RUNNER_TEMP ?? '.',
+      'softwarefactory-onboarding-review'
+    );
+    const ready = writeReviewArtifacts(result, directory);
+    if (environment.GITHUB_OUTPUT) {
+      appendFileSync(environment.GITHUB_OUTPUT, `ready=${ready}\n`, 'utf8');
+    }
+    return ready;
+  }
   let classicProtectionEvidence;
   try {
     classicProtectionEvidence =
@@ -488,10 +549,8 @@ export async function runCollector({
     classicProtectionEvidence = undefined;
   }
   const collected = await collectPublicOnboardingMetadata({
-    repository: environment.TARGET_REPOSITORY ?? eventInputs.target_repository,
-    repositoryId: Number(
-      environment.TARGET_REPOSITORY_ID ?? eventInputs.target_repository_id
-    ),
+    repository: targetRepository,
+    repositoryId: targetRepositoryId,
     request: authenticatedRequest,
     classicProtectionEvidence,
     classicProtectionReaderApproved:
@@ -501,12 +560,13 @@ export async function runCollector({
     nowMs: nowMs ?? Date.now()
   });
   const evaluationNowMs = nowMs ?? Date.now();
-  const result = evaluateCollectedOnboarding({
+  result = evaluateCollectedOnboarding({
     collected,
     evidenceJson: evaluationEvidenceJson,
     pinnedFactorySha:
       environment.PINNED_FACTORY_SHA ?? eventInputs.pinned_factory_sha,
     stackProfile: environment.STACK_PROFILE ?? eventInputs.stack_profile,
+    ownerAuthorized: dispatchOwnerAuthorized,
     nowMs: evaluationNowMs
   });
   const directory = join(environment.RUNNER_TEMP ?? '.', 'softwarefactory-onboarding-review');

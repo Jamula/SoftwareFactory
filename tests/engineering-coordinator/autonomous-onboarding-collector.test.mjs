@@ -40,9 +40,14 @@ const response = (body, {status = 200, next = false} = {}) =>
     headers: next ? {link: '<next>; rel="next"'} : {}
   });
 
-function collectorRequest({truncated = false, protectionStatus = 200, changedHead = false} = {}) {
+function collectorRequest({
+  truncated = false,
+  protectionStatus = 200,
+  changedHead = false,
+  profileName = 'baseline-95-90'
+} = {}) {
   let branchReads = 0;
-  const profile = ONBOARDING_STACK_PROFILES['baseline-95-90'];
+  const profile = ONBOARDING_STACK_PROFILES[profileName];
   return async url => {
     if (url.endsWith('/synthetic/public-consumer')) {
       return response({
@@ -149,8 +154,8 @@ function collectorRequest({truncated = false, protectionStatus = 200, changedHea
   };
 }
 
-function ownerEvidence(collected) {
-  const profile = ONBOARDING_STACK_PROFILES['baseline-95-90'];
+function ownerEvidence(collected, profileName = 'baseline-95-90') {
+  const profile = ONBOARDING_STACK_PROFILES[profileName];
   return JSON.stringify({
     discovery: {
       reviewers: [...profile.reviewers],
@@ -173,18 +178,18 @@ function ownerEvidence(collected) {
         coverageReports: [{
           component: 'public-consumer',
           head: collected.metadata.headSha,
-          lines: 95,
+          lines: profile.coverage.line,
           lineTotal: 100,
-          branches: 90,
+          branches: profile.coverage.branch,
           branchTotal: 100
         }],
         overall: {
           repository: REPOSITORY,
           repositoryId: REPOSITORY_ID,
           headSha: collected.metadata.headSha,
-          lines: 95,
+          lines: profile.coverage.line,
           lineTotal: 100,
-          branches: 90,
+          branches: profile.coverage.branch,
           branchTotal: 100
         },
         observedAtMs: NOW - 1_000
@@ -334,6 +339,7 @@ test('trusted evaluator receives collected metadata and complete owner evidence'
     evidenceJson: ownerEvidence(collected),
     pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
     stackProfile: 'baseline-95-90',
+    ownerAuthorized: true,
     nowMs: NOW
   });
   assert.equal(result.valid, true, result.stage0.reason);
@@ -342,12 +348,69 @@ test('trusted evaluator receives collected metadata and complete owner evidence'
   assert.ok(result.stage1.plannedFiles.every(file => !/\.(?:mjs|cs)$/i.test(file.path)));
 });
 
+test('collector replays baseline, iOS, and privacy-preserving consumer profiles', async () => {
+  for (const profileName of [
+    'baseline-95-90',
+    'ios-webkit-97-90',
+    'web-genealogy-95-90'
+  ]) {
+    const collected = await collectPublicOnboardingMetadata({
+      repository: REPOSITORY,
+      repositoryId: REPOSITORY_ID,
+      request: collectorRequest({profileName}),
+      nowMs: NOW
+    });
+    const result = evaluateCollectedOnboarding({
+      collected,
+      evidenceJson: ownerEvidence(collected, profileName),
+      pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+      stackProfile: profileName,
+      ownerAuthorized: true,
+      nowMs: NOW
+    });
+    assert.equal(result.valid, true, `${profileName}: ${result.stage0.reason}`);
+    assert.equal(result.stage1.policy.mode, 'disabled');
+    assert.equal(result.stage1.policy.killSwitch, true);
+    assert.equal(result.stage1.policy.coverage.line,
+      ONBOARDING_STACK_PROFILES[profileName].coverage.line);
+    assert.equal(result.stage1.policy.coverage.branch,
+      ONBOARDING_STACK_PROFILES[profileName].coverage.branch);
+    assert.equal(result.stage1.copiedEngineFiles, 0);
+    assert.equal(result.stage1.overwrittenExistingFiles, 0);
+    assert.equal(result.stage1.rollbackPlan.commitsToRevert, 1);
+    assert.equal(result.stage1.liveActivation, false);
+  }
+});
+
+test('collector requires explicit owner authorization after metadata collection', async () => {
+  const collected = await collectPublicOnboardingMetadata({
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    request: collectorRequest(),
+    nowMs: NOW
+  });
+  for (const ownerAuthorized of [false, undefined]) {
+    const result = evaluateCollectedOnboarding({
+      collected,
+      evidenceJson: ownerEvidence(collected),
+      pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+      stackProfile: 'baseline-95-90',
+      ownerAuthorized,
+      nowMs: NOW
+    });
+    assert.equal(result.valid, false);
+    assert.equal(result.stage0.reason, 'ONBOARDING_OWNER_AUTHORIZATION_REQUIRED');
+    assert.equal(result.stage1, null);
+  }
+});
+
 test('missing owner evidence blocks and artifacts omit raw issue bodies', async () => {
   const blocked = evaluateCollectedOnboarding({
     collected: {valid: false},
     evidenceJson: '',
     pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
     stackProfile: 'baseline-95-90',
+    ownerAuthorized: true,
     nowMs: NOW
   });
   assert.equal(blocked.reason, 'DISCOVERY_INVENTORY_INCOMPLETE');
@@ -362,6 +425,7 @@ test('missing owner evidence blocks and artifacts omit raw issue bodies', async 
     evidenceJson: ownerEvidence(collected),
     pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
     stackProfile: 'baseline-95-90',
+    ownerAuthorized: true,
     nowMs: NOW
   });
   const directory = `.local/onboarding-collector-test-${process.pid}`;
@@ -372,6 +436,14 @@ test('missing owner evidence blocks and artifacts omit raw issue bodies', async 
     assert.doesNotMatch(report, /Complete metadata|Disabled wiring reviewed|Zero unauthorized mutations/);
     assert.doesNotMatch(files, /Complete metadata|Disabled wiring reviewed|Zero unauthorized mutations/);
     assert.match(files, /softwarefactory-policy\.json/);
+    const receipt = JSON.parse(report);
+    assert.equal(receipt.classification, 'blocked-owner-action-required');
+    assert.equal(receipt.gateRegressions, 0);
+    assert.equal(receipt.rollbackPlan.commitsToRevert, 1);
+    assert.equal(receipt.ownerGoGate.ready, false);
+    assert.equal(receipt.ownerGoGate.reason, 'LIVE_GO_TRANSITION_UNIMPLEMENTED');
+    assert.equal(receipt.hostingGate.ready, false);
+    assert.equal(receipt.hostingGate.reason, 'LIVE_HOSTED_CONSUMER_RECEIPT_REQUIRED');
     const policy = JSON.parse(files).plannedFiles
       .find(file => file.path === '.github/softwarefactory-policy.json');
     assert.match(policy.content, /"mode": "disabled"/);
@@ -763,6 +835,7 @@ test('collector rejects invalid arguments and malformed owner evidence', async (
       evidenceJson,
       pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
       stackProfile: 'baseline-95-90',
+      ownerAuthorized: true,
       nowMs: NOW
     });
     assert.equal(result.reason, 'DISCOVERY_INVENTORY_INCOMPLETE');
@@ -779,6 +852,7 @@ test('collector rejects invalid arguments and malformed owner evidence', async (
     evidenceJson: JSON.stringify(supplied),
     pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
     stackProfile: 'baseline-95-90',
+    ownerAuthorized: true,
     nowMs: NOW
   });
   assert.equal(optional.stage0.valid, true, optional.stage0.reason);
@@ -909,7 +983,8 @@ test('CLI collector runner writes deterministic artifacts and output state', asy
         target_repository: REPOSITORY,
         target_repository_id: String(REPOSITORY_ID),
         pinned_factory_sha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
-        stack_profile: 'baseline-95-90'
+        stack_profile: 'baseline-95-90',
+        owner_authorized: true
       }
     }), 'utf8');
     const ready = await runCollector({
@@ -926,6 +1001,69 @@ test('CLI collector runner writes deterministic artifacts and output state', asy
     assert.equal(ready, true);
     assert.equal(sawAuthorization, true);
     assert.match(readFileSync(output, 'utf8'), /ready=true/);
+
+    for (const ownerAuthorized of ['true', false, 'false', undefined]) {
+      const inputs = {
+        target_repository: REPOSITORY,
+        target_repository_id: String(REPOSITORY_ID),
+        pinned_factory_sha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        stack_profile: 'baseline-95-90'
+      };
+      if (ownerAuthorized !== undefined) inputs.owner_authorized = ownerAuthorized;
+      writeFileSync(eventPath, JSON.stringify({inputs}), 'utf8');
+      const expected = ownerAuthorized === 'true';
+      const ready = await runCollector({
+        environment: {
+          GITHUB_EVENT_PATH: eventPath,
+          FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ownerEvidence(collected),
+          ONBOARDING_OWNER_AUTHORIZED: 'true',
+          TARGET_REPOSITORY_READ_TOKEN: 'synthetic-token',
+          RUNNER_TEMP: directory
+        },
+        request,
+        nowMs: NOW
+      });
+      assert.equal(ready, expected, String(ownerAuthorized));
+      if (!expected) {
+        const report = JSON.parse(readFileSync(
+          `${directory}/softwarefactory-onboarding-review/report.json`,
+          'utf8'
+        ));
+        assert.equal(report.reason, 'ONBOARDING_OWNER_AUTHORIZATION_REQUIRED');
+      }
+    }
+
+    writeFileSync(eventPath, JSON.stringify({
+      inputs: {
+        target_repository: REPOSITORY,
+        target_repository_id: String(REPOSITORY_ID),
+        pinned_factory_sha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        stack_profile: 'baseline-95-90',
+        owner_authorized: true
+      }
+    }), 'utf8');
+    for (const targetOverride of [
+      {TARGET_REPOSITORY: 'synthetic/other-consumer'},
+      {TARGET_REPOSITORY_ID: String(REPOSITORY_ID + 1)}
+    ]) {
+      const mismatched = await runCollector({
+        environment: {
+          GITHUB_EVENT_PATH: eventPath,
+          FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ownerEvidence(collected),
+          RUNNER_TEMP: directory,
+          ...targetOverride
+        },
+        request: async () =>
+          assert.fail('mismatched dispatch target must not be collected'),
+        nowMs: NOW
+      });
+      assert.equal(mismatched, false);
+      const report = JSON.parse(readFileSync(
+        `${directory}/softwarefactory-onboarding-review/report.json`,
+        'utf8'
+      ));
+      assert.equal(report.reason, 'DISPATCH_TARGET_MISMATCH');
+    }
 
     writeFileSync(eventPath, '{', 'utf8');
     assert.equal(await runCollector({
