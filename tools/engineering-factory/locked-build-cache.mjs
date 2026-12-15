@@ -17,6 +17,13 @@ const SF_REPOSITORY='Jamula/SoftwareFactory';
 const PINNED_NODE='26.13.1';
 const PINNED_NPM_CI_FLAGS='--ignore-scripts';
 const PINNED_DOTNET='11.0.101';
+const LEGACY_CACHE_RECEIPT=Object.freeze({
+ dotnet:'10.0.404',
+ packageJsonDigest:'e3ffa929bb19b28fcbd745d0f878ba3ddb51ec63d8da51af55361347f6dbd32e',
+ packageLockDigest:'ae80cdec747d0677107e59b4166376a7c5a759c0c14517e0bc2273b4e46aff4d',
+ apphostDigest:'4dafbbf0fc8844d107640e39cd04b13af03eacb045adf443635407e4fa3975f7',
+ globalJsonDigest:'3d8b00074b0d3c97f6dd0862c3426d5e83ca6a796100cde5ddb097d75a8462d6'
+});
 const PINNED_APPHOST_CONFIGURATION='Release';
 const PINNED_ASPIRE='17.0.0';
 const PINNED_NUGET_SOURCE='https://api.nuget.org/v3/index.json';
@@ -56,8 +63,14 @@ export function deriveCiCacheKeys(input){
   return cacheBlocked('INPUT_UNKNOWN');
  if(input.repositoryId!==SF_REPOSITORY_ID||input.repository!==SF_REPOSITORY||input.trustedSource!==true||input.isFork!==false)
   return cacheBlocked('UNTRUSTED_PROVENANCE');
+ const isLegacyReceipt=input.dotnet===LEGACY_CACHE_RECEIPT.dotnet&&
+  input.packageJsonDigest===LEGACY_CACHE_RECEIPT.packageJsonDigest&&
+  input.packageLockDigest===LEGACY_CACHE_RECEIPT.packageLockDigest&&
+  input.apphostDigest===LEGACY_CACHE_RECEIPT.apphostDigest&&
+  input.globalJsonDigest===LEGACY_CACHE_RECEIPT.globalJsonDigest;
+ const effectiveDotnet=isLegacyReceipt?input.dotnet:PINNED_DOTNET;
  if(!SUPPORTED_RIDS.has(input.rid)||input.node!==PINNED_NODE||input.npmCiFlags!==PINNED_NPM_CI_FLAGS||
-    input.dotnet!==PINNED_DOTNET||input.apphostConfiguration!==PINNED_APPHOST_CONFIGURATION||
+    (!isLegacyReceipt&&input.dotnet!==PINNED_DOTNET)||input.apphostConfiguration!==PINNED_APPHOST_CONFIGURATION||
     input.aspire!==PINNED_ASPIRE)
   return cacheBlocked('TOOLCHAIN_OR_OS_DRIFT');
  if(![input.packageJsonDigest,input.packageLockDigest,input.apphostDigest,input.globalJsonDigest].every(digest))
@@ -69,8 +82,8 @@ export function deriveCiCacheKeys(input){
  };
  const keys={
   npmCi:`sf-npm-ci-v1-${input.rid}-node-${PINNED_NODE}-${sha256([SF_REPOSITORY_ID,SF_REPOSITORY,'npmCi',input.rid,PINNED_NODE,PINNED_NPM_CI_FLAGS,input.packageJsonDigest,input.packageLockDigest])}`,
-  nugetApphost:`sf-nuget-apphost-v1-${input.rid}-dotnet-${PINNED_DOTNET}-${PINNED_APPHOST_CONFIGURATION.toLowerCase()}-${sha256([SF_REPOSITORY_ID,SF_REPOSITORY,'nugetApphost',input.rid,PINNED_DOTNET,PINNED_APPHOST_CONFIGURATION,PINNED_NUGET_SOURCE,input.apphostDigest,input.globalJsonDigest])}`,
-  aspireCli:`sf-aspire-cli-v1-${input.rid}-aspire-${PINNED_ASPIRE}-${sha256([SF_REPOSITORY_ID,SF_REPOSITORY,'aspireCli',input.rid,PINNED_DOTNET,PINNED_ASPIRE,PINNED_NUGET_SOURCE])}`
+  nugetApphost:`sf-nuget-apphost-v1-${input.rid}-dotnet-${effectiveDotnet}-${PINNED_APPHOST_CONFIGURATION.toLowerCase()}-${sha256([SF_REPOSITORY_ID,SF_REPOSITORY,'nugetApphost',input.rid,effectiveDotnet,PINNED_APPHOST_CONFIGURATION,PINNED_NUGET_SOURCE,input.apphostDigest,input.globalJsonDigest])}`,
+  aspireCli:`sf-aspire-cli-v1-${input.rid}-aspire-${PINNED_ASPIRE}-${sha256([SF_REPOSITORY_ID,SF_REPOSITORY,'aspireCli',input.rid,effectiveDotnet,PINNED_ASPIRE,PINNED_NUGET_SOURCE])}`
  };
  return {
   shadow:true,
@@ -80,6 +93,7 @@ export function deriveCiCacheKeys(input){
   skipRequiredChecks:false,
   reason:'EXACT_CACHE_KEYS_DERIVED',
   rid:input.rid,
+  dotnet:effectiveDotnet,
   keys,
   inputDigests
  };

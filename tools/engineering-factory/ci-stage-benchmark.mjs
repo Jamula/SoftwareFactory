@@ -785,11 +785,11 @@ export function buildExactInputCacheManifest(input) {
     'npm', normalizedOs, input.arch, PINNED_CI_TOOLCHAIN.node, derived.inputDigests.npmCi
   ]);
   const nugetInputSha256 = sha256Hex([
-    'nuget', normalizedOs, input.arch, PINNED_CI_TOOLCHAIN.dotnet,
+    'nuget', normalizedOs, input.arch, derived.dotnet,
     derived.inputDigests.nugetApphost, nugetLockSha256 ?? 'no-nuget-lock'
   ]);
   const aspireInputSha256 = sha256Hex([
-    'aspire-cli', normalizedOs, input.arch, PINNED_CI_TOOLCHAIN.dotnet,
+    'aspire-cli', normalizedOs, input.arch, derived.dotnet,
     PINNED_CI_TOOLCHAIN.aspireCli, input.globalJsonSha256, derived.inputDigests.aspireCli
   ]);
 
@@ -810,7 +810,7 @@ export function buildExactInputCacheManifest(input) {
     nuget: {
       target: 'nuget',
       lockedTarget: 'nugetApphost',
-      key: `sf-nuget-v1-${rid}-dotnet-${PINNED_CI_TOOLCHAIN.dotnet}-release-${nugetSha256}`,
+      key: `sf-nuget-v1-${rid}-dotnet-${derived.dotnet}-release-${nugetSha256}`,
       lockedKey: derived.keys.nugetApphost,
       sha256: nugetSha256,
       inputSha256: nugetInputSha256,
