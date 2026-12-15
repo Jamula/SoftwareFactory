@@ -381,10 +381,21 @@ export function buildFactoryBoardChatEnvelope(
   const mergedPulls = readOwnPlainProp(snapshot, "mergedPulls");
   const unassignedIssues = readOwnPlainProp(snapshot, "unassignedIssues");
   const rawTotals = readOwnPlainProp(snapshot, "totals");
+  const snapshotPartial = readOwnPlainProp(snapshot, "partial");
+  const snapshotTruncated = readOwnPlainProp(snapshot, "truncated");
+  const mergedPullsTruncated =
+    readOwnPlainProp(snapshot, "mergedPullsTruncated");
   if (
     ![milestones, openPulls, mergedPulls, unassignedIssues].every(
       (items) => plainDenseDataArray(items, 2_000) && isPlainSnapshotData(items, 1),
     )
+  ) {
+    return null;
+  }
+  if (
+    typeof snapshotPartial !== "boolean" ||
+    typeof snapshotTruncated !== "boolean" ||
+    typeof mergedPullsTruncated !== "boolean"
   ) {
     return null;
   }
@@ -514,7 +525,7 @@ export function buildFactoryBoardChatEnvelope(
         state,
         labels,
         priority: publicChatText(issue.priority),
-        milestoneNumber:
+        boardMilestoneGroupNumber:
           Number.isSafeInteger(milestoneNumber) && milestoneNumber > 0
             ? milestoneNumber
             : null,
@@ -536,10 +547,9 @@ export function buildFactoryBoardChatEnvelope(
     generatedAt: snapshot.generatedAt,
     totals,
     completeness: {
-      partial: readOwnPlainProp(snapshot, "partial") === true,
-      truncated: readOwnPlainProp(snapshot, "truncated") === true,
-      mergedPullsTruncated:
-        readOwnPlainProp(snapshot, "mergedPullsTruncated") === true,
+      partial: snapshotPartial,
+      truncated: snapshotTruncated,
+      mergedPullsTruncated,
       mergedHistoryBoundaryAt:
         typeof rawBoundary === "string" ? rawBoundary : null,
       omitted: {
@@ -555,8 +565,8 @@ export function buildFactoryBoardChatEnvelope(
         mergedPulls: projectedMergedPulls.cappedCount,
       },
       ciTotalsVerified:
-        readOwnPlainProp(snapshot, "partial") !== true &&
-        readOwnPlainProp(snapshot, "truncated") !== true &&
+        snapshotPartial === false &&
+        snapshotTruncated === false &&
         projectedOpenPulls.rejectedCount === 0 &&
         projectedOpenPulls.cappedCount === 0 &&
         projectedOpenPulls.items.every((pull) => pull.ciComplete),
@@ -8187,7 +8197,7 @@ export function initFactoryBoardClient(win) {
         chatStatus.textContent =
           state.chatTurnCount >= FACTORY_BOARD_CHAT_LIMITS.maxTurns
             ? "CHAT_TURN_LIMIT: Turn cap reached; close and reopen for a new session."
-            : "Read-only response verified. The Board performed no action.";
+            : "Read-only response format validated; model claims and suggested actions remain unverified.";
       } catch {
         if (requestGeneration === chatGeneration) {
           chatStateReady = false;
@@ -8239,7 +8249,7 @@ export function initFactoryBoardClient(win) {
         } else if (payload?.poisoned === true) {
           chatStateReady = false;
           chatPersistentRefusal =
-            "CHAT_HOST_UNVERIFIED: Close and reopen the Canvas before chatting.";
+            "CHAT_HOST_UNVERIFIED: Wait for authoritative host cleanup; restart the host session if cleanup cannot finish.";
           chatStatus.textContent = chatPersistentRefusal;
           setChatBusy(false);
           return;
@@ -9797,7 +9807,16 @@ function readChatQuotaAuthority(value) {
     return null;
   }
   const id = readOwnPlainProp(value, "authorityId");
-  const accountId = readOwnPlainProp(value, "accountId");
+  let accountId;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, "accountId");
+    accountId =
+      descriptor?.enumerable && Object.hasOwn(descriptor, "value")
+        ? descriptor.value
+        : undefined;
+  } catch {
+    return null;
+  }
   const reserve = readOwnPlainProp(value, "reserve");
   const crossProcessExclusive = readOwnPlainProp(
     value,
@@ -9828,7 +9847,16 @@ function readChatAdapterIdentity(value) {
   ) {
     return null;
   }
-  const accountId = readOwnPlainProp(value, "accountId");
+  let accountId;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, "accountId");
+    accountId =
+      descriptor?.enumerable && Object.hasOwn(descriptor, "value")
+        ? descriptor.value
+        : undefined;
+  } catch {
+    return null;
+  }
   if (
     typeof accountId !== "string" ||
     !/^[A-Za-z0-9._:-]{1,120}$/.test(accountId)
@@ -10394,7 +10422,8 @@ export async function startLoopbackBoardServer({
         if (chatHostPoisoned || hostCoordinator.state().poisoned) {
           sendJson(res, 503, {
             error: "CHAT_HOST_UNVERIFIED",
-            message: "A host call exceeded its deadline; reopen the Canvas before retrying.",
+            message:
+              "A host call exceeded its deadline. Wait for authoritative cleanup to finish; restart the host session if cleanup cannot finish.",
             turnCount: chatTurnCount,
             maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
           });
@@ -10526,7 +10555,8 @@ export async function startLoopbackBoardServer({
           if (budgetHostError === "CHAT_HOST_TIMEOUT") {
             sendJson(res, 502, {
               error: "CHAT_HOST_TIMEOUT",
-              message: "The host-mediated budget verifier exceeded its deadline; reopen the Canvas.",
+              message:
+                "The host-mediated budget verifier exceeded its deadline. Wait for authoritative cleanup; restart the host session if cleanup cannot finish.",
               turnCount: chatTurnCount,
               maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
             });
@@ -10742,7 +10772,7 @@ export async function startLoopbackBoardServer({
                   : "CHAT_PROVIDER_UNAVAILABLE",
               message:
                 error?.code === "CHAT_HOST_TIMEOUT"
-                  ? "The host-mediated adapter exceeded its deadline; reopen the Canvas."
+                  ? "The host-mediated adapter exceeded its deadline. Wait for authoritative cleanup; restart the host session if cleanup cannot finish."
                   : "The host-mediated local Copilot adapter did not return a response.",
               turnCount: chatTurnCount,
               maxTurns: FACTORY_BOARD_CHAT_LIMITS.maxTurns,

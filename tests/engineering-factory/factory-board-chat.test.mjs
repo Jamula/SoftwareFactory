@@ -361,6 +361,22 @@ test("chat authorization, origin, CSP, and secret rejection fail closed", async 
   } finally {
     await mismatchedIdentity.close();
   }
+  const functionIdentity = () => {};
+  functionIdentity.accountId = "included-account";
+  const functionIdentityServer = await openChatServer({
+    chatAdapterIdentity: functionIdentity,
+  });
+  try {
+    const functionIdentityResponse = await postChat(functionIdentityServer.server);
+    const functionIdentityPayload = await functionIdentityResponse.json();
+    assert.equal(
+      functionIdentityResponse.status,
+      200,
+      JSON.stringify(functionIdentityPayload),
+    );
+  } finally {
+    await functionIdentityServer.server.close();
+  }
 
   const { server } = await openChatServer();
   try {
@@ -433,16 +449,28 @@ test("chat state endpoint refuses disabled loopback configurations without host 
     transportCalls += 1;
     return { answer: "Must not run.", suggestedLinks: [] };
   };
+  const quotaAuthority = createTestQuotaAuthority("state-control-authority");
+  const adapterIdentity = { accountId: "included-account" };
+  const authorityReceipt = chatBudgetProvider;
   const enabled = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider,
+    chatBudgetProvider: () => {
+      const evidence = authorityReceipt();
+      evidence.budgetReceipt.quotaAuthorityId = "state-control-authority";
+      evidence.hardStopReceipt.quotaAuthorityId = "state-control-authority";
+      return evidence;
+    },
+    chatQuotaAuthority: quotaAuthority,
+    chatAdapterIdentity: adapterIdentity,
     chatTransport,
   });
   const consumer = await startLoopbackBoardServer({
     repo: "Jamula/FamilyTree",
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider,
+    chatBudgetProvider: authorityReceipt,
+    chatQuotaAuthority: quotaAuthority,
+    chatAdapterIdentity: adapterIdentity,
     chatTransport,
   });
   const missingAdapters = await startLoopbackBoardServer({
@@ -458,6 +486,11 @@ test("chat state endpoint refuses disabled loopback configurations without host 
       assert.equal(response.status, 403);
       assert.equal((await response.json()).error, "CHAT_DISABLED");
     }
+    const enabledStateResponse = await fetch(`${enabled.url}api/chat/state`, {
+      headers: { "X-Factory-Board-Token": enabled.boardToken },
+    });
+    assert.equal(enabledStateResponse.status, 200);
+    assert.equal((await enabledStateResponse.json()).poisoned, false);
     const consumerResponse = await fetch(`${consumer.url}api/chat/state`, {
       headers: { "X-Factory-Board-Token": consumer.boardToken },
     });
@@ -483,7 +516,6 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
     nowMs,
     turnNumber: 1,
     quotaAuthorityId: "test-quota-authority",
-    accountId: "included-account",
     accountId: "included-account",
   };
   assert.equal(evaluateFactoryBoardChatRequest(validRequest(), base).ok, true);
@@ -656,7 +688,7 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
       state: "OPEN",
       labels: ["M01", "P2"],
       priority: "P2",
-      milestoneNumber: 1,
+      boardMilestoneGroupNumber: 1,
     },
   ]);
   assert.equal(
@@ -765,6 +797,15 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
   const malformedTotals = structuredClone(snapshot);
   malformedTotals.totals.issuesOpen = "1";
   assert.equal(buildFactoryBoardChatEnvelope(requestValue, malformedTotals, nowMs), null);
+  for (const marker of ["partial", "truncated", "mergedPullsTruncated"]) {
+    const unknownCompleteness = structuredClone(snapshot);
+    delete unknownCompleteness[marker];
+    assert.equal(
+      buildFactoryBoardChatEnvelope(requestValue, unknownCompleteness, nowMs),
+      null,
+      marker,
+    );
+  }
   for (const field of ["openIssues", "closedIssues", "activePulls"]) {
     const malformedCounter = structuredClone(snapshot);
     malformedCounter.milestones[0][field] = ["secret"];
@@ -849,8 +890,15 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     nowMs,
   );
   assert.equal(
-    unassignedEnvelope.untrustedPublicContext.issues[1].milestoneNumber,
+    unassignedEnvelope.untrustedPublicContext.issues[1].boardMilestoneGroupNumber,
     null,
+  );
+  assert.equal(
+    Object.hasOwn(
+      unassignedEnvelope.untrustedPublicContext.issues[0],
+      "milestoneNumber",
+    ),
+    false,
   );
   const invalidProjectedRow = structuredClone(snapshot);
   invalidProjectedRow.openPulls[0].number = null;
@@ -1410,21 +1458,22 @@ test("shared poison clears when aborted adapter ownership settles", async () => 
     });
   };
   const sharedQuotaAuthority = createTestQuotaAuthority();
+  const sharedIdentity = { accountId: "included-account" };
+  const sharedBudgetProvider = ({ nowMs }) => evidenceAt(nowMs);
   const server = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatBudgetProvider: sharedBudgetProvider,
     chatQuotaAuthority: sharedQuotaAuthority,
-    chatAdapterIdentity: { accountId: "included-account" },
-    chatAdapterIdentity: { accountId: "included-account" },
+    chatAdapterIdentity: sharedIdentity,
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
   const manager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatBudgetProvider: sharedBudgetProvider,
     chatQuotaAuthority: sharedQuotaAuthority,
-    chatAdapterIdentity: { accountId: "included-account" },
+    chatAdapterIdentity: sharedIdentity,
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
@@ -1495,13 +1544,13 @@ test("authoritative quota commit is awaited before transport and late settlement
     evidence.hardStopReceipt.quotaAuthorityId = "commit-late";
     return evidence;
   };
+  const commitIdentity = { accountId: "included-account" };
   const first = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: lateAuthority,
-    chatAdapterIdentity: { accountId: "included-account" },
+    chatAdapterIdentity: commitIdentity,
     chatBudgetProvider: sharedBudget,
-    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
@@ -1509,9 +1558,8 @@ test("authoritative quota commit is awaited before transport and late settlement
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: lateAuthority,
-    chatAdapterIdentity: { accountId: "included-account" },
+    chatAdapterIdentity: commitIdentity,
     chatBudgetProvider: sharedBudget,
-    chatAdapterIdentity: { accountId: "included-account" },
     chatTransport: sharedTransport,
     chatHostTimeoutMs: 10,
   });
@@ -1698,7 +1746,6 @@ test("authoritative cleanup is awaited and failures retain poisoned ownership", 
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: lateAuthority,
-    chatAdapterIdentity: { accountId: "included-account" },
     chatAdapterIdentity: sharedIdentity,
     chatBudgetProvider: sharedBudget,
     chatTransport: sharedTransport,
@@ -1708,7 +1755,6 @@ test("authoritative cleanup is awaited and failures retain poisoned ownership", 
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
     chatQuotaAuthority: lateAuthority,
-    chatAdapterIdentity: { accountId: "included-account" },
     chatAdapterIdentity: sharedIdentity,
     chatBudgetProvider: sharedBudget,
     chatTransport: sharedTransport,
@@ -1989,11 +2035,15 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
   try {
     const timedOut = await postChat(timeout);
     assert.equal(timedOut.status, 502);
-    assert.equal((await timedOut.json()).error, "CHAT_HOST_TIMEOUT");
+    const timedOutPayload = await timedOut.json();
+    assert.equal(timedOutPayload.error, "CHAT_HOST_TIMEOUT");
+    assert.match(timedOutPayload.message, /Wait for authoritative cleanup/);
     assert.equal(timedOutTransportSignal.aborted, true);
     const poisoned = await postChat(timeout);
     assert.equal(poisoned.status, 503);
-    assert.equal((await poisoned.json()).error, "CHAT_HOST_UNVERIFIED");
+    const poisonedPayload = await poisoned.json();
+    assert.equal(poisonedPayload.error, "CHAT_HOST_UNVERIFIED");
+    assert.match(poisonedPayload.message, /Wait for authoritative cleanup/);
   } finally {
     await timeout.close();
   }
