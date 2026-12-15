@@ -6,9 +6,9 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Quickstart](quickstart.md) | Developers | Run the Node `26.13.1`, `.NET 10.0.404` MAF `1.28.0` GA, and `run.mjs` smoke/coverage suites locally |
+| [Quickstart](quickstart.md) | Developers | Run the Node `26.13.1`, `.NET 11.0.101` MAF `1.28.0` GA, and `run.mjs` smoke/coverage suites locally |
 | [Architecture](architecture.md) | Engineers | Module boundaries across `tools/engineering-factory/`, `tools/engineering-coordinator/`, `src/SoftwareFactory.Agents/`, and workflows |
-| [Roadmap v2](roadmap.md) | Owners / contributors | `M01` foundations (`10/10` issues closed; live exit still `0/3` recorded cycles), `M02` `.NET 10` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
+| [Roadmap v2](roadmap.md) | Owners / contributors | `M01` foundations (`10/10` issues closed; live exit still `0/3` recorded cycles), `M02` `.NET 11` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
 | [Engineering standards](engineering-standards.md) | All contributors / operators | Mandatory `98%/95%` coverage, exact-head independent review, Squash Merge Queue gates, velocity SLOs, and Chronicle retrospective rules |
 | [Delivery lifecycle](delivery-lifecycle.md) | Maintainers | End-to-end event-to-acceptance state machine from `gh-aw` ingress to verified `main` |
 | [Policy guide](policy.md) | Security reviewers | Closed v1 policy schema, caller-supplied vs. verified provenance, and fail-closed decision rules |
@@ -19,7 +19,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Workflow guide](workflows.md) | CI maintainers | Inventory of the current GitHub Actions / `gh-aw` workflows, `Default-Branch-Ruleset` `28054442`, and poison-safe CI caching |
+| [Workflow guide](workflows.md) | CI maintainers | Inventory of the current GitHub Actions / `gh-aw` workflows, solo-maintainer `Default-Branch-Ruleset` `28054442` (`0` native approvals; exact-head summary, checks, threads, coverage, no bypass, and Merge Queue retained), and poison-safe CI caching |
 | [GitHub Agentic Workflows (`gh-aw`) orchestration](gh-aw-orchestration.md) | Orchestration engineers | `github/gh-aw` (`v1.2.2+`) `.md` → `.lock.yml` SHA-256 verification, `safe-outputs`, and `refs/heads/work-queue` non-force git-ref CAS |
 | [GitHub-hosted Copilot pilot](github-hosted-copilot-pilot.md) | Operators / billing owners | `#105` provider-level `$0` overage hard-stops (`1 AI credit = $0.01`), native `copilot-swe-agent[bot]` / Cloud Automations smoke receipts |
 | [Cloud Agent admission gate and unified CLI](cloud-agent-admission.md) | Orchestration engineers | `#7` fail-closed non-estimated AI-credit admission gate, `#194` universal GitHub-native issue claim lock (`#209` `337d25c`), worker ladder (`1→12`), and unified `run.mjs` CLI |
@@ -32,11 +32,11 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Shadow runtime](shadow-runtime.md) | Developers | Bounded unauthenticated public-metadata inventory and smoke adapter (`shadow-runtime.mjs`) |
 | [M03 operational adapters](m03-operational-adapters.md) | Engineers | Historical M03 increment covering event-envelope normalization, pull signals, and shadow adapter boundaries |
 
-## 3. Coordinator, `.NET 10` MAF inner workflows, Canvas, and connectors (`M02`)
+## 3. Coordinator, `.NET 11` MAF inner workflows, Canvas, and connectors (`M02`)
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Microsoft Agent Framework (`.NET 10`) inner orchestration](maf-inner-orchestration.md) | `.NET` / AI engineers | `#14` / `#16` `.NET 10.0.404` + MAF `1.28.0` GA Pregel superstep workflows, `IntegrityVerifiedJsonCheckpointStore`, and wave-train cohort receipt |
+| [Microsoft Agent Framework (`.NET 11`) inner orchestration](maf-inner-orchestration.md) | `.NET` / AI engineers | `#14` / `#16` `.NET 11.0.101` + MAF `1.28.0` GA Pregel superstep workflows, `IntegrityVerifiedJsonCheckpointStore`, and wave-train cohort receipt |
 | [Curated lessons & scoped repository memory](curated-lessons-memory.md) | Engineers | `#14` provenance-bound selective context loader (`curated-lessons.mjs`) and exploration/rework reduction gate |
 | [Portable Engineering Coordinator](engineering-coordinator.md) | Engineers | Provider-neutral lane planner (`planner.mjs`), bounded TTL runner (`coordinator.mjs`), and closed project schema |
 | [Coordinator event journal](coordinator-event-journal.md) | Engineers | Bounded 10,000-entry deduplicated local SQLite reconciliation journal (`event-journal.mjs`) |
@@ -51,7 +51,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, repo-context usage attribution vs. account-level `$0` billing boundary, Live Board `#kpi-grid` cards (`#222`) & `stdio` / loopback HTTP MCP (`.vscode/mcp.json`, `#215`/`#221`), and offline vs. planned centralized Kaizen learning (`#213`/`#219`; `#205` live transport planned) |
+| [KPI & decentralized telemetry specification](kpi-metrics.md) | All teams / org leads / operators | Front-door KPI & SLO dictionary, source-checked reusable receipt/output fields (`#225`/`#226`), repo-context usage attribution vs. account-level `$0` billing boundary, Live Board `#kpi-grid` cards (`#222`) & `stdio` / loopback HTTP MCP (`.vscode/mcp.json`, `#215`/`#221`), and offline vs. planned centralized Kaizen learning (`#213`/`#219`; `#205` live transport planned) |
 | [Local development and observability](local-development.md) | Developers / operators | Aspire `17.0.0` AppHost (`apphost.cs`), loopback OTLP traces/metrics/logs, and zero-Python verification |
 | [Local Aspire synthetic smoke](aspire-synthetic-smoke.md) | Developers | Step-by-step local Aspire AppHost launch, `STOPPED` + `LOCAL_SDK_SHUTDOWN_COMPLETE` markers, and clean stop |
 | [Local telemetry acceptance](aspire-telemetry-acceptance.md) | Platform engineers | `#17` / `#118` Linux ZIP export, Windows HTTPS API readback, and `Run`-mode SQLite metric persistence verification |
@@ -71,7 +71,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (shipped vs. planned): portable `softwarefactory-onboard` package (`#212`), universal claim lock (`#209`), reusable workflows & reviewer allowlists (`#208`/`#220`), durable `"go"` gate, Live Board `#kpi-grid` (`#222`), and `1`-commit rollback |
+| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (shipped vs. planned): portable `softwarefactory-onboard` package (`#212`), universal claim lock (`#209`), reusable workflows & reviewer allowlists (`#208`/`#220`), policy-driven Automode (`#225`), optional callers/local MCP (`#226`), solo-maintainer owner-attested control-plane policy, durable `"go"` gate, Live Board `#kpi-grid` (`#222`), and `1`-commit rollback |
 | [Consumer onboarding reference](consumer-onboarding.md) | Repository owners / maintainers | `#13` 3-stage onboarding rubric (`Discovery <=5 min` → `Stage 1 Shadow PR <=15 min` → `Stage 2 @copilot Merge`), public/private matrix, and `M03` Spellbook / `M04` FamilyTree / `M05` FamilyHub pilot gates |
 | [Consumer adoption contract](consumer-adoption-contract.md) | Security / consumer leads | Version-1 onboarding package verification, dual 40-hex SHA pins (`consumer-shadow-tests.yml`), 6 shadow denials, and `1`-commit independent rollback |
 

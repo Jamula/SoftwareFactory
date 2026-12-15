@@ -114,7 +114,7 @@ test('exported SLO constants and mandatory gate contracts match engineering stan
   assert.equal(ASPIRE_FAILURE_CATEGORIES.length, 8);
   assert.deepEqual(PINNED_CI_TOOLCHAIN, {
     node: '26.13.1',
-    dotnet: '10.0.404',
+    dotnet: '11.0.101',
     aspireCli: '17.0.0'
   });
 });
@@ -899,12 +899,12 @@ function makeManifestInput(overrides = {}) {
     arch: 'x64',
     toolchain: {
       node: '26.13.1',
-      dotnet: '10.0.404',
+      dotnet: '11.0.101',
       aspireCli: '17.0.0'
     },
     packageJsonSha256: hashLockedContent('{"name":"softwarefactory","private":true}'),
     packageLockSha256: hashLockedContent('{"name":"softwarefactory","lockfileVersion":3}'),
-    globalJsonSha256: hashLockedContent('{"sdk":{"version":"10.0.404","rollForward":"disable"}}'),
+    globalJsonSha256: hashLockedContent('{"sdk":{"version":"11.0.101","rollForward":"disable"}}'),
     appHostSha256: hashLockedContent('#:package Aspire.Hosting.AppHost@17.0.0'),
     ...overrides
   };
@@ -932,7 +932,7 @@ test('buildExactInputCacheManifest derives deterministic SHA-256 keys, enforces 
   assert.equal(linuxPr.fullVerificationRequired, true);
   assert.equal(linuxPr.skipRequiredChecks, false);
   assert.match(linuxPr.keys.npm, /^sf-npm-v1-linux-x64-node-26\.13\.1-[a-f0-9]{64}$/);
-  assert.match(linuxPr.keys.nuget, /^sf-nuget-v1-linux-x64-dotnet-10\.0\.404-release-[a-f0-9]{64}$/);
+  assert.match(linuxPr.keys.nuget, /^sf-nuget-v1-linux-x64-dotnet-11\.0\.101-release-[a-f0-9]{64}$/);
   assert.match(linuxPr.keys['aspire-cli'], /^sf-aspire-cli-v1-linux-x64-aspire-17\.0\.0-[a-f0-9]{64}$/);
   assert.equal(linuxPr.entries.nuget.nugetLockBound, false);
 
@@ -1894,7 +1894,7 @@ test('validate.yml, windows-aspire.yml, and shadow-reconcile.yml enforce poison-
   const npmKeyExpr =
     "key: sf-npm-ci-v1-${{ runner.os }}-${{ runner.arch }}-node-26.13.1-ignore-scripts-${{ hashFiles('package.json', 'package-lock.json') }}";
   const aspireKeyExpr =
-    "key: sf-aspire-nuget-v2-${{ runner.os }}-${{ runner.arch }}-dotnet-10.0.404-aspire-17.0.0-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}";
+    "key: sf-aspire-nuget-v2-${{ runner.os }}-${{ runner.arch }}-dotnet-11.0.101-aspire-17.0.0-release-${{ hashFiles('global.json', 'apphost.cs', 'src/SoftwareFactory.Agents/SoftwareFactory.Agents.csproj', '**/packages.lock.json', 'Directory.Build.props', 'Directory.Packages.props') }}";
 
   // validate.yml invariants: 4 required jobs, SHA-pinned actions, 3 cache pairs (2 npm + 1 NuGet/Aspire.Cli), zero duplicate node --test inside runtime
   assert.match(validateContent, /^name: Factory validation$/m);
@@ -2017,6 +2017,7 @@ test('m02-01-ci-acceleration-receipt.json replays real cold-run critical-path, A
       trustedSource: true,
       isFork: false,
       branchProtected: true,
+      historicalReplay: true,
       os: osName,
       arch: 'x64',
       toolchain: {
@@ -2030,8 +2031,31 @@ test('m02-01-ci-acceleration-receipt.json replays real cold-run critical-path, A
       appHostSha256
     });
     assert.equal(manifest.valid, true);
-    assert.equal(manifest.allowProtectedCacheWrite, true);
+    assert.equal(manifest.allowProtectedCacheWrite, false);
     assert.equal(manifest.skipRequiredChecks, false);
+    assert.equal(
+      buildExactInputCacheManifest({
+        repositoryId: 1471342715,
+        repository: 'Jamula/SoftwareFactory',
+        trustedSource: true,
+        isFork: false,
+        branchProtected: true,
+        historicalReplay: true,
+        os: osName,
+        arch: 'x64',
+        toolchain: {
+          node: receipt.toolchain.node,
+          dotnet: receipt.toolchain.dotnet,
+          aspireCli: receipt.toolchain.aspireCli
+        },
+        packageJsonSha256,
+        packageLockSha256,
+        globalJsonSha256,
+        appHostSha256,
+        observedCache: {}
+      }).reason,
+      'HISTORICAL_REPLAY_READ_ONLY'
+    );
     assert.deepEqual(manifest.keys, receipt.exactLockCacheSafety.manifestKeys[label]);
     assert.deepEqual(
       {

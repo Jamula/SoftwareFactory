@@ -16,7 +16,7 @@ Align local toolchains with the repository's immutable hosted runner pins so beh
 | Requirement | Pinned version / contract | Source of truth |
 | --- | --- | --- |
 | **Node.js** | `26.13.1` (`npm ci --ignore-scripts`) | `.github/workflows/validate.yml`, `.github/workflows/windows-aspire.yml` |
-| **.NET SDK** | `10.0.404` (`rollForward: "disable"`) | `global.json` |
+| **.NET SDK** | `11.0.101` (`rollForward: "disable"`) | `global.json` |
 | **Aspire CLI** | `Aspire.Cli 17.0.0` (scoped `--tool-path`) | `apphost.cs` (`Aspire.Hosting.AppHost@17.0.0`, `Aspire.Hosting.Dotnet@17.0.0`, `Aspire.Hosting.JavaScript@17.0.0`) |
 | **Container daemon** | **None required** for the file-based Node and `.NET` shadow AppHost resources | `apphost.cs` (`AddNodeApp("synthetic-shadow", ...)` and `AddDotnetProject("maf-specialist-shadow", ...)` with `WithExplicitStart()`) |
 | **Telemetry opt-out** | `DOTNET_CLI_TELEMETRY_OPTOUT=1`, `ASPIRE_CLI_TELEMETRY_OPTOUT=true`, `ASPIRE_DASHBOARD_TELEMETRY_OPTOUT=true` | Local-only diagnostics; zero external telemetry |
@@ -32,7 +32,7 @@ export ASPIRE_CLI_TELEMETRY_OPTOUT=true
 export ASPIRE_DASHBOARD_TELEMETRY_OPTOUT=true
 
 node --version   # expected: v26.13.1
-dotnet --version # expected: 10.0.404
+dotnet --version # expected: 11.0.101
 npm ci --ignore-scripts
 node tools/engineering-factory/run.mjs --smoke
 node tools/engineering-factory/aspire-smoke.mjs
@@ -167,7 +167,7 @@ node tools/engineering-factory/workstation-preflight.mjs
 `evaluateWorkstationCompatibilityPreflight(observation)` in `tools/engineering-factory/workstation-preflight.mjs` is pure, deterministic, read-only, and fail-closed (`shadow: true`, `nonBlockingOptionalP2: true`, `operationalOrchestratorAllowed: false`, `liveDispatch: false`, `liveMerge: false`, `zeroPrivateData: true`):
 
 - **Strict input shape**: Enforces `types.isProxy` rejection and plain-object own-enumerable-data-descriptor checks across `observation`, `observation.env`, `observation.pemCa`, and optional dense arrays (`observedIpAddresses`, `loopbackEndpoints`, `diagnosticNotes`).
-- **Pinned toolchain & platforms**: Requires `platform` in `windows-11`, `macos`, `linux`, or `wsl2` (raw `win32`/`darwin` inputs require positive `osRelease` proof for Windows 11 build `>= 22000` or Darwin `>= 20`, and WSL1 / Windows 10 kernel releases are blocked as `UNSUPPORTED_PLATFORM`), `arch` in `x64` or `arm64`, `nodeVersion === "v26.13.1"`, `dotnetSdkVersion === "10.0.404"`, and `aspireCliVersion === "17.0.0"`.
+- **Pinned toolchain & platforms**: Requires `platform` in `windows-11`, `macos`, `linux`, or `wsl2` (raw `win32`/`darwin` inputs require positive `osRelease` proof for Windows 11 build `>= 22000` or Darwin `>= 20`, and WSL1 / Windows 10 kernel releases are blocked as `UNSUPPORTED_PLATFORM`), `arch` in `x64` or `arm64`, `nodeVersion === "v26.13.1"`, `dotnetSdkVersion === "11.0.101"`, and `aspireCliVersion === "17.0.0"`.
 - **Telemetry opt-outs**: Requires `DOTNET_CLI_TELEMETRY_OPTOUT === "1"`, `ASPIRE_CLI_TELEMETRY_OPTOUT === "true"`, and `ASPIRE_DASHBOARD_TELEMETRY_OPTOUT === "true"`, and blocks external OTLP exporter overrides (`TELEMETRY_OPTOUT_MISSING`).
 - **Scoped loopback HTTPS without OS trust store edits**: Requires `ASPIRE_ALLOW_UNSECURED_TRANSPORT === "false"`, `ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS === "false"`, `osRootTrustStoreModified === false`, zero `NODE_TLS_REJECT_UNAUTHORIZED` or proxy interception overrides, and a readable non-symlink X.509 certificate PEM bundle in `NODE_EXTRA_CA_CERTS` outside OS/Keychain/NSS root stores (`OS_ROOT_TRUST_MODIFIED` / `INVALID_OR_UNREADABLE_PEM_CA`).
 - **Operational host & spend prohibition**: Requires `operationalOrchestratorMode === false` (and rejects `authoritativeLeaseStore: true`, `hostedWorkerHost: true`, `replacesHostedRunnerValidation: true`, `--operational-orchestrator`, self-hosted runner flags, or `incrementalSpendUsdCents > 0`).
@@ -327,7 +327,7 @@ SoftwareFactory includes a read-only, loopback-bound **Live Board Canvas** (`.gi
 | **Stale DCP / orphaned AppHost processes** (`file-access` / `sharing violation`) | An interrupted `aspire run` left `dcp`, `dcpctrl`, or `apphost` child processes holding sockets or temporary dashboard persistence files. | Run `aspire stop --apphost apphost.cs --non-interactive` first. Verify no lingering repo-scoped `apphost` / `dcp` processes remain (`ps` / `lsof` on macOS/Linux or `Get-Process` on Windows) before removing `$work_dir`. |
 | **Container / WSL2 IPv6 `[::1]` vs IPv4 `127.0.0.1` mismatch** (`ECONNREFUSED ::1:18890`) | Dual-stack `localhost` resolves to `::1` first inside WSL2 or devcontainers while the OTLP or board listener is bound to `127.0.0.1` (or corporate proxy env vars intercept loopback). | Pin explicit IPv4 loopback (`https://127.0.0.1:18890` for OTLP; `127.0.0.1` for `factory-board`) and pass `--noproxy '*'` (or `NO_PROXY=localhost,127.0.0.1,::1`) on local loopback checks. |
 | **`authentication`** (`401` / missing `302 /login` redirect) | Browser/API request omitted the current run's login token or reused a stale URL from a stopped `--isolated` session. | Read the fresh login URL locally from the private `$work_dir/startup.log` file (never echo it to public output); keep `ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS=false`. |
-| **`.NET SDK` or `Node.js` version mismatch** (`global.json` / `TOOLCHAIN_OR_OS_DRIFT`) | Workstation `PATH` resolves a newer/older `.NET` SDK (`rollForward` is disabled in `global.json`) or a non-`26.13.1` Node binary. | Install exact `.NET SDK 10.0.404` and `Node.js 26.13.1` (`nvm` / `fnm` / `dotnet-install`) rather than editing `global.json` or lockfiles. |
+| **`.NET SDK` or `Node.js` version mismatch** (`global.json` / `TOOLCHAIN_OR_OS_DRIFT`) | Workstation `PATH` resolves a newer/older `.NET` SDK (`rollForward` is disabled in `global.json`) or a non-`26.13.1` Node binary. | Install exact `.NET SDK 11.0.101` and `Node.js 26.13.1` (`nvm` / `fnm` / `dotnet-install`) rather than editing `global.json` or lockfiles. |
 
 ## Optional evidence reporting rules (`#66`)
 

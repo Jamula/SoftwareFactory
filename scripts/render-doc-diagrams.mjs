@@ -991,7 +991,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     spec: {
       title: 'SoftwareFactory v2 • GitHub-Orchestrated Engine',
       subtitle: 'Authoritative GitHub control plane, deterministic Node 26 moat, workers, Squash Merge Queue, and SHA-pinned consumers',
-      desc: 'Five-layer architecture showing GitHub Issues and gh-aw v1.2.2+ flowing through the Node.js 26.13.1 deterministic control plane into Copilot Cloud Agent and target .NET 10 MAF execution, protected Squash Merge Queue integration, and M03-M05 consumers.',
+      desc: 'Five-layer architecture showing GitHub Issues and gh-aw v1.2.2+ flowing through the Node.js 26.13.1 deterministic control plane into Copilot Cloud Agent and target .NET 11 MAF execution, protected Squash Merge Queue integration, and M03-M05 consumers.',
       bands: [
         {
           title: '1. GitHub Control Plane (Authoritative Backlog & Events)',
@@ -1021,7 +1021,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           columns: 2,
           items: [
             { title: 'GitHub Copilot Cloud Agent & Automations', detail: 'copilot-swe-agent[bot] (public/private) & private Cloud Automations', theme: 'white' },
-            { title: '.NET 10.0.404 + Microsoft Agent Framework 1.28.0 GA', detail: 'Target M02 inner specialist handoff: Pregel supersteps + SHA-256 checkpoints', theme: 'white', dashed: true }
+            { title: '.NET 11.0.101 + Microsoft Agent Framework 1.28.0 GA', detail: 'Target M02 inner specialist handoff: Pregel supersteps + SHA-256 checkpoints', theme: 'white', dashed: true }
           ]
         },
         {
@@ -1081,7 +1081,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
         { type: 'msg', from: 'AD', to: 'WQ', text: 'Non-force CAS claim (disjoint ownedPaths + TTL <= 3600s)' },
         { type: 'msg', from: 'WQ', to: 'AD', style: 'dashed', text: 'Fenced lease generation granted' },
         { type: 'msg', from: 'AD', to: 'WK', text: 'Dispatch bounded @copilot lane with W3C traceparent' },
-        { type: 'note', over: ['AD', 'WK'], text: 'Target M02 inner integration: .NET 10 MAF Pregel supersteps + SHA-256 JSON checkpoints (standalone synthetic CLI/AppHost today)' },
+        { type: 'note', over: ['AD', 'WK'], text: 'Target M02 inner integration: .NET 11 MAF Pregel supersteps + SHA-256 JSON checkpoints (standalone synthetic CLI/AppHost today)' },
         { type: 'msg', from: 'WK', to: 'CI', text: 'Open ready-for-review PR (review_on_push: false)' },
         { type: 'msg', from: 'CI', to: 'AD', style: 'dashed', text: '>=98%/95% coverage + CodeQL + exact-head review clear' },
         { type: 'msg', from: 'AD', to: 'MQ', text: 'enqueuePullRequest(expectedHeadOid, jump: false)' },
@@ -1184,10 +1184,10 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     spec: {
       title: 'Contributor Pull Request to Squash Merge Queue Workflow',
       subtitle: 'Disjoint lane ownership, local 98%/95% preflight, explicit final-head review, and ALLGREEN Squash Merge Queue',
-      desc: 'Sequence diagram showing contributor workflow from local Node 26.13.1 and .NET 10.0.404 validation through PR creation, optional consolidated HEAD_2 review repair with explicit re-review under review_on_push: false, and Squash Merge Queue integration.',
+      desc: 'Sequence diagram showing contributor workflow from local Node 26.13.1 and .NET 11.0.101 validation through PR creation, optional consolidated HEAD_2 review repair with explicit re-review under review_on_push: false, and Squash Merge Queue integration.',
       participants: [
         { id: 'Dev', label: 'Contributor / Lane Agent', actor: true },
-        { id: 'Local', label: 'Local Toolchain (Node 26 + .NET 10)' },
+        { id: 'Local', label: 'Local Toolchain (Node 26 + .NET 11)' },
         { id: 'PR', label: 'GitHub Pull Request (main)' },
         { id: 'CI', label: 'Exact-Head CI + Copilot Review' },
         { id: 'MQ', label: 'Squash Merge Queue (28054442)' }
@@ -1228,11 +1228,11 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     id: 'contributing-validation-dataflow',
     sourceDoc: 'CONTRIBUTING.md',
     kind: 'layered',
-    alt: 'Local validation data flow diagram from disjoint edited files through zero-Python guard, Node 26 coverage reporter, and .NET 10 Coverlet gate to clean commit readiness',
+    alt: 'Local validation data flow diagram from disjoint edited files through zero-Python guard, Node 26 coverage reporter, and .NET 11 Coverlet gate to clean commit readiness',
     spec: {
       title: 'Local Pre-Push Validation Data Flow',
       subtitle: 'Every lane verifies zero Python, secret-free files, and >=98% line / >=95% branch coverage before pushing',
-      desc: 'Flowchart showing edited files in a disjoint lane validated across no-python-guard.mjs, Node 26.13.1 test coverage reporter, and .NET 10.0.404 xUnit Coverlet MSBuild gates before deleting temporary artifacts.',
+      desc: 'Flowchart showing edited files in a disjoint lane validated across no-python-guard.mjs, Node 26.13.1 test coverage reporter, and .NET 11.0.101 xUnit Coverlet MSBuild gates before deleting temporary artifacts.',
       bands: [
         {
           columns: 1,
@@ -1247,7 +1247,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           items: [
             { title: 'Hygiene & Secret Guards', detail: 'no-python-guard.mjs (0 .py files) + runtime-concatenated secret scan', theme: 'amber' },
             { title: 'Node 26.13.1 Test Runner', detail: '71 .mjs modules -> coverage-reporter.mjs (>=98% line / >=95% branch)', theme: 'teal' },
-            { title: '.NET 10.0.404 xUnit + MAF 1.28.0', detail: '18 xUnit tests -> Coverlet MSBuild gate (>=98% line / >=95% branch)', theme: 'teal' }
+            { title: '.NET 11.0.101 xUnit + MAF 1.28.0', detail: '18 xUnit tests -> Coverlet MSBuild gate (>=98% line / >=95% branch)', theme: 'teal' }
           ]
         },
         {
@@ -1429,17 +1429,17 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     id: 'quickstart-pipeline',
     sourceDoc: 'docs/quickstart.md',
     kind: 'layered',
-    alt: 'Five-step local quickstart pipeline from cloning reviewed commit through zero-install smoke check, Node 26 98/95 coverage gate, .NET 10 MAF 98/95 gate, and optional Aspire loopback dashboard',
+    alt: 'Five-step local quickstart pipeline from cloning reviewed commit through zero-install smoke check, Node 26 98/95 coverage gate, .NET 11 MAF 98/95 gate, and optional Aspire loopback dashboard',
     spec: {
       title: 'Local Shadow Suite Quickstart Pipeline',
       subtitle: 'Zero GitHub credentials, cloud services, or paid subscriptions required for offline verification',
-      desc: 'Five-step local validation flow: clone reviewed commit with Node 26.13.1 and .NET 10.0.404, run zero-install CLI smoke check, run Node 98%/95% coverage suite, run .NET 10 MAF 1.28.0 98%/95% suite, and optionally launch loopback Aspire 17.0.0 dashboard.',
+      desc: 'Five-step local validation flow: clone reviewed commit with Node 26.13.1 and .NET 11.0.101, run zero-install CLI smoke check, run Node 98%/95% coverage suite, run .NET 11 MAF 1.28.0 98%/95% suite, and optionally launch loopback Aspire 17.0.0 dashboard.',
       bands: [
         {
           columns: 3,
           rowFlow: 'lr',
           items: [
-            { title: '1. Clone Reviewed Commit', detail: 'Pin Node.js 26.13.1 + .NET SDK 10.0.404 (rollForward: disable)', theme: 'blue', badge: 'STEP 1' },
+            { title: '1. Clone Reviewed Commit', detail: 'Pin Node.js 26.13.1 + .NET SDK 11.0.101 (rollForward: disable)', theme: 'blue', badge: 'STEP 1' },
             { title: '2. Zero-Install Smoke', detail: 'node tools/engineering-factory/run.mjs --smoke', theme: 'teal', badge: 'STEP 2' },
             { title: '3. Node 98%/95% Gate', detail: 'npm ci --ignore-scripts && npm run test:coverage (71 .mjs)', theme: 'teal', badge: 'STEP 3' }
           ]
@@ -1448,13 +1448,13 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           columns: 2,
           rowFlow: 'lr',
           items: [
-            { title: '4. .NET 10 MAF 1.28.0 Gate', detail: 'dotnet test -p:CollectCoverage=true (18 xUnit tests, 98%/95%)', theme: 'teal', badge: 'STEP 4' },
+            { title: '4. .NET 11 MAF 1.28.0 Gate', detail: 'dotnet test -p:CollectCoverage=true (18 xUnit tests, 98%/95%)', theme: 'teal', badge: 'STEP 4' },
             { title: '5. Optional Local OTLP', detail: 'aspire run --apphost apphost.cs (authenticated loopback dashboard)', theme: 'amber', badge: 'OPTIONAL', dashed: true }
           ]
         }
       ],
       connectors: [
-        { label: 'Proceed to .NET 10 specialist suite & optional loopback OTLP inspection' }
+        { label: 'Proceed to .NET 11 specialist suite & optional loopback OTLP inspection' }
       ]
     }
   },
@@ -1524,11 +1524,11 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     id: 'architecture-layered-system',
     sourceDoc: 'docs/architecture.md',
     kind: 'layered',
-    alt: 'Four-layer SoftwareFactory v2 system architecture diagram covering outer GitHub orchestration, Node 26 71-module control plane, cloud workers and standalone .NET 10 MAF engine, and protected integration with M03-M05 consumers',
+    alt: 'Four-layer SoftwareFactory v2 system architecture diagram covering outer GitHub orchestration, Node 26 71-module control plane, cloud workers and standalone .NET 11 MAF engine, and protected integration with M03-M05 consumers',
     spec: {
       title: 'SoftwareFactory 0.1.0 • Four-Layer System Architecture',
-      subtitle: '71 Node 26.13.1 .mjs modules + .NET 10.0.404 MAF 1.28.0 GA inner engine + read-only Live Board Canvas',
-      desc: 'Layered module diagram showing Layer 1 outer gh-aw orchestration and work-queue CAS, Layer 2 Node 26 engineering-coordinator and engineering-factory modules, Layer 3 Copilot Cloud Agent and standalone .NET 10 MAF engine, and Layer 4 rulesets, Aspire OTLP, factory-board, and M03-M05 consumers.',
+      subtitle: '71 Node 26.13.1 .mjs modules + .NET 11.0.101 MAF 1.28.0 GA inner engine + read-only Live Board Canvas',
+      desc: 'Layered module diagram showing Layer 1 outer gh-aw orchestration and work-queue CAS, Layer 2 Node 26 engineering-coordinator and engineering-factory modules, Layer 3 Copilot Cloud Agent and standalone .NET 11 MAF engine, and Layer 4 rulesets, Aspire OTLP, factory-board, and M03-M05 consumers.',
       bands: [
         {
           title: 'Layer 1: Outer GitHub Orchestration & Durable Queue (M01)',
@@ -1551,12 +1551,12 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           ]
         },
         {
-          title: 'Layer 3: Native Cloud Workers (M01) & Standalone .NET 10 MAF Engine (M02)',
+          title: 'Layer 3: Native Cloud Workers (M01) & Standalone .NET 11 MAF Engine (M02)',
           theme: 'amber',
           columns: 2,
           items: [
             { title: 'Native GitHub Cloud Workers', detail: 'copilot-swe-agent[bot] (public/private) & Cloud Automations (private/internal)', theme: 'white' },
-            { title: 'src/SoftwareFactory.Agents/ (.NET 10 + MAF 1.28.0)', detail: 'Standalone synthetic CLI/AppHost today; target M02 WorkItemContract handoff', theme: 'white', dashed: true },
+            { title: 'src/SoftwareFactory.Agents/ (.NET 11 + MAF 1.28.0)', detail: 'Standalone synthetic CLI/AppHost today; target M02 WorkItemContract handoff', theme: 'white', dashed: true },
             { title: 'IntegrityVerifiedJsonCheckpointStore', detail: 'SHA-256 JSON digests • priorSuperstepsRepeated: 0 on resume', theme: 'white' },
             { title: 'curated-lessons.mjs (#14)', detail: 'Provenance-bound scoped repository guidance & lesson selector', theme: 'white' }
           ]
@@ -1586,15 +1586,15 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     id: 'architecture-cross-runtime-sequence',
     sourceDoc: 'docs/architecture.md',
     kind: 'sequence',
-    alt: 'Target cross-runtime orchestration and SHA-256 checkpoint resume sequence diagram from factory-orchestrator.lock.yml and Node 26 run.mjs to .NET 10 MAF executors and Squash Merge Queue',
+    alt: 'Target cross-runtime orchestration and SHA-256 checkpoint resume sequence diagram from factory-orchestrator.lock.yml and Node 26 run.mjs to .NET 11 MAF executors and Squash Merge Queue',
     spec: {
       title: 'Target M02 Cross-Runtime Orchestration & Checkpoint Sequence',
-      subtitle: 'Outer gh-aw & Node 26 admission paired with inner .NET 10 MAF Pregel supersteps and SHA-256 checkpoints',
-      desc: 'Sequence diagram showing target M02 integration from factory-orchestrator.lock.yml and Node 26 run.mjs CAS claim into .NET 10 MAF Planner/Coder executors, parallel Test/Coverage and Security/Review fan-out, SHA-256 checkpointing, bounded repair resume, and Squash Merge Queue.',
+      subtitle: 'Outer gh-aw & Node 26 admission paired with inner .NET 11 MAF Pregel supersteps and SHA-256 checkpoints',
+      desc: 'Sequence diagram showing target M02 integration from factory-orchestrator.lock.yml and Node 26 run.mjs CAS claim into .NET 11 MAF Planner/Coder executors, parallel Test/Coverage and Security/Review fan-out, SHA-256 checkpointing, bounded repair resume, and Squash Merge Queue.',
       participants: [
         { id: 'Lock', label: 'factory-orchestrator.lock.yml' },
         { id: 'CLI', label: 'Node 26 run.mjs + CAS' },
-        { id: 'Plan', label: 'MAF Planner & Coder (.NET 10)' },
+        { id: 'Plan', label: 'MAF Planner & Coder (.NET 11)' },
         { id: 'Fan', label: 'Fan-Out Test + Security' },
         { id: 'Agg', label: 'GateAggregator + Checkpoint' },
         { id: 'Squash', label: 'protected-squash + MQ' }
@@ -1907,7 +1907,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
         {
           id: 'Implementing',
           name: 'Implementing',
-          entry: 'Native @copilot worker lane (Target M02: + .NET 10 MAF inner workflow)',
+          entry: 'Native @copilot worker lane (Target M02: + .NET 11 MAF inner workflow)',
           halt: { target: 'KillSwitchTripped', when: 'Protected control-plane or out-of-lane path touched' }
         },
         {
@@ -2084,7 +2084,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           columns: 2,
           items: [
             { title: 'validate.yml', detail: 'Node 26.13.1 98%/95% + Linux Aspire OTLP/SQLite + build-test + upload-coverage', theme: 'white' },
-            { title: 'dotnet-agents.yml', detail: 'Linux & Windows .NET 10.0.404 MAF 1.28.0 Coverlet 98%/95% + --smoke/--benchmark', theme: 'white' },
+            { title: 'dotnet-agents.yml', detail: 'Linux & Windows .NET 11.0.101 MAF 1.28.0 Coverlet 98%/95% + --smoke/--benchmark', theme: 'white' },
             { title: 'windows-aspire.yml', detail: 'Windows Server Aspire 17.0.0 HTTPS OTLP API + SQLite metrics', theme: 'white' },
             { title: 'Organization Ruleset 16162572', detail: 'CodeQL code scanning + secret scanning alert resolution', theme: 'amber' }
           ]
@@ -2115,7 +2115,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           columns: 2,
           items: [
             { title: 'reusable-replay-smoke.yml -> shadow-tests.yml', detail: 'Immutable 40-hex SHA workflow_call synthetic replay (persist-credentials: false; zero queue mutation)', theme: 'white' },
-            { title: 'copilot-setup-steps.yml + otel-sdk-lock-evidence.yml', detail: 'Pre-firewall Node 26.13.1 + .NET 10.0.404 setup for @copilot & @opentelemetry SRI audit (zero queue mutation)', theme: 'white' }
+            { title: 'copilot-setup-steps.yml + otel-sdk-lock-evidence.yml', detail: 'Pre-firewall Node 26.13.1 + .NET 11.0.101 setup for @copilot & @opentelemetry SRI audit (zero queue mutation)', theme: 'white' }
           ]
         }
       ],
@@ -2153,7 +2153,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
       steps: [
         { type: 'msg', from: 'PR', to: 'Cache', text: 'actions/cache/restore ONLY (read-only; never writes cache on PR)' },
         { type: 'msg', from: 'Cache', to: 'CI', style: 'dashed', text: 'Restore ~/.npm, NuGet & Aspire.Cli 17.0.0 on exact lockfile hash hit' },
-        { type: 'msg', from: 'CI', to: 'CI', text: 'Verify git rev-parse HEAD == EXPECTED_HEAD + Node 26.13.1 + .NET 10.0.404' },
+        { type: 'msg', from: 'CI', to: 'CI', text: 'Verify git rev-parse HEAD == EXPECTED_HEAD + Node 26.13.1 + .NET 11.0.101' },
         { type: 'msg', from: 'CI', to: 'PR', style: 'dashed', text: 'build-test + upload-coverage-javascript + windows-aspire-runtime green' },
         { type: 'msg', from: 'PR', to: 'MQ', text: 'Enqueue after independent exact-head review & 0 unresolved threads' },
         { type: 'msg', from: 'MQ', to: 'Cache', text: 'actions/cache/restore ONLY on merge_group (checks_requested)' },
@@ -2187,7 +2187,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
             },
             {
               title: 'Deterministic SHA-256 Cache Key',
-              detail: 'OS + Arch + Node 26.13.1 / .NET 10.0.404 / Aspire 17.0.0 + Exact Lockfile Hash',
+              detail: 'OS + Arch + Node 26.13.1 / .NET 11.0.101 / Aspire 17.0.0 + Exact Lockfile Hash',
               theme: 'teal'
             }
           ]
@@ -2242,17 +2242,17 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     id: 'local-dev-aspire-topology',
     sourceDoc: 'docs/local-development.md',
     kind: 'layered',
-    alt: 'Shipped local and hosted synthetic Aspire 17.0.0 topology showing apphost.cs orchestrating Node 26 synthetic-shadow and .NET 10 maf-specialist-shadow over authenticated loopback OTLP',
+    alt: 'Shipped local and hosted synthetic Aspire 17.0.0 topology showing apphost.cs orchestrating Node 26 synthetic-shadow and .NET 11 maf-specialist-shadow over authenticated loopback OTLP',
     spec: {
       title: 'Aspire 17.0.0 Local & Hosted Synthetic Topology',
       subtitle: 'Two explicit-start shadow resources exporting sanitized HTTP/protobuf OTLP strictly to numeric loopback',
-      desc: 'Topology diagram showing apphost.cs registering synthetic-shadow (Node 26.13.1) and maf-specialist-shadow (.NET 10.0.404 + MAF 1.28.0 GA) with WithExplicitStart(), keeping pure evaluators side-effect-free while exporting authenticated loopback OTLP to Aspire Dashboard and Run-mode SQLite.',
+      desc: 'Topology diagram showing apphost.cs registering synthetic-shadow (Node 26.13.1) and maf-specialist-shadow (.NET 11.0.101 + MAF 1.28.0 GA) with WithExplicitStart(), keeping pure evaluators side-effect-free while exporting authenticated loopback OTLP to Aspire Dashboard and Run-mode SQLite.',
       bands: [
         {
           columns: 1,
           items: [
             {
-              title: 'Aspire 17.0.0 AppHost (apphost.cs on .NET SDK 10.0.404)',
+              title: 'Aspire 17.0.0 AppHost (apphost.cs on .NET SDK 11.0.101)',
               detail: 'Registers both resources with WithExplicitStart() • zero Docker or external collector required',
               theme: 'blue'
             }
@@ -2269,7 +2269,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
               theme: 'teal'
             },
             {
-              title: 'maf-specialist-shadow (AddDotnetProject • .NET 10)',
+              title: 'maf-specialist-shadow (AddDotnetProject • .NET 11)',
               detail: 'MAF 1.28.0 Pregel supersteps + SHA-256 checkpoints wrapped by LocalOtlpBootstrap',
               theme: 'amber'
             }
@@ -2512,9 +2512,9 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     id: 'maf-specialist-supersteps',
     sourceDoc: 'docs/maf-inner-orchestration.md',
     kind: 'layered',
-    alt: 'Microsoft Agent Framework .NET 10 specialist Pregel superstep topology showing PlannerExecutor, CoderExecutor, parallel TestAndCoverage and SecurityAndReview fan-out, GateAggregator barrier, bounded repair bridge, and DecisionOutput',
+    alt: 'Microsoft Agent Framework .NET 11 specialist Pregel superstep topology showing PlannerExecutor, CoderExecutor, parallel TestAndCoverage and SecurityAndReview fan-out, GateAggregator barrier, bounded repair bridge, and DecisionOutput',
     spec: {
-      title: '.NET 10 MAF 1.28.0 GA • Specialist Pregel Superstep Topology (#14)',
+      title: '.NET 11 MAF 1.28.0 GA • Specialist Pregel Superstep Topology (#14)',
       subtitle: 'Parallel fan-out/fan-in verification with SHA-256 JSON checkpoints and bounded repair iterations (<=5)',
       desc: 'Pregel workflow graph in src/SoftwareFactory.Agents showing PlannerExecutor routing blocked contracts via BlockedOrderToDecisionExecutor to DecisionOutputExecutor or advancing !IsBlocked to CoderExecutor, parallel AddFanOutEdge to TestAndCoverageExecutor and SecurityAndReviewExecutor, AddFanInBarrierEdge at GateAggregatorExecutor, bounded RepairLoopBridgeExecutor looping back to CoderExecutor, and terminal DecisionOutputExecutor.',
       bands: [

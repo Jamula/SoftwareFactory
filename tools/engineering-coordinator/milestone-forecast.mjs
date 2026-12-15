@@ -211,8 +211,11 @@ const ACTUAL_ACCEPTANCE_KEYS = [
   'requiredChecksPassed',
   'verifiedIssueNumbers'
 ];
-const CAS_OPTIONS_REQUIRED_KEYS = ['expectedVersion'];
-const CAS_OPTIONS_OPTIONAL_KEYS = ['expectedChainHeadDigest', 'expectedRecordDigest'];
+const CAS_OPTIONS_REQUIRED_KEYS = [
+  'expectedVersion',
+  'expectedChainHeadDigest',
+  'expectedRecordDigest'
+];
 const REVISION_INPUT_REQUIRED_KEYS = ['recordedAtMs', 'headSha', 'writer', 'forecast', 'reasonCode'];
 const REVISION_INPUT_OPTIONAL_KEYS = ['scope'];
 const OUTCOME_INPUT_REQUIRED_KEYS = ['status', 'recordedAtMs', 'writer'];
@@ -408,6 +411,23 @@ function validateWriter(writer) {
     return {ok: false, reason: 'UNTRUSTED_WRITER'};
   }
   return {ok: true, writer: deepFreeze(writer)};
+}
+
+function writerProvenanceAdvances(previousWriter, nextWriter) {
+  return nextWriter.workflowRunId > previousWriter.workflowRunId ||
+    (nextWriter.workflowRunId === previousWriter.workflowRunId &&
+      nextWriter.runAttempt > previousWriter.runAttempt);
+}
+
+function latestTransitionWriter(record) {
+  if (record.recordVersion === 0) return record.writer;
+  for (const revision of record.revisions) {
+    if (revision.casVersion === record.recordVersion) return revision.writer;
+  }
+  for (const entry of record.outcomeHistory) {
+    if (entry.casVersion === record.recordVersion) return entry.outcome.writer;
+  }
+  return null;
 }
 
 function validateForecastSnapshot(snapshot, maxTimestampMs) {
@@ -609,21 +629,19 @@ function orderedTransitionDigests(record) {
 }
 
 function validateCasOptions(options, record) {
-  if (!exactRecord(options, CAS_OPTIONS_REQUIRED_KEYS, CAS_OPTIONS_OPTIONAL_KEYS) ||
+  if (!exactRecord(options, CAS_OPTIONS_REQUIRED_KEYS) ||
       !nonnegInt(options.expectedVersion) ||
-      (hasOwnData(options, 'expectedChainHeadDigest') && !hex64(options.expectedChainHeadDigest)) ||
-      (hasOwnData(options, 'expectedRecordDigest') && !hex64(options.expectedRecordDigest))) {
+      !hex64(options.expectedChainHeadDigest) ||
+      !hex64(options.expectedRecordDigest)) {
     return {ok: false, reason: 'INVALID_CAS_OPTIONS'};
   }
   if (options.expectedVersion !== record.recordVersion) {
     return {ok: false, reason: 'STALE_WRITE_CONFLICT'};
   }
-  if (hasOwnData(options, 'expectedChainHeadDigest') &&
-      options.expectedChainHeadDigest !== record.chainHeadDigest) {
+  if (options.expectedChainHeadDigest !== record.chainHeadDigest) {
     return {ok: false, reason: 'REVISION_CONFLICT'};
   }
-  if (hasOwnData(options, 'expectedRecordDigest') &&
-      options.expectedRecordDigest !== record.recordDigest) {
+  if (options.expectedRecordDigest !== record.recordDigest) {
     return {ok: false, reason: 'REVISION_CONFLICT'};
   }
   return {ok: true};
@@ -770,6 +788,7 @@ function invalidVerifyResult(reason) {
     recordVersion: null,
     scopeVersion: null,
     scopeChangedSinceBaseline: null,
+    writerProvenanceConsistent: false,
     hasVerifiedAcceptance: false,
     baselineDigest: null,
     chainHeadDigest: null,
@@ -832,6 +851,7 @@ export function verifyMilestoneForecastRecord(record) {
   let prevScopeDigest = record.baselineScopeDigest;
   let prevScopeVersion = 1;
   let activeHeadSha = record.baselineHeadSha;
+  let activeWriter = record.writer;
   let activeScopeIssues = baselineScopeCheck.normalizedScope.issueNumbers;
   let forecastActivityMs = Math.max(record.createdAtMs, record.originalForecast.forecastedAtMs);
   let terminalReached = false;
@@ -865,6 +885,9 @@ export function verifyMilestoneForecastRecord(record) {
       }
       const revWriter = validateWriter(entry.writer);
       if (!revWriter.ok) return invalidVerifyResult('TAMPERED_HISTORY');
+      if (!writerProvenanceAdvances(activeWriter, revWriter.writer)) {
+        return invalidVerifyResult('WRITER_PROVENANCE_REGRESSION');
+      }
       const revForecast = validateForecastSnapshot(entry.forecast, entry.recordedAtMs);
       if (!revForecast.ok) return invalidVerifyResult('TAMPERED_HISTORY');
       const revScope = computeScopeDigest(entry.scope);
@@ -884,6 +907,7 @@ export function verifyMilestoneForecastRecord(record) {
       prevScopeDigest = entry.scopeDigest;
       prevScopeVersion = entry.scopeVersion;
       activeHeadSha = entry.headSha;
+      activeWriter = revWriter.writer;
       activeScopeIssues = revScope.normalizedScope.issueNumbers;
       forecastActivityMs = Math.max(forecastActivityMs, entry.recordedAtMs, entry.forecast.forecastedAtMs);
       revIdx += 1;
@@ -905,6 +929,9 @@ export function verifyMilestoneForecastRecord(record) {
         forecastActivityMs
       );
       if (!outCheck.ok) return invalidVerifyResult(outCheck.reason);
+      if (!writerProvenanceAdvances(activeWriter, entry.outcome.writer)) {
+        return invalidVerifyResult('WRITER_PROVENANCE_REGRESSION');
+      }
       const expectedOutcomeHeadSha = entry.outcome.actualAcceptance
         ? entry.outcome.actualAcceptance.exactHeadSha
         : activeHeadSha;
@@ -919,6 +946,7 @@ export function verifyMilestoneForecastRecord(record) {
       prevDigest = entry.entryDigest;
       prevTimestamp = entry.recordedAtMs;
       activeHeadSha = entry.headSha;
+      activeWriter = entry.outcome.writer;
       if (isTerminalOutcomeStatus(entry.outcome.status)) {
         terminalReached = true;
       }
@@ -973,6 +1001,7 @@ export function verifyMilestoneForecastRecord(record) {
     recordVersion: record.recordVersion,
     scopeVersion: record.scopeVersion,
     scopeChangedSinceBaseline: record.scopeDigest !== record.baselineScopeDigest || record.scopeVersion > 1,
+    writerProvenanceConsistent: true,
     hasVerifiedAcceptance: record.outcome.status === 'accepted',
     baselineDigest: record.baselineDigest,
     chainHeadDigest: record.chainHeadDigest,
@@ -1005,6 +1034,10 @@ export function appendForecastRevision(record, revision, options) {
 
   const writerCheck = validateWriter(revision.writer);
   if (!writerCheck.ok) return invalidRecordResult(writerCheck.reason);
+  const previousWriter = latestTransitionWriter(record);
+  if (previousWriter === null || !writerProvenanceAdvances(previousWriter, writerCheck.writer)) {
+    return invalidRecordResult('WRITER_PROVENANCE_REGRESSION');
+  }
 
   const forecastCheck = validateForecastSnapshot(revision.forecast, revision.recordedAtMs);
   if (!forecastCheck.ok) return invalidRecordResult(forecastCheck.reason);
@@ -1100,6 +1133,10 @@ export function recordMilestoneOutcome(record, outcome, options) {
 
   const writerCheck = validateWriter(outcome.writer);
   if (!writerCheck.ok) return invalidRecordResult(writerCheck.reason);
+  const previousWriter = latestTransitionWriter(record);
+  if (previousWriter === null || !writerProvenanceAdvances(previousWriter, writerCheck.writer)) {
+    return invalidRecordResult('WRITER_PROVENANCE_REGRESSION');
+  }
 
   const nextRecordVersion = record.recordVersion + 1;
   const normalizedOutcome = {
@@ -1270,14 +1307,7 @@ export function reconcileMilestoneForecastHistory(baseRecord, incomingRecord) {
 }
 
 function persistenceSnapshotWriter(record) {
-  if (record.recordVersion === 0) return record.writer;
-  for (const revision of record.revisions) {
-    if (revision.casVersion === record.recordVersion) return revision.writer;
-  }
-  for (const entry of record.outcomeHistory) {
-    if (entry.casVersion === record.recordVersion) return entry.outcome.writer;
-  }
-  return null;
+  return latestTransitionWriter(record);
 }
 
 function invalidPersistenceProofResult(reason) {
@@ -1287,6 +1317,7 @@ function invalidPersistenceProofResult(reason) {
     readOnly: true,
     liveMutation: false,
     digestAuthenticatesWriter: false,
+    writerProvenanceConsistent: false,
     proofStatus: 'OFFLINE_REPLAY_ONLY',
     hostedPersistenceVerified: false,
     durableWriterAuthenticationVerified: false,
@@ -1303,7 +1334,7 @@ export function verifyMilestoneForecastPersistenceProof(input) {
       !denseArray(input.acceptedSnapshots, 16) ||
       input.acceptedSnapshots.length < 2 ||
       !denseArray(input.rejectedSnapshots, 16) ||
-      input.rejectedSnapshots.length < 4) {
+      input.rejectedSnapshots.length < 5) {
     return invalidPersistenceProofResult('INVALID_PERSISTENCE_PROOF_INPUT');
   }
 
@@ -1351,7 +1382,14 @@ export function verifyMilestoneForecastPersistenceProof(input) {
       recordVersion: snapshot.record.recordVersion,
       baselineDigest: snapshot.record.baselineDigest,
       chainHeadDigest: snapshot.record.chainHeadDigest,
-      recordDigest: snapshot.record.recordDigest
+      recordDigest: snapshot.record.recordDigest,
+      writerProvenance: Object.freeze({
+        source: writer.source,
+        workflowRunId: writer.workflowRunId,
+        runAttempt: writer.runAttempt,
+        actorType: writer.actorType,
+        authenticated: false
+      })
     }));
     previousSnapshot = snapshot;
   }
@@ -1361,6 +1399,7 @@ export function verifyMilestoneForecastPersistenceProof(input) {
     staleWriteRejected: false,
     conflictingForkRejected: false,
     tamperedRecordRejected: false,
+    writerProvenanceRegressionRejected: false,
     repositoryIsolationRejected: false
   };
   for (const rejection of input.rejectedSnapshots) {
@@ -1379,6 +1418,9 @@ export function verifyMilestoneForecastPersistenceProof(input) {
       evidence.conflictingForkRejected = true;
     }
     if (result.reason.startsWith('TAMPERED_')) evidence.tamperedRecordRejected = true;
+    if (result.reason === 'WRITER_PROVENANCE_REGRESSION') {
+      evidence.writerProvenanceRegressionRejected = true;
+    }
     if (result.reason === 'IDENTITY_MISMATCH' &&
         rejection.record.repositoryId !== input.repositoryId) {
       evidence.repositoryIsolationRejected = true;
@@ -1392,6 +1434,7 @@ export function verifyMilestoneForecastPersistenceProof(input) {
   if (!evidence.staleWriteRejected ||
       !evidence.conflictingForkRejected ||
       !evidence.tamperedRecordRejected ||
+      !evidence.writerProvenanceRegressionRejected ||
       !evidence.repositoryIsolationRejected) {
     return invalidPersistenceProofResult('INCOMPLETE_PERSISTENCE_PROOF_EVIDENCE');
   }
@@ -1413,6 +1456,7 @@ export function verifyMilestoneForecastPersistenceProof(input) {
     readOnly: true,
     liveMutation: false,
     digestAuthenticatesWriter: false,
+    writerProvenanceConsistent: true,
     proofStatus: 'OFFLINE_REPLAY_ONLY',
     hostedPersistenceVerified: false,
     durableWriterAuthenticationVerified: false,
@@ -1514,6 +1558,7 @@ export function evaluateForwardMilestoneForecast(input) {
   }
 
   const seenOutcomeMilestones = new Set();
+  const seenOutcomeEvidenceDigests = new Set();
   const usableOutcomes = [];
   const excludedOutcomes = [];
   let excludedUnverifiedCount = 0;
@@ -1562,6 +1607,18 @@ export function evaluateForwardMilestoneForecast(input) {
       });
     }
     seenOutcomeMilestones.add(outcome.milestoneId);
+    if (seenOutcomeEvidenceDigests.has(outcome.evidenceDigest)) {
+      return forwardResult({
+        valid: false,
+        status: 'unknown',
+        calibrationStatus: 'unknown',
+        reason: 'DUPLICATE_COMPARABLE_EVIDENCE',
+        projectedAcceptanceMs: null,
+        comparableOutcomeCount: 0,
+        basisDigest: null
+      });
+    }
+    seenOutcomeEvidenceDigests.add(outcome.evidenceDigest);
 
     if (outcome.verifiedAccepted !== true || outcome.closedOnly === true) {
       excludedUnverifiedCount += 1;
@@ -1611,6 +1668,16 @@ export function evaluateForwardMilestoneForecast(input) {
     comparableOutcomeCount: usableOutcomes.length,
     excludedUnverifiedCount,
     excludedScopeChangedCount,
+    comparableEvidenceDigests: Object.freeze(
+      [...usableOutcomes]
+        .sort((a, b) => a.milestoneId - b.milestoneId)
+        .map(item => item.evidenceDigest)
+    ),
+    excludedEvidenceDigests: Object.freeze(
+      [...excludedOutcomes]
+        .sort((a, b) => a.milestoneId - b.milestoneId)
+        .map(item => item.evidenceDigest)
+    ),
     minimumSamplesForExploratoryProjection: MIN_CALIBRATED_OUTCOMES,
     scopeDigest: scopeCheck.scopeDigest,
     basisDigest

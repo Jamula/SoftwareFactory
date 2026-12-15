@@ -85,7 +85,7 @@ function buildValidObservation(overrides = {}) {
     platform: 'linux',
     arch: 'x64',
     nodeVersion: 'v26.13.1',
-    dotnetSdkVersion: '10.0.404',
+    dotnetSdkVersion: '11.0.101',
     aspireCliVersion: '17.0.0',
     operationalOrchestratorMode: false,
     osRootTrustStoreModified: false,
@@ -104,7 +104,7 @@ test('exported workstation preflight constants are frozen and match pinned repos
   assert.ok(Object.isFrozen(PINNED_WORKSTATION_TOOLCHAIN));
   assert.deepEqual(PINNED_WORKSTATION_TOOLCHAIN, {
     nodeVersion: 'v26.13.1',
-    dotnetSdkVersion: '10.0.404',
+    dotnetSdkVersion: '11.0.101',
     aspireCliVersion: '17.0.0'
   });
   assert.deepEqual(SUPPORTED_WORKSTATION_PLATFORMS, ['windows-11', 'macos', 'linux', 'wsl2']);
@@ -418,7 +418,7 @@ test('rejects operational orchestrator, authoritative lease store, worker host, 
   assert.equal(paid.reason, 'INCREMENTAL_SPEND_FORBIDDEN');
 });
 
-test('enforces pinned Node v26.13.1, .NET SDK 10.0.404, Aspire CLI 17.0.0, and supported OS/arch', () => {
+test('enforces pinned Node v26.13.1, .NET SDK 11.0.101, Aspire CLI 17.0.0, and supported OS/arch', () => {
   for (const unsupportedPlatformCase of [
     { platform: 'windows-10' },
     { platform: 'win32' },
@@ -459,7 +459,7 @@ test('enforces pinned Node v26.13.1, .NET SDK 10.0.404, Aspire CLI 17.0.0, and s
       'NODE_VERSION_MISMATCH'
     );
   }
-  for (const badDotnet of ['v10.0.404', '10.0.403', '9.0.100', '']) {
+  for (const badDotnet of ['v11.0.101', '10.0.403', '9.0.100', '']) {
     assert.equal(
       evaluateWorkstationCompatibilityPreflight(buildValidObservation({ dotnetSdkVersion: badDotnet })).reason,
       'DOTNET_SDK_VERSION_MISMATCH'
@@ -848,7 +848,7 @@ test('rejects and strips private workstation identifiers, tokens, MACs, and non-
   assert.equal(stripPrivateWorkstationIdentifiers('bad\u0007text'), null);
 
   const clean = stripPrivateWorkstationIdentifiers(
-    'Node v26.13.1 .NET 10.0.404 Aspire 17.0.0 loopback 127.0.0.1 [::1] ::1. :foo 10:05:12 999.999.999.999 [dead:beef] host@domain.123 -----BEGIN CERTIFICATE-----'
+    'Node v26.13.1 .NET 11.0.101 Aspire 17.0.0 loopback 127.0.0.1 [::1] ::1. :foo 10:05:12 999.999.999.999 [dead:beef] host@domain.123 -----BEGIN CERTIFICATE-----'
   );
   assert.equal(clean.containsPrivateData, false);
   assert.deepEqual(clean.strippedCategories, []);
@@ -965,7 +965,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
         platform: 'linux',
         kernelRelease: '6.8.0-generic',
         nodeVersion: 'v26.13.1',
-        execVersion: () => '10.0.404'
+        execVersion: () => '11.0.101'
       }).pemCa.readable,
       false
     );
@@ -996,7 +996,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
       arch: 'x64',
       nodeVersion: 'v26.13.1',
       kernelRelease: '6.8.0-generic',
-      execVersion: bin => (bin === 'dotnet' ? '10.0.404' : '17.0.0'),
+      execVersion: bin => (bin === 'dotnet' ? '11.0.101' : '17.0.0'),
       resolvePath: p =>
         p === '/tmp/ca-alias/ca-certificates.crt' ? '/etc/ssl/certs/ca-certificates.crt' : realNestedPem
     });
@@ -1103,7 +1103,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
         platform: 'linux',
         kernelRelease: '4.4.0-19041-Microsoft',
         nodeVersion: 'v26.13.1',
-        execVersion: () => '10.0.404'
+        execVersion: () => '11.0.101'
       }).platform,
       'unsupported'
     );
@@ -1113,7 +1113,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
         platform: 'win32',
         kernelRelease: '10.0.19045',
         nodeVersion: 'v26.13.1',
-        execVersion: () => '10.0.404'
+        execVersion: () => '11.0.101'
       }).platform,
       'unsupported'
     );
@@ -1122,7 +1122,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
       platform: 'win32',
       kernelRelease: '10.0.22631',
       nodeVersion: 'v26.13.1',
-      execVersion: () => '10.0.404'
+      execVersion: () => '11.0.101'
     });
     assert.equal(win11Collected.platform, 'windows-11');
     assert.equal(win11Collected.env.NODE_EXTRA_CA_CERTS, validPemPath);
@@ -1133,7 +1133,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
         platform: 'win32',
         kernelRelease: '10.0.22631',
         nodeVersion: 'v26.13.1',
-        execVersion: () => '10.0.404'
+        execVersion: () => '11.0.101'
       }),
       { invalidOptions: true }
     );
@@ -1170,7 +1170,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
       arch: 'x64',
       nodeVersion: 'v26.13.1',
       kernelRelease: '6.8.0-generic',
-      execVersion: bin => (bin === 'dotnet' ? '10.0.404' : '17.0.0+abc1234'),
+      execVersion: bin => (bin === 'dotnet' ? '11.0.101' : '17.0.0+abc1234'),
       resolvePath: p => p,
       inspectCa: p => (p === simulatedPosixPemPath ? inspected : inspectPemCaFile(''))
     });
@@ -1234,7 +1234,7 @@ test('inspectPemCaFile, collectWorkstationPreflightObservation, and CLI remain r
           platform: 'win32',
           kernelRelease: '10.0.22631',
           nodeVersion: 'v26.13.1',
-          execVersion: () => '10.0.404',
+          execVersion: () => '11.0.101',
           resolvePath: () => { fsSyscallCount++; return ''; },
           inspectCa: p => inspectPemCaFile(p, forbidFsDeps)
         }).pemCa.readable,

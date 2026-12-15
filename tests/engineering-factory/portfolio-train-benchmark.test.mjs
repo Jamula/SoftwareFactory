@@ -890,7 +890,7 @@ const nodeBaselineProfile = () => ({
 
 const dotnetMafCandidateProfile = () => ({
   runtime: PINNED_DOTNET_MAF_RUNTIME,
-  dotnetSdkVersion: '10.0.404',
+  dotnetSdkVersion: '11.0.101',
   mafWorkflowsVersion: '1.28.0',
   pregelSuperstepsVerified: true,
   checkpointResumeVerified: true,
@@ -1017,12 +1017,12 @@ test('records Node 26.13.1 baseline across 12/50/100 logical lanes and marks unm
   );
 });
 
-test('approves single-runtime .NET 10 MAF 1.28.0 consolidation only when CI-inclusive logical lanes and verified 2x-25x cohorts pass', () => {
+test('approves single-runtime .NET 11 MAF 1.28.0 consolidation only when CI-inclusive logical lanes and verified 2x-25x cohorts pass', () => {
   const tenX = evaluateDotnetConsolidationBenchmark(benchmarkInput());
   assert.equal(tenX.valid, true);
   assert.equal(tenX.consolidationEligible, true);
-  assert.equal(tenX.recommendation, 'dotnet-10-consolidation-eligible');
-  assert.equal(tenX.reason, 'DOTNET_10_CONSOLIDATION_ELIGIBLE');
+  assert.equal(tenX.recommendation, 'dotnet-11-consolidation-eligible');
+  assert.equal(tenX.reason, 'DOTNET_11_CONSOLIDATION_ELIGIBLE');
   // .NET CI overhead = 2500 + 3000 + 2500 = 8000ms -> tiers = [10000, 14000, 20000], suite net = 20000 + 8000 = 28000ms vs 70000ms (60% net gain!)
   assert.equal(tenX.netGainPercent, 60);
   assert.deepEqual(tenX.tierComparisons.map(t => t.logicalLanes), [12, 50, 100]);
@@ -1085,6 +1085,31 @@ test('approves single-runtime .NET 10 MAF 1.28.0 consolidation only when CI-incl
   assert.equal(familyTreeCohorts.cohorts.highestCheckpoint, '2x');
 });
 
+test('replays the exact historical .NET 10 benchmark but never marks it .NET 11 consolidation eligible', () => {
+  const historicalWorkload = '1371a40aa7958fdd9dfe1dbe549952f62adeeae8';
+  const cohorts = verifiedCohorts(50, 'verified');
+  const replay = evaluateDotnetConsolidationBenchmark(benchmarkInput({
+    workload: historicalWorkload,
+    nodeBaseline: {...nodeBaselineProfile(), workload: historicalWorkload},
+    dotnetMafCandidate: {
+      ...dotnetMafCandidateProfile(),
+      runtime: 'dotnet-10-maf-1.28.0',
+      dotnetSdkVersion: '10.0.404',
+      workload: historicalWorkload
+    },
+    cohorts: {
+      ...cohorts,
+      baseline: {...cohorts.baseline, workload: historicalWorkload},
+      candidate: {...cohorts.candidate, workload: historicalWorkload}
+    }
+  }));
+  assert.equal(replay.valid, true);
+  assert.equal(replay.comparable, true);
+  assert.equal(replay.consolidationEligible, false);
+  assert.equal(replay.recommendation, 'retain-node-authoritative');
+  assert.equal(replay.reason, 'DOTNET_11_EVIDENCE_REQUIRED');
+});
+
 test('retains Node as authoritative on CI overhead regressions, unmeasured/synthetic cohorts, legacy deps, safety, review or version failures', () => {
   // Concurrent agent authorization claim on logical-lane benchmark is rejected immediately
   const badAuthTier = evaluateDotnetConsolidationBenchmark(benchmarkInput({
@@ -1128,7 +1153,7 @@ test('retains Node as authoritative on CI overhead regressions, unmeasured/synth
   // Unsupported .NET / MAF versions and excluded legacy packages
   for (const verPatch of [
     {dotnetSdkVersion: '9.0.300'},
-    {dotnetSdkVersion: '10.0.404-rc.1'},
+    {dotnetSdkVersion: '11.0.101-rc.1'},
     {mafWorkflowsVersion: '1.27.9'},
     {mafWorkflowsVersion: '1.28.0-preview.1'}
   ]) {
@@ -1443,7 +1468,7 @@ test('verifies committed m02-04-maf-throughput-cohort.json receipt across Waves 
   assert.equal(receipt.provenance.futureGhAwCronOutcomesCompleted, 0);
   assert.equal(receipt.provenance.incrementalSpendUsd, 0);
 
-  // Verify .NET 10.0.404 MAF 1.28.0 --smoke and --benchmark receipts
+  // Verify the historical .NET 10.0.404 MAF 1.28.0 --smoke and --benchmark receipts.
   assert.equal(receipt.dotnetMafCliReceipts.dotnetSdkVersion, '10.0.404');
   assert.equal(receipt.dotnetMafCliReceipts.smokeOutput.version, '1.28.0');
   assert.equal(receipt.dotnetMafCliReceipts.smokeOutput.superstepsCompleted, 9);
@@ -1749,7 +1774,7 @@ test('evaluates shared 5-outcome M02 cohort completion, composition requirements
   assert.equal(eligible.runtimePosture, 'dual-runtime-retain-node-authoritative');
   assert.equal(
     evaluateSharedFiveOutcomeM02Cohort(makeSharedCohortInput({benchmarkInput: benchmarkInput()})).runtimePosture,
-    'dotnet-10-single-runtime-consolidation-eligible'
+    'dotnet-11-single-runtime-consolidation-eligible'
   );
   assert.equal(eligible.m01AnchorTargetOutcomes, SHARED_M01_ANCHOR_TARGET_OUTCOMES);
   assert.equal(eligible.unattendedCohortSummary.acceptedCount, 5);
@@ -2563,7 +2588,7 @@ test('evaluates streamlined M02 cohort readout, consumer policies, partial outco
   assert.equal(singleRuntimeEligible.streamlinedM02CohortVerified, true);
   assert.equal(singleRuntimeEligible.issue16ExitReady, true);
   assert.equal(singleRuntimeEligible.keepIssue16Open, false);
-  assert.equal(singleRuntimeEligible.runtimePosture, 'dotnet-10-single-runtime-consolidation-eligible');
+  assert.equal(singleRuntimeEligible.runtimePosture, 'dotnet-11-single-runtime-consolidation-eligible');
 
   // Spellbook (97/90), FamilyTree (95/90), and FamilyHub (100/100) consumer policies evaluate cleanly
   const sbReadout = evaluateStreamlinedM02CohortReadout(makeStreamlinedInput({

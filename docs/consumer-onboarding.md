@@ -140,3 +140,5 @@ node --test \
 ```
 
 Actual check names, app IDs, repository IDs and permissions must be obtained by the owner from live repository settings after M01 (#10) acceptance and separate scoped authorization, never copied from fictional examples in `tools/engineering-factory/example-policies.json`. No adoption is currently activated. See [adoption contract](consumer-adoption-contract.md) and [workflow guide](workflows.md).
+
+The issue `#197` connector's local `stdio` and loopback HTTP readiness is separate from consumer access to an external endpoint. `remoteHostingAccepted` remains `false`; onboarding does not authorize hosting, credential provisioning, live provider reads, or cross-repository telemetry. Consumer cloud access requires the separately recorded owner decisions in [the MCP hosting boundary](mcp-multi-agent-connector.md#5-implemented-local-proof-vs-owner-gated-live-proof).

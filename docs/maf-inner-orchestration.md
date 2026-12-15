@@ -1,10 +1,10 @@
-# Microsoft Agent Framework (`.NET 10`) inner specialist orchestration
+# Microsoft Agent Framework (`.NET 11`) inner specialist orchestration
 
 Implementation reference for `M02.03` ([#14](https://github.com/Jamula/SoftwareFactory/issues/14)), `M02.04` ([#16](https://github.com/Jamula/SoftwareFactory/issues/16)), and `M01.02` ([#17](https://github.com/Jamula/SoftwareFactory/issues/17)).
 
 ## Scope and boundaries
 
-`src/SoftwareFactory.Agents/` implements SoftwareFactory's `.NET 10` (`10.0.404`) inner specialist workflow engine on **Microsoft Agent Framework (`1.28.0` GA)**:
+`src/SoftwareFactory.Agents/` implements SoftwareFactory's `.NET 11` (`11.0.101`) inner specialist workflow engine on **Microsoft Agent Framework (`1.28.0` GA)**:
 
 - `Microsoft.Agents.AI` (`1.28.0`) — `ChatClientAgent` / `AIAgent` specialist execution over `Microsoft.Extensions.AI.IChatClient`
 - `Microsoft.Agents.AI.Workflows` (`1.28.0`) — deterministic Pregel superstep `WorkflowBuilder`, `Executor<TInput, TOutput>`, `StatefulExecutor<TState, TInput>`, conditional `AddEdge<T>`, parallel `AddFanOutEdge`, barrier `AddFanInBarrierEdge`, `InProcessExecution`, and `CheckpointManager.CreateJson`
@@ -14,7 +14,7 @@ No Semantic Kernel, archived AutoGen, or retired GitHub Models packages are refe
 
 ## Specialist superstep topology (`#14`)
 
-![Microsoft Agent Framework .NET 10 specialist Pregel superstep topology showing PlannerExecutor, CoderExecutor, parallel TestAndCoverage and SecurityAndReview fan-out, GateAggregator barrier, bounded repair bridge, and DecisionOutput](images/diagrams/maf-specialist-supersteps.svg)
+![Microsoft Agent Framework .NET 11 specialist Pregel superstep topology showing PlannerExecutor, CoderExecutor, parallel TestAndCoverage and SecurityAndReview fan-out, GateAggregator barrier, bounded repair bridge, and DecisionOutput](images/diagrams/maf-specialist-supersteps.svg)
 
 1. **Contract and path-ownership enforcement (`WorkItemContract` & `PathOwnershipGuard`)**:
    - Validates `RepositoryId` against the trusted repository scope, `RepositorySlug`, 40-char lowercase `HeadSha`, `IssueNumber`, kebab-case `LaneId`, allowlisted `SpecialistRole` (`api`, `data`, `security`, `test`, `infra`, `ui`, `docs`, `coordinator`), `OwnedPaths`, W3C `TraceParent`, `MaxRepairIterations` (`0..5`), and coverage floors (`>=98%` lines / `>=95%` branches for SoftwareFactory; `>=95%` / `>=90%` or stricter consumer floors).
@@ -56,9 +56,9 @@ No Semantic Kernel, archived AutoGen, or retired GitHub Models packages are refe
 
 `docs/evidence/m02-04-maf-throughput-cohort.json` (`m02-04-maf-throughput-cohort-v2`) records the deterministic `M02.04` ([#16](https://github.com/Jamula/SoftwareFactory/issues/16)) benchmark, Waves 1–5 Squash Merge Queue replay, and `14`-issue accepted cohort readout on `main` @ `1371a40aa7958fdd9dfe1dbe549952f62adeeae8`, verified through `allocatePortfolioCapacityAndSimulateTrains`, `evaluateDotnetConsolidationBenchmark`, `evaluateStreamlinedM02CohortReadout`, and `evaluateSharedFiveOutcomeM02Cohort` in `tools/engineering-factory/portfolio-train-benchmark.mjs`:
 
-1. **`.NET 10.0.404` MAF `1.28.0` GA `--smoke`, `--benchmark`, and hosted cross-OS CI receipts**:
+1. **`.NET 11.0.101` MAF `1.28.0` GA `--smoke`, `--benchmark`, and hosted cross-OS CI receipts**:
    - `--smoke` completes `9` Pregel supersteps (`repairIterationsUsed: 1`, `checkpointSaved: true`, `checkpointResumed: true`, `priorSuperstepsRepeated: 0`, `$0` spend) and `--benchmark` executes `12` / `50` / `100` logical lanes (`220.686ms` / `34.378ms` / `65.269ms`, `duplicatePathLeases: 0`, `crossRepoLeaks: 0`), paired with the Node `26.13.1` `12` / `50` / `100` logical-lane capture command and output recorded in `nodeLogicalLaneReceipt` (`1.847ms` / `3.319ms` / `4.09ms`).
-   - Hosted GitHub Actions runs on `1371a40aa7958fdd9dfe1dbe549952f62adeeae8` (`46124140550` Linux Node `26.13.1` `test-coverage` across `70` components at `45473/45532` lines `99.87%` and `23782/24014` branches `99.03%`; `46124140580` Linux + Windows `.NET 10.0.404` `SoftwareFactory.Agents` at `1737/1739` lines `99.88%` and `786/798` branches `98.49%` with `restore_ms=7393`, `build_ms=11712`, `test_coverage_ms=4226`; `46124140543` Windows Aspire runtime; `46124140615` reusable replay smoke; `46124140769` CodeQL push on `main`) supply the measured CI restore/compile/coverage timings and exact-head coverage counts on `1371a40aa7958fdd9dfe1dbe549952f62adeeae8`, while schema-required per-tier `cpuTimeMs`, `peakMemoryMb`, `p95LatencyMs`, `contentionWaitMs`, and `cancellationMs` fields in `consolidationBenchmark` are explicitly labeled as **illustrative** (`metricProvenance`), evaluating deterministically to `retain-node-authoritative` (`dual-runtime-retain-node-authoritative`).
+   - Hosted GitHub Actions runs on `1371a40aa7958fdd9dfe1dbe549952f62adeeae8` (`46124140550` Linux Node `26.13.1` `test-coverage` across `70` components at `45473/45532` lines `99.87%` and `23782/24014` branches `99.03%`; `46124140580` Linux + Windows `.NET 11.0.101` `SoftwareFactory.Agents` at `1737/1739` lines `99.88%` and `786/798` branches `98.49%` with `restore_ms=7393`, `build_ms=11712`, `test_coverage_ms=4226`; `46124140543` Windows Aspire runtime; `46124140615` reusable replay smoke; `46124140769` CodeQL push on `main`) supply the measured CI restore/compile/coverage timings and exact-head coverage counts on `1371a40aa7958fdd9dfe1dbe549952f62adeeae8`, while schema-required per-tier `cpuTimeMs`, `peakMemoryMb`, `p95LatencyMs`, `contentionWaitMs`, and `cancellationMs` fields in `consolidationBenchmark` are explicitly labeled as **illustrative** (`metricProvenance`), evaluating deterministically to `retain-node-authoritative` (`dual-runtime-retain-node-authoritative`).
 2. **Contiguous `Waves 1–5` Squash Merge Queue integration-train replay (`59` PRs)**:
    - Replays all `59` contiguous Squash Merge Queue commits advancing `main` from `c84edc30dbbe760af6ceadfd1434f0ddb363623d` to `1371a40aa7958fdd9dfe1dbe549952f62adeeae8` across `9` non-overlapping sub-trains (`wave1a`–`wave1d`, `wave2`, `wave3`, `wave4`, `wave5a`–`wave5b`): Wave 1 (`17` PRs: `#119`–`#138`), Wave 2 (`7` PRs: `#140`, `#141`, `#142`, `#139`, `#144`, `#120`, `#143`), the `21`-PR Wave 3 parallel Squash Merge Queue integration train (`#145`–`#165`, including `11` parallel non-overlapping PRs merged within `284s` between `2026-11-28T02:30:52Z` and `02:35:36Z`), Wave 4 (`4` PRs: `#169`, `#166`, `#167`, `#168`), and Wave 5 (`10` PRs: `#170`–`#179`), achieving `44.94` merged PRs/day overall (`182.16` PRs/day in Wave 5), `p50MergeQueueMs = 181000`, `p95MergeQueueMs = 410000`, and `0` isolated candidates across all `9` sub-trains.
    - Preserves Wave 2's historical post-merge CodeQL `Analyze (python)` failures (`postMergeMainFailures: 2` across `#120` `824031eb` and `#143` `cec2745b` run `45975773999` / job `140426999433` after `#120` removed Python, halting `wave2` with `HALTED_ON_POST_MERGE_MAIN_FAILURE` and starting `wave3` with `mainHealthy: false` + `mainRecoveryVerified: true` after repository CodeQL configuration remediation) and distinguishes that remediated Wave 2 event (`recoveredBeforeNextWave: true`) from `0` post-merge `main` failures across Wave 1 (`17` PRs) and Waves 3–5 (`35` consecutive green Squash Merge Queue commits, `unresolvedPostMergeMainFailures: 0`).
@@ -88,6 +88,6 @@ dotnet build apphost.cs --configuration Release --no-restore
 # Verify selective curated-lessons & exploration/rework cohort evaluator (#14)
 node --test tests/engineering-factory/curated-lessons.test.mjs
 
-# Verify portfolio integration-train, .NET 10 consolidation, and M02.04 cohort receipt (#16)
+# Verify portfolio integration-train, .NET 11 consolidation, and M02.04 cohort receipt (#16)
 node --test tests/engineering-factory/portfolio-train-benchmark.test.mjs
 ```

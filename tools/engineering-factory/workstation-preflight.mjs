@@ -11,7 +11,7 @@ import { types } from 'node:util';
 
 export const PINNED_WORKSTATION_TOOLCHAIN = Object.freeze({
   nodeVersion: 'v26.13.1',
-  dotnetSdkVersion: '10.0.404',
+  dotnetSdkVersion: '11.0.101',
   aspireCliVersion: '17.0.0'
 });
 

@@ -1508,10 +1508,10 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     assert.deepEqual(JSON.parse(staleReplay.stdout), {
       action: 'SKIP',
       number: 180,
-      reason: 'FORMAL_HUMAN_APPROVAL_REQUIRED'
+      reason: 'INDEPENDENT_REVIEW_REQUIRED'
     });
 
-    // 2. Write job rejects dismissed exact-head Copilot review, and preserves active actionable Copilot summary across DISMISSED
+    // 2. Write job accepts exact-head Copilot review for an unprotected path despite a later dismissed owner review
     const dismissedReplay = runApplyReplay(
       {
         author: {__typename: 'Bot', login: 'copilot-swe-agent'},
@@ -1544,12 +1544,8 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       },
       ['tools/engineering-factory/curated-lessons.mjs']
     );
-    assert.equal(dismissedReplay.enqueueCalls.length, 0);
-    assert.deepEqual(JSON.parse(dismissedReplay.stdout), {
-      action: 'SKIP',
-      number: 180,
-      reason: 'FORMAL_HUMAN_APPROVAL_REQUIRED'
-    });
+    assert.equal(dismissedReplay.enqueueCalls.length, 1);
+    assert.equal(dismissedReplay.stdout, '');
 
     const actionableThenDismissedReplay = runApplyReplay(
       {
@@ -1872,7 +1868,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
     assert.equal(evalSummary.baseBranch, 'main');
     assert.equal(evalSummary.enqueueCount, 0);
     assert.deepEqual(evalSummary.decisions, [
-      {number: 181, action: 'SKIP', reason: 'FORMAL_HUMAN_APPROVAL_REQUIRED'},
+      {number: 181, action: 'SKIP', reason: 'INDEPENDENT_REVIEW_REQUIRED'},
       {number: 182, action: 'SKIP', reason: 'REVIEWS_INCOMPLETE'},
       {number: 183, action: 'SKIP', reason: 'INVALID_PR_IDENTITY'},
       {number: 184, action: 'SKIP', reason: 'DRAFT_PR'},

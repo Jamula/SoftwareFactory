@@ -1169,13 +1169,13 @@ test('enforces official GitHub Copilot Cloud Agent setup schema on .github/workf
   assert.match(raw, /persist-credentials:\s*false/);
   assert.match(raw, /node-version:\s*'26\.13\.1'/);
   assert.match(raw, /package-manager-cache:\s*false/);
-  assert.match(raw, /dotnet-version:\s*'10\.0\.404'/);
+  assert.match(raw, /dotnet-version:\s*'11\.0\.101'/);
   assert.match(raw, /cache:\s*false/);
   assert.match(raw, /'DOTNET_CLI_TELEMETRY_OPTOUT=1'/);
   assert.match(raw, />>\s*"\$GITHUB_ENV"/);
   assert.match(raw, /test "\$\{DOTNET_CLI_TELEMETRY_OPTOUT:-\}" = "1"/);
   assert.match(raw, /test "\$\(node --version\)" = "v26\.13\.1"/);
-  assert.match(raw, /test "\$\(dotnet --version\)" = "10\.0\.404"/);
+  assert.match(raw, /test "\$\(dotnet --version\)" = "11\.0\.101"/);
   assert.match(raw, /^\s*npm ci --ignore-scripts\s*$/m);
   assert.match(
     raw,

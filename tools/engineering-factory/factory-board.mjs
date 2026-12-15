@@ -4690,23 +4690,23 @@ export function computeBoardKpiCards(
       statusTone: "muted",
       sub: `Sampled (${tfLabel} capped, PR proxy) · ${openPart}`,
     };
+  } else if (scopedMerged.length === 0) {
+    throughputCard = {
+      id: "throughput",
+      label: "Delivery Throughput (Proxy)",
+      value: "—",
+      statusLabel: "AWAITING SAMPLE",
+      statusTone: "muted",
+      sub: `0 merged in ${tfLabel}; throughput sample unavailable · ${openPart}`,
+    };
   } else if (tf !== "all") {
     throughputCard = {
       id: "throughput",
       label: "Delivery Throughput (Proxy)",
       value: `${(scopedMerged.length / windowDays).toFixed(1)} PRs/d`,
-      statusLabel: scopedMerged.length === 0 ? "0 MERGES" : "PR PROXY",
+      statusLabel: "PR PROXY",
       statusTone: "muted",
       sub: `${scopedMerged.length} merged (${tfLabel} proxy, not acceptance) · ${openPart}`,
-    };
-  } else if (scopedMerged.length === 0) {
-    throughputCard = {
-      id: "throughput",
-      label: "Delivery Throughput (Proxy)",
-      value: "0.0 PRs/d",
-      statusLabel: "0 MERGES",
-      statusTone: "muted",
-      sub: `0 merged (All, PR proxy) · ${openPart}`,
     };
   } else {
     const earliestMs = Math.min(...scopedMerged.map((pr) => parseStrictIsoMs(pr.mergedAt)));
@@ -6116,6 +6116,13 @@ export function initFactoryBoardClient(win) {
   const EventSourceImpl = win.EventSource;
   const boardToken = doc.body.getAttribute("data-board-token") || "";
   const isStaticPages = doc.body.getAttribute("data-static-pages") === "true";
+  const expectedRepoAttr = doc.body.getAttribute("data-repo");
+  const expectedRepo =
+    isStaticPages &&
+    typeof expectedRepoAttr === "string" &&
+    REPO_SLUG_PATTERN.test(expectedRepoAttr.trim())
+      ? expectedRepoAttr.trim().toLowerCase()
+      : null;
   const nowFn = win.Date && typeof win.Date.now === "function" ? () => win.Date.now() : Date.now;
   const setTimer = typeof win.setTimeout === "function" ? win.setTimeout.bind(win) : setTimeout;
   const clearTimer =
@@ -6325,17 +6332,47 @@ export function initFactoryBoardClient(win) {
     updateSectionHtml("merged-prs-wrap", emptyHtml);
   }
 
-  const validObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
-  const isValidEnvelopeShape = (next) =>
-    validObj(next) &&
-    Number.isSafeInteger(next.seq) &&
-    next.seq >= 0 &&
-    validObj(next.config) &&
-    typeof next.config.paused === "boolean" &&
-    Number.isSafeInteger(next.config.intervalSeconds) &&
-    next.config.intervalSeconds >= MIN_INTERVAL_SECONDS &&
-    next.config.intervalSeconds <= MAX_INTERVAL_SECONDS &&
-    (next.snapshot === undefined || next.snapshot === null || validObj(next.snapshot));
+  const isValidEnvelopeShape = (next) => {
+    const seq = readOwnPlainProp(next, "seq");
+    const config = readOwnPlainProp(next, "config");
+    const snapshot = readOwnPlainProp(next, "snapshot");
+    if (
+      !Number.isSafeInteger(seq) ||
+      seq < 0 ||
+      !isPlainSnapshotData(config, 1) ||
+      config === null ||
+      typeof config !== "object" ||
+      Array.isArray(config) ||
+      !Number.isSafeInteger(readOwnPlainProp(config, "intervalSeconds")) ||
+      readOwnPlainProp(config, "intervalSeconds") < MIN_INTERVAL_SECONDS ||
+      readOwnPlainProp(config, "intervalSeconds") > MAX_INTERVAL_SECONDS ||
+      typeof readOwnPlainProp(config, "paused") !== "boolean" ||
+      (snapshot !== undefined &&
+        snapshot !== null &&
+        !isPlainSnapshotData(snapshot))
+    ) {
+      return false;
+    }
+    const configRepo = readOwnPlainProp(config, "repo");
+    if (
+      typeof configRepo !== "string" ||
+      !REPO_SLUG_PATTERN.test(configRepo.trim()) ||
+      (expectedRepo !== null && configRepo.trim().toLowerCase() !== expectedRepo)
+    ) {
+      return false;
+    }
+    if (snapshot !== undefined && snapshot !== null) {
+      const snapshotRepo = readOwnPlainProp(snapshot, "repo");
+      if (
+        typeof snapshotRepo !== "string" ||
+        !REPO_SLUG_PATTERN.test(snapshotRepo.trim()) ||
+        snapshotRepo.trim().toLowerCase() !== configRepo.trim().toLowerCase()
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
 
   function applyEnvelope(next, fromStream = false, allowSameSeq = false) {
     if (controlFailed) return false;
@@ -7681,7 +7718,7 @@ export function renderBoardHtml({
     : "";
   const bodyAttrs = staticPages
     ? `data-board-token="${safeToken}" data-static-pages="true" data-repo="${safeRepo}"`
-    : `data-board-token="${safeToken}"`;
+    : `data-board-token="${safeToken}" data-repo="${safeRepo}"`;
   const scriptSrc = staticPages ? "./client.mjs" : "/client.mjs";
   return `<!DOCTYPE html>
 <html lang="en">
@@ -7797,6 +7834,7 @@ export function renderBoardHtml({
     .kpi-label { color: var(--board-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: var(--font-weight-semibold, 600); }
     .kpi-value { font-size: 20px; font-weight: var(--font-weight-semibold, 600); line-height: 24px; }
     .kpi-sub { color: var(--board-muted); font-size: 12px; }
+    .kpi-value, .kpi-sub { overflow-wrap: anywhere; word-break: break-word; }
     .attention-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .attention-panel { border: 1px solid var(--board-border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
     .attention-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -7860,6 +7898,7 @@ export function renderBoardHtml({
       .board-shell { padding: 12px 12px 24px; }
       .topbar { position: static; }
       button, select { min-height: 36px; padding: 7px 12px; }
+      .kpi-grid { grid-template-columns: minmax(0, 1fr); }
       details.issue-drawer summary, details.merged-drawer summary { min-height: 36px; display: flex; align-items: center; }
       details.completed-milestones summary { min-height: 36px; display: flex; align-items: center; }
       .attention-link { display: inline-flex; align-items: center; min-height: 36px; padding: 4px 0; }
@@ -8031,10 +8070,39 @@ export function createStaticPagesHost(
     decisionIssueSource,
     mergedPullsTruncated,
     mergedHistoryBoundaryAt,
+    repositoryIdentity,
   ) {
+    const priorSnapshotRepo = readOwnPlainProp(snapshot, "repo");
+    const priorEvidence =
+      repositoryIdentity !== null &&
+      typeof priorSnapshotRepo === "string" &&
+      priorSnapshotRepo.trim().toLowerCase() === repo.toLowerCase()
+        ? snapshot
+        : null;
     return buildSnapshot(
       {
         truncated: partial,
+        repositoryId: repositoryIdentity?.repositoryId ?? null,
+        defaultBranch:
+          repositoryIdentity !== null
+            ? {
+                name: repositoryIdentity.defaultBranch,
+                headSha: repositoryIdentity.headSha,
+                checkRollup: null,
+              }
+            : null,
+        repoPolicy:
+          priorEvidence !== null
+            ? readOwnPlainProp(priorEvidence, "repoPolicy")
+            : null,
+        hardStopReceipt:
+          priorEvidence !== null
+            ? readOwnPlainProp(priorEvidence, "hardStopReceipt")
+            : null,
+        telemetryReceipt:
+          priorEvidence !== null
+            ? readOwnPlainProp(priorEvidence, "telemetryReceipt")
+            : null,
         decisionIssues: decisionIssueSource.items,
         decisionIssuesTruncated: decisionIssueSource.truncated,
         mergedPullsTruncated,
@@ -8147,6 +8215,7 @@ export function createStaticPagesHost(
     const base = `https://api.github.com/repos/${repo}`;
     const headers = { Accept: "application/vnd.github+json" };
     try {
+      const repositoryMetadataRequest = realFetch(base, { headers }).catch(() => null);
       const [mRes, iRes, opRes, cpRes] = await Promise.all([
         realFetch(`${base}/milestones?state=all&per_page=100`, { headers }),
         realFetch(`${base}/issues?state=all&per_page=100&page=1`, { headers }),
@@ -8169,6 +8238,52 @@ export function createStaticPagesHost(
         return;
       }
       const [mJson, iPage1, opJson, cpJson] = await Promise.all(responses.map((r) => r.json()));
+      let repositoryIdentity = null;
+      const repositoryMetadataResponse = await repositoryMetadataRequest;
+      if (repositoryMetadataResponse) {
+        applyRateLimitDeadline(repositoryMetadataResponse);
+        if (repositoryMetadataResponse.ok) {
+          try {
+            const repositoryMetadata = await repositoryMetadataResponse.json();
+            const repositoryId = repositoryMetadata?.id;
+            const fullName = repositoryMetadata?.full_name;
+            const defaultBranch = repositoryMetadata?.default_branch;
+            if (
+              Number.isSafeInteger(repositoryId) &&
+              repositoryId > 0 &&
+              typeof fullName === "string" &&
+              fullName.toLowerCase() === repo.toLowerCase() &&
+              typeof defaultBranch === "string" &&
+              defaultBranch.length > 0 &&
+              defaultBranch.length <= 255
+            ) {
+              const branchResponse = await realFetch(
+                `${base}/branches/${encodeURIComponent(defaultBranch)}`,
+                { headers },
+              );
+              applyRateLimitDeadline(branchResponse);
+              if (branchResponse.ok) {
+                const branchPayload = await branchResponse.json();
+                const branchName = branchPayload?.name;
+                const headSha = branchPayload?.commit?.sha;
+                if (
+                  branchName === defaultBranch &&
+                  typeof headSha === "string" &&
+                  /^[0-9a-f]{40}$/.test(headSha)
+                ) {
+                  repositoryIdentity = {
+                    repositoryId,
+                    defaultBranch,
+                    headSha,
+                  };
+                }
+              }
+            }
+          } catch {
+            repositoryIdentity = null;
+          }
+        }
+      }
       let allIssuesRaw = iPage1;
       if (issuesHasNext) {
         const iRes2 = await realFetch(`${base}/issues?state=all&per_page=100&page=2`, { headers });
@@ -8288,6 +8403,7 @@ export function createStaticPagesHost(
         decisionIssueSource,
         closedHasNext,
         mergedHistoryBoundaryAt,
+        repositoryIdentity,
       );
       pushState();
       emit("open", { restPollSucceeded: true });

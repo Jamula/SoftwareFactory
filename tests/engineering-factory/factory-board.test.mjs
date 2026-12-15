@@ -3194,7 +3194,9 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
   assert.match(html, /--true-color-blue/);
   assert.match(html, /--true-color-red/);
   assert.match(html, /Board &lt;&quot;Test&quot;&gt;/);
+  assert.match(html, /data-repo="Jamula\/SoftwareFactory"/);
   assert.match(html, /minmax\(min\(100%, 320px\), 1fr\)/);
+  assert.match(html, /@media \(max-width: 640px\)[\s\S]*\.kpi-grid\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   assert.match(html, /id="updated-text" role="status" aria-live="polite"/);
 
   let ticks = 0;
@@ -3825,6 +3827,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
 
   const bodyEl = makeEl("body");
   bodyEl.setAttribute("data-board-token", "tok-123");
+  bodyEl.setAttribute("data-repo", DEFAULT_REPO);
 
   const sseHandlers = new Map();
   let fakeNowMs = Date.parse("2026-11-27T03:00:00Z");
@@ -4037,6 +4040,31 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("decision-wrap").innerHTML, /Affected issue \/ workstream/);
   assert.match(elements.get("decision-wrap").innerHTML, /Open GitHub decision record \(human confirmation required\)/);
   assert.match(elements.get("decision-wrap").innerHTML, /No approval, write, token, or policy change is submitted/);
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: {
+        repo: "Jamula/Spellbook",
+        intervalSeconds: 20,
+        paused: false,
+        status: "Auto-refreshing (20s)",
+      },
+      snapshot: richSnap,
+    }),
+  });
+  assert.match(elements.get("error-banner").textContent, /Malformed board update/);
+  assert.match(elements.get("repo-pill").textContent, /SoftwareFactory|Spellbook/);
+  sseHandlers.get("state")({
+    data: JSON.stringify({
+      config: {
+        repo: DEFAULT_REPO,
+        intervalSeconds: 20,
+        paused: false,
+        status: "Auto-refreshing (20s)",
+      },
+      snapshot: richSnap,
+    }),
+  });
+  assert.equal(elements.get("repo-pill").textContent, DEFAULT_REPO);
   // Milestone drawers AND merged PR drawer start collapsed by default!
   assert.equal(client.state.openDrawers.size, 0);
   assert.equal(client.state.mergedPrsOpen, false);
@@ -4164,20 +4192,33 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
     elements.get("merged-prs-summary").textContent,
     "Recently Updated Merged Pull Requests (2)",
   );
+  assert.match(
+    elements.get("kpi-grid").innerHTML,
+    /2 merged \(Last 30d proxy, not acceptance\)/,
+  );
   await elements.get("pr-timeframe-select").trigger("change", { target: { value: "90d" } });
   assert.equal(
     elements.get("merged-prs-summary").textContent,
     "Recently Updated Merged Pull Requests (3)",
+  );
+  assert.match(
+    elements.get("kpi-grid").innerHTML,
+    /3 merged \(Last 90d proxy, not acceptance\)/,
   );
   await elements.get("pr-timeframe-select").trigger("change", { target: { value: "all" } });
   assert.equal(
     elements.get("merged-prs-summary").textContent,
     "Recently Updated Merged Pull Requests (4)",
   );
+  assert.match(elements.get("kpi-grid").innerHTML, /4 merged \(~210d PR proxy\)/);
   await elements.get("pr-timeframe-select").trigger("change", { target: { value: "7d" } });
   assert.equal(
     elements.get("merged-prs-summary").textContent,
     "Recently Updated Merged Pull Requests (1)",
+  );
+  assert.match(
+    elements.get("kpi-grid").innerHTML,
+    /1 merged \(This week \(7d\) proxy, not acceptance\)/,
   );
   await elements.get("pr-timeframe-select").trigger("change", { target: { value: "invalid" } });
   assert.equal(client.state.prTimeframe, "7d");
@@ -5689,7 +5730,7 @@ test(".github/workflows/deploy-pages.yml enforces 40-hex SHA-pinned Actions, lea
   }
 });
 
-test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, and fail-closed receipt validation", () => {
+test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, and fail-closed receipt validation", async () => {
   // Contract-derived SLO constants come directly from stage-aggregate.mjs and consumer-onboarding.mjs
   assert.equal(BOARD_KPI_SLOS.creationToMergeP50Ms, 600_000);
   assert.equal(BOARD_KPI_SLOS.ciLastRequiredCheckP50Ms, 75_000);
@@ -6297,6 +6338,73 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   );
   const evalBoardKpis = (snap, tf = "7d", slos = BOARD_KPI_SLOS, now = refMs) => computeBoardKpiCards(snap, tf, slos, now);
 
+  let staticLiveRepoId = BOARD_KPI_SLOS.defaultRepoId;
+  let staticLiveHeadSha = headSha;
+  const staticReceiptBase = `https://api.github.com/repos/${DEFAULT_REPO}`;
+  const staticReceiptHost = createStaticPagesHost({
+    Date: { now: () => refMs },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    document: {
+      body: { getAttribute: (key) => key === "data-repo" ? DEFAULT_REPO : "" },
+    },
+    fetch: async (url) => {
+      if (url === "./snapshot.json") {
+        return new Response(
+          JSON.stringify({
+            config: { repo: DEFAULT_REPO, intervalSeconds: 60 },
+            snapshot: healthySnap,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === staticReceiptBase) {
+        return new Response(
+          JSON.stringify({
+            id: staticLiveRepoId,
+            full_name: DEFAULT_REPO,
+            default_branch: "main",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === `${staticReceiptBase}/branches/main`) {
+        return new Response(
+          JSON.stringify({
+            name: "main",
+            commit: { sha: staticLiveHeadSha },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    },
+  });
+  await (await staticReceiptHost.fetch("/api/state")).json();
+  const receiptRefresh = await (await staticReceiptHost.fetch("/api/refresh")).json();
+  assert.equal(receiptRefresh.snapshot.repositoryId, BOARD_KPI_SLOS.defaultRepoId);
+  assert.equal(receiptRefresh.snapshot.mainBranch.headSha, headSha);
+  assert.equal(receiptRefresh.snapshot.telemetryReceipt.receiptId, baseValidReceipt.receiptId);
+  assert.equal(receiptRefresh.snapshot.hardStopReceipt.receiptId, baseHardStopReceipt.receiptId);
+  const receiptRefreshCards = evalBoardKpis(receiptRefresh.snapshot, "7d");
+  assert.equal(receiptRefreshCards[4].statusLabel, "COMPLIANT");
+  assert.equal(receiptRefreshCards[5].statusLabel, "VERIFIED $0");
+
+  staticLiveHeadSha = "f".repeat(40);
+  const movedHeadRefresh = await (await staticReceiptHost.fetch("/api/refresh")).json();
+  assert.equal(movedHeadRefresh.snapshot.mainBranch.headSha, staticLiveHeadSha);
+  assert.equal(movedHeadRefresh.snapshot.telemetryReceipt, null);
+  assert.equal(evalBoardKpis(movedHeadRefresh.snapshot, "7d")[4].statusLabel, "UNVERIFIED");
+  assert.equal(evalBoardKpis(movedHeadRefresh.snapshot, "7d")[5].statusLabel, "UNVERIFIED");
+
+  staticLiveHeadSha = headSha;
+  staticLiveRepoId += 1;
+  const mismatchedIdentityRefresh = await (await staticReceiptHost.fetch("/api/refresh")).json();
+  assert.equal(mismatchedIdentityRefresh.snapshot.repositoryId, null);
+  assert.equal(mismatchedIdentityRefresh.snapshot.telemetryReceipt, null);
+  assert.equal(mismatchedIdentityRefresh.snapshot.hardStopReceipt, null);
+  staticReceiptHost.stop();
+
   const cards7d = evalBoardKpis(healthySnap, "7d");
   assert.equal(cards7d[0].value, "45s p50");
   assert.equal(cards7d[0].statusLabel, "SLO MET");
@@ -6637,8 +6745,9 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
     ciStrictLessInitial: false,
   });
   assert.equal(zeroOpenCards[0].statusLabel, "AWAITING SAMPLE");
-  assert.equal(zeroOpenCards[1].value, "0.0 PRs/d");
-  assert.equal(zeroOpenCards[1].statusLabel, "0 MERGES");
+  assert.equal(zeroOpenCards[1].value, "—");
+  assert.equal(zeroOpenCards[1].statusLabel, "AWAITING SAMPLE");
+  assert.match(zeroOpenCards[1].sub, /throughput sample unavailable/);
   assert.equal(zeroOpenCards[2].value, "main PASS");
   assert.equal(zeroOpenCards[2].statusLabel, "CHECKS PASS");
   assert.match(zeroOpenCards[2].sub, /SLO: p50 <= 75s/);
@@ -6803,6 +6912,39 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   });
   assert.equal(
     evalBoardKpis({ ...noReceiptMainPassZeroOpen, telemetryReceipt: nestedProxyReceipt }, "7d")[4].statusLabel,
+    "UNVERIFIED",
+  );
+  const proxyHardStop = new Proxy(baseHardStopReceipt, {
+    get() {
+      receiptTrapCalls += 1;
+      throw new Error("hard-stop get trap must not run");
+    },
+    ownKeys() {
+      receiptTrapCalls += 1;
+      throw new Error("hard-stop ownKeys trap must not run");
+    },
+  });
+  const snapFromProxyHardStop = buildFactoryBoardSnapshot(
+    {
+      defaultBranch: { name: "main", headSha, checkRollup: { state: "SUCCESS", contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] } },
+      milestones: [],
+      issues: [],
+      openPulls: [],
+      mergedPulls: [],
+    },
+    {
+      repo: DEFAULT_REPO,
+      source: "gh-graphql",
+      generatedAt: refIso,
+      hardStopReceipt: proxyHardStop,
+    },
+  );
+  assert.equal(snapFromProxyHardStop.hardStopReceipt, null);
+  assert.equal(
+    evalBoardKpis(
+      { ...noReceiptMainPassZeroOpen, hardStopReceipt: proxyHardStop },
+      "7d",
+    )[5].statusLabel,
     "UNVERIFIED",
   );
   assert.equal(receiptTrapCalls, 0);
