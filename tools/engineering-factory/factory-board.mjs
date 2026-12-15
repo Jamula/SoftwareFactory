@@ -1346,11 +1346,15 @@ function validateBoardTelemetryReceipt(
       ba.actionsCompute.attributionScope !== "unverified") ||
     (ba.actionsCompute.billedEntityScope !== "caller-owner-account" &&
       ba.actionsCompute.billedEntityScope !== "unknown") ||
+    (ba.actionsCompute.attributionScope === "repository") !==
+      (ba.actionsCompute.billedEntityScope === "caller-owner-account") ||
     !exactKeys(ba.artifactStorage, ["attributionScope", "billedEntityScope"]) ||
     (ba.artifactStorage.attributionScope !== "repository" &&
       ba.artifactStorage.attributionScope !== "unverified") ||
     (ba.artifactStorage.billedEntityScope !== "caller-owner-account-pooled" &&
       ba.artifactStorage.billedEntityScope !== "unknown") ||
+    (ba.artifactStorage.attributionScope === "repository") !==
+      (ba.artifactStorage.billedEntityScope === "caller-owner-account-pooled") ||
     !exactKeys(ba.cloudSandbox, ["attributionScope", "sandboxSeconds"]) ||
     !billingScopes.has(ba.cloudSandbox.attributionScope) ||
     (ba.cloudSandbox.sandboxSeconds !== null && !nonNegInt(ba.cloudSandbox.sandboxSeconds)) ||

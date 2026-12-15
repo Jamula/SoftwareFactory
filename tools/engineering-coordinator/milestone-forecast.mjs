@@ -1973,10 +1973,14 @@ function validateBillingInput(billing) {
   if (!exactRecord(actionsCompute, ['attributionScope', 'billedEntityScope']) ||
       (actionsCompute.attributionScope !== 'repository' && actionsCompute.attributionScope !== 'unverified') ||
       (actionsCompute.billedEntityScope !== 'caller-owner-account' && actionsCompute.billedEntityScope !== 'unknown') ||
+      (actionsCompute.attributionScope === 'repository') !==
+        (actionsCompute.billedEntityScope === 'caller-owner-account') ||
       !exactRecord(artifactStorage, ['attributionScope', 'billedEntityScope']) ||
       (artifactStorage.attributionScope !== 'repository' && artifactStorage.attributionScope !== 'unverified') ||
       (artifactStorage.billedEntityScope !== 'caller-owner-account-pooled' &&
         artifactStorage.billedEntityScope !== 'unknown') ||
+      (artifactStorage.attributionScope === 'repository') !==
+        (artifactStorage.billedEntityScope === 'caller-owner-account-pooled') ||
       !exactRecord(cloudSandbox, ['attributionScope', 'sandboxSeconds']) ||
       !billingScopeSet.has(cloudSandbox.attributionScope) ||
       !nullableNonnegInt(cloudSandbox.sandboxSeconds) ||

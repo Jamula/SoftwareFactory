@@ -3586,7 +3586,21 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
     'CONSENT_DEFAULT_OFF'
   );
   assert.equal(
+    verifyConsumerTelemetryConsent(
+      makeConsent({enabled: false, allowedCategories: []}),
+      makeContext()
+    ).reason,
+    'CONSENT_DEFAULT_OFF'
+  );
+  assert.equal(
     verifyConsumerTelemetryConsent(makeConsent({revoked: true}), makeContext()).reason,
+    'CONSENT_REVOKED'
+  );
+  assert.equal(
+    verifyConsumerTelemetryConsent(
+      makeConsent({revoked: true, allowedCategories: []}),
+      makeContext()
+    ).reason,
     'CONSENT_REVOKED'
   );
   assert.equal(
@@ -3868,6 +3882,21 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
           aiCredits: {attributionScope: 'repository', aiCreditsUsed: 10, incrementalBilledUsdCents: 5}
         }
       }),
+      makeConsumerReceipt(SPELLBOOK_ID, 150, POLICY_SHA_A, {
+        billingAttribution: {
+          ...validVerified.billingAttribution,
+          actionsCompute: {attributionScope: 'repository', billedEntityScope: 'unknown'}
+        }
+      }),
+      makeConsumerReceipt(SPELLBOOK_ID, 151, POLICY_SHA_A, {
+        billingAttribution: {
+          ...validVerified.billingAttribution,
+          artifactStorage: {
+            attributionScope: 'unverified',
+            billedEntityScope: 'caller-owner-account-pooled'
+          }
+        }
+      }),
       makeConsumerReceipt(SPELLBOOK_ID, 16, POLICY_SHA_A, {
         executionReceipt: {...validVerified.executionReceipt, observedMs: NOW - 9_999}
       }),
@@ -4037,6 +4066,15 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   ]) {
     assert.equal(rejectedReasons.has(code), true, `missing quarantine reason ${code}`);
   }
+  assert.deepEqual(
+    quarantineRun.quarantinedRejected
+      .filter(r => [`rcpt-${SPELLBOOK_ID}-150`, `rcpt-${SPELLBOOK_ID}-151`].includes(r.receiptId))
+      .map(r => [r.receiptId, r.quarantineReason]),
+    [
+      [`rcpt-${SPELLBOOK_ID}-150`, 'INVALID_BILLING_ATTRIBUTION'],
+      [`rcpt-${SPELLBOOK_ID}-151`, 'INVALID_BILLING_ATTRIBUTION']
+    ]
+  );
 
   // Forecast drift validation when milestone-eta-drift IS consented + cross-consumer aggregation
   const factoryLanes = [
@@ -4316,9 +4354,10 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(multiRepoResult.autoPolicyMutation, false);
   assert.equal(multiRepoResult.consumerPolicyMutation, false);
   assert.equal(multiRepoResult.liveExport, false);
-  assert.equal(multiRepoResult.crossConsumerSignals.length, 5);
+  // Incomplete per-repository rework evidence is not promoted into a cross-consumer signal.
+  assert.equal(multiRepoResult.crossConsumerSignals.length, 4);
   assert.equal(multiRepoResult.proposals.length, 2);
-  assert.equal(multiRepoResult.deferredByOverlap.some(d => d.reason === 'PROPOSAL_BUDGET_REACHED'), true);
+  assert.equal(multiRepoResult.deferredByOverlap.some(d => d.reason === 'PROPOSAL_BUDGET_REACHED'), false);
   assert.equal(multiRepoResult.deferredByOverlap.some(d => d.reason === 'NON_OVERLAPPING_LANE_CONFLICT'), true);
   assert.equal(multiRepoResult.proposals.every(p => p.repositoryId === SF_REPO_ID), true);
   assert.equal(
@@ -4732,13 +4771,17 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
       consumers: singleRepoIngestion.consumers,
       receipts: [
         makeConsumerReceipt(SPELLBOOK_ID, 901, POLICY_SHA_A, {
-          executionReceipt: healthyExec(SPELLBOOK_ID, 201, false),
+          executionReceipt: healthyExec(SPELLBOOK_ID, 201, true),
           gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
         }),
         ...[2, 3].map(n =>
           makeConsumerReceipt(SPELLBOOK_ID, 900 + n, POLICY_SHA_A, {
             executionReceipt: unmeasuredSloExec(SPELLBOOK_ID, 100 + n),
-            gateSummary: {...validVerified.gateSummary, candidateRounds: 1, reworkRounds: 0}
+            gateSummary: {
+              ...validVerified.gateSummary,
+              candidateRounds: n === 2 ? null : 1,
+              reworkRounds: n === 2 ? null : 0
+            }
           })
         ),
         ...[4, 5, 6].map(n =>
@@ -4753,6 +4796,12 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   });
   assert.equal(partialSloResult.status, 'INSUFFICIENT_MEASURED_SLO_EVIDENCE');
   assert.equal(partialSloResult.reason, 'NO_RECURRING_BOTTLENECKS_UNMEASURED_SLOS');
+  assert.equal(partialSloResult.crossConsumerSignals.length, 0);
+  assert.equal(partialSloResult.proposals.length, 0);
+  const partialSbSummary = partialSloResult.perRepository.find(r => r.repositoryId === SPELLBOOK_ID);
+  assert.equal(partialSbSummary.ciP50Ms, null);
+  assert.equal(partialSbSummary.mergeP95Ms, null);
+  assert.equal(partialSbSummary.reworkRateBps, null);
 
   // .NET Coverlet / SDK / contract lanes require human approval
   const dotnetGovernedResult = aggregateCrossConsumerFactoryLearning({

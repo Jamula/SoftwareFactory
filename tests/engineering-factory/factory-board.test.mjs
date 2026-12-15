@@ -7041,6 +7041,33 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
       },
     }),
     makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        actionsCompute: { attributionScope: "repository", billedEntityScope: "unknown" },
+      },
+    }),
+    makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        actionsCompute: { attributionScope: "unverified", billedEntityScope: "caller-owner-account" },
+      },
+    }),
+    makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        artifactStorage: { attributionScope: "repository", billedEntityScope: "unknown" },
+      },
+    }),
+    makeValidReceipt({
+      billingAttribution: {
+        ...baseValidReceipt.billingAttribution,
+        artifactStorage: {
+          attributionScope: "unverified",
+          billedEntityScope: "caller-owner-account-pooled",
+        },
+      },
+    }),
+    makeValidReceipt({
       forecastDriftSummary: {
         velocitySampleCount: 5,
         milestoneState: "open",
