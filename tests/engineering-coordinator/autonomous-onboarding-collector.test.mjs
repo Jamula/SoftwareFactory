@@ -1002,6 +1002,69 @@ test('CLI collector runner writes deterministic artifacts and output state', asy
     assert.equal(sawAuthorization, true);
     assert.match(readFileSync(output, 'utf8'), /ready=true/);
 
+    for (const ownerAuthorized of ['true', false, 'false', undefined]) {
+      const inputs = {
+        target_repository: REPOSITORY,
+        target_repository_id: String(REPOSITORY_ID),
+        pinned_factory_sha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        stack_profile: 'baseline-95-90'
+      };
+      if (ownerAuthorized !== undefined) inputs.owner_authorized = ownerAuthorized;
+      writeFileSync(eventPath, JSON.stringify({inputs}), 'utf8');
+      const expected = ownerAuthorized === 'true';
+      const ready = await runCollector({
+        environment: {
+          GITHUB_EVENT_PATH: eventPath,
+          FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ownerEvidence(collected),
+          ONBOARDING_OWNER_AUTHORIZED: 'true',
+          TARGET_REPOSITORY_READ_TOKEN: 'synthetic-token',
+          RUNNER_TEMP: directory
+        },
+        request,
+        nowMs: NOW
+      });
+      assert.equal(ready, expected, String(ownerAuthorized));
+      if (!expected) {
+        const report = JSON.parse(readFileSync(
+          `${directory}/softwarefactory-onboarding-review/report.json`,
+          'utf8'
+        ));
+        assert.equal(report.reason, 'ONBOARDING_OWNER_AUTHORIZATION_REQUIRED');
+      }
+    }
+
+    writeFileSync(eventPath, JSON.stringify({
+      inputs: {
+        target_repository: REPOSITORY,
+        target_repository_id: String(REPOSITORY_ID),
+        pinned_factory_sha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+        stack_profile: 'baseline-95-90',
+        owner_authorized: true
+      }
+    }), 'utf8');
+    for (const targetOverride of [
+      {TARGET_REPOSITORY: 'synthetic/other-consumer'},
+      {TARGET_REPOSITORY_ID: String(REPOSITORY_ID + 1)}
+    ]) {
+      const mismatched = await runCollector({
+        environment: {
+          GITHUB_EVENT_PATH: eventPath,
+          FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE: ownerEvidence(collected),
+          RUNNER_TEMP: directory,
+          ...targetOverride
+        },
+        request: async () =>
+          assert.fail('mismatched dispatch target must not be collected'),
+        nowMs: NOW
+      });
+      assert.equal(mismatched, false);
+      const report = JSON.parse(readFileSync(
+        `${directory}/softwarefactory-onboarding-review/report.json`,
+        'utf8'
+      ));
+      assert.equal(report.reason, 'DISPATCH_TARGET_MISMATCH');
+    }
+
     writeFileSync(eventPath, '{', 'utf8');
     assert.equal(await runCollector({
       environment: {GITHUB_EVENT_PATH: eventPath},

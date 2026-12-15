@@ -20,6 +20,14 @@ const nextPage = response => /\brel="next"/.test(response.headers.get('link') ??
 const incomplete = (reason = 'DISCOVERY_INVENTORY_INCOMPLETE', extra = {}) =>
   Object.freeze({valid: false, ready: false, reason, ...extra});
 
+const blockedCollectorResult = reason => Object.freeze({
+  valid: false,
+  ready: false,
+  reason,
+  stage0: Object.freeze({valid: false, ready: false, reason}),
+  stage1: null
+});
+
 async function readJson(response) {
   if (!response?.body) throw new Error('READ_FAILED');
   const reader = response.body.getReader();
@@ -502,6 +510,37 @@ export async function runCollector({
   });
   const evaluationEvidenceJson =
     environment.FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE ?? '';
+  const dispatchOwnerAuthorized =
+    eventInputs.owner_authorized === true ||
+    eventInputs.owner_authorized === 'true';
+  const dispatchRepository = eventInputs.target_repository;
+  const dispatchRepositoryId = Number(eventInputs.target_repository_id);
+  const targetRepository =
+    environment.TARGET_REPOSITORY ?? dispatchRepository;
+  const targetRepositoryId = Number(
+    environment.TARGET_REPOSITORY_ID ?? eventInputs.target_repository_id
+  );
+  const targetMatchesDispatch =
+    repoSlug(dispatchRepository) && positive(dispatchRepositoryId) &&
+    targetRepository === dispatchRepository &&
+    targetRepositoryId === dispatchRepositoryId;
+  let result;
+  if (!dispatchOwnerAuthorized) {
+    result = blockedCollectorResult('ONBOARDING_OWNER_AUTHORIZATION_REQUIRED');
+  } else if (!targetMatchesDispatch) {
+    result = blockedCollectorResult('DISPATCH_TARGET_MISMATCH');
+  }
+  if (result) {
+    const directory = join(
+      environment.RUNNER_TEMP ?? '.',
+      'softwarefactory-onboarding-review'
+    );
+    const ready = writeReviewArtifacts(result, directory);
+    if (environment.GITHUB_OUTPUT) {
+      appendFileSync(environment.GITHUB_OUTPUT, `ready=${ready}\n`, 'utf8');
+    }
+    return ready;
+  }
   let classicProtectionEvidence;
   try {
     classicProtectionEvidence =
@@ -510,10 +549,8 @@ export async function runCollector({
     classicProtectionEvidence = undefined;
   }
   const collected = await collectPublicOnboardingMetadata({
-    repository: environment.TARGET_REPOSITORY ?? eventInputs.target_repository,
-    repositoryId: Number(
-      environment.TARGET_REPOSITORY_ID ?? eventInputs.target_repository_id
-    ),
+    repository: targetRepository,
+    repositoryId: targetRepositoryId,
     request: authenticatedRequest,
     classicProtectionEvidence,
     classicProtectionReaderApproved:
@@ -523,16 +560,13 @@ export async function runCollector({
     nowMs: nowMs ?? Date.now()
   });
   const evaluationNowMs = nowMs ?? Date.now();
-  const result = evaluateCollectedOnboarding({
+  result = evaluateCollectedOnboarding({
     collected,
     evidenceJson: evaluationEvidenceJson,
     pinnedFactorySha:
       environment.PINNED_FACTORY_SHA ?? eventInputs.pinned_factory_sha,
     stackProfile: environment.STACK_PROFILE ?? eventInputs.stack_profile,
-    ownerAuthorized:
-      environment.ONBOARDING_OWNER_AUTHORIZED === 'true' ||
-      eventInputs.owner_authorized === true ||
-      eventInputs.owner_authorized === 'true',
+    ownerAuthorized: dispatchOwnerAuthorized,
     nowMs: evaluationNowMs
   });
   const directory = join(environment.RUNNER_TEMP ?? '.', 'softwarefactory-onboarding-review');
