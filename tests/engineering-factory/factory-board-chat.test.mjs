@@ -965,6 +965,54 @@ test("budget revisions reconcile capacity without allowing replayed quota", asyn
   }
 });
 
+test("initial acknowledged quota remains consumed across revision refreshes", async () => {
+  for (const acknowledged of [0, 100]) {
+    const nowMs = Date.now();
+    const observations = [
+      { revision: 20, acknowledged, remaining: 1, receiptId: "initial" },
+      { revision: 21, acknowledged, remaining: 1, receiptId: "refreshed" },
+      { revision: 21, acknowledged, remaining: 1, receiptId: "refreshed" },
+      { revision: 22, acknowledged: acknowledged + 1, remaining: 2, receiptId: "acknowledged" },
+      { revision: 22, acknowledged: acknowledged, remaining: 2, receiptId: "acknowledged-replay" },
+    ];
+    let observation = 0;
+    let calls = 0;
+    const { server } = await openChatServer({
+      chatBudgetProvider: () => {
+        const next = observations[observation];
+        observation += 1;
+        const receipt = evidenceAt(nowMs + observation);
+        receipt.budgetReceipt.receiptId = next.receiptId;
+        receipt.budgetReceipt.quotaRevision = next.revision;
+        receipt.budgetReceipt.acknowledgedIncludedCalls = next.acknowledged;
+        receipt.budgetReceipt.remainingIncludedCalls = next.remaining;
+        return receipt;
+      },
+      chatTransport: async () => {
+        calls += 1;
+        return { answer: "Acknowledged quota accounted.", suggestedLinks: [] };
+      },
+    });
+    try {
+      assert.equal((await postChat(server, validRequest(`Initial ${acknowledged}.`))).status, 200);
+      const duplicate = await postChat(server, validRequest("Same refreshed balance."));
+      assert.equal(duplicate.status, 503);
+      assert.equal((await duplicate.json()).error, "BUDGET_UNVERIFIED");
+      assert.equal(calls, 1);
+      const replay = await postChat(server, validRequest("Replay refreshed receipt."));
+      assert.equal(replay.status, 503);
+      assert.equal((await replay.json()).error, "BUDGET_UNVERIFIED");
+      assert.equal((await postChat(server, validRequest("Advance acknowledgement."))).status, 200);
+      const staleAck = await postChat(server, validRequest("Acknowledge cannot decrease."));
+      assert.equal(staleAck.status, 503);
+      assert.equal((await staleAck.json()).error, "BUDGET_UNVERIFIED");
+      assert.equal(calls, 2);
+    } finally {
+      await server.close();
+    }
+  }
+});
+
 test("independent servers and managers coordinate one shared adapter", async () => {
   let release;
   let entered;

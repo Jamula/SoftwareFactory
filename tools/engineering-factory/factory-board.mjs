@@ -9744,6 +9744,10 @@ function createChatHostCoordinator() {
         ) {
           return null;
         }
+        const totalConsumed = Math.max(
+          entry?.totalConsumed ?? 0,
+          acknowledged,
+        );
         entry = {
           quotaRevision: receipt.quotaRevision,
           receiptId: receipt.receiptId,
@@ -9751,9 +9755,9 @@ function createChatHostCoordinator() {
           available,
           consumedSinceAcknowledgement: Math.max(
             0,
-            (entry?.totalConsumed ?? 0) - acknowledged,
+            totalConsumed - acknowledged,
           ),
-          totalConsumed: entry?.totalConsumed ?? 0,
+          totalConsumed,
           owner: null,
           poisoned: false,
         };
