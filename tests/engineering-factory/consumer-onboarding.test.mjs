@@ -44,6 +44,7 @@ import {
   verifyWorkflowPin
 } from '../../tools/engineering-factory/consumer-onboarding.mjs';
 import { handleMcpConnectorRequest } from '../../tools/engineering-factory/mcp-agent-connector.mjs';
+import { classifyReviewSummary } from '../../tools/engineering-factory/review-batch.mjs';
 
 const examples = JSON.parse(await readFile(new URL('../../tools/engineering-factory/example-policies.json', import.meta.url)));
 const shadowWorkflowSource = await readFile(new URL('../../.github/workflows/shadow-tests.yml', import.meta.url), 'utf8');
@@ -2179,7 +2180,8 @@ test('evaluateConsumerOnboardingSuccess verifies M03->M04->M05 rollout order, gr
     '../../.github/prompts/softwarefactory-onboard.prompt.md',
     '../../tools/engineering-factory/consumer-onboarding.mjs',
     '../../tests/engineering-factory/consumer-onboarding.test.mjs',
-    '../../docs/evidence/m03-01-onboarding-success-contract.json'
+    '../../docs/evidence/m03-01-onboarding-success-contract.json',
+    '../../docs/evidence/m01-12-onboarding-exit-evidence.json'
   ]) {
     const textContent = await readFile(new URL(relPath, import.meta.url), 'utf8');
     assert.doesNotMatch(textContent, secretPattern, `${relPath} must not contain secret-like literals`);
@@ -3874,6 +3876,142 @@ test('cataloged reusable workflow upgrades preserve zero-copy planned files and 
   assert.deepEqual(familyTreePkg, peerBeforeRollback);
 });
 
+test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, and exact-head governance gaps', async () => {
+  const evidence = JSON.parse(
+    await readFile(
+      new URL('../../docs/evidence/m01-12-onboarding-exit-evidence.json', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.equal(evidence.issue, 193);
+  assert.equal(evidence.liveTargetCriterionSatisfied, false);
+  assert.equal(evidence.liveTargetDiscovery.reason, 'OWNER_AUTHORIZATION_REQUIRED');
+  assert.equal(evidence.localFixture.classification, 'LOCAL_SYNTHETIC_NOT_LIVE');
+
+  const discovery = evidence.localFixture.discovery;
+  const previousPlan = buildReadOnlyOnboardingPlan({
+    ...discovery,
+    pinnedFactorySha: evidence.dependabotUpgradeRollback.previousWorkflowSha
+  });
+  const upgradedPlan = buildReadOnlyOnboardingPlan(discovery);
+  assert.equal(previousPlan.valid, true);
+  assert.equal(upgradedPlan.valid, true);
+  assert.equal(upgradedPlan.reason, evidence.localFixture.expectedReason);
+  assert.deepEqual(
+    upgradedPlan.plannedFiles.map(file => file.path),
+    evidence.localFixture.plannedFilePaths
+  );
+  assert.equal(upgradedPlan.policy.mode, evidence.localFixture.modeAtRest);
+  assert.equal(upgradedPlan.policy.killSwitch, evidence.localFixture.killSwitch);
+  assert.deepEqual(upgradedPlan.policy.coverage, evidence.localFixture.effectiveCoverage);
+  assert.equal(upgradedPlan.policy.maxActive, evidence.localFixture.maxConcurrency);
+  assert.equal(upgradedPlan.optInSelection.copiedMjsFiles, evidence.localFixture.copiedMjsFiles);
+  assert.equal(upgradedPlan.liveMutations, evidence.localFixture.liveMutations);
+  assert.equal(upgradedPlan.deployments, evidence.localFixture.deployments);
+  assert.equal(upgradedPlan.incrementalSpendUsd, evidence.localFixture.incrementalSpendUsd);
+  assert.equal(
+    upgradedPlan.plannedFiles.some(file => /\.(?:mjs|cs)$/i.test(file.path)),
+    false
+  );
+  assert.equal(upgradedPlan.issueMilestoneAudit.valid, true);
+  assert.equal(upgradedPlan.issueMilestoneAudit.ready, true);
+
+  const previousFiles = new Map(previousPlan.plannedFiles.map(file => [file.path, file.content]));
+  const upgradedFiles = new Map(upgradedPlan.plannedFiles.map(file => [file.path, file.content]));
+  for (const componentId of evidence.dependabotUpgradeRollback.components) {
+    const component = ONBOARDING_OPT_IN_COMPONENTS.find(item => item.id === componentId);
+    assert.ok(component);
+    const previousCaller = previousFiles.get(component.targetPath);
+    const usesOnlyBump = previousCaller.replace(
+      `@${evidence.dependabotUpgradeRollback.previousWorkflowSha}`,
+      `@${evidence.dependabotUpgradeRollback.currentWorkflowSha}`
+    );
+    const usesOnly = await verifyReusableWorkflowCallerUpgrade({
+      componentId,
+      reviewedWorkflowSha: evidence.dependabotUpgradeRollback.currentWorkflowSha,
+      content: usesOnlyBump
+    });
+    assert.equal(usesOnly.valid, false);
+    assert.match(usesOnly.blockers[0], /^factory-ref-mismatch:/);
+
+    const upgraded = await verifyReusableWorkflowCallerUpgrade({
+      componentId,
+      reviewedWorkflowSha: evidence.dependabotUpgradeRollback.currentWorkflowSha,
+      content: upgradedFiles.get(component.targetPath)
+    });
+    assert.equal(upgraded.valid, true);
+    assert.equal(upgraded.zeroCopy, true);
+    assert.equal(upgraded.readOnly, true);
+  }
+
+  const pinDependentPaths = [
+    '.github/workflows/softwarefactory-shadow-replay.yml',
+    ...evidence.dependabotUpgradeRollback.components.map(componentId =>
+      ONBOARDING_OPT_IN_COMPONENTS.find(item => item.id === componentId).targetPath
+    )
+  ];
+  const restoredFiles = new Map(upgradedFiles);
+  for (const filePath of pinDependentPaths) {
+    restoredFiles.set(
+      filePath,
+      restoredFiles.get(filePath).replaceAll(
+        evidence.dependabotUpgradeRollback.currentWorkflowSha,
+        evidence.dependabotUpgradeRollback.previousWorkflowSha
+      )
+    );
+  }
+  assert.deepEqual([...restoredFiles.entries()], [...previousFiles.entries()]);
+
+  const upgradedPackage = planToOnboardingPackage(upgradedPlan);
+  const rollback = verifyIndependentRollback(
+    upgradedPlan.repository,
+    {
+      repository: upgradedPlan.repository,
+      postPolicy: structuredClone(previousPlan.policy),
+      revokedCredentialId: upgradedPlan.rollbackPlan.revokeCredentialId,
+      pinRevertedViaReviewedPr: true,
+      queuedLiveMutations: 0
+    },
+    [upgradedPackage, familyTreePkg]
+  );
+  assert.equal(rollback.valid, true);
+  assert.equal(
+    rollback.targetDecision,
+    evidence.dependabotUpgradeRollback.rollback.targetDecision
+  );
+  assert.equal(upgradedPlan.rollbackPlan.commitsToRevert, 1);
+  assert.equal(upgradedPlan.rollbackPlan.affectsPeerConsumers, false);
+  assert.deepEqual(rollback.unaffectedPeers, [familyTreePkg.policy.repository]);
+
+  for (const record of evidence.exactHeadGovernance.pullRequests) {
+    assert.equal(record.exactHeadFormalApprovedReview, false);
+    assert.equal(record.exactHeadReviewState, 'COMMENTED');
+    assert.equal(
+      classifyReviewSummary(record.exactHeadReviewId, record.reviewSummaryBody)
+        .summaryDisposition,
+      record.exactHeadReviewSummaryDisposition
+    );
+  }
+  assert.deepEqual(
+    evidence.exactHeadGovernance.pullRequests.map(record => [
+      record.number,
+      record.unresolvedThreads
+    ]),
+    [[226, 0], [252, 2]]
+  );
+  assert.equal(
+    evidence.exactHeadGovernance.ruleset.requiredApprovingReviewCount,
+    1
+  );
+  assert.equal(evidence.exactHeadGovernance.ruleset.reviewOnPush, false);
+  assert.equal(evidence.exactHeadGovernance.ruleset.mergeQueueGroupingStrategy, 'ALLGREEN');
+  assert.deepEqual(evidence.ownerActionsRemaining, [
+    'authorize one concrete target repository and the read-only Stage 0 inventory',
+    'record a live target-repository dry-run receipt with $0 spend, zero mutations, and <= 5-minute duration',
+    'record an independent exact-head human governance audit for merged PR 226 and pin-catalog PR 252, then obtain formal APPROVED review on the final follow-up head'
+  ]);
+});
+
 test('reusable workflow caller upgrade validates request, YAML, pins, and effective permissions', async () => {
   const componentPermissions = new Map([
     ['reusable-automode-enqueue', ['contents', 'pull-requests', 'checks', 'actions']],
@@ -4130,10 +4268,10 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
 
 test('portable softwarefactory-onboard skill, custom agent, and prompt declare valid frontmatter and fail-closed contracts', async () => {
   const parseFrontmatter = raw => {
-    const match = raw.match(/^---\n([\s\S]*?)\n---\n([\s\S]+)$/);
+    const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]+)$/);
     assert.ok(match, 'Markdown artifact must contain YAML frontmatter and non-empty body');
     const fields = Object.create(null);
-    for (const line of match[1].split('\n')) {
+    for (const line of match[1].split(/\r?\n/)) {
       const idx = line.indexOf(':');
       assert.ok(idx > 0, `Invalid frontmatter line: ${line}`);
       fields[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
@@ -4208,7 +4346,15 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.ok(doc.includes('UNAUTHORIZED_REPOSITORY'));
     assert.ok(doc.includes('EVALUATOR_RUNTIME_UNAVAILABLE'));
     assert.ok(doc.includes('github-actions'));
+    assert.ok(doc.includes('LOCAL_SYNTHETIC_NOT_LIVE'));
+    assert.ok(doc.includes('blocked-owner-action-required'));
+    assert.ok(doc.includes('exact-head'));
+    assert.ok(doc.includes('softwarefactory-shadow-replay.yml'));
+    assert.ok(doc.includes('verifyWorkflowPin'));
+    assert.ok(doc.includes('EVALUATOR_RUNTIME_UNAVAILABLE'));
+    assert.ok(doc.includes('yaml'));
   }
+  assert.ok(skillRaw.includes('[[ -d "$SF_ROOT/node_modules/yaml" ]]'));
 
   const pathAMatch = skillRaw.match(/node --input-type=module -e '([\s\S]*?)'\r?\n   ```/);
   assert.ok(pathAMatch, 'SKILL.md must include the executable Path A node snippet');
@@ -4243,7 +4389,28 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
               body: '## Entry Criteria\n- Scoped\n## Exit Criteria\n- Tests green\n## What Success Looks Like\n- Clean smoke run\n'
             }
           ]
-        }
+        },
+        callerUpgrades: [
+          {
+            componentId: 'reusable-automode-enqueue',
+            reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+            content: [
+              'name: Synthetic automode caller',
+              'jobs:',
+              '  caller:',
+              '    permissions:',
+              '      contents: read',
+              '      pull-requests: read',
+              '      checks: read',
+              '      actions: read',
+              `    uses: ${ONBOARDING_OPT_IN_COMPONENTS.find(item =>
+                item.id === 'reusable-automode-enqueue'
+              ).upstreamWorkflow}@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`,
+              '    with:',
+              `      factory_ref: ${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`
+            ].join('\n')
+          }
+        ]
       }),
       'utf8'
     );
@@ -4263,6 +4430,8 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.equal(parsed.issueMilestoneAudit.valid, true);
     assert.equal(parsed.issueMilestoneAudit.ready, true);
     assert.equal(parsed.issueMilestoneAudit.reason, 'ISSUE_MILESTONE_AUDIT_READY');
+    assert.equal(parsed.callerUpgradesReady, true);
+    assert.equal(parsed.callerUpgrades[0].reason, 'REUSABLE_WORKFLOW_CALLER_UPGRADE_COMPATIBLE');
 
     const snapshot = JSON.parse(await readFile(snapFile, 'utf8'));
     snapshot.issueMilestoneAudit.issues[0].milestoneNumber = null;

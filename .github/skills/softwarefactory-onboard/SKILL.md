@@ -14,6 +14,7 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
 
 1. **Path A — Verified `Jamula/SoftwareFactory` evaluator checkout via `execute` (full evaluator suite):**
    Run from a `Jamula/SoftwareFactory` checkout (inspecting target `{owner}/{repo}` remotely via read-only `gh api`), or from a target-repo session on a host with a clean read-only `Jamula/SoftwareFactory` checkout `$SF_ROOT` verified at a **separately reviewed 40-lowercase-hex `<verifiedEvaluatorSha>`** (requiring a configured 40-hex `SF_VERIFIED_EVALUATOR_SHA`, non-empty `$SF_ROOT/.git`, a resolved `sf_head="$(git -C "$SF_ROOT" rev-parse --verify 'HEAD^{commit}')"` matching `$SF_VERIFIED_EVALUATOR_SHA`, and a clean `sf_status="$(git -C "$SF_ROOT" status --porcelain)"` before importing `$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs`), keeping `pinnedFactorySha` strictly for the generated `shadow-tests.yml@<pinnedFactorySha>` workflow caller (for example, cataloged workflow pin `afc3d223f287b029db32672908097efc67a259c9` predates `consumer-onboarding.mjs` and must not be used as `$SF_ROOT`):
+   Before Stage 0 starts, provision the verified evaluator checkout's exact locked dependencies (`npm ci --ignore-scripts`) in that trusted checkout and require an isolated `yaml` import from `$SF_ROOT/node_modules/yaml`; a missing parser returns `EVALUATOR_RUNTIME_UNAVAILABLE` rather than treating valid caller YAML as malformed. Do not resolve parser code through an unverified consumer checkout.
    The snapshot must contain a complete top-level `issueMilestoneAudit` and must not also supply `discovery.issueMilestoneAudit`; the example inserts that same evidence into the plan, so audit gaps or invalid/incomplete evidence block both plan and success.
    ```bash
    [[ -n "$SF_ROOT" && -e "$SF_ROOT/.git" && ${#SF_VERIFIED_EVALUATOR_SHA} -eq 40 && "$SF_VERIFIED_EVALUATOR_SHA" =~ ^[0123456789abcdef]{40}$ ]] && \
@@ -21,6 +22,7 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
      [[ "$sf_head" == "$SF_VERIFIED_EVALUATOR_SHA" ]] && \
      sf_status="$(git -C "$SF_ROOT" status --porcelain)" && [[ -z "$sf_status" ]] && \
      [[ -f "$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" ]] && \
+     [[ -d "$SF_ROOT/node_modules/yaml" ]] && \
      SF_ONBOARDING_MOD="$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" \
      STAGE0_SNAPSHOT_PATH="/path/to/stage0-discovery.json" \
      node --input-type=module -e '
@@ -58,9 +60,19 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
              Array.isArray(snap.success) || Object.hasOwn(snap.success, "discoveryPlan"))
            ? { valid: false, accepted: false, shadowOnboarded: false, reason: !plan.valid ? plan.reason : !auditReady ? "ISSUE_MILESTONE_AUDIT_INVALID" : "INVALID_ONBOARDING_ARGUMENTS" }
            : mod.evaluateConsumerOnboardingSuccess({ ...snap.success, discoveryPlan: plan });
+       const callerUpgrades = !Object.hasOwn(snap, "callerUpgrades")
+         ? []
+         : Array.isArray(snap.callerUpgrades) && snap.callerUpgrades.length <= 16
+           ? await Promise.all(snap.callerUpgrades.map(request =>
+               mod.verifyReusableWorkflowCallerUpgrade(request)
+             ))
+           : null;
+       if (callerUpgrades === null) throw new Error("CALLER_UPGRADES_INVALID");
        console.log(JSON.stringify({
          plan,
          success,
+         callerUpgrades,
+         callerUpgradesReady: callerUpgrades.every(result => result.valid === true),
          issueMilestoneAudit: plan.issueMilestoneAudit ?? null,
          milestones: snap.valueMilestonePlan ? mod.evaluateValueMilestonePlan(snap.valueMilestonePlan) : null,
          goBoundary: snap.goApproval ? mod.evaluateConsumerGoApproval(snap.goApproval) : null
@@ -88,7 +100,7 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
      3. *Account billed:* Usage bills to the consumer repository's owning user/org/cost-center account (`consumer-repo-owner-account`), backed by verified account/org `$0` overage hard-stops.
    - Never copy `.mjs`, `.cs`, or evaluator source files into a consumer repository. Repo-owned callers may pin shared `Jamula/SoftwareFactory` workflows (`callerOwnedByConsumer: true`), upgraded only through the consumer repository's own reviewed PRs (such as optional `.github/dependabot.yml` `github-actions` updates).
    - **Shared workflow availability distinction:** Pinning `uses: Jamula/SoftwareFactory/.github/workflows/<name>.yml@<40-hex-sha>` prevents upstream code drift until the consumer merges a new SHA, **but remains a runtime availability/visibility dependency** on `Jamula/SoftwareFactory` (`upstreamAvailabilityDependency: true`)—if the shared workflow path or repository is unreachable, unpublished, or restricted, GitHub Actions fails closed while the consumer's local gates and `1`-commit rollback remain under consumer control.
-   - A Dependabot `github-actions` bump is not complete on its own: the reviewed consumer change must update both the reusable workflow `uses: ...@<sha>` and its matching `factory_ref: <sha>`, preserve `actions: read` at the applicable workflow/job scope, and pass `verifyReusableWorkflowCallerUpgrade`; a `uses:`-only bump fails closed because current reusable workflows require all three contracts.
+   - For the three `#195` reusable callers, a Dependabot `github-actions` bump is not complete on its own: the reviewed consumer change must update both the reusable workflow `uses: ...@<sha>` and its matching `factory_ref: <sha>`, preserve `actions: read` at the applicable workflow/job scope, and pass `verifyReusableWorkflowCallerUpgrade`; a `uses:`-only bump fails closed because current reusable workflows require all three contracts. The baseline `.github/workflows/softwarefactory-shadow-replay.yml` has no `factory_ref` input: review its immutable `uses:` pin with `verifyWorkflowPin` instead of applying the reusable-caller verifier.
 3. **Never trust synthetic, placeholder, mutable, or unpublished pins:**
    - Every workflow pin must be an immutable 40-lowercase-hex commit SHA (`@<40-hex-sha>`) published on `Jamula/SoftwareFactory` and paired with its verified internal `checkoutRef` (`TRUSTED_WORKFLOW_CHECKOUT_PINS`: legacy `shadow-tests.yml`-only `afc3d223f287b029db32672908097efc67a259c9`, rollback-compatible `#195` pin `e4f970140a047d2231da93d0417f4841b87ea589`, and current compatible pin `d30aa69e2d1df56b6ea56ac4489df0e75bad7e4f`, all binding `1208481843e73d1d2506085c654e84255303541d`; or explicit matching `observedCheckoutRef` + `pinnedCheckoutSha`).
    - `#195` reusable workflow callers (`reusable-automode-enqueue`, `reusable-kpi-telemetry`, `reusable-board-pages`) require positive per-pin availability in `VERIFIED_REUSABLE_WORKFLOW_PINS` (current `d30aa69e2d1df56b6ea56ac4489df0e75bad7e4f`; previous `e4f970140a047d2231da93d0417f4841b87ea589` remains cataloged for one-commit rollback); any uncataloged or pre-`#195` pin fails closed with `COMPONENT_CONTRACT_UNAVAILABLE`.
@@ -223,3 +235,8 @@ Present the à-la-carte opt-in menu (`ONBOARDING_OPT_IN_COMPONENTS` + `includeDe
    - Each consumer repository executes independently and owns its gates; **centralized/cumulative learning (`#205` / `#137` / `#14`) never controls, dispatches, or mutates consumer repositories** (`CENTRAL_CONTROL_OF_CONSUMER_FORBIDDEN` if `centralLearningControlsConsumer !== false`).
    - Existing local telemetry (`local-otel-sdk.mjs`) is strictly loopback-only (`127.0.0.1` / `[::1]`).
    - Cross-repo telemetry/learning consent (`#205`) is **never** inferred from Stage 1 onboarding or from a delivery `"go"` (`CONSENT_SEPARATE_FROM_GO_REQUIRED`). It defaults to `enabled: false`, must be 1-commit revocable (`REVOCABLE_CONSENT_REQUIRED`), allows only prose-free sanitized aggregate KPIs (`sanitizedAggregateMetricsOnly: true`, `includePrivateRepoData: false`), never assumes an authenticated transport or provisions credentials (`UNVERIFIED_TELEMETRY_TRANSPORT_FORBIDDEN`), never adds unverified fields to `.github/softwarefactory-policy.json`, and fails closed (`CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE`, `exportEnabled: false`) until `#195`, `#196`, `#205`, and `#137` cross-repo ingestion and portfolio Kaizen contracts are verified.
+4. **Emit an evidence receipt without upgrading a fixture into live proof:**
+   - Classify every run as `live-owner-authorized`, `LOCAL_SYNTHETIC_NOT_LIVE`, or `blocked-owner-action-required`. A deterministic local fixture proves evaluator behavior only; it never satisfies owner-authorized live target-repository discovery.
+   - Bind the receipt to target slug and numeric `repositoryId`, inventory completeness, observed time plus `<= 300000` ms duration, evaluator SHA path, immutable workflow/checkout pins, selected components, exact planned paths, `copiedMjsFiles === 0`, live mutations/deployments/spend, preserved gates, complete issue/milestone audit, and the fail-closed verdict.
+   - For a Dependabot or manual `github-actions` bump, record the previous/current reviewed SHAs, verify every changed reusable caller's synchronized `uses:` + `factory_ref:` and effective `actions: read`, then prove a single reviewed pin revert, `queuedLiveMutations === 0`, target `STOPPED`, and untouched peers.
+   - Keep exact-head governance separate from automated summary disposition: record formal `APPROVED` review state, exact candidate head, reviewer independence, unresolved threads, active ruleset checks, and summary classification independently. A bot `COMMENTED` review with `No open issues`—including `Needs a closer look` / `uncertain`—is not approval.
