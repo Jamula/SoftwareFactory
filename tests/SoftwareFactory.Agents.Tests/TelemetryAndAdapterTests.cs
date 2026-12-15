@@ -124,15 +124,15 @@ public sealed class TelemetryAndAdapterTests
         Assert.Equal(OtlpExportProtocol.Grpc, grpcCfg!.Protocol);
         Assert.Equal("maf-specialist-shadow", grpcCfg.ServiceName);
 
-        foreach (string invalidServiceName in new[] { "", new string('a', 65) })
+        foreach (ValidatedLocalOtlpConfig invalidService in new[] { "", new string('a', 65) }.Select(
+                     static invalidServiceName => LocalOtlpBootstrap.ValidateEnvironment(new Dictionary<string, string?>
+                     {
+                         ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://localhost:21031",
+                         ["OTEL_EXPORTER_OTLP_PROTOCOL"] = "grpc",
+                         ["OTEL_EXPORTER_OTLP_HEADERS"] = "x-otlp-api-key=ephemeral-key-123",
+                         ["OTEL_SERVICE_NAME"] = invalidServiceName
+                     })!))
         {
-            ValidatedLocalOtlpConfig invalidService = LocalOtlpBootstrap.ValidateEnvironment(new Dictionary<string, string?>
-            {
-                ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://localhost:21031",
-                ["OTEL_EXPORTER_OTLP_PROTOCOL"] = "grpc",
-                ["OTEL_EXPORTER_OTLP_HEADERS"] = "x-otlp-api-key=ephemeral-key-123",
-                ["OTEL_SERVICE_NAME"] = invalidServiceName
-            })!;
             Assert.Equal("maf-specialist-shadow", invalidService.ServiceName);
         }
 
