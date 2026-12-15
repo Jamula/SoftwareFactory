@@ -2187,6 +2187,8 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
         return JSON.stringify({
           data: {
             repository: {
+              databaseId: FACTORY_REPOSITORY_ID,
+              visibility: "PUBLIC",
               issues: {
                 pageInfo: { hasNextPage: true, endCursor: "cur-2" },
                 nodes: [
@@ -2206,6 +2208,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
         data: {
           repository: {
             databaseId: FACTORY_REPOSITORY_ID,
+            visibility: "PUBLIC",
             defaultBranchRef: {
               name: "main",
               target: {
@@ -2264,6 +2267,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
         data: {
           repository: {
             databaseId: FACTORY_REPOSITORY_ID,
+            visibility: "PUBLIC",
             defaultBranchRef: { name: "trunk", target: { statusCheckRollup: { state: "PENDING", contexts: null } } },
             milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
             openIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
@@ -2286,6 +2290,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
         data: {
           repository: {
             databaseId: FACTORY_REPOSITORY_ID,
+            visibility: "PUBLIC",
             defaultBranchRef: { name: "main", target: { oid: "b".repeat(40), statusCheckRollup: null } },
             milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
             openIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
@@ -2300,12 +2305,43 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
 
   const validInitialRepoWithNext = {
     databaseId: FACTORY_REPOSITORY_ID,
+    visibility: "PUBLIC",
     milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
     openIssues: { pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] },
     closedIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
     openPulls: { pageInfo: { hasNextPage: false }, nodes: [] },
     mergedPulls: { nodes: [] },
   };
+
+  for (const invalidRepository of [
+    { databaseId: FACTORY_REPOSITORY_ID + 1, visibility: "PUBLIC" },
+    { databaseId: FACTORY_REPOSITORY_ID, visibility: "PRIVATE" },
+    { databaseId: FACTORY_REPOSITORY_ID },
+    {},
+  ]) {
+    await assert.rejects(
+      () =>
+        fetchViaGhGraphql({
+          owner: "Jamula",
+          name: "SoftwareFactory",
+          execGh: async (args) =>
+            args.some((a) => a.startsWith("cursor="))
+              ? JSON.stringify({
+                  data: {
+                    repository: {
+                      ...invalidRepository,
+                      issues: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: [{ number: 999, title: "Private title", state: "OPEN" }],
+                      },
+                    },
+                  },
+                })
+              : JSON.stringify({ data: { repository: validInitialRepoWithNext } }),
+        }),
+      /GH_REPOSITORY_IDENTITY_UNVERIFIED/,
+    );
+  }
 
   await assert.rejects(
     () =>
@@ -2363,7 +2399,14 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
         name: "SoftwareFactory",
         execGh: async (args) =>
           args.some((a) => a.startsWith("cursor="))
-            ? JSON.stringify({ data: { repository: {} } })
+            ? JSON.stringify({
+                data: {
+                  repository: {
+                    databaseId: FACTORY_REPOSITORY_ID,
+                    visibility: "PUBLIC",
+                  },
+                },
+              })
             : JSON.stringify({ data: { repository: validInitialRepoWithNext } }),
       }),
     /GH_GRAPHQL_CONNECTION_INVALID/,
@@ -2378,6 +2421,21 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
       }),
     /GH_GRAPHQL_ERRORS/,
   );
+  for (const identity of [
+    { databaseId: FACTORY_REPOSITORY_ID, visibility: "PRIVATE" },
+    { databaseId: FACTORY_REPOSITORY_ID, visibility: undefined },
+  ]) {
+    await assert.rejects(
+      () =>
+        fetchViaGhGraphql({
+          owner: "Jamula",
+          name: "SoftwareFactory",
+          execGh: async () =>
+            JSON.stringify({ data: { repository: { ...validInitialRepoWithNext, ...identity } } }),
+        }),
+      /GH_REPOSITORY_ID_UNVERIFIED/,
+    );
+  }
   await assert.rejects(
     () =>
       fetchViaGhGraphql({
@@ -2764,6 +2822,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
   // Authenticated gh success clears REST backoff state
   const emptyValidGqlRepo = {
     databaseId: FACTORY_REPOSITORY_ID,
+    visibility: "PUBLIC",
     milestones: { pageInfo: { hasNextPage: false }, nodes: [] },
     openIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
     closedIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
@@ -3028,6 +3087,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
     data: {
       repository: {
         databaseId: FACTORY_REPOSITORY_ID,
+        visibility: "PUBLIC",
         milestones: emptyConn,
         openIssues: emptyConn,
         closedIssues: emptyConn,

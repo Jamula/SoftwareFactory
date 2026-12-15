@@ -252,6 +252,8 @@ export function evaluateFactoryBoardChatRequest(body, options = {}) {
       "provider",
       "repositoryId",
       "includedQuotaVerified",
+      "remainingIncludedCalls",
+      "reservedIncludedCalls",
       "includedOnly",
       "overageDisabled",
       "unapprovedSpendUsdCents",
@@ -263,6 +265,11 @@ export function evaluateFactoryBoardChatRequest(body, options = {}) {
     budget.provider !== CHAT_PROVIDER ||
     budget.repositoryId !== FACTORY_REPOSITORY_ID ||
     budget.includedQuotaVerified !== true ||
+    !Number.isSafeInteger(budget.remainingIncludedCalls) ||
+    budget.remainingIncludedCalls < 1 ||
+    !Number.isSafeInteger(budget.reservedIncludedCalls) ||
+    budget.reservedIncludedCalls < 0 ||
+    budget.remainingIncludedCalls <= budget.reservedIncludedCalls ||
     budget.includedOnly !== true ||
     budget.overageDisabled !== true ||
     budget.unapprovedSpendUsdCents !== 0 ||
@@ -2038,6 +2045,7 @@ const GRAPHQL_SNAPSHOT_QUERY = [
 const GRAPHQL_ISSUES_PAGE_QUERY = [
   "query($owner:String!,$name:String!,$state:IssueState!,$cursor:String!){",
   "repository(owner:$owner,name:$name){",
+  "databaseId visibility",
   "issues(first:100,after:$cursor,states:[$state],orderBy:{field:UPDATED_AT,direction:DESC}){",
   "pageInfo{hasNextPage endCursor}",
   "nodes{number title state url closedAt updatedAt assignees(first:10){nodes{login}} labels(first:100){pageInfo{hasNextPage} nodes{name}} milestone{number title}}",
@@ -3985,6 +3993,7 @@ async function paginateGraphqlIssues({
   execGh,
   timeoutMs,
   maxIssuePages,
+  expectedRepositoryId,
 }) {
   let hasNextPage = initialPageInfo.hasNextPage === true;
   let cursor = typeof initialPageInfo.endCursor === "string" ? initialPageInfo.endCursor : "";
@@ -4013,7 +4022,14 @@ async function paginateGraphqlIssues({
     if (Array.isArray(parsed?.errors) && parsed.errors.length > 0) {
       throw new Error("GH_GRAPHQL_ERRORS");
     }
-    const conn = parsed?.data?.repository?.issues;
+    const pageRepository = parsed?.data?.repository;
+    if (
+      pageRepository?.databaseId !== expectedRepositoryId ||
+      pageRepository?.visibility !== "PUBLIC"
+    ) {
+      throw new Error("GH_REPOSITORY_IDENTITY_UNVERIFIED");
+    }
+    const conn = pageRepository.issues;
     assertGraphqlConnection(conn, { requireCursorWhenNext: true });
     addGraphqlIssueNodes(issueMap, conn.nodes);
     hasNextPage = conn.pageInfo.hasNextPage === true;
@@ -4058,7 +4074,11 @@ export async function fetchViaGhGraphql({
   assertGraphqlConnection(repoNode.closedIssues, { requireCursorWhenNext: true });
   assertGraphqlConnection(repoNode.openPulls);
   assertGraphqlConnection(repoNode.mergedPulls, { requirePageInfo: false });
-  if (!Number.isSafeInteger(repoNode.databaseId) || repoNode.databaseId <= 0) {
+  if (
+    !Number.isSafeInteger(repoNode.databaseId) ||
+    repoNode.databaseId <= 0 ||
+    repoNode.visibility !== "PUBLIC"
+  ) {
     throw new Error("GH_REPOSITORY_ID_UNVERIFIED");
   }
 
@@ -4076,6 +4096,7 @@ export async function fetchViaGhGraphql({
       execGh,
       timeoutMs,
       maxIssuePages,
+      expectedRepositoryId: repoNode.databaseId,
     }),
     paginateGraphqlIssues({
       owner,
@@ -4086,6 +4107,7 @@ export async function fetchViaGhGraphql({
       execGh,
       timeoutMs,
       maxIssuePages,
+      expectedRepositoryId: repoNode.databaseId,
     }),
   ]);
 

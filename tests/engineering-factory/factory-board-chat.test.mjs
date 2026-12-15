@@ -23,6 +23,8 @@ function evidenceAt(nowMs) {
       provider: "github-copilot",
       repositoryId: FACTORY_REPOSITORY_ID,
       includedQuotaVerified: true,
+      remainingIncludedCalls: 2,
+      reservedIncludedCalls: 0,
       includedOnly: true,
       overageDisabled: true,
       unapprovedSpendUsdCents: 0,
@@ -307,6 +309,23 @@ test("fresh exact-repository zero-spend budget and hard-stop receipts gate chat"
     evaluateFactoryBoardChatRequest(validRequest(), { ...base, evidence: paid }).reason,
     "BUDGET_UNVERIFIED",
   );
+
+  for (const capacity of [
+    { remainingIncludedCalls: 0, reservedIncludedCalls: 0 },
+    { remainingIncludedCalls: 1, reservedIncludedCalls: 1 },
+    { remainingIncludedCalls: undefined, reservedIncludedCalls: 0 },
+    { remainingIncludedCalls: 2, reservedIncludedCalls: undefined },
+  ]) {
+    const insufficient = evidenceAt(nowMs);
+    Object.assign(insufficient.budgetReceipt, capacity);
+    assert.equal(
+      evaluateFactoryBoardChatRequest(validRequest(), {
+        ...base,
+        evidence: insufficient,
+      }).reason,
+      "BUDGET_UNVERIFIED",
+    );
+  }
 
   const overageEnabled = evidenceAt(nowMs);
   overageEnabled.hardStopReceipt.overageDisabled = false;
@@ -1010,6 +1029,33 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     assert.equal((await postChat(wrongBody.server)).status, 200);
   } finally {
     await wrongBody.server.close();
+  }
+
+  for (const capacity of [
+    { remainingIncludedCalls: 0, reservedIncludedCalls: 0 },
+    { remainingIncludedCalls: 1, reservedIncludedCalls: 1 },
+    { remainingIncludedCalls: undefined, reservedIncludedCalls: 0 },
+  ]) {
+    let exhaustedTransportCalls = 0;
+    const exhaustedServer = await openChatServer({
+      chatBudgetProvider: ({ nowMs }) => {
+        const evidence = evidenceAt(nowMs);
+        Object.assign(evidence.budgetReceipt, capacity);
+        return evidence;
+      },
+      chatTransport: async () => {
+        exhaustedTransportCalls += 1;
+        return { answer: "Must not run.", suggestedLinks: [] };
+      },
+    });
+    try {
+      const exhausted = await postChat(exhaustedServer.server);
+      assert.equal(exhausted.status, 503);
+      assert.equal((await exhausted.json()).error, "BUDGET_UNVERIFIED");
+      assert.equal(exhaustedTransportCalls, 0);
+    } finally {
+      await exhaustedServer.server.close();
+    }
   }
 
   const multibyte = "語".repeat(FACTORY_BOARD_CHAT_LIMITS.maxMessageChars);
