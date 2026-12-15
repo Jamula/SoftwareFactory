@@ -12,8 +12,15 @@ export const PINNED_HOSTED_RUNTIME_TOOLCHAIN = Object.freeze({
   runnerEnvironment: 'github-hosted',
   runnerGroupName: 'GitHub Actions',
   nodeVersion: 'v26.13.1',
-  dotnetVersion: '10.0.404',
+  dotnetVersion: '11.0.101',
   aspireVersion: '17.0.0'
+});
+
+const LEGACY_HOSTED_RUNTIME_TOOLCHAINS = Object.freeze({
+  b0924c3807f797e6090e1dc3e1e65fc9caa07550: Object.freeze({
+    ...PINNED_HOSTED_RUNTIME_TOOLCHAIN,
+    dotnetVersion: '10.0.404'
+  })
 });
 
 export const REQUIRED_HOSTED_PLATFORMS = Object.freeze({
@@ -98,7 +105,7 @@ const ALLOWED_EVENTS = new Set(['push', 'pull_request', 'merge_group']);
 const ALLOWED_ACTIVITY_SOURCE_SET = new Set(ALLOWED_MAF_ACTIVITY_SOURCES);
 const ALLOWED_CSPROJ_PROPERTIES = new Map([
   ['outputtype', 'Exe'],
-  ['targetframework', 'net10.0'],
+  ['targetframework', 'net11.0'],
   ['nullable', 'enable'],
   ['implicitusings', 'enable'],
   ['treatwarningsaserrors', 'true'],
@@ -508,9 +515,11 @@ function validatePlatformReceipt(receipt, platformSpec, envelope) {
       receipt.durationMs > MAX_DURATION_MS) {
     return {ok: false, reason: 'INVALID_TIMING'};
   }
-  if (receipt.nodeVersion !== PINNED_HOSTED_RUNTIME_TOOLCHAIN.nodeVersion ||
-      receipt.dotnetVersion !== PINNED_HOSTED_RUNTIME_TOOLCHAIN.dotnetVersion ||
-      receipt.aspireVersion !== PINNED_HOSTED_RUNTIME_TOOLCHAIN.aspireVersion) {
+  const expectedToolchain = LEGACY_HOSTED_RUNTIME_TOOLCHAINS[envelope.headSha] ??
+    PINNED_HOSTED_RUNTIME_TOOLCHAIN;
+  if (receipt.nodeVersion !== expectedToolchain.nodeVersion ||
+      receipt.dotnetVersion !== expectedToolchain.dotnetVersion ||
+      receipt.aspireVersion !== expectedToolchain.aspireVersion) {
     return {ok: false, reason: 'TOOLCHAIN_PIN_MISMATCH'};
   }
   if (!Number.isSafeInteger(receipt.pythonInvocations) || receipt.pythonInvocations < 0) {

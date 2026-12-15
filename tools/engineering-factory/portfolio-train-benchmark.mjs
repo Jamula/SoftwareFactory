@@ -1,6 +1,6 @@
 // Deterministic, metadata-only multi-repository portfolio worker allocator,
 // per-repository isolated integration-train simulator, and single-runtime
-// .NET 10 Microsoft Agent Framework (1.28.0 GA) vs. Node 26.13.1 consolidation
+// .NET 11 Microsoft Agent Framework (1.28.0 GA) vs. Node 26.13.1 consolidation
 // benchmark evaluator for M02.04 (#16). No live dispatch, merge, credentials or I/O.
 import {types} from 'node:util';
 import {SOFTWARE_FACTORY_REPOSITORY_ID, isSafeRepoRelativePath} from './anti-rogue-audit.mjs';
@@ -14,7 +14,9 @@ export const TWO_MINUTE_DRAIN_STRETCH_MS = 120000;
 export const LOGICAL_LANE_TIERS = Object.freeze([12, 50, 100]);
 export const THROUGHPUT_COHORT_MULTIPLIERS = Object.freeze([2, 5, 10, 15, 20, 25]);
 export const PINNED_NODE_RUNTIME = 'node-26.13.1';
-export const PINNED_DOTNET_MAF_RUNTIME = 'dotnet-10-maf-1.28.0';
+export const PINNED_DOTNET_MAF_RUNTIME = 'dotnet-11-maf-1.28.0';
+const LEGACY_DOTNET_MAF_RUNTIME = 'dotnet-10-maf-1.28.0';
+const LEGACY_DOTNET_MAF_WORKLOAD = '1371a40aa7958fdd9dfe1dbe549952f62adeeae8';
 export const LOGICAL_LANE_CLASSIFICATION = 'logical-lanes-not-concurrent-agent-authorization';
 export const SHARED_M02_COHORT_TARGET_OUTCOMES = 5;
 export const SHARED_M01_ANCHOR_TARGET_OUTCOMES = 3;
@@ -795,8 +797,14 @@ export function allocatePortfolioCapacityAndSimulateTrains(input) {
   });
 }
 
-function isSupportedDotnet10Sdk(version) {
-  return /^10\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version);
+function isSupportedDotnet11Sdk(version) {
+  return /^11\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version);
+}
+
+function isSupportedLegacyDotnet10Receipt(cand, workload) {
+  return workload === LEGACY_DOTNET_MAF_WORKLOAD &&
+    cand.runtime === LEGACY_DOTNET_MAF_RUNTIME &&
+    cand.dotnetSdkVersion === '10.0.404';
 }
 
 function isSupportedMafGaVersion(version) {
@@ -1125,7 +1133,8 @@ export function evaluateDotnetConsolidationBenchmark(input) {
   const cand = input.dotnetMafCandidate;
   const candParsed = parseLogicalLaneProfile(cand, DOTNET_ENGINE_KEYS);
   if (!candParsed.ok) return consolidationDenied(candParsed.reason);
-  if (cand.runtime !== PINNED_DOTNET_MAF_RUNTIME ||
+  const isLegacyReceipt = isSupportedLegacyDotnet10Receipt(cand, input.workload);
+  if ((!isLegacyReceipt && cand.runtime !== PINNED_DOTNET_MAF_RUNTIME) ||
       typeof cand.dotnetSdkVersion !== 'string' || typeof cand.mafWorkflowsVersion !== 'string' ||
       ![cand.pregelSuperstepsVerified, cand.checkpointResumeVerified,
         cand.aspireOtelActivitySourceVerified, cand.shadowOnlyClientEnforced].every(b => typeof b === 'boolean') ||
@@ -1134,7 +1143,8 @@ export function evaluateDotnetConsolidationBenchmark(input) {
       !cand.forbiddenLegacyDependencies.every(dep => typeof dep === 'string' && dep.length > 0 && dep.length <= 80)) {
     return consolidationDenied('EVIDENCE_UNKNOWN');
   }
-  if (!isSupportedDotnet10Sdk(cand.dotnetSdkVersion) || !isSupportedMafGaVersion(cand.mafWorkflowsVersion)) {
+  if ((!isLegacyReceipt && !isSupportedDotnet11Sdk(cand.dotnetSdkVersion)) ||
+      !isSupportedMafGaVersion(cand.mafWorkflowsVersion)) {
     return consolidationDenied('MAF_RUNTIME_VERSION_UNSUPPORTED');
   }
   if (cand.forbiddenLegacyDependencies.length > 0) {
@@ -1250,7 +1260,7 @@ export function evaluateDotnetConsolidationBenchmark(input) {
     return buildOutcome(false, 'retain-node-authoritative', 'VERIFIED_HOSTED_COHORTS_REQUIRED');
   }
 
-  return buildOutcome(true, 'dotnet-10-consolidation-eligible', 'DOTNET_10_CONSOLIDATION_ELIGIBLE');
+  return buildOutcome(true, 'dotnet-11-consolidation-eligible', 'DOTNET_11_CONSOLIDATION_ELIGIBLE');
 }
 
 const SHARED_COHORT_INPUT_KEYS = [
@@ -1808,7 +1818,7 @@ export function evaluateSharedFiveOutcomeM02Cohort(input) {
     m01AnchorIssue: M01_EXIT_ANCHOR_ISSUE,
     provenanceSeparated: true,
     runtimePosture: benchmarkEval.consolidationEligible
-      ? 'dotnet-10-single-runtime-consolidation-eligible'
+      ? 'dotnet-11-single-runtime-consolidation-eligible'
       : 'dual-runtime-retain-node-authoritative',
     consolidationRecommendation: benchmarkEval.recommendation,
     consolidationReason: benchmarkEval.reason,
@@ -2364,7 +2374,7 @@ export function evaluateStreamlinedM02CohortReadout(input) {
       conflatedWithCoordinatorWaves: false
     }),
     runtimePosture: benchmarkEval.consolidationEligible
-      ? 'dotnet-10-single-runtime-consolidation-eligible'
+      ? 'dotnet-11-single-runtime-consolidation-eligible'
       : 'dual-runtime-retain-node-authoritative',
     consolidationRecommendation: benchmarkEval.recommendation,
     consolidationReason: benchmarkEval.reason,

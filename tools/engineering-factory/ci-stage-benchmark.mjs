@@ -58,7 +58,7 @@ export const ASPIRE_FAILURE_CATEGORIES = Object.freeze([
 
 export const PINNED_CI_TOOLCHAIN = Object.freeze({
   node: '26.13.1',
-  dotnet: '10.0.404',
+  dotnet: '11.0.101',
   aspireCli: '17.0.0'
 });
 

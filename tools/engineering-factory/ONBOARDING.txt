@@ -9,7 +9,7 @@ Status on main:
   ruleset-protected refs/heads/work-queue (work-queue-cas.mjs), native GitHub
   Copilot Cloud Agent (copilot-swe-agent[bot]), and GitHub Native Squash Merge
   Queue (Default-Branch-Ruleset 28054442, ALLGREEN, review_on_push: false).
-- M02 Fast SoftwareFactory: .NET SDK 10.0.404 + Microsoft Agent Framework 1.28.0
+- M02 Fast SoftwareFactory: .NET SDK 11.0.101 + Microsoft Agent Framework 1.28.0
   GA (Microsoft.Agents.AI, Microsoft.Agents.AI.Workflows,
   Microsoft.Agents.AI.GitHub.Copilot in src/SoftwareFactory.Agents/, superseding
   the earlier optional Rust execution-engine experiment and retired July 2026
@@ -33,7 +33,7 @@ tools/engineering-factory/example-policies.json stay mode: "disabled" and
 killSwitch: true; an "eligible" shadow decision never grants merge or dispatch
 authority.
 
-Local validation commands (Node.js 26.13.1 + .NET SDK 10.0.404; zero Python):
+Local validation commands (Node.js 26.13.1 + .NET SDK 11.0.101; zero Python):
   npm ci --ignore-scripts && npm run test:coverage
   dotnet test tests/SoftwareFactory.Agents.Tests/SoftwareFactory.Agents.Tests.csproj --configuration Release -p:CollectCoverage=true
   node tools/engineering-factory/run.mjs --smoke
@@ -48,14 +48,14 @@ Shipped workflows (.github/workflows/):
   (automode-enqueuer.mjs, gated by FACTORY_KILL_SWITCH / FACTORY_AUTOMODE_ENABLED).
 - validate.yml: Linux Node 26.13.1 >=98%/95% coverage (70+ .mjs components),
   Linux Aspire 17.0.0 OTLP/SQLite runtime, build-test, upload-coverage-javascript.
-- dotnet-agents.yml: Linux & Windows .NET 10.0.404 MAF 1.28.0 GA build, 18 xUnit
+- dotnet-agents.yml: Linux & Windows .NET 11.0.101 MAF 1.28.0 GA build, 18 xUnit
   tests with Coverlet 98%/95% gate, and --smoke / --benchmark CLI verification.
 - windows-aspire.yml: Windows Aspire 17.0.0 loopback HTTPS OTLP + SQLite check.
 - shadow-reconcile.yml: default-off manual workflow_dispatch fallback listener.
 - reusable-replay-smoke.yml & shadow-tests.yml: SHA-pinned reusable consumer
   synthetic replay (docs/consumer-shadow-tests.yml is an inert caller example).
 - otel-sdk-lock-evidence.yml: @opentelemetry/* lockfile provenance check.
-- copilot-setup-steps.yml: pre-firewall Node 26.13.1 + .NET 10.0.404 restore
+- copilot-setup-steps.yml: pre-firewall Node 26.13.1 + .NET 11.0.101 restore
   environment setup for native GitHub Copilot Cloud Agent (#10).
 
 3-Stage Consumer Onboarding Journey (tools/engineering-factory/consumer-onboarding.mjs):

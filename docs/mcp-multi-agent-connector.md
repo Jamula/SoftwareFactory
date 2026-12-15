@@ -149,9 +149,9 @@ Current read-only lifecycle boundaries (intentionally fail-closed):
 
 ---
 
-## `.NET 10` `Microsoft.Extensions.AI` (`IChatClient`) & `Microsoft.Agents.AI` Bridge
+## `.NET 11` `Microsoft.Extensions.AI` (`IChatClient`) & `Microsoft.Agents.AI` Bridge
 
-In `M02`, inner specialist orchestration runs on `.NET 10` with **Microsoft Agent Framework** (`Microsoft.Agents.AI` and `Microsoft.Agents.AI.Workflows` `1.28.0+` GA, paired with `Microsoft.Agents.AI.GitHub.Copilot` and local **Aspire 17** `ActivitySource` OTLP spans):
+In `M02`, inner specialist orchestration runs on `.NET 11` with **Microsoft Agent Framework** (`Microsoft.Agents.AI` and `Microsoft.Agents.AI.Workflows` `1.28.0+` GA, paired with `Microsoft.Agents.AI.GitHub.Copilot` and local **Aspire 17** `ActivitySource` OTLP spans):
 
 - `Microsoft.Extensions.AI.IChatClient` and `AIAgent` workers consume SoftwareFactory's MCP tools as read-only context providers (`adapter: "microsoft-agents-ai-ichatclient"` or `"microsoft-extensions-ai-ichatclient"`).
 - Note that GitHub Models was retired in July 2026; `IChatClient` pipelines bind only to supported Copilot (`Microsoft.Agents.AI.GitHub.Copilot`) or separately owner-authorized vendor adapters that pass `validateMultiAgentConnectorConfig`.

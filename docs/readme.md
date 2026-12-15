@@ -6,9 +6,9 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Quickstart](quickstart.md) | Developers | Run the Node `26.13.1`, `.NET 10.0.404` MAF `1.28.0` GA, and `run.mjs` smoke/coverage suites locally |
+| [Quickstart](quickstart.md) | Developers | Run the Node `26.13.1`, `.NET 11.0.101` MAF `1.28.0` GA, and `run.mjs` smoke/coverage suites locally |
 | [Architecture](architecture.md) | Engineers | Module boundaries across `tools/engineering-factory/`, `tools/engineering-coordinator/`, `src/SoftwareFactory.Agents/`, and workflows |
-| [Roadmap v2](roadmap.md) | Owners / contributors | `M01` foundations (`10/10` issues closed; live exit still `0/3` recorded cycles), `M02` `.NET 10` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
+| [Roadmap v2](roadmap.md) | Owners / contributors | `M01` foundations (`10/10` issues closed; live exit still `0/3` recorded cycles), `M02` `.NET 11` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
 | [Engineering standards](engineering-standards.md) | All contributors / operators | Mandatory `98%/95%` coverage, exact-head independent review, Squash Merge Queue gates, velocity SLOs, and Chronicle retrospective rules |
 | [Delivery lifecycle](delivery-lifecycle.md) | Maintainers | End-to-end event-to-acceptance state machine from `gh-aw` ingress to verified `main` |
 | [Policy guide](policy.md) | Security reviewers | Closed v1 policy schema, caller-supplied vs. verified provenance, and fail-closed decision rules |
@@ -32,11 +32,11 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Shadow runtime](shadow-runtime.md) | Developers | Bounded unauthenticated public-metadata inventory and smoke adapter (`shadow-runtime.mjs`) |
 | [M03 operational adapters](m03-operational-adapters.md) | Engineers | Historical M03 increment covering event-envelope normalization, pull signals, and shadow adapter boundaries |
 
-## 3. Coordinator, `.NET 10` MAF inner workflows, Canvas, and connectors (`M02`)
+## 3. Coordinator, `.NET 11` MAF inner workflows, Canvas, and connectors (`M02`)
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Microsoft Agent Framework (`.NET 10`) inner orchestration](maf-inner-orchestration.md) | `.NET` / AI engineers | `#14` / `#16` `.NET 10.0.404` + MAF `1.28.0` GA Pregel superstep workflows, `IntegrityVerifiedJsonCheckpointStore`, and wave-train cohort receipt |
+| [Microsoft Agent Framework (`.NET 11`) inner orchestration](maf-inner-orchestration.md) | `.NET` / AI engineers | `#14` / `#16` `.NET 11.0.101` + MAF `1.28.0` GA Pregel superstep workflows, `IntegrityVerifiedJsonCheckpointStore`, and wave-train cohort receipt |
 | [Curated lessons & scoped repository memory](curated-lessons-memory.md) | Engineers | `#14` provenance-bound selective context loader (`curated-lessons.mjs`) and exploration/rework reduction gate |
 | [Portable Engineering Coordinator](engineering-coordinator.md) | Engineers | Provider-neutral lane planner (`planner.mjs`), bounded TTL runner (`coordinator.mjs`), and closed project schema |
 | [Coordinator event journal](coordinator-event-journal.md) | Engineers | Bounded 10,000-entry deduplicated local SQLite reconciliation journal (`event-journal.mjs`) |

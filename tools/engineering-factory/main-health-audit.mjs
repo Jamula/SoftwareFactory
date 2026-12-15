@@ -169,7 +169,9 @@ const isDotnetComponent = v =>
   /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(v) &&
   !v.includes('..') &&
   !v.split('/').some(part => part.length === 0 || part === '.');
-const isDotnet10Sdk = v => typeof v === 'string' && /^10\.\d+\.\d+$/.test(v);
+const isDotnet11Sdk = v => typeof v === 'string' && /^11\.\d+\.\d+$/.test(v);
+const isLegacyDotnet10SdkForHead = (version, head) =>
+  version === '10.0.404' && head === 'b0924c3807f797e6090e1dc3e1e65fc9caa07550';
 const isValidCounts = (covered, total) =>
   isNonNegInt(covered) && isPositiveInt(total) && covered <= total && total <= 100000000;
 
@@ -528,7 +530,8 @@ function auditJsCoverage(jsCov, expectedHead, lineMin, invalidReason, trustedSet
 function auditDotnetCoverage(dotnetCov, expectedHead, lineMin, invalidReason) {
   if (!exactPlainObject(dotnetCov, ['head', 'sdkVersion', 'expectedComponents', 'components'], []) ||
       !isSha40(dotnetCov.head) ||
-      !isDotnet10Sdk(dotnetCov.sdkVersion) ||
+      (!isDotnet11Sdk(dotnetCov.sdkVersion) &&
+        !isLegacyDotnet10SdkForHead(dotnetCov.sdkVersion, expectedHead)) ||
       !isDenseArray(dotnetCov.expectedComponents, 256) ||
       dotnetCov.expectedComponents.length === 0 ||
       !isDenseArray(dotnetCov.components, 256) ||

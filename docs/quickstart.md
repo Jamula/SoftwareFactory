@@ -2,14 +2,14 @@
 
 **No GitHub credential, cloud service, agent subscription, or external collector is needed to run the offline validation and synthetic smoke suites.**
 
-![Five-step local quickstart pipeline from cloning reviewed commit through zero-install smoke check, Node 26 98/95 coverage gate, .NET 10 MAF 98/95 gate, and optional Aspire loopback dashboard](images/diagrams/quickstart-pipeline.svg)
+![Five-step local quickstart pipeline from cloning reviewed commit through zero-install smoke check, Node 26 98/95 coverage gate, .NET 11 MAF 98/95 gate, and optional Aspire loopback dashboard](images/diagrams/quickstart-pipeline.svg)
 
 ## 1. Prerequisites
 
 1. Clone `https://github.com/Jamula/SoftwareFactory.git` and check out the reviewed commit you intend to inspect. Development PR branches are not releases.
 2. Install the CI-pinned runtimes:
    - **Node.js `26.13.1`**
-   - **`.NET SDK 10.0.404`** (`global.json` sets `rollForward: "disable"`)
+   - **`.NET SDK 11.0.101`** (`global.json` sets `rollForward: "disable"`)
 
 ## 2. Run the Node.js `26.13.1` smoke and `98%/95%` coverage gate
 
@@ -25,7 +25,7 @@ npm ci --ignore-scripts && npm run test:coverage
 
 Inspect `tools/engineering-factory/core.mjs`, `tools/engineering-factory/consumer-onboarding.mjs`, and the synthetic `tools/engineering-factory/example-policies.json`. Every evaluator returns a frozen shadow decision (`shadow: true`) and never dispatches agents, approves PRs, or merges commits.
 
-## 3. Run the `.NET 10.0.404` Microsoft Agent Framework `1.28.0` GA suite
+## 3. Run the `.NET 11.0.101` Microsoft Agent Framework `1.28.0` GA suite
 
 ```sh
 dotnet --version
@@ -49,4 +49,4 @@ Supply JSON inputs via `FACTORY_INPUT_JSON` (`<= 262,144` UTF-8 bytes) and add `
 
 ## 5. Aspire `17.0.0` AppHost and loopback OpenTelemetry
 
-`apphost.cs` orchestrates both the Node `synthetic-shadow` resource and the `.NET 10` `maf-specialist-shadow` resource (`WithExplicitStart()`) behind an authenticated loopback Aspire Dashboard and loopback OTLP collector (`127.0.0.1` / `[::1]`). See [local development](local-development.md) and [Aspire synthetic smoke](aspire-synthetic-smoke.md) for local launch steps, and next read [workflow guide](workflows.md) and [consumer onboarding](consumer-onboarding.md).
+`apphost.cs` orchestrates both the Node `synthetic-shadow` resource and the `.NET 11` `maf-specialist-shadow` resource (`WithExplicitStart()`) behind an authenticated loopback Aspire Dashboard and loopback OTLP collector (`127.0.0.1` / `[::1]`). See [local development](local-development.md) and [Aspire synthetic smoke](aspire-synthetic-smoke.md) for local launch steps, and next read [workflow guide](workflows.md) and [consumer onboarding](consumer-onboarding.md).
