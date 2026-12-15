@@ -1734,7 +1734,12 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     }
     assert.match(wf, /test "\$FACTORY_REF" = "\$FACTORY_WORKFLOW_SHA"/, name);
     assert.match(wf, /printf 'sha=%s\\n' "\$FACTORY_WORKFLOW_SHA" >> "\$GITHUB_OUTPUT"/, name);
-    assert.match(wf, /ref: \$\{\{ steps\.resolve_factory_ref\.outputs\.sha \}\}/, name);
+    assert.match(wf, /ref: \$\{\{ job\.workflow_sha \}\}/, name);
+    assert.doesNotMatch(
+      wf,
+      /ref: \$\{\{ steps\.resolve_factory_ref\.outputs\.sha \}\}/,
+      `${name} must checkout the trusted called-workflow revision directly`
+    );
     assert.doesNotMatch(wf, /ref: \$\{\{ inputs\.factory_ref \}\}/, name);
     assert.match(wf, /test "\$\(git -C softwarefactory rev-parse HEAD\)" = "\$FACTORY_REF"/, name);
     assert.match(wf, /\?ref=\$\{defaultBranchOid\}/, `${name} must read policy at immutable defaultBranchOid`);
