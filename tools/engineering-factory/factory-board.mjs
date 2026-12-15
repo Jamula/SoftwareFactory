@@ -5655,11 +5655,29 @@ function safeGitHubReviewUrl(url, repo) {
   const normalized = safeGitHubRepoUrl(url, repo);
   if (normalized === null) return null;
   const parsed = new URL(normalized);
+  const repoSegments = REPO_SLUG_PATTERN.exec(repo.trim());
+  if (!repoSegments) return null;
+  const path = parsed.pathname.toLowerCase().split("/");
+  const owner = repoSegments[1].toLowerCase();
+  const repository = repoSegments[2].toLowerCase();
+  const routeNumber = path[4];
+  const exactIssue =
+    path.length === 5 &&
+    path[1] === owner &&
+    path[2] === repository &&
+    path[3] === "issues" &&
+    /^[1-9][0-9]*$/.test(routeNumber);
+  const exactPull =
+    (path.length === 5 || path.length === 6) &&
+    path[1] === owner &&
+    path[2] === repository &&
+    path[3] === "pull" &&
+    /^[1-9][0-9]*$/.test(routeNumber) &&
+    (path.length === 5 || path[5] === "files");
   if (
     parsed.search !== "" ||
     parsed.hash !== "" ||
-    !/\/(?:issues|pull)\/[1-9][0-9]*(?:\/files)?$/.test(parsed.pathname) ||
-    (parsed.pathname.includes("/issues/") && parsed.pathname.endsWith("/files"))
+    (!exactIssue && !exactPull)
   ) {
     return null;
   }

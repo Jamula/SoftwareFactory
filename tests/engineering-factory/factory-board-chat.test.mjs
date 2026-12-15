@@ -644,6 +644,10 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     `https://github.com/${DEFAULT_REPO}/settings`,
     `https://github.com/${DEFAULT_REPO}/issues/202?title=write`,
     `https://github.com/${DEFAULT_REPO}/pull/276/files?diff=split`,
+    `https://github.com/${DEFAULT_REPO}/edit/main/issues/202`,
+    `https://github.com/${DEFAULT_REPO}/blob/main/pull/276`,
+    `https://github.com/${DEFAULT_REPO}/issues/202/edit`,
+    `https://github.com/${DEFAULT_REPO}/pull/276/commits/files`,
   ]) {
     assert.equal(
       validateFactoryBoardChatResponse({
