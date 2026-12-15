@@ -1,7 +1,11 @@
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 import {planChangeGraphFastFeedback} from './contract-routing.mjs';
-import {deriveCiCacheKeys, verifyCiCacheEntry} from './locked-build-cache.mjs';
+import {
+  deriveCiCacheKeys,
+  deriveHistoricalCiCacheKeys,
+  verifyCiCacheEntry
+} from './locked-build-cache.mjs';
 import {classifyValidationFailure} from './validation-diagnosis.mjs';
 
 export const STANDARD_CI_P50_TARGET_MS = 75_000;
@@ -707,7 +711,7 @@ const MANIFEST_REQUIRED_KEYS = [
   'packageJsonSha256', 'packageLockSha256', 'globalJsonSha256', 'appHostSha256'
 ];
 const MANIFEST_OPTIONAL_KEYS = [
-  'branchProtected', 'nugetLockSha256', 'observedCache'
+  'branchProtected', 'historicalReplay', 'nugetLockSha256', 'observedCache'
 ];
 const OBSERVED_CACHE_TARGETS = ['npm', 'nuget', 'aspire-cli'];
 const OBSERVED_ENTRY_KEYS = [
@@ -751,6 +755,10 @@ export function buildExactInputCacheManifest(input) {
   if (typeof branchProtected !== 'boolean') {
     return manifestBlocked('MANIFEST_INPUT_INVALID');
   }
+  const historicalReplay = Object.hasOwn(input, 'historicalReplay') ? input.historicalReplay : false;
+  if (typeof historicalReplay !== 'boolean') {
+    return manifestBlocked('MANIFEST_INPUT_INVALID');
+  }
 
   const nugetLockSha256 = Object.hasOwn(input, 'nugetLockSha256') ? input.nugetLockSha256 : null;
   if (nugetLockSha256 !== null && !isSha256(nugetLockSha256)) {
@@ -776,7 +784,9 @@ export function buildExactInputCacheManifest(input) {
     globalJsonDigest: input.globalJsonSha256
   };
 
-  const derived = deriveCiCacheKeys(ciExpected);
+  const derived = historicalReplay
+    ? deriveHistoricalCiCacheKeys(ciExpected)
+    : deriveCiCacheKeys(ciExpected);
   if (derived.reason !== 'EXACT_CACHE_KEYS_DERIVED') {
     return manifestBlocked(derived.reason);
   }
@@ -832,6 +842,9 @@ export function buildExactInputCacheManifest(input) {
   let reason = 'EXACT_CACHE_MANIFEST_BUILT';
 
   if (Object.hasOwn(input, 'observedCache') && input.observedCache !== null) {
+    if (historicalReplay) {
+      return manifestBlocked('HISTORICAL_REPLAY_READ_ONLY');
+    }
     if (!isPlainDataObject(input.observedCache, [], OBSERVED_CACHE_TARGETS) ||
         Reflect.ownKeys(input.observedCache).length === 0) {
       return manifestBlocked('CACHE_ENTRY_UNKNOWN');
@@ -884,8 +897,8 @@ export function buildExactInputCacheManifest(input) {
     rid,
     os: normalizedOs,
     arch: input.arch,
-    toolchain: {...PINNED_CI_TOOLCHAIN},
-    allowProtectedCacheWrite: branchProtected,
+    toolchain: historicalReplay ? {...input.toolchain} : {...PINNED_CI_TOOLCHAIN},
+    allowProtectedCacheWrite: !historicalReplay && branchProtected,
     reuseEligible,
     fullVerificationRequired: true,
     skipRequiredChecks: false,

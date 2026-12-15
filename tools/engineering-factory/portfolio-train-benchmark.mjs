@@ -1259,6 +1259,9 @@ export function evaluateDotnetConsolidationBenchmark(input) {
   if (cohortEval.summary.source !== 'verified') {
     return buildOutcome(false, 'retain-node-authoritative', 'VERIFIED_HOSTED_COHORTS_REQUIRED');
   }
+  if (isLegacyReceipt) {
+    return buildOutcome(false, 'retain-node-authoritative', 'DOTNET_11_EVIDENCE_REQUIRED');
+  }
 
   return buildOutcome(true, 'dotnet-11-consolidation-eligible', 'DOTNET_11_CONSOLIDATION_ELIGIBLE');
 }

@@ -2,14 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import crypto from 'node:crypto';
-import {chmodSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {chmodSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {createServer as createHttpsServer} from 'node:https';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {parse} from 'yaml';
 import {startLocalSdk,validateLocalOtlpEnvironment} from '../../tools/engineering-factory/local-otel-sdk.mjs';
 const configuration={endpoint:'http://127.0.0.1:4318',protocol:'http/protobuf',headers:'x-otlp-api-key=synthetic'};
+
+test('OpenTelemetry lock evidence workflow validates committed manifests on dependency changes',()=>{
+ const source=readFileSync(new URL('../../.github/workflows/otel-sdk-lock-evidence.yml',import.meta.url),'utf8');
+ const workflow=parse(source);
+ assert.deepEqual(workflow.on.pull_request.paths,[
+  '.github/workflows/otel-sdk-lock-evidence.yml',
+  'package.json',
+  'package-lock.json'
+ ]);
+ const run=workflow.jobs['otel-lock-evidence'].steps.find(step=>step.name==='Validate committed dependency lock in isolated directory').run;
+ assert.match(run,/cp package\.json package-lock\.json/);
+ assert.match(run,/npm ci --ignore-scripts/);
+ assert.doesNotMatch(run,/\bnpm (?:install|update)\b/);
+ assert.doesNotMatch(source,/@0\.300\.0|@3\.0\.0/);
+});
 
 function createLoopbackDevCert(){
  const derLen=n=>Buffer.from(n<128?[n]:n<256?[0x81,n]:[0x82,n>>8,n&0xff]);

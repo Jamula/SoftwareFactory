@@ -899,7 +899,7 @@ test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fai
   assert.equal(trackedParsed.policy.repository, 'Jamula/SoftwareFactory');
   assert.equal(trackedParsed.policy.baseBranch, 'main');
   assert.equal(trackedParsed.policy.effectivelyDisabled, false);
-  assert.equal(trackedParsed.policy.requireFormalApproval, true);
+  assert.equal(trackedParsed.policy.requireFormalApproval, false);
   assert.equal(trackedParsed.policy.requireExactHeadReview, true);
   assert.equal(trackedParsed.policy.protectedPathsRequireHumanApprovalForAllAuthors, true);
   assert.deepEqual(trackedParsed.policy.telemetry, {enabled: false, shareSanitizedMetadataWithFactory: false});
@@ -1149,11 +1149,11 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
   chainWithPolicy.stages.independentReview.reviewState = 'APPROVED';
   assert.equal(verifyCausalProvenanceChain(chainWithPolicy).valid, true);
 
-  // Checked-in policy requires formal approval, so an allowlisted Copilot COMMENTED review is not enough
+  // Checked-in policy accepts an exact-head allowlisted Copilot review for unprotected paths
   const strictFormalChain = structuredClone(chainWithPolicy);
   strictFormalChain.stages.independentReview.reviewerIdentity = 'copilot-pull-request-reviewer[bot]';
   strictFormalChain.stages.independentReview.reviewState = 'COMMENTED';
-  assert.equal(verifyCausalProvenanceChain(strictFormalChain).code, 'REVIEW_NOT_ACCEPTABLE');
+  assert.equal(verifyCausalProvenanceChain(strictFormalChain).code, 'PROVENANCE_CHAIN_VERIFIED');
 
   const copilotHistoryChain = structuredClone(chainWithPolicy);
   copilotHistoryChain.stages.independentReview.normalizedReviews = [

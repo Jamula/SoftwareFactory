@@ -1085,6 +1085,31 @@ test('approves single-runtime .NET 11 MAF 1.28.0 consolidation only when CI-incl
   assert.equal(familyTreeCohorts.cohorts.highestCheckpoint, '2x');
 });
 
+test('replays the exact historical .NET 10 benchmark but never marks it .NET 11 consolidation eligible', () => {
+  const historicalWorkload = '1371a40aa7958fdd9dfe1dbe549952f62adeeae8';
+  const cohorts = verifiedCohorts(50, 'verified');
+  const replay = evaluateDotnetConsolidationBenchmark(benchmarkInput({
+    workload: historicalWorkload,
+    nodeBaseline: {...nodeBaselineProfile(), workload: historicalWorkload},
+    dotnetMafCandidate: {
+      ...dotnetMafCandidateProfile(),
+      runtime: 'dotnet-10-maf-1.28.0',
+      dotnetSdkVersion: '10.0.404',
+      workload: historicalWorkload
+    },
+    cohorts: {
+      ...cohorts,
+      baseline: {...cohorts.baseline, workload: historicalWorkload},
+      candidate: {...cohorts.candidate, workload: historicalWorkload}
+    }
+  }));
+  assert.equal(replay.valid, true);
+  assert.equal(replay.comparable, true);
+  assert.equal(replay.consolidationEligible, false);
+  assert.equal(replay.recommendation, 'retain-node-authoritative');
+  assert.equal(replay.reason, 'DOTNET_11_EVIDENCE_REQUIRED');
+});
+
 test('retains Node as authoritative on CI overhead regressions, unmeasured/synthetic cohorts, legacy deps, safety, review or version failures', () => {
   // Concurrent agent authorization claim on logical-lane benchmark is rejected immediately
   const badAuthTier = evaluateDotnetConsolidationBenchmark(benchmarkInput({

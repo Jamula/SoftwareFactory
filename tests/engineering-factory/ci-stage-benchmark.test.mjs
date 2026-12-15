@@ -2017,6 +2017,7 @@ test('m02-01-ci-acceleration-receipt.json replays real cold-run critical-path, A
       trustedSource: true,
       isFork: false,
       branchProtected: true,
+      historicalReplay: true,
       os: osName,
       arch: 'x64',
       toolchain: {
@@ -2030,8 +2031,31 @@ test('m02-01-ci-acceleration-receipt.json replays real cold-run critical-path, A
       appHostSha256
     });
     assert.equal(manifest.valid, true);
-    assert.equal(manifest.allowProtectedCacheWrite, true);
+    assert.equal(manifest.allowProtectedCacheWrite, false);
     assert.equal(manifest.skipRequiredChecks, false);
+    assert.equal(
+      buildExactInputCacheManifest({
+        repositoryId: 1471342715,
+        repository: 'Jamula/SoftwareFactory',
+        trustedSource: true,
+        isFork: false,
+        branchProtected: true,
+        historicalReplay: true,
+        os: osName,
+        arch: 'x64',
+        toolchain: {
+          node: receipt.toolchain.node,
+          dotnet: receipt.toolchain.dotnet,
+          aspireCli: receipt.toolchain.aspireCli
+        },
+        packageJsonSha256,
+        packageLockSha256,
+        globalJsonSha256,
+        appHostSha256,
+        observedCache: {}
+      }).reason,
+      'HISTORICAL_REPLAY_READ_ONLY'
+    );
     assert.deepEqual(manifest.keys, receipt.exactLockCacheSafety.manifestKeys[label]);
     assert.deepEqual(
       {

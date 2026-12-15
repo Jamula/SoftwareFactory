@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
  deriveCiCacheKeys,
+ deriveHistoricalCiCacheKeys,
  hashLockedContent,
  lockedBuildCache,
  verifyCiCacheEntry
@@ -140,6 +141,27 @@ test('deriveCiCacheKeys fails closed on malformed inputs, fork/untrusted provena
   assert.equal(denied.reason, 'INVALID_DIGEST');
   assert.equal(denied.fullVerificationRequired, true);
  }
+});
+
+test('deriveHistoricalCiCacheKeys replays only the exact committed legacy receipt without weakening current admission', () => {
+ const legacy = ciInput({
+  dotnet: '10.0.404',
+  packageJsonDigest: 'e3ffa929bb19b28fcbd745d0f878ba3ddb51ec63d8da51af55361347f6dbd32e',
+  packageLockDigest: 'ae80cdec747d0677107e59b4166376a7c5a759c0c14517e0bc2273b4e46aff4d',
+  apphostDigest: '4dafbbf0fc8844d107640e39cd04b13af03eacb045adf443635407e4fa3975f7',
+  globalJsonDigest: '3d8b00074b0d3c97f6dd0862c3426d5e83ca6a796100cde5ddb097d75a8462d6'
+ });
+ assert.equal(deriveCiCacheKeys(legacy).reason, 'TOOLCHAIN_OR_OS_DRIFT');
+ const replayed = deriveHistoricalCiCacheKeys(legacy);
+ assert.equal(replayed.reason, 'EXACT_CACHE_KEYS_DERIVED');
+ assert.equal(replayed.dotnet, '10.0.404');
+ assert.match(replayed.keys.nugetApphost, /dotnet-10\.0\.404-release-/);
+ assert.equal(
+  deriveHistoricalCiCacheKeys({...legacy, packageLockDigest: '0'.repeat(64)}).reason,
+  'HISTORICAL_CACHE_RECEIPT_DRIFT'
+ );
+ assert.equal(deriveHistoricalCiCacheKeys(ciInput()).reason, 'HISTORICAL_CACHE_RECEIPT_DRIFT');
+ assert.equal(deriveHistoricalCiCacheKeys(new Proxy(legacy, {})).reason, 'INPUT_UNKNOWN');
 });
 
 test('verifyCiCacheEntry verifies all three CI bottleneck targets across linux-x64 and win-x64 and rejects poisoning, drift, mismatch, and untrusted writers', () => {
