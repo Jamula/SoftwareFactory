@@ -9,6 +9,7 @@ import {
   buildFactoryBoardChatEnvelope,
   buildFactoryBoardSnapshot,
   evaluateFactoryBoardChatRequest,
+  initFactoryBoardClient,
   renderBoardHtml,
   startLoopbackBoardServer,
   validateFactoryBoardChatResponse,
@@ -425,4 +426,147 @@ test("chat failures do not persist or export prompts and the client clears on pa
   } finally {
     await server.close();
   }
+});
+
+test("browser chat shell handles a verified host response", async (t) => {
+  globalThis.CHAT_REPO = DEFAULT_REPO;
+  t.after(() => delete globalThis.CHAT_REPO);
+  const nodes = new Map();
+  const listeners = new Map();
+  const makeNode = () => {
+    const ownListeners = new Map();
+    return {
+      value: "",
+      textContent: "",
+      innerHTML: "",
+      disabled: false,
+      classList: { toggle() {} },
+      addEventListener(name, handler) {
+        ownListeners.set(name, handler);
+      },
+      querySelectorAll() {
+        return [];
+      },
+      getAttribute() {
+        return null;
+      },
+      setAttribute() {},
+      async trigger(name, event = {}) {
+        return ownListeners.get(name)?.({
+          preventDefault() {},
+          target: this,
+          ...event,
+        });
+      },
+    };
+  };
+  const getNode = (id) => {
+    if (!nodes.has(id)) nodes.set(id, makeNode());
+    return nodes.get(id);
+  };
+  const body = makeNode();
+  body.getAttribute = (name) =>
+    name === "data-board-token"
+      ? "test-token"
+      : name === "data-chat-enabled"
+        ? "true"
+        : name === "data-static-pages"
+          ? "false"
+          : null;
+  let throwChat = false;
+  let chatResult = {
+    ok: true,
+    payload: {
+      answer: "Verified read-only summary.",
+      suggestedLinks: [
+        {
+          label: "Issue 202",
+          url: `https://github.com/${DEFAULT_REPO}/issues/202`,
+        },
+      ],
+    },
+  };
+  const win = {
+    Date: { now: () => Date.now() },
+    document: {
+      activeElement: null,
+      body,
+      getElementById: getNode,
+      createElement: makeNode,
+    },
+    EventSource: class {
+      addEventListener() {}
+    },
+    addEventListener(name, handler) {
+      listeners.set(name, handler);
+    },
+    fetch: async (path) => {
+      if (path === "/api/state") return { ok: false };
+      if (throwChat) throw new Error("host failed");
+      return {
+        ok: chatResult.ok,
+        json: async () => chatResult.payload,
+      };
+    },
+    setTimeout,
+    clearTimeout,
+  };
+
+  const client = initFactoryBoardClient(win);
+  const input = getNode("chat-input");
+  const form = getNode("chat-form");
+  const status = getNode("chat-status");
+
+  input.value = "   ";
+  await form.trigger("submit");
+  assert.match(status.textContent, /PROMPT_REJECTED/);
+
+  input.value = "Summarize issue 202.";
+  await form.trigger("submit");
+  assert.equal(client.state.chatMessages.length, 2);
+  assert.match(getNode("chat-transcript").innerHTML, /Verified read-only summary/);
+  assert.match(getNode("chat-transcript").innerHTML, /review on GitHub/);
+
+  chatResult = {
+    ok: false,
+    payload: { error: "BUDGET_UNVERIFIED", message: "Refused." },
+  };
+  input.value = "Retry with unverified budget.";
+  await form.trigger("submit");
+  assert.match(status.textContent, /BUDGET_UNVERIFIED/);
+
+  chatResult = {
+    ok: false,
+    payload: {},
+  };
+  input.value = "Retry with generic refusal.";
+  await form.trigger("submit");
+  assert.match(status.textContent, /Chat request was refused/);
+
+  chatResult = {
+    ok: true,
+    payload: { answer: "Missing links" },
+  };
+  input.value = "Retry with malformed output.";
+  await form.trigger("submit");
+  assert.match(status.textContent, /CHAT_RESPONSE_UNVERIFIED/);
+
+  throwChat = true;
+  input.value = "Retry after transport failure.";
+  await form.trigger("submit");
+  assert.match(status.textContent, /CHAT_PROVIDER_UNAVAILABLE/);
+
+  throwChat = false;
+  client.state.chatTurnCount = FACTORY_BOARD_CHAT_LIMITS.maxTurns;
+  input.value = "One too many.";
+  await form.trigger("submit");
+  assert.match(status.textContent, /CHAT_TURN_LIMIT/);
+
+  await getNode("chat-clear").trigger("click");
+  assert.equal(client.state.chatMessages.length, 0);
+  assert.equal(client.state.chatTurnCount, FACTORY_BOARD_CHAT_LIMITS.maxTurns);
+
+  listeners.get("pagehide")();
+  assert.equal(client.state.chatMessages.length, 0);
+
 });
