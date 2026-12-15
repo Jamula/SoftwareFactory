@@ -1908,6 +1908,9 @@ test("browser chat shell handles a verified host response", async () => {
   assert.match(status.textContent, /CHAT_STATE_UNVERIFIED/);
   assert.equal(input.disabled, true);
   assert.equal(getNode("chat-submit").disabled, true);
+  await getNode("chat-clear").trigger("click");
+  assert.match(status.textContent, /CHAT_STATE_UNVERIFIED/);
+  assert.doesNotMatch(status.textContent, /Ready for read-only/);
 
   stateFetchFailure = false;
   stateMalformed = false;

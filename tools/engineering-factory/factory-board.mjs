@@ -8056,9 +8056,11 @@ export function initFactoryBoardClient(win) {
         chatPersistentRefusal ??
         (!chatEnabled
           ? "CHAT_DISABLED: No host-mediated local GitHub Copilot adapter is enabled."
-          : state.chatTurnCount >= FACTORY_BOARD_CHAT_LIMITS.maxTurns
-            ? "CHAT_TURN_LIMIT: Close and reopen the Canvas for a new session."
-            : "Ready for read-only questions; fresh host-verified capacity is required.");
+          : !chatStateReady
+            ? "CHAT_STATE_UNVERIFIED: Close and reopen the Canvas before chatting."
+            : state.chatTurnCount >= FACTORY_BOARD_CHAT_LIMITS.maxTurns
+              ? "CHAT_TURN_LIMIT: Close and reopen the Canvas for a new session."
+              : "Ready for read-only questions; fresh host-verified capacity is required.");
       renderChat();
       setChatBusy(false);
     };
