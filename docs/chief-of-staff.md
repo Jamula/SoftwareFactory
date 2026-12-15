@@ -67,7 +67,29 @@ inputs fail closed.
   non-authoritative hint isolation, and structured `ownerDecisionRequests` on
   failure.
 
-### 3. Bounded multi-item coordination (`coordinateChiefOfStaff`)
+### 3. GitHub-hosted replay evidence (`verifyChiefOfStaffHostedResumeEvidence`)
+
+Verifies a caller-supplied, post-execution evidence chain for two distinct fresh
+GitHub-hosted runs. The first run must commit a handoff to a protected
+repository ref with verified non-force CAS, and the second must fetch that exact
+object before reconstructing from fresh observations. The validator binds numeric
+repository identity, repository name, workflow path, head, run IDs and attempts,
+trusted actor type, ruleset identity, retention, least-privilege claim, pre/post
+object IDs, record timing, handoff digest, monotonic fences, and the resulting
+`resumeChiefOfStaffSession` decision.
+
+Accepted evidence returns `HOSTED_RESUME_EVIDENCE_VALID` and
+`hostedResumeEvidenceValidated: true`, but deliberately leaves
+`hostedPersistenceVerified: false` and
+`independentGitHubAttestationRequired: true`. The pure evaluator cannot inspect
+GitHub itself or authenticate caller-supplied metadata; its local acceptance is
+never independent proof that a hosted execution occurred. It rejects reused
+runs, stale records, moved heads, cross-repository or conflicting refs, unchanged
+CAS object IDs, unprotected or non-CAS stores, untrusted writer bindings, and
+any recorded dispatch, merge, credential, telemetry-export, or nonzero-paid
+outcome.
+
+### 4. Bounded multi-item coordination (`coordinateChiefOfStaff`)
 
 Evaluates bounded shadow work selection for one authorized repository while
 enforcing:
@@ -103,7 +125,7 @@ enforcing:
   (`closed-unverified`) never satisfy dependencies and emit
   `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests.
 
-### 4. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
+### 5. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
 
 - Validates acyclic, cohesive value milestones without mutating repository
   milestones (`mutatesMilestones: false`).
@@ -146,7 +168,9 @@ hosted persistence or complete `#214` end-to-end. Every runtime output lists
 A synthetic serialized handoff or a restart from a local SQLite database is not
 hosted-persistence evidence. A future owner-approved verification must prove two
 distinct fresh GitHub-hosted executions from verified trusted default-branch
-code:
+code. `verifyChiefOfStaffHostedResumeEvidence` can deterministically validate the
+resulting metadata before independent GitHub attestation, but cannot supply that
+attestation or remove the owner/hosting gates:
 
 1. The first run writes only a sanitized repository-scoped handoff to an
    approved protected ref with non-force compare-and-swap. The proof retains

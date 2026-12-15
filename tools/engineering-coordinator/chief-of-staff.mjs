@@ -70,6 +70,27 @@ const learningConsentKeys = [
   'enabled', 'explicitOwnerConsent', 'separateFromDeliveryGo', 'singleCommitRevocable',
   'sanitizedMetadataOnly', 'includePrivateData', 'transportVerified'
 ];
+const hostedRunKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'host', 'workflowPath',
+  'workflowRunId', 'runAttempt', 'sourceRef', 'headSha', 'actorType', 'conclusion',
+  'startedAtMs', 'completedAtMs'
+];
+const hostedResumeRunKeys = [
+  ...hostedRunKeys, 'fetchedRecordOid', 'fetchedAtMs'
+];
+const hostedStoreKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'ref', 'rulesetId',
+  'protected', 'nonForceCasVerified', 'retentionDays', 'leastPrivilegeVerified',
+  'preWriteOid', 'postWriteOid'
+];
+const hostedRecordKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'ref', 'objectId',
+  'committedAtMs', 'handoff'
+];
+const hostedOutcomeKeys = [
+  'liveDispatchOccurred', 'liveMergeOccurred', 'credentialsProvisioned',
+  'telemetryExportOccurred', 'paidUsageMicros'
+];
 
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const time = value => Number.isSafeInteger(value) && value >= 0;
@@ -87,6 +108,14 @@ const validPath = value => typeof value === 'string' && value.length > 0 && valu
   !value.startsWith('/') && !value.includes('\\') && !value.includes(':') &&
   /^[A-Za-z0-9._/-]+$/.test(value) &&
   !value.split('/').some(part => part.length === 0 || part === '.' || part === '..');
+const gitRef = value => {
+  if (typeof value !== 'string' || value.length > 200 ||
+      !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) || value.includes('..'))
+    return false;
+  return value.slice('refs/heads/'.length).split('/').every(part =>
+    part.length > 0 && !part.startsWith('.') && !part.endsWith('.') && !part.endsWith('.lock')
+  );
+};
 const normalizeProtectedPath = value => value.replace(/\/+$/, '').toLowerCase();
 const PROTECTED_CONTROL_PLANE_ENTRIES = Object.freeze(
   PROTECTED_CONTROL_PLANE_PREFIXES.map(normalizeProtectedPath)
@@ -374,6 +403,190 @@ export function resumeChiefOfStaffSession(input) {
     nonAuthoritativeHintsIgnored: Object.freeze(ignoredHints),
     hostedBlockers: CHIEF_OF_STAFF_HOSTED_BLOCKERS,
     ownerDecisionRequests: Object.freeze([])
+  });
+}
+
+function validateHostedRun(run, resume, nowMs, maxAgeMs) {
+  const keys = resume ? hostedResumeRunKeys : hostedRunKeys;
+  if (!shape(run, keys) || run.evidenceSource !== 'github-actions-run' ||
+      !positive(run.repositoryId) || !repoName(run.repository) ||
+      run.host !== 'github-hosted' || !validPath(run.workflowPath) ||
+      !run.workflowPath.startsWith('.github/workflows/') ||
+      !run.workflowPath.endsWith('.yml') || !positive(run.workflowRunId) ||
+      !positive(run.runAttempt) || !gitRef(run.sourceRef) || !sha(run.headSha, 40) ||
+      !trustedActorTypes.has(run.actorType) || run.conclusion !== 'success' ||
+      !time(run.startedAtMs) || !time(run.completedAtMs) ||
+      run.startedAtMs > run.completedAtMs ||
+      (resume && (!sha(run.fetchedRecordOid, 40) || !time(run.fetchedAtMs))))
+    return 'INVALID_HOSTED_RUN';
+  if (!fresh(run.completedAtMs, nowMs, maxAgeMs) ||
+      (resume && (!fresh(run.fetchedAtMs, nowMs, maxAgeMs) ||
+        run.fetchedAtMs < run.startedAtMs || run.fetchedAtMs > run.completedAtMs)))
+    return 'STALE_HOSTED_RUN';
+  return null;
+}
+
+export function verifyChiefOfStaffHostedResumeEvidence(input) {
+  const fail = (reason, requests = []) => Object.freeze({
+    shadow: true,
+    accepted: false,
+    reason,
+    liveDispatch: false,
+    liveMerge: false,
+    credentialsProvisioned: false,
+    externalCallsMade: false,
+    hostedResumeEvidenceValidated: false,
+    hostedPersistenceVerified: false,
+    hostedBlockers: CHIEF_OF_STAFF_HOSTED_BLOCKERS,
+    ownerDecisionRequests: Object.freeze(requests)
+  });
+
+  if (!shape(input, [
+    'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
+    'defaultBranchRef', 'headSha',
+    'nowMs', 'maxAgeMs', 'minSequence', 'minGeneration', 'writeRun', 'resumeRun',
+    'store', 'record', 'observations', 'nonAuthoritativeHints', 'outcomes'
+  ]) ||
+      input.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION ||
+      !positive(input.repositoryId) || !repoName(input.repository) ||
+      !gitRef(input.defaultBranchRef) || !sha(input.headSha, 40) ||
+      !time(input.nowMs) || !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS ||
+      !time(input.minSequence) || !time(input.minGeneration))
+    return fail('INVALID_HOSTED_PROOF_INPUT');
+
+  const authError = validateRepositoryAuth(input.repositoryId, input.authorizedRepositoryIds);
+  if (authError) return fail(authError);
+
+  const writeRunError = validateHostedRun(input.writeRun, false, input.nowMs, input.maxAgeMs);
+  if (writeRunError) return fail(writeRunError);
+  const resumeRunError = validateHostedRun(input.resumeRun, true, input.nowMs, input.maxAgeMs);
+  if (resumeRunError) return fail(resumeRunError);
+
+  if (input.writeRun.repositoryId !== input.repositoryId ||
+      input.resumeRun.repositoryId !== input.repositoryId ||
+      input.writeRun.repository !== input.repository ||
+      input.resumeRun.repository !== input.repository)
+    return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (input.writeRun.sourceRef !== input.defaultBranchRef ||
+      input.resumeRun.sourceRef !== input.defaultBranchRef)
+    return fail('HOSTED_SOURCE_UNTRUSTED');
+  if (input.writeRun.headSha !== input.headSha || input.resumeRun.headSha !== input.headSha)
+    return fail('HOSTED_HEAD_MISMATCH');
+  if (input.writeRun.workflowRunId === input.resumeRun.workflowRunId ||
+      input.writeRun.completedAtMs >= input.resumeRun.startedAtMs)
+    return fail('HOSTED_RUN_NOT_DISTINCT');
+
+  if (!shape(input.store, hostedStoreKeys) || input.store.evidenceSource !== 'github-protected-ref' ||
+      !positive(input.store.repositoryId) || !repoName(input.store.repository) ||
+      !gitRef(input.store.ref) || !positive(input.store.rulesetId) ||
+      typeof input.store.protected !== 'boolean' ||
+      typeof input.store.nonForceCasVerified !== 'boolean' ||
+      !positive(input.store.retentionDays) || input.store.retentionDays > 3650 ||
+      typeof input.store.leastPrivilegeVerified !== 'boolean' ||
+      !sha(input.store.preWriteOid, 40) || !sha(input.store.postWriteOid, 40))
+    return fail('INVALID_HOSTED_STORE_EVIDENCE');
+  if (input.store.repositoryId !== input.repositoryId || input.store.repository !== input.repository)
+    return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (input.store.ref === input.defaultBranchRef ||
+      input.store.protected !== true || input.store.nonForceCasVerified !== true ||
+      input.store.leastPrivilegeVerified !== true)
+    return fail('HOSTED_REF_UNVERIFIED');
+  if (input.store.preWriteOid === input.store.postWriteOid)
+    return fail('HOSTED_CAS_NO_CHANGE');
+
+  if (input.record === null) return fail('HOSTED_RECORD_MISSING');
+  if (!shape(input.record, hostedRecordKeys) ||
+      input.record.evidenceSource !== 'github-ref-object' ||
+      !positive(input.record.repositoryId) || !repoName(input.record.repository) ||
+      !gitRef(input.record.ref) || !sha(input.record.objectId, 40) ||
+      !time(input.record.committedAtMs))
+    return fail('INVALID_HOSTED_RECORD');
+  if (input.record.repositoryId !== input.repositoryId || input.record.repository !== input.repository)
+    return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (input.record.ref !== input.store.ref || input.record.objectId !== input.store.postWriteOid ||
+      input.resumeRun.fetchedRecordOid !== input.record.objectId)
+    return fail('HOSTED_RECORD_CONFLICT');
+  if (input.record.committedAtMs < input.writeRun.startedAtMs ||
+      input.record.committedAtMs > input.writeRun.completedAtMs ||
+      input.record.committedAtMs > input.resumeRun.startedAtMs ||
+      input.record.committedAtMs > input.resumeRun.fetchedAtMs)
+    return fail('HOSTED_RECORD_OUT_OF_ORDER');
+  if (!dense(input.observations) ||
+      input.observations.some(item =>
+        !shape(item, observationKeys) || !time(item.observedAtMs)))
+    return fail('INVALID_HOSTED_OBSERVATION');
+  if (input.observations.some(item =>
+    item.observedAtMs < input.resumeRun.fetchedAtMs ||
+    item.observedAtMs > input.resumeRun.completedAtMs))
+    return fail('HOSTED_OBSERVATION_OUT_OF_ORDER');
+
+  if (!shape(input.record.handoff, durableHandoffKeys))
+    return fail('INVALID_HOSTED_RECORD');
+  const writerError = validateWriter(input.record.handoff.writer);
+  if (writerError || input.record.handoff.writer.workflowRunId !== input.writeRun.workflowRunId ||
+      input.record.handoff.writer.runAttempt !== input.writeRun.runAttempt ||
+      input.record.handoff.writer.actorType !== input.writeRun.actorType)
+    return fail('HOSTED_SOURCE_UNTRUSTED');
+
+  if (!shape(input.outcomes, hostedOutcomeKeys) ||
+      typeof input.outcomes.liveDispatchOccurred !== 'boolean' ||
+      typeof input.outcomes.liveMergeOccurred !== 'boolean' ||
+      typeof input.outcomes.credentialsProvisioned !== 'boolean' ||
+      typeof input.outcomes.telemetryExportOccurred !== 'boolean' ||
+      !time(input.outcomes.paidUsageMicros))
+    return fail('INVALID_HOSTED_OUTCOMES');
+  if (input.outcomes.liveDispatchOccurred || input.outcomes.liveMergeOccurred ||
+      input.outcomes.credentialsProvisioned || input.outcomes.telemetryExportOccurred ||
+      input.outcomes.paidUsageMicros !== 0)
+    return fail('HOSTED_UNSAFE_OUTCOME');
+
+  const resumed = resumeChiefOfStaffSession({
+    repositoryId: input.repositoryId,
+    repository: input.repository,
+    authorizedRepositoryIds: input.authorizedRepositoryIds,
+    headSha: input.headSha,
+    nowMs: input.nowMs,
+    maxAgeMs: input.maxAgeMs,
+    minSequence: input.minSequence,
+    minGeneration: input.minGeneration,
+    handoff: input.record.handoff,
+    observations: input.observations,
+    nonAuthoritativeHints: input.nonAuthoritativeHints
+  });
+  if (!resumed.accepted) {
+    return fail(resumed.reason, [
+      decisionRequest(resumed.reason, input.repositoryId, 0, input.headSha,
+        'Reject hosted replay evidence and inspect durable GitHub records before resuming')
+    ]);
+  }
+
+  return Object.freeze({
+    shadow: true,
+    accepted: true,
+    reason: 'HOSTED_RESUME_EVIDENCE_VALID',
+    liveDispatch: false,
+    liveMerge: false,
+    credentialsProvisioned: false,
+    externalCallsMade: false,
+    hostedResumeEvidenceValidated: true,
+    hostedPersistenceVerified: false,
+    independentGitHubAttestationRequired: true,
+    evidenceAuthority: 'caller-supplied-durable-github-records',
+    repositoryId: input.repositoryId,
+    repository: input.repository,
+    headSha: input.headSha,
+    ref: input.store.ref,
+    recordObjectId: input.record.objectId,
+    writeWorkflowRunId: input.writeRun.workflowRunId,
+    resumeWorkflowRunId: input.resumeRun.workflowRunId,
+    sequence: resumed.sequence,
+    generation: resumed.generation,
+    reconstructedReferenceCount: resumed.references.length,
+    hostedBlockers: CHIEF_OF_STAFF_HOSTED_BLOCKERS,
+    ownerDecisionRequests: Object.freeze([
+      decisionRequest('OWNER_LIVE_ACTIVATION_REQUIRED', input.repositoryId, 0, input.headSha,
+        'Independent GitHub attestation and separate owner approval remain required before live activation')
+    ])
   });
 }
 

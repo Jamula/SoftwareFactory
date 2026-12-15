@@ -8,6 +8,7 @@ import {
   reconstructChiefOfStaff,
   createChiefOfStaffHandoff,
   resumeChiefOfStaffSession,
+  verifyChiefOfStaffHostedResumeEvidence,
   coordinateChiefOfStaff,
   evaluateChiefOfStaffMilestones
 } from '../../tools/engineering-coordinator/chief-of-staff.mjs';
@@ -73,6 +74,63 @@ const resumeFixture = () => {
       {source: 'session-summary', kind: 'priority', id: 1, claimsApproval: false, claimsCompletion: false},
       {source: 'copilot-memory', kind: 'blocker', id: 5, claimsApproval: false, claimsCompletion: false}
     ]
+  };
+};
+
+const hostedResumeFixture = () => {
+  const created = createChiefOfStaffHandoff(handoffInput());
+  assert.equal(created.accepted, true);
+  const handoff = JSON.parse(JSON.stringify(created.handoff));
+  const ref = 'refs/heads/work-queue';
+  const preWriteOid = '8'.repeat(40);
+  const postWriteOid = '9'.repeat(40);
+  return {
+    schemaVersion: 1,
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    authorizedRepositoryIds: [7],
+    defaultBranchRef: 'refs/heads/main',
+    headSha: head,
+    nowMs: 1000,
+    maxAgeMs: 200,
+    minSequence: 4,
+    minGeneration: 2,
+    writeRun: {
+      evidenceSource: 'github-actions-run', repositoryId: 7, repository: 'example-org/sample-repo',
+      host: 'github-hosted', workflowPath: '.github/workflows/chief-of-staff.yml',
+      workflowRunId: 5001, runAttempt: 1, sourceRef: 'refs/heads/main',
+      headSha: head, actorType: 'github-actions',
+      conclusion: 'success', startedAtMs: 930, completedAtMs: 955
+    },
+    resumeRun: {
+      evidenceSource: 'github-actions-run', repositoryId: 7, repository: 'example-org/sample-repo',
+      host: 'github-hosted', workflowPath: '.github/workflows/chief-of-staff.yml',
+      workflowRunId: 5002, runAttempt: 1, sourceRef: 'refs/heads/main',
+      headSha: head, actorType: 'github-actions',
+      conclusion: 'success', startedAtMs: 960, completedAtMs: 990,
+      fetchedRecordOid: postWriteOid, fetchedAtMs: 970
+    },
+    store: {
+      evidenceSource: 'github-protected-ref', repositoryId: 7, repository: 'example-org/sample-repo',
+      ref, rulesetId: 28054442, protected: true, nonForceCasVerified: true,
+      retentionDays: 30, leastPrivilegeVerified: true,
+      preWriteOid, postWriteOid
+    },
+    record: {
+      evidenceSource: 'github-ref-object', repositoryId: 7, repository: 'example-org/sample-repo',
+      ref, objectId: postWriteOid, committedAtMs: 952, handoff
+    },
+    observations: makeReferences().map(item => ({
+      ...item, repositoryId: 7, observedAtMs: 975, state: 'current'
+    })),
+    nonAuthoritativeHints: [],
+    outcomes: {
+      liveDispatchOccurred: false,
+      liveMergeOccurred: false,
+      credentialsProvisioned: false,
+      telemetryExportOccurred: false,
+      paidUsageMicros: 0
+    }
   };
 };
 
@@ -404,6 +462,118 @@ test('resumeChiefOfStaffSession fails closed on repo auth, tampering, stale fenc
   assert.equal(replacing({observedAtMs: 949}).reason, 'STALE_OBSERVATION');
   assert.equal(resumeChiefOfStaffSession({
     ...base, observations: [base.observations[0], ...base.observations]
+  }).reason, 'DUPLICATE_OBSERVATION');
+});
+
+test('verifies a caller-supplied two-run hosted resume evidence chain without claiming live proof', () => {
+  const result = verifyChiefOfStaffHostedResumeEvidence(hostedResumeFixture());
+  assert.equal(result.accepted, true);
+  assert.equal(result.reason, 'HOSTED_RESUME_EVIDENCE_VALID');
+  assert.equal(result.shadow, true);
+  assert.equal(result.liveDispatch, false);
+  assert.equal(result.liveMerge, false);
+  assert.equal(result.credentialsProvisioned, false);
+  assert.equal(result.externalCallsMade, false);
+  assert.equal(result.hostedResumeEvidenceValidated, true);
+  assert.equal(result.hostedPersistenceVerified, false);
+  assert.equal(result.independentGitHubAttestationRequired, true);
+  assert.equal(result.evidenceAuthority, 'caller-supplied-durable-github-records');
+  assert.equal(result.sequence, 4);
+  assert.equal(result.generation, 2);
+  assert.equal(result.reconstructedReferenceCount, kinds.length);
+  assert.equal(result.ownerDecisionRequests[0].code, 'OWNER_LIVE_ACTIVATION_REQUIRED');
+  assert.ok(Object.isFrozen(result));
+});
+
+test('hosted resume evidence rejects malformed, stale, conflicting, isolated, and unsafe records', () => {
+  const base = hostedResumeFixture();
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(null).reason, 'INVALID_HOSTED_PROOF_INPUT');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, authorizedRepositoryIds: [99]
+  }).reason, 'UNAUTHORIZED_REPOSITORY');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, resumeRun: {...base.resumeRun, repositoryId: 8}
+  }).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, resumeRun: {...base.resumeRun, headSha: altHead}
+  }).reason, 'HOSTED_HEAD_MISMATCH');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, resumeRun: {...base.resumeRun, sourceRef: 'refs/heads/feature'}
+  }).reason, 'HOSTED_SOURCE_UNTRUSTED');
+  for (const defaultBranchRef of [
+    'refs/heads/main//nested',
+    'refs/heads/main.',
+    'refs/heads/main.lock'
+  ]) {
+    assert.equal(verifyChiefOfStaffHostedResumeEvidence({...base, defaultBranchRef}).reason,
+      'INVALID_HOSTED_PROOF_INPUT');
+  }
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, resumeRun: {...base.resumeRun, workflowRunId: base.writeRun.workflowRunId}
+  }).reason, 'HOSTED_RUN_NOT_DISTINCT');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, resumeRun: {...base.resumeRun, startedAtMs: base.writeRun.completedAtMs}
+  }).reason, 'HOSTED_RUN_NOT_DISTINCT');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, writeRun: {...base.writeRun, completedAtMs: 799, startedAtMs: 750}
+  }).reason, 'STALE_HOSTED_RUN');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, store: {...base.store, protected: false}
+  }).reason, 'HOSTED_REF_UNVERIFIED');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, store: {...base.store, nonForceCasVerified: false}
+  }).reason, 'HOSTED_REF_UNVERIFIED');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, store: {...base.store, preWriteOid: base.store.postWriteOid}
+  }).reason, 'HOSTED_CAS_NO_CHANGE');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({...base, record: null}).reason,
+    'HOSTED_RECORD_MISSING');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, record: {...base.record, objectId: '7'.repeat(40)}
+  }).reason, 'HOSTED_RECORD_CONFLICT');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, record: {...base.record, repositoryId: 8}
+  }).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    observations: [{...base.observations[0], observedAtMs: 969}, ...base.observations.slice(1)]
+  }).reason, 'HOSTED_OBSERVATION_OUT_OF_ORDER');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    record: {...base.record, handoff: {
+      ...base.record.handoff,
+      writer: {...base.record.handoff.writer, workflowRunId: 9999}
+    }}
+  }).reason, 'HOSTED_SOURCE_UNTRUSTED');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, outcomes: {...base.outcomes, liveDispatchOccurred: true}
+  }).reason, 'HOSTED_UNSAFE_OUTCOME');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, outcomes: {...base.outcomes, telemetryExportOccurred: true}
+  }).reason, 'HOSTED_UNSAFE_OUTCOME');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, outcomes: {...base.outcomes, paidUsageMicros: 1}
+  }).reason, 'HOSTED_UNSAFE_OUTCOME');
+
+  let calls = 0;
+  const proxy = new Proxy(base.writeRun, {get() { calls++; throw Error('trap'); }});
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({...base, writeRun: proxy}).reason,
+    'INVALID_HOSTED_RUN');
+  assert.equal(calls, 0);
+
+  const revoked = verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    observations: [
+      {...base.observations[0], state: 'revoked'},
+      ...base.observations.slice(1)
+    ]
+  });
+  assert.equal(revoked.reason, 'EVIDENCE_REVOKED');
+  assert.equal(revoked.hostedPersistenceVerified, false);
+  assert.equal(revoked.ownerDecisionRequests[0].code, 'EVIDENCE_REVOKED');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    observations: [base.observations[0], ...base.observations]
   }).reason, 'DUPLICATE_OBSERVATION');
 });
 
