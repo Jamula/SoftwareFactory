@@ -1,0 +1,181 @@
+{
+  "schemaVersion": 1,
+  "issue": 193,
+  "milestone": "M01.12",
+  "status": "local-proof-complete-owner-actions-remaining",
+  "evidenceKind": "disabled-at-rest-deterministic-local-fixture",
+  "liveTargetCriterionSatisfied": false,
+  "liveTargetDiscovery": {
+    "performed": false,
+    "ownerAuthorizationVerified": false,
+    "reason": "OWNER_AUTHORIZATION_REQUIRED",
+    "consumerMutationCount": 0,
+    "liveActivation": false
+  },
+  "localFixture": {
+    "synthetic": true,
+    "classification": "LOCAL_SYNTHETIC_NOT_LIVE",
+    "discovery": {
+      "mode": "existing-repository",
+      "repository": "example/issue-193-stage0-proof",
+      "repositoryId": 900193,
+      "pinnedFactorySha": "d30aa69e2d1df56b6ea56ac4489df0e75bad7e4f",
+      "stackProfile": "baseline-95-90",
+      "stricterCoverageThresholds": {
+        "line": 98,
+        "branch": 95
+      },
+      "optInComponents": [
+        "copilot-setup-steps",
+        "reusable-automode-enqueue",
+        "reusable-kpi-telemetry",
+        "reusable-board-pages",
+        "remote-mcp"
+      ],
+      "includeDependabot": true,
+      "discoveredRepository": {
+        "defaultBranch": "main",
+        "mergeMethod": "squash",
+        "checks": [
+          {
+            "name": "build-test",
+            "appId": 15368
+          },
+          {
+            "name": "strict-consumer-gate",
+            "appId": 98765
+          }
+        ],
+        "reviewers": [
+          "synthetic-independent-reviewer"
+        ],
+        "owners": [
+          {
+            "prefix": "src/",
+            "owner": "synthetic-owner"
+          }
+        ],
+        "coverage": {
+          "line": 98,
+          "branch": 95
+        },
+        "maxConcurrency": 1,
+        "existingFiles": [
+          ".github/workflows/consumer-ci.yml",
+          "src/index.ts"
+        ],
+        "visibility": "private",
+        "migrationFreezeClear": true,
+        "requireExplicitApproval": true,
+        "requireStrictUpToDate": true,
+        "allowCommentedBotApproval": false
+      },
+      "issueMilestoneAudit": {
+        "inventoryComplete": true,
+        "milestones": [
+          {
+            "number": 1,
+            "title": "Phase1",
+            "state": "open",
+            "description": "## Entry Criteria\n- Owner authorized read-only discovery.\n## Exit Criteria\n- Zero-copy plan verified.\n## What Success Looks Like\n- Stricter gates remain intact."
+          }
+        ],
+        "issues": [
+          {
+            "number": 193,
+            "title": "Synthetic Stage 0 proof",
+            "state": "open",
+            "milestoneNumber": 1,
+            "body": "## Entry Criteria\n- Complete repository inventory.\n## Exit Criteria\n- Deterministic dry-run generated.\n## What Success Looks Like\n- Zero copied implementation files and zero mutations."
+          }
+        ]
+      }
+    },
+    "expectedReason": "READ_ONLY_ONBOARDING_PLAN_READY",
+    "plannedFilePaths": [
+      ".github/workflows/softwarefactory-shadow-replay.yml",
+      ".github/softwarefactory-policy.json",
+      ".github/workflows/copilot-setup-steps.yml",
+      ".github/workflows/softwarefactory-automode-enqueue.yml",
+      ".github/workflows/softwarefactory-kpi-telemetry.yml",
+      ".github/workflows/softwarefactory-board-pages.yml",
+      ".vscode/mcp.json",
+      ".github/dependabot.yml"
+    ],
+    "copiedMjsFiles": 0,
+    "liveMutations": 0,
+    "deployments": 0,
+    "incrementalSpendUsd": 0,
+    "effectiveCoverage": {
+      "line": 98,
+      "branch": 95
+    },
+    "maxConcurrency": 1,
+    "modeAtRest": "disabled",
+    "killSwitch": true
+  },
+  "dependabotUpgradeRollback": {
+    "proofKind": "deterministic-local",
+    "packageEcosystem": "github-actions",
+    "previousWorkflowSha": "e4f970140a047d2231da93d0417f4841b87ea589",
+    "currentWorkflowSha": "d30aa69e2d1df56b6ea56ac4489df0e75bad7e4f",
+    "components": [
+      "reusable-automode-enqueue",
+      "reusable-kpi-telemetry",
+      "reusable-board-pages"
+    ],
+    "usesAndFactoryRefSynchronized": true,
+    "actionsReadRequired": true,
+    "rollback": {
+      "commitsToRevert": 1,
+      "singleCommitRevert": true,
+      "pinRevertedViaReviewedPr": true,
+      "queuedLiveMutations": 0,
+      "targetDecision": "STOPPED",
+      "factoryRepositoryUntouched": true,
+      "peerConsumersUnaffected": true
+    }
+  },
+  "exactHeadGovernance": {
+    "status": "reconciled-formal-approval-missing",
+    "ruleset": {
+      "id": 28054442,
+      "enforcement": "active",
+      "requiredApprovingReviewCount": 1,
+      "requiredReviewThreadResolution": true,
+      "reviewOnPush": false,
+      "mergeQueueGroupingStrategy": "ALLGREEN"
+    },
+    "pullRequests": [
+      {
+        "number": 226,
+        "merged": true,
+        "headSha": "a0497e02bd89741ea712681d78b4adf38f4c5711",
+        "mergeCommitSha": "fe21aeaad7f079512328e27e384b4509033da2a9",
+        "exactHeadReviewId": 6205607723,
+        "exactHeadReviewState": "COMMENTED",
+        "exactHeadReviewSummaryDisposition": "uncertain",
+        "exactHeadFormalApprovedReview": false,
+        "unresolvedThreads": 0,
+        "reviewSummaryBody": "<!-- ccr-overview-v2 -->\n\n### 🔵 Needs a closer look\n\nPolicy-limit mismatches and dependency updates that desynchronize workflow pins create compatibility risks requiring human assessment.\n\n**No open issues** 🎉"
+      },
+      {
+        "number": 252,
+        "merged": true,
+        "headSha": "d52ac724f77a686a167ddb9cc5ef427eb8f03d2a",
+        "mergeCommitSha": "26c2086364840a0d667781077f8c3c63bb21e9ef",
+        "exactHeadReviewId": 6322915355,
+        "exactHeadReviewState": "COMMENTED",
+        "exactHeadReviewSummaryDisposition": "actionable",
+        "exactHeadFormalApprovedReview": false,
+        "unresolvedThreads": 2,
+        "reviewSummaryBody": "<!-- ccr-overview-v2 -->\n\n### 🔵 Needs a closer look\n\nThe skill’s blanket rule would invalidate shadow-tests.yml, while Path A neither invokes the required caller-upgrade verifier nor ensures its YAML dependency is available.\n\n<details open>\n<summary><strong>2 open issues</strong></summary>\n</details>"
+      }
+    ]
+  },
+  "ownerActionsRemaining": [
+    "authorize one concrete target repository and the read-only Stage 0 inventory",
+    "record a live target-repository dry-run receipt with $0 spend, zero mutations, and <= 5-minute duration",
+    "record an independent exact-head human governance audit for merged PR 226 and pin-catalog PR 252, then obtain formal APPROVED review on the final follow-up head"
+  ]
+}
