@@ -19,10 +19,11 @@ import {
 function evidenceAt(nowMs) {
   return {
     budgetReceipt: {
-      receiptId: `local-chat-budget-202-${nowMs}`,
+      receiptId: "local-chat-budget-202",
       provider: "github-copilot",
       repositoryId: FACTORY_REPOSITORY_ID,
       includedQuotaVerified: true,
+      quotaRevision: 1,
       remainingIncludedCalls: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
       reservedIncludedCalls: 0,
       includedOnly: true,
@@ -905,16 +906,27 @@ test("one host-mediated request runs at a time and turns remain bounded", async 
   }
 });
 
-test("budget receipt capacity is consumed once and cannot be reused", async () => {
+test("budget revisions reconcile capacity without allowing replayed quota", async () => {
   const nowMs = Date.now();
-  let receiptCalls = 0;
+  const observations = [
+    { revision: 10, receiptId: "revision-10", remaining: 2 },
+    { revision: 9, receiptId: "revision-9", remaining: 100 },
+    { revision: 10, receiptId: "revision-10-reissued", remaining: 2 },
+    { revision: 10, receiptId: "revision-10", remaining: 1 },
+    { revision: 11, receiptId: "revision-11", remaining: 3 },
+    { revision: 11, receiptId: "revision-11", remaining: 3 },
+    { revision: 11, receiptId: "revision-11", remaining: 3 },
+  ];
+  let observation = 0;
   let calls = 0;
   const { server } = await openChatServer({
     chatBudgetProvider: () => {
-      receiptCalls += 1;
-      const receipt = evidenceAt(nowMs + receiptCalls);
-      receipt.budgetReceipt.receiptId = `reissued-observation-${receiptCalls}`;
-      receipt.budgetReceipt.remainingIncludedCalls = 1;
+      const next = observations[observation];
+      observation += 1;
+      const receipt = evidenceAt(nowMs + observation);
+      receipt.budgetReceipt.receiptId = next.receiptId;
+      receipt.budgetReceipt.quotaRevision = next.revision;
+      receipt.budgetReceipt.remainingIncludedCalls = next.remaining;
       return receipt;
     },
     chatTransport: async () => {
@@ -923,16 +935,26 @@ test("budget receipt capacity is consumed once and cannot be reused", async () =
     },
   });
   try {
-    assert.equal((await postChat(server, validRequest("First use."))).status, 200);
-    const reused = await postChat(server, validRequest("Duplicate receipt use."));
-    assert.equal(reused.status, 503);
-    assert.equal((await reused.json()).error, "BUDGET_UNVERIFIED");
+    assert.equal((await postChat(server, validRequest("Use revision 10."))).status, 200);
+    for (const message of [
+      "Late revision 9.",
+      "Reissued revision 10.",
+      "Changed revision 10.",
+    ]) {
+      const refused = await postChat(server, validRequest(message));
+      assert.equal(refused.status, 503);
+      assert.equal((await refused.json()).error, "BUDGET_UNVERIFIED");
+    }
     assert.equal(calls, 1);
-    const reissuedAgain = await postChat(server, validRequest("New ID, same capacity."));
-    assert.equal(reissuedAgain.status, 503);
-    assert.equal((await reissuedAgain.json()).error, "BUDGET_UNVERIFIED");
-    assert.equal(calls, 1);
-    assert.equal(receiptCalls, 3);
+    assert.equal((await postChat(server, validRequest("Advance to 11."))).status, 200);
+    assert.equal(calls, 2);
+    const secondUse = await postChat(server, validRequest("Replay revision 11."));
+    assert.equal(secondUse.status, 200);
+    assert.equal(calls, 3);
+    const exhausted = await postChat(server, validRequest("Historical use retained."));
+    assert.equal(exhausted.status, 503);
+    assert.equal((await exhausted.json()).error, "BUDGET_UNVERIFIED");
+    assert.equal(calls, 3);
   } finally {
     await server.close();
   }
@@ -952,17 +974,22 @@ test("independent servers and managers coordinate one shared adapter", async () 
     await blockingCall;
     return { answer: "Shared transport.", suggestedLinks: [] };
   };
+  const sharedReceipt = evidenceAt(Date.now());
+  sharedReceipt.budgetReceipt.remainingIncludedCalls = 1;
+  const firstTransport = (...args) => sharedTransport(...args);
+  const secondTransport = (...args) => sharedTransport(...args);
+  const sharedBudgetProvider = () => structuredClone(sharedReceipt);
   const first = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
-    chatTransport: sharedTransport,
+    chatBudgetProvider: sharedBudgetProvider,
+    chatTransport: firstTransport,
   });
   const second = await startLoopbackBoardServer({
     repo: DEFAULT_REPO,
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
-    chatTransport: sharedTransport,
+    chatBudgetProvider: sharedBudgetProvider,
+    chatTransport: secondTransport,
   });
   try {
     const firstCall = postChat(first);
@@ -990,15 +1017,21 @@ test("independent servers and managers coordinate one shared adapter", async () 
     await managerBlockingCall;
     return { answer: "Shared managers.", suggestedLinks: [] };
   };
+  const managerReceipt = evidenceAt(Date.now());
+  managerReceipt.budgetReceipt.quotaRevision = 2;
+  managerReceipt.budgetReceipt.remainingIncludedCalls = 1;
+  const firstManagerTransport = (...args) => managerTransport(...args);
+  const secondManagerTransport = (...args) => managerTransport(...args);
+  const managerBudgetProvider = () => structuredClone(managerReceipt);
   const firstManager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
-    chatTransport: managerTransport,
+    chatBudgetProvider: managerBudgetProvider,
+    chatTransport: firstManagerTransport,
   });
   const secondManager = createBoardInstanceManager({
     fetchSnapshot: async () => snapshotAt(Date.now()),
-    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
-    chatTransport: managerTransport,
+    chatBudgetProvider: managerBudgetProvider,
+    chatTransport: secondManagerTransport,
   });
   try {
     const firstOpen = await firstManager.openInstance({ instanceId: "manager-a" });
@@ -1027,6 +1060,7 @@ test("independent servers and managers coordinate one shared adapter", async () 
       body: JSON.stringify(validRequest("Second manager.")),
     });
     assert.equal(secondCall.status, 409);
+    assert.equal((await secondCall.json()).error, "CHAT_BUSY");
     managerRelease();
     assert.equal((await firstCall).status, 200);
   } finally {

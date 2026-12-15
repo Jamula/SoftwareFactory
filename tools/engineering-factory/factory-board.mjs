@@ -252,6 +252,7 @@ export function evaluateFactoryBoardChatRequest(body, options = {}) {
       "provider",
       "repositoryId",
       "includedQuotaVerified",
+      "quotaRevision",
       "remainingIncludedCalls",
       "reservedIncludedCalls",
       "includedOnly",
@@ -265,6 +266,8 @@ export function evaluateFactoryBoardChatRequest(body, options = {}) {
     budget.provider !== CHAT_PROVIDER ||
     budget.repositoryId !== FACTORY_REPOSITORY_ID ||
     budget.includedQuotaVerified !== true ||
+    !Number.isSafeInteger(budget.quotaRevision) ||
+    budget.quotaRevision < 1 ||
     !Number.isSafeInteger(budget.remainingIncludedCalls) ||
     budget.remainingIncludedCalls < 1 ||
     !Number.isSafeInteger(budget.reservedIncludedCalls) ||
@@ -9701,8 +9704,6 @@ function createChatHostCoordinator() {
   let owner = null;
   let poisoned = false;
   const reservations = new Map();
-  const receiptKey = (receipt) =>
-    `${receipt.provider}\0${receipt.repositoryId}`;
   return Object.freeze({
     tryAcquire() {
       if (owner !== null) return { ok: false, reason: "CHAT_BUSY" };
@@ -9724,35 +9725,54 @@ function createChatHostCoordinator() {
       return { poisoned };
     },
     reserveReceipt(receipt, nowMs) {
-      const key = receiptKey(receipt);
+      const key = `${receipt.provider}\0${receipt.repositoryId}`;
       const available =
         receipt.remainingIncludedCalls - receipt.reservedIncludedCalls;
-      const existing = reservations.get(key);
-      const entry = existing ?? {
-        highWaterAvailable: available,
-        consumed: 0,
-      };
-      if (available > entry.highWaterAvailable) {
-        entry.highWaterAvailable = available;
-      }
+      let entry = reservations.get(key);
       if (
-        receipt.observedMs < nowMs - 60_000 ||
-        entry.consumed >= entry.highWaterAvailable
+        !entry ||
+        receipt.quotaRevision > entry.quotaRevision
+      ) {
+        entry = {
+          quotaRevision: receipt.quotaRevision,
+          receiptId: receipt.receiptId,
+          available,
+          consumed: entry?.consumed ?? 0,
+          owner: null,
+          poisoned: false,
+        };
+        reservations.set(key, entry);
+      } else if (
+        receipt.quotaRevision < entry.quotaRevision ||
+        entry.receiptId !== receipt.receiptId ||
+        entry.available !== available
       ) {
         return null;
       }
+      if (
+        receipt.observedMs < nowMs - 60_000 ||
+        entry.owner !== null ||
+        entry.consumed >= entry.available
+      ) {
+        return null;
+      }
+      const token = {};
+      entry.owner = token;
       entry.consumed += 1;
-      reservations.set(key, entry);
       let committed = false;
       let released = false;
       return Object.freeze({
         commit() {
           if (!released) committed = true;
         },
+        poison() {
+          if (!released && entry.owner === token) entry.poisoned = true;
+        },
         release() {
-          if (!released && !committed) {
-            entry.consumed -= 1;
-            if (entry.consumed === 0) reservations.delete(key);
+          if (!released && entry.owner === token) {
+            if (!committed) entry.consumed -= 1;
+            entry.owner = null;
+            entry.poisoned = false;
           }
           released = true;
         },
@@ -9761,13 +9781,22 @@ function createChatHostCoordinator() {
   });
 }
 
-function resolveChatHostCoordinator(chatTransport, explicitCoordinator) {
+function resolveChatHostCoordinator(
+  chatTransport,
+  chatBudgetProvider,
+  explicitCoordinator,
+) {
   if (explicitCoordinator) return explicitCoordinator;
-  if (typeof chatTransport !== "function") return createChatHostCoordinator();
-  const existing = CHAT_HOST_COORDINATORS.get(chatTransport);
+  if (
+    typeof chatTransport !== "function" ||
+    typeof chatBudgetProvider !== "function"
+  ) {
+    return createChatHostCoordinator();
+  }
+  const existing = CHAT_HOST_COORDINATORS.get(chatBudgetProvider);
   if (existing) return existing;
   const coordinator = createChatHostCoordinator();
-  CHAT_HOST_COORDINATORS.set(chatTransport, coordinator);
+  CHAT_HOST_COORDINATORS.set(chatBudgetProvider, coordinator);
   return coordinator;
 }
 
@@ -9998,6 +10027,7 @@ export async function startLoopbackBoardServer({
   const runtimeTimers = timers ?? { setInterval, clearInterval };
   const hostCoordinator = resolveChatHostCoordinator(
     chatTransport,
+    chatBudgetProvider,
     chatHostCoordinator,
   );
   const frameAncestorsDirective =
@@ -10409,7 +10439,10 @@ export async function startLoopbackBoardServer({
               {
                 timeoutMs: chatHostTimeoutMs,
                 externalSignal: requestController.signal,
-                onUnderlyingSettle: () => hostCoordinator.release(hostAcquire.token),
+                onUnderlyingSettle: () => {
+                  budgetReservation.release();
+                  hostCoordinator.release(hostAcquire.token);
+                },
               },
             );
           } catch (error) {
@@ -10419,6 +10452,7 @@ export async function startLoopbackBoardServer({
             ) {
               chatHostPoisoned = true;
               hostCoordinator.poison(hostAcquire.token);
+              budgetReservation.poison();
               releaseAfterUnderlyingSettle = true;
             }
             sendJson(res, 502, {
@@ -10438,6 +10472,7 @@ export async function startLoopbackBoardServer({
           if (requestController.signal.aborted) {
             chatHostPoisoned = true;
             hostCoordinator.poison(hostAcquire.token);
+            budgetReservation.poison();
             return;
           }
           const response = validateFactoryBoardChatResponse(rawResponse, normalizedRepo);
@@ -10565,7 +10600,10 @@ export function createBoardInstanceManager({
   onLog,
   observe = noopObserve,
 } = {}) {
-  const chatHostCoordinator = resolveChatHostCoordinator(chatTransport);
+  const chatHostCoordinator = resolveChatHostCoordinator(
+    chatTransport,
+    chatBudgetProvider,
+  );
   const instances = new Map();
   const pendingOpens = new Map();
 
