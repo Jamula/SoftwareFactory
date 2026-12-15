@@ -730,6 +730,14 @@ test("chat prompt isolates untrusted snapshot injection and constrains responses
     nowMs,
   );
   assert.equal(
+    malformedRollupEnvelope.untrustedPublicContext.openPulls[0].ci,
+    "UNVERIFIED",
+  );
+  assert.equal(
+    malformedRollupEnvelope.untrustedPublicContext.openPulls[0].ciComplete,
+    false,
+  );
+  assert.equal(
     malformedRollupEnvelope.untrustedPublicContext.completeness.ciTotalsVerified,
     false,
   );
@@ -1996,6 +2004,30 @@ test("server chat payload, identity, timeout, and failure paths fail closed", as
     assert.equal((await postChat(wrongBody.server)).status, 200);
   } finally {
     await wrongBody.server.close();
+  }
+
+  for (const code of ["CHAT_HOST_TIMEOUT", "CHAT_HOST_CANCELLED"]) {
+    const reservedCodeServer = await openChatServer({
+      chatTransport: async () => {
+        throw Object.assign(new Error("adapter-owned code"), { code });
+      },
+    });
+    try {
+      const response = await postChat(reservedCodeServer.server);
+      const payload = await response.json();
+      assert.equal(response.status, 502);
+      assert.equal(payload.error, "CHAT_PROVIDER_UNAVAILABLE");
+      const state = await (
+        await fetch(`${reservedCodeServer.server.url}api/chat/state`, {
+          headers: {
+            "X-Factory-Board-Token": reservedCodeServer.server.boardToken,
+          },
+        })
+      ).json();
+      assert.equal(state.poisoned, false);
+    } finally {
+      await reservedCodeServer.server.close();
+    }
   }
 
   for (const capacity of [

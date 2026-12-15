@@ -465,6 +465,7 @@ export function buildFactoryBoardChatEnvelope(
     (pull) => {
       const title = publicChatText(pull?.title);
       const ciComplete =
+        isValidNormalizedCi(pull?.ci) &&
         pull?.ci?.truncated === false &&
         pull.ci.inventoryIncomplete === false;
       return pull && Number.isSafeInteger(pull.number) && title
@@ -9999,6 +10000,15 @@ async function callBoundedChatHost(
     }
     if (externalSignal?.aborted) {
       throw Object.assign(new Error("CHAT_HOST_CANCELLED"), { code: "CHAT_HOST_CANCELLED" });
+    }
+    if (
+      error?.code === "CHAT_HOST_TIMEOUT" ||
+      error?.code === "CHAT_HOST_CANCELLED"
+    ) {
+      throw Object.assign(new Error("CHAT_HOST_CALL_FAILED"), {
+        code: "CHAT_HOST_CALL_FAILED",
+        cause: error,
+      });
     }
     throw error;
   } finally {
