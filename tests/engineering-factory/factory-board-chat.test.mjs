@@ -23,7 +23,7 @@ function evidenceAt(nowMs) {
       provider: "github-copilot",
       repositoryId: FACTORY_REPOSITORY_ID,
       includedQuotaVerified: true,
-      remainingIncludedCalls: 2,
+      remainingIncludedCalls: FACTORY_BOARD_CHAT_LIMITS.maxTurns,
       reservedIncludedCalls: 0,
       includedOnly: true,
       overageDisabled: true,
@@ -907,11 +907,16 @@ test("one host-mediated request runs at a time and turns remain bounded", async 
 
 test("budget receipt capacity is consumed once and cannot be reused", async () => {
   const nowMs = Date.now();
-  const receipt = evidenceAt(nowMs);
-  receipt.budgetReceipt.remainingIncludedCalls = 1;
+  let receiptCalls = 0;
   let calls = 0;
   const { server } = await openChatServer({
-    chatBudgetProvider: () => structuredClone(receipt),
+    chatBudgetProvider: () => {
+      receiptCalls += 1;
+      const receipt = evidenceAt(nowMs + receiptCalls);
+      receipt.budgetReceipt.receiptId = `reissued-observation-${receiptCalls}`;
+      receipt.budgetReceipt.remainingIncludedCalls = 1;
+      return receipt;
+    },
     chatTransport: async () => {
       calls += 1;
       return { answer: "One reserved call.", suggestedLinks: [] };
@@ -923,6 +928,11 @@ test("budget receipt capacity is consumed once and cannot be reused", async () =
     assert.equal(reused.status, 503);
     assert.equal((await reused.json()).error, "BUDGET_UNVERIFIED");
     assert.equal(calls, 1);
+    const reissuedAgain = await postChat(server, validRequest("New ID, same capacity."));
+    assert.equal(reissuedAgain.status, 503);
+    assert.equal((await reissuedAgain.json()).error, "BUDGET_UNVERIFIED");
+    assert.equal(calls, 1);
+    assert.equal(receiptCalls, 3);
   } finally {
     await server.close();
   }
@@ -1022,6 +1032,61 @@ test("independent servers and managers coordinate one shared adapter", async () 
   } finally {
     managerRelease();
     await Promise.all([firstManager.closeAll(), secondManager.closeAll()]);
+  }
+});
+
+test("shared poison clears when aborted adapter ownership settles", async () => {
+  let transportCalls = 0;
+  const sharedTransport = ({ signal }) => {
+    transportCalls += 1;
+    return new Promise((resolve) => {
+      signal.addEventListener(
+        "abort",
+        () => resolve({ answer: "Immediate late result.", suggestedLinks: [] }),
+        { once: true },
+      );
+    });
+  };
+  const server = await startLoopbackBoardServer({
+    repo: DEFAULT_REPO,
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: sharedTransport,
+    chatHostTimeoutMs: 10,
+  });
+  const manager = createBoardInstanceManager({
+    fetchSnapshot: async () => snapshotAt(Date.now()),
+    chatBudgetProvider: ({ nowMs }) => evidenceAt(nowMs),
+    chatTransport: sharedTransport,
+    chatHostTimeoutMs: 10,
+  });
+  try {
+    const timedOut = await postChat(server);
+    assert.equal(timedOut.status, 502);
+    assert.equal((await timedOut.json()).error, "CHAT_HOST_TIMEOUT");
+    const open = await manager.openInstance({ instanceId: "after-immediate-abort" });
+    const html = await (await fetch(open.url)).text();
+    const token = /data-board-token="([a-f0-9]+)"/.exec(html)[1];
+    const state = await (
+      await fetch(`${open.url}api/chat/state`, {
+        headers: { "X-Factory-Board-Token": token },
+      })
+    ).json();
+    assert.equal(state.poisoned, false);
+    const retry = await fetch(`${open.url}api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Factory-Board-Token": token,
+      },
+      body: JSON.stringify(validRequest("New Canvas after settlement.")),
+    });
+    assert.equal(retry.status, 502);
+    assert.equal((await retry.json()).error, "CHAT_HOST_TIMEOUT");
+    assert.equal(transportCalls, 2);
+  } finally {
+    await manager.closeAll();
+    await server.close();
   }
 });
 
@@ -1139,6 +1204,12 @@ test("Canvas instances share one adapter lock and poisoned host state", async ()
     releaseTimedOut();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(timedOutSettled, true);
+    const settledState = await (
+      await fetch(`${reopened.url}api/chat/state`, {
+        headers: { "X-Factory-Board-Token": reopenedToken },
+      })
+    ).json();
+    assert.equal(settledState.poisoned, false);
     const recovered = await fetch(`${reopened.url}api/chat`, {
       method: "POST",
       headers: {
