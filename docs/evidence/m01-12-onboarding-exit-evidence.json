@@ -1,15 +1,146 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "issue": 193,
   "milestone": "M01.12",
-  "status": "local-proof-complete-owner-actions-remaining",
-  "evidenceKind": "disabled-at-rest-deterministic-local-fixture",
+  "status": "live-spellbook-proof-blocked-owner-actions-remaining",
+  "evidenceKind": "read-only-live-discovery-plus-deterministic-local-contracts",
   "liveTargetCriterionSatisfied": false,
   "liveTargetDiscovery": {
-    "performed": false,
+    "classification": "blocked-owner-action-required",
+    "performed": true,
     "ownerAuthorizationVerified": false,
-    "reason": "OWNER_AUTHORIZATION_REQUIRED",
+    "authorizationReference": null,
+    "authorizationReason": "OWNER_AUTHORIZATION_RECORD_UNAVAILABLE",
+    "targetRepository": "Jamula/Spellbook",
+    "targetRepositoryId": 1448979947,
+    "defaultBranch": "main",
+    "defaultBranchHeadSha": "de1e9b9f7389f39ab4aa5007d4682f684d61658c",
+    "observedAt": "2026-12-16T00:35:19.417Z",
+    "durationMs": 8676,
+    "durationScope": "complete repository, rules, tree, backlog, PR, work-queue, and corrected issue/milestone audit discovery",
+    "withinStage0Slo": true,
+    "inventoryComplete": true,
+    "openIssueCount": 15,
+    "openMilestoneCount": 4,
+    "openPullRequestCount": 0,
+    "workQueueState": "absent",
+    "evaluatorSha": "15196c3a8f44df36cba9c297d2d1de848a831eb8",
+    "pinnedFactorySha": "d30aa69e2d1df56b6ea56ac4489df0e75bad7e4f",
+    "pinnedCheckoutSha": "1208481843e73d1d2506085c654e84255303541d",
+    "stackProfile": "ios-webkit-97-90",
+    "selectedComponents": [
+      "copilot-setup-steps",
+      "reusable-automode-enqueue",
+      "reusable-kpi-telemetry",
+      "reusable-board-pages",
+      "remote-mcp"
+    ],
+    "includeDependabot": true,
+    "planReason": "ISSUE_MILESTONE_READINESS_GAPS_FOUND",
+    "issueMilestoneAudit": {
+      "valid": true,
+      "ready": false,
+      "receiptPath": "docs/evidence/m01-12-spellbook-stage0-audit.json",
+      "observedAt": "2026-12-16T04:06:11.692Z",
+      "durationMs": 2080,
+      "evaluatorSha": "3e0e5644e0aae14604f0df6e3813d9866da4abdf",
+      "inputSha256": "5889e8dfadd439416d8d3d443ae0186559d0d6d4d1a9dfe3571956bc92c9dbe2",
+      "outputSha256": "8d90c1c1640ee3d99ccf7f182a1644bc3f7f9d11d99f03d8e7c516e55dba8fb3",
+      "readyOpenMilestones": 4,
+      "nonCompliantOpenMilestones": 0,
+      "readyOpenIssues": 14,
+      "nonCompliantOpenIssues": 1,
+      "remediationItems": [
+        {
+          "targetType": "issue",
+          "number": 1,
+          "reasons": [
+            "MISSING_ENTRY_CRITERIA",
+            "MISSING_EXIT_CRITERIA"
+          ],
+          "ownerApprovalRequired": true
+        }
+      ]
+    },
+    "existingFileAnalysis": {
+      "classification": "supplemental-live-inventory-not-embedded-in-audit-denial",
+      "provenance": {
+        "source": "read-only GitHub contents at the recorded default-branch head",
+        "targetHeadSha": "de1e9b9f7389f39ab4aa5007d4682f684d61658c",
+        "existingFilesTreeSha": "f8b5dd1bf45a9ff7c2e41d48856983c1ea72d8e2",
+        "observedAt": "2026-12-16T00:35:19.417Z",
+        "issueMilestoneAuditIncludedInPlannerInput": false,
+        "separatePlannerReason": "EXISTING_FILE_CONFLICT",
+        "comparisonMethod": "exact planned path plus same-tree regular-file mode and content equality; case, ancestor, descendant, unknown-content, symlink, and mismatched-content collisions remain blocked",
+        "capturedEntries": [
+          {
+            "path": ".github/dependabot.yml",
+            "mode": "100644",
+            "blobSha": "ca79ca5b4d5245d3dbcf49889b73d7fd0f076132"
+          },
+          {
+            "path": ".github/softwarefactory-policy.json",
+            "mode": "100644",
+            "blobSha": "8a02ebcad235340ea188bf0966aabf580b951729"
+          },
+          {
+            "path": ".github/workflows/copilot-setup-steps.yml",
+            "mode": "100644",
+            "blobSha": "4fd26150f11616f6fd1caf375e1164555a7fa1d1"
+          },
+          {
+            "path": ".github/workflows/softwarefactory-kpi-telemetry.yml",
+            "mode": "100644",
+            "blobSha": "91fc973ed165bcf70fb6293b68ecb2bf27599d63"
+          },
+          {
+            "path": ".github/workflows/softwarefactory-shadow-replay.yml",
+            "mode": "100644",
+            "blobSha": "6b8b26feaa1a5e5bf9db8aaefea8afcb947c1f9d"
+          }
+        ]
+      },
+      "matched": [],
+      "conflicts": [
+        {
+          "plannedPath": ".github/workflows/softwarefactory-shadow-replay.yml",
+          "existingPath": ".github/workflows/softwarefactory-shadow-replay.yml",
+          "reason": "content-mismatch"
+        },
+        {
+          "plannedPath": ".github/softwarefactory-policy.json",
+          "existingPath": ".github/softwarefactory-policy.json",
+          "reason": "content-mismatch"
+        },
+        {
+          "plannedPath": ".github/workflows/copilot-setup-steps.yml",
+          "existingPath": ".github/workflows/copilot-setup-steps.yml",
+          "reason": "content-mismatch"
+        },
+        {
+          "plannedPath": ".github/workflows/softwarefactory-kpi-telemetry.yml",
+          "existingPath": ".github/workflows/softwarefactory-kpi-telemetry.yml",
+          "reason": "content-mismatch"
+        },
+        {
+          "plannedPath": ".github/dependabot.yml",
+          "existingPath": ".github/dependabot.yml",
+          "reason": "content-mismatch"
+        }
+      ],
+      "filesToWritePaths": [
+        ".github/workflows/softwarefactory-automode-enqueue.yml",
+        ".github/workflows/softwarefactory-board-pages.yml",
+        ".vscode/mcp.json"
+      ],
+      "idempotentNoOp": false,
+      "filesToWriteCount": 3,
+      "overwriteExistingFiles": false
+    },
+    "copiedMjsFiles": 0,
     "consumerMutationCount": 0,
+    "deployments": 0,
+    "incrementalSpendUsd": 0,
     "liveActivation": false
   },
   "localFixture": {
@@ -126,6 +257,7 @@
     ],
     "usesAndFactoryRefSynchronized": true,
     "actionsReadRequired": true,
+    "upgradeVerdict": "REUSABLE_WORKFLOW_CALLER_UPGRADE_COMPATIBLE",
     "rollback": {
       "commitsToRevert": 1,
       "singleCommitRevert": true,
@@ -137,15 +269,16 @@
     }
   },
   "exactHeadGovernance": {
-    "status": "reconciled-formal-approval-missing",
+    "status": "reconciled-formal-approval-and-review-resolution-required",
     "ruleset": {
       "id": 28054442,
       "enforcement": "active",
-      "requiredApprovingReviewCount": 1,
+      "requiredApprovingReviewCount": 0,
       "requiredReviewThreadResolution": true,
       "reviewOnPush": false,
       "mergeQueueGroupingStrategy": "ALLGREEN"
     },
+    "independentReviewRequired": true,
     "pullRequests": [
       {
         "number": 226,
@@ -170,12 +303,25 @@
         "exactHeadFormalApprovedReview": false,
         "unresolvedThreads": 2,
         "reviewSummaryBody": "<!-- ccr-overview-v2 -->\n\n### 🔵 Needs a closer look\n\nThe skill’s blanket rule would invalidate shadow-tests.yml, while Path A neither invokes the required caller-upgrade verifier nor ensures its YAML dependency is available.\n\n<details open>\n<summary><strong>2 open issues</strong></summary>\n</details>"
+      },
+      {
+        "number": 267,
+        "merged": true,
+        "headSha": "3e31ced90cb4a5a721f689c82657deeee2eedf33",
+        "mergeCommitSha": "bea290675b1d2a3633cec93f32a2d5b898821184",
+        "exactHeadReviewId": 6346914985,
+        "exactHeadReviewState": "COMMENTED",
+        "exactHeadReviewSummaryDisposition": "actionable",
+        "exactHeadFormalApprovedReview": false,
+        "unresolvedThreads": 4,
+        "reviewSummaryBody": "<!-- ccr-overview-v2 -->\n\n### 🟡 Changes recommended\n\nThe onboarding evaluator can execute a shadowed YAML parser outside the trusted locked installation despite passing clean-checkout checks.\n\n<details open>\n<summary><strong>4 open issues</strong></summary>\n</details>"
       }
     ]
   },
   "ownerActionsRemaining": [
-    "authorize one concrete target repository and the read-only Stage 0 inventory",
-    "record a live target-repository dry-run receipt with $0 spend, zero mutations, and <= 5-minute duration",
-    "record an independent exact-head human governance audit for merged PR 226 and pin-catalog PR 252, then obtain formal APPROVED review on the final follow-up head"
+    "record the auditable Spellbook owner authorization reference for the read-only Stage 0 run",
+    "repair Jamula/Spellbook#1 with non-empty Entry Criteria and Exit Criteria, then rerun the complete read-only audit",
+    "resolve the five Spellbook content-mismatch conflicts through a separately reviewed consumer-owned change; never overwrite them from this factory repository",
+    "record formal independent APPROVED review and resolve the remaining exact-head findings for the final #193 follow-up head"
   ]
 }

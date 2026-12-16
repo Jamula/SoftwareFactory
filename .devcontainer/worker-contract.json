@@ -5,6 +5,12 @@
   "dispatch": false,
   "merge": false,
   "repositoryAllowlist": [],
+  "syntheticControl": {
+    "enabled": false,
+    "repositoryStop": true,
+    "leaseFencedShutdown": true,
+    "authoritative": false
+  },
   "maxConcurrentTasks": 1,
   "modelEndpoint": "http://127.0.0.1:11434",
   "model": "qwen2.5-coder:1.5b",

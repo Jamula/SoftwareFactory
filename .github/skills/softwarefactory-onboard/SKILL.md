@@ -23,12 +23,71 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
      sf_status="$(git -C "$SF_ROOT" status --porcelain)" && [[ -z "$sf_status" ]] && \
      [[ -f "$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" ]] && \
      [[ -d "$SF_ROOT/node_modules/yaml" ]] && \
+     SF_ROOT="$SF_ROOT" \
      SF_ONBOARDING_MOD="$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" \
      STAGE0_SNAPSHOT_PATH="/path/to/stage0-discovery.json" \
      node --input-type=module -e '
-       import { readFileSync } from "node:fs";
+       import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+       import { createRequire } from "node:module";
+       import { isAbsolute, relative, resolve, sep } from "node:path";
        import { pathToFileURL } from "node:url";
-       const mod = await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href);
+       const pathWithin = (root, candidate) => {
+         const childPath = relative(root, candidate);
+         return childPath !== "" &&
+           childPath !== ".." &&
+           !childPath.startsWith(`..${sep}`) &&
+           !isAbsolute(childPath);
+       };
+       const verifyRegularPackageTree = root => {
+         const pending = [root];
+         while (pending.length > 0) {
+           const directory = pending.pop();
+           for (const entry of readdirSync(directory, { withFileTypes: true })) {
+             const entryPath = resolve(directory, entry.name);
+             const entryStat = lstatSync(entryPath);
+             const realEntryPath = realpathSync(entryPath);
+             if (entryStat.isSymbolicLink() ||
+                 !pathWithin(root, realEntryPath) ||
+                 (!entryStat.isDirectory() && !entryStat.isFile())) {
+               throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
+             }
+             if (entryStat.isDirectory()) pending.push(entryPath);
+           }
+         }
+       };
+       let mod;
+       try {
+         const sfRoot = realpathSync(process.env.SF_ROOT);
+         const evaluatorPath = resolve(process.env.SF_ONBOARDING_MOD);
+         const evaluatorUrl = pathToFileURL(evaluatorPath);
+         const evaluatorRelativePath = relative(sfRoot, realpathSync(evaluatorPath));
+         const yamlPackagePath = resolve(sfRoot, "node_modules", "yaml");
+         const yamlPackageStat = lstatSync(yamlPackagePath);
+         const evaluatorRequire = createRequire(evaluatorUrl);
+         const rootRequire = createRequire(pathToFileURL(resolve(sfRoot, "package.json")));
+         if (lstatSync(evaluatorPath).isSymbolicLink() ||
+             evaluatorRelativePath === ".." ||
+             evaluatorRelativePath.startsWith(`..${sep}`) ||
+             isAbsolute(evaluatorRelativePath) ||
+             !yamlPackageStat.isDirectory() ||
+             yamlPackageStat.isSymbolicLink() ||
+             realpathSync(yamlPackagePath) !== yamlPackagePath) {
+           throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
+         }
+         verifyRegularPackageTree(yamlPackagePath);
+         const resolvedEvaluatorYaml = evaluatorRequire.resolve("yaml");
+         const resolvedTrustedYaml = rootRequire.resolve("yaml");
+         const evaluatorYaml = realpathSync(resolvedEvaluatorYaml);
+         const trustedYaml = realpathSync(resolvedTrustedYaml);
+         if (resolvedEvaluatorYaml !== resolvedTrustedYaml ||
+             evaluatorYaml !== trustedYaml ||
+             !pathWithin(yamlPackagePath, trustedYaml)) {
+           throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
+         }
+         mod = await import(evaluatorUrl.href);
+       } catch {
+         throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
+       }
        const requiredExports = [
          "buildReadOnlyOnboardingPlan",
          "evaluateConsumerOnboardingSuccess",
@@ -68,11 +127,14 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
              ))
            : null;
        if (callerUpgrades === null) throw new Error("CALLER_UPGRADES_INVALID");
+       const callerUpgradesReady = callerUpgrades.length === 0
+           ? null
+           : callerUpgrades.every(result => result.valid === true);
        console.log(JSON.stringify({
          plan,
          success,
          callerUpgrades,
-         callerUpgradesReady: callerUpgrades.every(result => result.valid === true),
+           callerUpgradesReady,
          issueMilestoneAudit: plan.issueMilestoneAudit ?? null,
          milestones: snap.valueMilestonePlan ? mod.evaluateValueMilestonePlan(snap.valueMilestonePlan) : null,
          goBoundary: snap.goApproval ? mod.evaluateConsumerGoApproval(snap.goApproval) : null
@@ -138,8 +200,17 @@ gh api repos/{owner}/{repo}/branches/{defaultBranch}/protection
 #    Require .truncated == false; if truncated, fail closed with DISCOVERY_INVENTORY_INCOMPLETE
 gh api 'repos/{owner}/{repo}/git/trees/{defaultBranch}?recursive=1' --jq '{
   truncated: .truncated,
-  paths: [.tree[] | select(.type != "tree") | .path | select(. == ".github" or startswith(".github/") or . == ".vscode" or startswith(".vscode/") or . == "CODEOWNERS" or . == "docs/CODEOWNERS")]
+  treeSha: .sha,
+  entries: [.tree[] | select(.type != "tree") | select(.path == ".github" or (.path | startswith(".github/")) or .path == ".vscode" or (.path | startswith(".vscode/")) or .path == "CODEOWNERS" or .path == "docs/CODEOWNERS") | {path, mode, type, sha}]
 }'
+# For every generated-path collision, bind content to the same treeSha and a regular blob mode
+# (`100644` / `100755`) before supplying `{path, content, mode}` plus the same
+# `existingFilesTreeSha` to discovery. Fetch unknown or non-regular entries only as path strings;
+# never dereference a symlink from Contents API data.
+gh api repos/{owner}/{repo}/git/blobs/{entryBlobSha} --jq '.content' | base64 -d
+# In an existing-repository snapshot, place both `existingFiles` and the matching
+# `existingFilesTreeSha` inside `discoveredRepository`; never split or duplicate them at the
+# top-level, where the deterministic validator rejects the split provenance.
 
 # 4. Paginated consumer-native milestones (including description), open issues (including body), and open PR collisions (omit null due_on; inspect
 #    nested pageInfo.hasNextPage too — if outer or inner pagination cannot complete within Stage 0, pass
@@ -228,6 +299,7 @@ Present the à-la-carte opt-in menu (`ONBOARDING_OPT_IN_COMPONENTS` + `includeDe
 
 1. **Validate Stage 0 dry-run plan** with `buildReadOnlyOnboardingPlan(discoveryInput)` (including optional `backlogDiscovery`, `issueMilestoneAudit`, and default-off `telemetryOptIn`):
    - Confirm `valid === true` (`READ_ONLY_ONBOARDING_PLAN_READY`) or surface exact fail-closed reasons (`EXISTING_FILE_CONFLICT`, `LOCAL_GATE_WEAKENED`, `CHECKOUT_PIN_UNVERIFIED`, `UNSUPPORTED_OPT_IN_COMPONENT`, `COMPONENT_CONTRACT_UNAVAILABLE`, `REMOTE_MCP_HOSTING_UNAPPROVED`, `PRIORITIZED_ISSUE_NOT_ELIGIBLE`, `ISSUE_MILESTONE_READINESS_GAPS_FOUND`, `UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN`).
+   - When the same-head `existingFilesTreeSha`, a regular Git blob mode, and content are available, exact planned-content matches at the same path (including an exact `.github/dependabot.yaml` alias) are idempotent matches and appear in `filesToWrite` zero times. Path-only, case-variant, ancestor, descendant, symlink, unknown-provenance, or content-mismatched collisions remain `EXISTING_FILE_CONFLICT`; never overwrite or normalize them during Stage 0.
 2. **Distinguish Stage 1 plan approval from live autonomous `"go"` (`evaluateConsumerGoApproval`):**
    - **Stage 1 shadow PR plan approval (`targetStage: "stage-1-shadow-pr"`):** Once `userPriorityConfirmed === true` (`prioritizedPlanAgreed: true`), user confirmation authorizes proposing only the reviewable **disabled-at-rest Stage 1 PR** (`mode: "disabled"`, `killSwitch: true`). Merging that PR achieves `STAGE_1_SHADOW_ONBOARDED` (`accepted: false`, `liveActivation: false`).
    - **Live autonomous owner `"go"` (`targetStage: "live-autonomous-delivery"` — currently unimplemented / fail-closed `LIVE_GO_TRANSITION_UNIMPLEMENTED`):** Never claim a working durable owner-`"go"` live transition or hosted consumer session until verified. Ephemeral chat approval is rejected (`CHAT_GO_APPROVAL_NOT_DURABLE`), `core.mjs` currently models `['disabled', 'shadow']` only, and live consumer dispatch remains blocked behind `M01` (`#10`), `#194`/`#195` reusable workflows, consumer readiness (e.g., `Jamula/Spellbook#103`), verified `$0` overage hard-stops, and a durable GitHub-recorded activation gate.

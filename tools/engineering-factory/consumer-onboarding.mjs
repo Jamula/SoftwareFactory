@@ -1,5 +1,9 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluate, validPolicy } from './core.mjs';
 import { parseIssueReadinessSections } from './issue-event.mjs';
 
@@ -186,7 +190,7 @@ const COMMON_REUSABLE_WORKFLOW_PERMISSIONS = Object.freeze([
 ]);
 const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
   Object.assign(Object.create(null), {
-    'reusable-automode-enqueue': COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
+    'reusable-automode-enqueue': Object.freeze([...COMMON_REUSABLE_WORKFLOW_PERMISSIONS, 'statuses']),
     'reusable-kpi-telemetry': Object.freeze([
       ...COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
       'issues'
@@ -757,6 +761,7 @@ const DISCOVERY_INPUT_KEYS = new Set([
   'visibility',
   'unsupportedResources',
   'existingFiles',
+  'existingFilesTreeSha',
   'discoveredRepository'
 ]);
 const REQUIRED_DISCOVERED_REPO_FIELDS = Object.freeze([
@@ -775,7 +780,8 @@ const DISCOVERED_REPO_KEYS = new Set([
   'requireStrictUpToDate',
   'allowCommentedBotApproval',
   'migrationFreezeClear',
-  'visibility'
+  'visibility',
+  'existingFilesTreeSha'
 ]);
 
 const JSON_CHAR_ESCAPES = Object.freeze(
@@ -904,6 +910,7 @@ const renderAutomodeEnqueueCallerWorkflow = pinnedWorkflowSha => [
   '  actions: read',
   '  pull-requests: read',
   '  checks: read',
+  '  statuses: read',
   'jobs:',
   '  automode-shadow:',
   `    uses: ${REUSABLE_AUTOMODE_WORKFLOW}@${pinnedWorkflowSha}`,
@@ -1024,6 +1031,64 @@ const parseOptInSelection = source => {
   };
 };
 
+const pathWithin = (root, candidate) => {
+  const childPath = relative(root, candidate);
+  return childPath !== '' &&
+    childPath !== '..' &&
+    !childPath.startsWith(`..${sep}`) &&
+    !isAbsolute(childPath);
+};
+
+const verifyRegularPackageTree = root => {
+  const pending = [root];
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const entryPath = resolve(directory, entry.name);
+      const entryStat = lstatSync(entryPath);
+      const realEntryPath = realpathSync(entryPath);
+      if (entryStat.isSymbolicLink() ||
+          !pathWithin(root, realEntryPath) ||
+          (!entryStat.isDirectory() && !entryStat.isFile())) {
+        throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
+      }
+      if (entryStat.isDirectory()) pending.push(entryPath);
+    }
+  }
+};
+
+const loadTrustedYamlParser = async () => {
+  const evaluatorRequire = createRequire(import.meta.url);
+  const rootRequire = createRequire(new URL('../../package.json', import.meta.url));
+  const evaluatorPath = fileURLToPath(import.meta.url);
+  const packagePath = fileURLToPath(new URL('../../node_modules/yaml', import.meta.url));
+  const evaluatorStat = lstatSync(evaluatorPath);
+  const packageStat = lstatSync(packagePath);
+  const realPackagePath = realpathSync(packagePath);
+  if (evaluatorStat.isSymbolicLink() ||
+      realpathSync(evaluatorPath) !== evaluatorPath ||
+      !packageStat.isDirectory() ||
+      packageStat.isSymbolicLink() ||
+      realPackagePath !== packagePath) {
+    throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
+  }
+  verifyRegularPackageTree(realPackagePath);
+  const resolvedEvaluatorEntry = evaluatorRequire.resolve('yaml');
+  const resolvedTrustedEntry = rootRequire.resolve('yaml');
+  const evaluatorEntry = realpathSync(resolvedEvaluatorEntry);
+  const trustedEntry = realpathSync(resolvedTrustedEntry);
+  if (resolvedEvaluatorEntry !== resolvedTrustedEntry ||
+      evaluatorEntry !== trustedEntry ||
+      !pathWithin(realPackagePath, trustedEntry)) {
+    throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
+  }
+  const parser = await import(pathToFileURL(trustedEntry).href);
+  if (typeof parser.parseDocument !== 'function') {
+    throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
+  }
+  return parser;
+};
+
 // Dependabot can bump a reusable `uses:` pin independently. A reviewed caller upgrade
 // is compatible only when `factory_ref` is the same SHA and every permission required
 // by the reusable component remains granted to the calling job (or workflow).
@@ -1063,7 +1128,7 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
 
   let parseDocument;
   try {
-    ({ parseDocument } = await import('yaml'));
+    ({ parseDocument } = await loadTrustedYamlParser());
   } catch {
     return deny('EVALUATOR_RUNTIME_UNAVAILABLE');
   }
@@ -1492,6 +1557,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       return denyDiscovery('DISCOVERED_REPOSITORY_INVALID');
     }
     if (Object.hasOwn(discoveryInput, 'existingFiles') ||
+        Object.hasOwn(discoveryInput, 'existingFilesTreeSha') ||
         (Object.hasOwn(discoveryInput, 'visibility') &&
           Object.hasOwn(discovered, 'visibility') &&
           discoveryInput.visibility !== discovered.visibility)) {
@@ -1607,18 +1673,38 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
   if (!dense(rawExistingFiles, 256)) {
     return denyDiscovery('EXISTING_FILES_INVALID');
   }
-  const existingPaths = [];
+  const knownGitFileModes = new Set(['100644', '100755', '120000', '160000']);
+  const existingFilesTreeSha = hasDiscovered
+    ? (Object.hasOwn(discovered, 'existingFilesTreeSha')
+        ? discovered.existingFilesTreeSha
+        : null)
+    : (Object.hasOwn(discoveryInput, 'existingFilesTreeSha')
+        ? discoveryInput.existingFilesTreeSha
+        : null);
+  if (existingFilesTreeSha !== null &&
+      (!sha40(existingFilesTreeSha) || existingFilesTreeSha === '0'.repeat(40))) {
+    return denyDiscovery('EXISTING_FILES_INVALID');
+  }
+  const existingEntries = [];
   for (const entry of rawExistingFiles) {
     if (typeof entry === 'string') {
       if (!repoPath(entry)) return denyDiscovery('EXISTING_FILES_INVALID');
-      existingPaths.push(entry);
-    } else if (exact(entry, ['path', 'content']) && repoPath(entry.path) && typeof entry.content === 'string') {
-      existingPaths.push(entry.path);
+      existingEntries.push(Object.freeze({ path: entry, content: null, mode: null }));
+    } else if ((exact(entry, ['path', 'content']) ||
+        exact(entry, ['path', 'content', 'mode'])) &&
+        repoPath(entry.path) &&
+        typeof entry.content === 'string' &&
+        (!Object.hasOwn(entry, 'mode') || knownGitFileModes.has(entry.mode))) {
+      existingEntries.push(Object.freeze({
+        path: entry.path,
+        content: entry.content,
+        mode: Object.hasOwn(entry, 'mode') ? entry.mode : null
+      }));
     } else {
       return denyDiscovery('EXISTING_FILES_INVALID');
     }
   }
-  if (!unique(existingPaths.map(identity))) {
+  if (!unique(existingEntries.map(entry => identity(entry.path)))) {
     return denyDiscovery('EXISTING_FILES_INVALID');
   }
 
@@ -1682,22 +1768,66 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
   }
   const plannedFiles = Object.freeze(plannedEntries);
 
-  const normalizedExisting = existingPaths.map(identity);
+  const matchedExistingFiles = [];
+  const existingFileConflicts = [];
+  const filesToWrite = [];
   const conflicts = [];
   for (const planned of plannedFiles) {
     const candidatePaths = planned.path === DEPENDABOT_FILE_PATH
       ? [planned.path, DEPENDABOT_ALIAS_PATH]
       : [planned.path];
-    if (candidatePaths.some(candidate => {
+    const colliding = existingEntries.filter(entry => candidatePaths.some(candidate => {
       const pp = identity(candidate);
-      return normalizedExisting.some(ep => ep === pp || pp.startsWith(`${ep}/`) || ep.startsWith(`${pp}/`));
-    })) {
-      conflicts.push(planned.path);
+      const ep = identity(entry.path);
+      return ep === pp || pp.startsWith(`${ep}/`) || ep.startsWith(`${pp}/`);
+    }));
+    if (colliding.length === 0) {
+      filesToWrite.push(Object.freeze({
+        path: planned.path,
+        content: planned.content
+      }));
+      continue;
     }
+    if (colliding.length === 1 &&
+        candidatePaths.includes(colliding[0].path) &&
+        colliding[0].content === planned.content &&
+        ['100644', '100755'].includes(colliding[0].mode) &&
+        existingFilesTreeSha !== null) {
+      matchedExistingFiles.push(Object.freeze({
+        plannedPath: planned.path,
+        existingPath: colliding[0].path
+      }));
+      continue;
+    }
+    conflicts.push(planned.path);
+    existingFileConflicts.push(Object.freeze({
+      plannedPath: planned.path,
+      existingPath: colliding.length === 1 ? colliding[0].path : null,
+      reason: colliding.length !== 1
+        ? 'path-collision'
+        : !candidatePaths.includes(colliding[0].path)
+          ? 'path-collision'
+        : colliding[0].content === null
+          ? 'content-unverified'
+          : colliding[0].mode === null
+            ? 'file-mode-unverified'
+            : !['100644', '100755'].includes(colliding[0].mode)
+              ? 'non-regular-file'
+              : colliding[0].content !== planned.content
+                ? 'content-mismatch'
+                : 'tree-sha-unverified'
+    }));
   }
   if (conflicts.length > 0) {
     return denyDiscovery('EXISTING_FILE_CONFLICT', {
-      conflicts: Object.freeze(conflicts)
+      conflicts: Object.freeze(conflicts),
+      existingFileAnalysis: Object.freeze({
+        matched: Object.freeze(matchedExistingFiles),
+        conflicts: Object.freeze(existingFileConflicts),
+        filesToWritePaths: Object.freeze(filesToWrite.map(file => file.path)),
+        treeSha: existingFilesTreeSha,
+        idempotentNoOp: false
+      })
     });
   }
 
@@ -1728,7 +1858,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     liveMutations: 0,
     deployments: 0,
     incrementalSpendUsd: 0,
-    reviewablePrRequired: true,
+    reviewablePrRequired: filesToWrite.length > 0,
     repository: discoveryInput.repository,
     repositoryId: discoveryInput.repositoryId,
     stackProfile: discoveryInput.stackProfile,
@@ -1794,9 +1924,12 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     }),
     rollbackPlan: Object.freeze({
       strategy: 'single-commit-revert',
-      commitsToRevert: 1,
+      commitsToRevert: filesToWrite.length > 0 ? 1 : 0,
       singleCommitRevert: true,
-      revertPaths: Object.freeze(plannedFiles.map(file => file.path)),
+      revertPaths: Object.freeze(filesToWrite.map(file => file.path)),
+      preservedExistingPaths: Object.freeze(
+        matchedExistingFiles.map(file => file.existingPath)
+      ),
       disableMode: 'disabled',
       killSwitch: true,
       revokeCredentialId: credentialId,
@@ -1823,6 +1956,15 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     ...(issueMilestoneAuditReport !== null ? { issueMilestoneAudit: issueMilestoneAuditReport } : {}),
     ...(milestoneExpectationPlan !== null ? { milestoneExpectationPlan } : {}),
     plannedFiles,
+    filesToWrite: Object.freeze(filesToWrite),
+    idempotentNoOp: filesToWrite.length === 0,
+    existingFileAnalysis: Object.freeze({
+      matched: Object.freeze(matchedExistingFiles),
+      conflicts: Object.freeze([]),
+      filesToWritePaths: Object.freeze(filesToWrite.map(file => file.path)),
+      treeSha: existingFilesTreeSha,
+      idempotentNoOp: filesToWrite.length === 0
+    }),
     prerequisites: Object.freeze([
       'm01-autonomous-pilot-accepted',
       'explicit-owner-authorization',
