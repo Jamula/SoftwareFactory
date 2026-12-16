@@ -1729,7 +1729,10 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       return ep === pp || pp.startsWith(`${ep}/`) || ep.startsWith(`${pp}/`);
     }));
     if (colliding.length === 0) {
-      filesToWrite.push(planned);
+      filesToWrite.push(Object.freeze({
+        path: planned.path,
+        content: planned.content
+      }));
       continue;
     }
     if (colliding.length === 1 &&

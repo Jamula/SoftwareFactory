@@ -1380,6 +1380,7 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
   assert.equal(partialRerun.reason, 'READ_ONLY_ONBOARDING_PLAN_READY');
   assert.equal(partialRerun.idempotentNoOp, false);
   assert.deepEqual(partialRerun.filesToWrite, [validPlan.plannedFiles[1]]);
+  assert.notEqual(partialRerun.filesToWrite[0], partialRerun.plannedFiles[1]);
   assert.deepEqual(partialRerun.rollbackPlan.revertPaths, [validPlan.plannedFiles[1].path]);
   assert.deepEqual(partialRerun.rollbackPlan.preservedExistingPaths, [
     validPlan.plannedFiles[0].path
