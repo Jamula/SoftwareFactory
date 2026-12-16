@@ -1,0 +1,79 @@
+import {readFile, lstat, open, rename, unlink} from 'node:fs/promises';
+import {dirname, basename, join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {randomUUID} from 'node:crypto';
+import {parseDocument} from 'yaml';
+
+const keys = (value, expected) => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).sort().join(',') === [...expected].sort().join(',');
+const fail = reason => { throw new Error(reason); };
+
+export function stoppedConfig(text, target) {
+  let config;
+  try {
+    config = JSON.parse(text);
+    if (parseDocument(text, {uniqueKeys: true}).errors.length) fail('CONFIG_INVALID');
+  } catch {
+    fail('CONFIG_INVALID');
+  }
+  if (!keys(target, ['account', 'worker', 'repository', 'id']) ||
+      typeof target.account !== 'string' || !/^[a-f0-9]{32}$/.test(target.account) ||
+      typeof target.id !== 'string' || !/^[1-9]\d{0,14}$/.test(target.id) ||
+      typeof target.repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(target.repository) ||
+      target.repository.length > 150 || target.worker !== `sf-ai-${target.id}`)
+    fail('TARGET_INVALID');
+  if (!keys(config, ['name', 'main', 'compatibility_date', 'workers_dev', 'ai', 'durable_objects', 'migrations', 'vars', 'account_id']) ||
+      config.name !== target.worker || config.account_id !== target.account ||
+      config.main !== './worker.mjs' || typeof config.compatibility_date !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(config.compatibility_date) || config.workers_dev !== true ||
+      !keys(config.ai, ['binding']) || config.ai.binding !== 'AI' ||
+      !keys(config.durable_objects, ['bindings']) || !Array.isArray(config.durable_objects.bindings) ||
+      config.durable_objects.bindings.length !== 1 ||
+      !keys(config.durable_objects.bindings[0], ['name', 'class_name']) ||
+      config.durable_objects.bindings[0].name !== 'QUOTA' || config.durable_objects.bindings[0].class_name !== 'DailyQuota' ||
+      !Array.isArray(config.migrations) || config.migrations.length !== 1 ||
+      !keys(config.migrations[0], ['tag', 'new_sqlite_classes']) || config.migrations[0].tag !== 'v1' ||
+      !Array.isArray(config.migrations[0].new_sqlite_classes) ||
+      config.migrations[0].new_sqlite_classes.length !== 1 || config.migrations[0].new_sqlite_classes[0] !== 'DailyQuota' ||
+      !keys(config.vars, ['LIVE_ENABLED', 'REPOSITORY', 'REPOSITORY_ID', 'MAX_CALLS_PER_DAY',
+        'MAX_RESERVED_INPUT_TOKENS_PER_DAY', 'FREE_PLAN_VERIFIED_DATE', 'USAGE_VERIFIED_AT', 'NEURONS_REMAINING']) ||
+      config.vars.REPOSITORY !== target.repository || config.vars.REPOSITORY_ID !== target.id ||
+      !['true', 'false'].includes(config.vars.LIVE_ENABLED) ||
+      Object.values(config.vars).some(value => typeof value !== 'string'))
+    fail('CONFIG_MISMATCH');
+  config.vars.LIVE_ENABLED = 'false';
+  return `${JSON.stringify(config, null, 2)}\n`;
+}
+
+export async function stopFile(path, target) {
+  const stat = await lstat(path);
+  if (!stat.isFile() || stat.isSymbolicLink()) fail('FILE_INVALID');
+  const result = stoppedConfig(await readFile(path, 'utf8'), target);
+  const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  const file = await open(temp, 'wx', stat.mode);
+  try {
+    await file.writeFile(result, 'utf8');
+    await file.close();
+    await rename(temp, path);
+  } finally {
+    await file.close();
+    await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [path, worker, repository, id, account, ...extra] = process.argv.slice(2);
+  if (!path || !worker || !repository || !id || !account || extra.length) {
+    console.error('USAGE: node stop.mjs <config> <worker> <owner/repo> <repo-id> <account-id>');
+    process.exitCode = 1;
+  } else {
+    try {
+      await stopFile(path, {worker, repository, id, account});
+      console.log('STOP_CONFIG_WRITTEN: no deployment was performed');
+    } catch (error) {
+      console.error(['TARGET_INVALID', 'CONFIG_INVALID', 'CONFIG_MISMATCH', 'FILE_INVALID'].includes(error.message)
+        ? error.message : 'STOP_FILE_ERROR');
+      process.exitCode = 1;
+    }
+  }
+}

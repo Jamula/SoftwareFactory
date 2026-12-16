@@ -1,8 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {readFile} from 'node:fs/promises';
+import {readFile, writeFile, mkdtemp, rm, symlink} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
 import worker, {DailyQuota} from '../../tools/cloudflare-ai/worker.mjs';
+import {stoppedConfig, stopFile} from '../../tools/cloudflare-ai/stop.mjs';
 
 const secret = letter => letter.repeat(48);
 const scores = [{label: 'POSITIVE', score: 0.9}, {label: 'NEGATIVE', score: 0.1}];
@@ -63,6 +68,79 @@ test('isolated repository configurations and quota-backed calls', async () => {
   assert.equal(a.db.prepare('select used from quota').get().used, 2);
   assert.equal(b.db.prepare('select used from quota').get().used, 1);
   a.db.close(); b.db.close();
+});
+
+test('offline stop validates exact target, preserves quota, and leaves the peer running', async () => {
+  const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+  config.account_id = 'a'.repeat(32);
+  config.vars.LIVE_ENABLED = 'true';
+  const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+  const stopped = stoppedConfig(JSON.stringify(config), target);
+  assert.equal(stoppedConfig(stopped, target), stopped);
+  const a = instance(), b = instance('Jamula/Spellbook', '2002', secret('b'));
+  await check(request(a.env), a.env, 200, 'OK');
+  a.env.LIVE_ENABLED = JSON.parse(stopped).vars.LIVE_ENABLED;
+  await check(request(a.env), a.env, 503, 'DISABLED');
+  await check(request(b.env), b.env, 200, 'OK');
+  assert.equal(a.calls.length, 1);
+  assert.equal(b.calls.length, 1);
+  assert.deepEqual({...a.db.prepare('select used, reserved_tokens from quota').get()}, {used: 1, reserved_tokens: 512});
+  a.env.LIVE_ENABLED = 'true';
+  await check(request(a.env), a.env, 200, 'OK');
+  await check(request(a.env), a.env, 429, 'DAILY_LIMIT');
+  a.db.close(); b.db.close();
+
+  for (const change of [
+    {worker: 'sf-ai-2002'}, {repository: 'Jamula/Spellbook'}, {repository: ''},
+    {repository: 'Jamula/SoftwareFactory,Jamula/Spellbook'}, {id: '2002'}, {account: 'b'.repeat(32)},
+    {account: ''}, {account: undefined}
+  ]) assert.throws(() => stoppedConfig(JSON.stringify(config), {...target, ...change}));
+  for (const bad of ['', '{', '{"name":"one","name":"two"}', '[]']) {
+    assert.throws(() => stoppedConfig(bad, target), /CONFIG_INVALID|CONFIG_MISMATCH/);
+  }
+  for (const change of [
+    {account_id: undefined}, {env: {production: {}}}, {name: 'other'}, {vars: {...config.vars, REPOSITORY: ''}},
+    {vars: {...config.vars, REPOSITORY: ['Jamula/SoftwareFactory', 'Jamula/Spellbook']}},
+    {durable_objects: {bindings: []}}, {migrations: []}, {ai: {}},
+    {vars: {...config.vars, LIVE_ENABLED: 'yes'}}, {main: './other.mjs'}
+  ]) assert.throws(() => stoppedConfig(JSON.stringify({...config, ...change}), target), /CONFIG_MISMATCH/);
+});
+
+test('stop command writes only validated local config and requires explicit target evidence', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    config.vars.LIVE_ENABLED = 'true';
+    const path = join(dir, 'config.json'), peer = join(dir, 'peer.json');
+    const original = JSON.stringify(config);
+    await writeFile(path, original);
+    await writeFile(peer, original);
+    const script = new URL('../../tools/cloudflare-ai/stop.mjs', import.meta.url);
+    const args = [fileURLToPath(script), path, config.name, config.vars.REPOSITORY, config.vars.REPOSITORY_ID, config.account_id];
+    const missing = spawnSync(process.execPath, args.slice(0, -1), {encoding: 'utf8'});
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /USAGE/);
+    const wrong = spawnSync(process.execPath, [...args.slice(0, -1), 'b'.repeat(32)], {encoding: 'utf8'});
+    assert.equal(wrong.status, 1);
+    assert.match(wrong.stderr, /CONFIG_MISMATCH/);
+    assert.equal(await readFile(path, 'utf8'), original);
+    const ok = spawnSync(process.execPath, args, {encoding: 'utf8'});
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /no deployment was performed/);
+    assert.equal(JSON.parse(await readFile(path, 'utf8')).vars.LIVE_ENABLED, 'false');
+    assert.equal(await readFile(peer, 'utf8'), original);
+    assert.equal(spawnSync(process.execPath, args, {encoding: 'utf8'}).status, 0);
+    await assert.rejects(stopFile(dir, {}), /FILE_INVALID/);
+    await assert.rejects(stopFile(join(dir, 'missing'), {}), /ENOENT/);
+    if (process.platform !== 'win32') {
+      const link = join(dir, 'link');
+      await symlink(path, link);
+      await assert.rejects(stopFile(link, {}), /FILE_INVALID/);
+    }
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
 });
 
 test('health and routing are read-only and model access is disabled by default', async () => {
