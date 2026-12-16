@@ -18,6 +18,32 @@ telemetry, provisions credentials, or spends funds. All outputs are frozen
 shadow structures with `shadow: true`, `liveDispatch: false`, and
 `liveMerge: false`.
 
+## Merge-to-completion delivery protocol
+
+An implementation lane is not complete because it has a commit, pushed branch,
+open pull request, passing local test, or idle worker. The lane remains active
+until its scoped pull request merges through the supported Squash Merge Queue
+after exact-head checks and independent review are satisfied. The coordinator
+must continue across ordinary failures by repairing findings, rerunning the
+narrowest proving checks, refreshing a stale base, recovering an eligible queue
+entry, or routing a dependency into another non-overlapping lane. Because this
+role is shadow-only, these are emitted as durable `next safe step` requests for a
+separately authorized executor; the chief-of-staff evaluator does not perform,
+authorize, or claim those mutations. The merge/post-merge evidence requirement
+is an operating protocol for that executor, not an added enforcement field in
+the current offline evaluator contract.
+
+A human-only gate does not pause unrelated work. The coordinator records the
+exact irreducible approval, account, billing, protected-path, or review
+decision once and continues every independent safe lane. It must not infer or
+fabricate approval, self-approve, bypass rulesets, provision credentials, enable
+live operations, or incur paid usage to force completion. A lane may report an
+external blocker only after bounded safe alternatives are exhausted, and an
+issue cannot be represented as complete until its merge and post-merge evidence
+exist. Alternatives consume the lane's persisted `attempts/maxAttempts` fence
+and stop at `executionDeadlineMs`; exhausted attempts or time become terminal
+`exhausted` / `EXECUTION_TIMEOUT` evidence rather than a fresh retry budget.
+
 ## Named role and fresh-execution reconstruction
 
 `agents/chief-of-staff.md` defines how a fresh GitHub-hosted execution resumes
