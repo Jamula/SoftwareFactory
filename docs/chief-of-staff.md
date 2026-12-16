@@ -99,9 +99,12 @@ Verifies a caller-supplied, post-execution evidence chain for two distinct fresh
 GitHub-hosted runs. The first run must commit a handoff to a protected
 repository ref with verified non-force CAS, and the second must fetch that exact
 object before reconstructing from fresh observations. The validator binds numeric
-repository identity, repository name, workflow path, head, run IDs and attempts,
-trusted actor type, ruleset identity, retention, least-privilege claim, pre/post
-object IDs, record timing, handoff digest, monotonic fences, and the resulting
+repository identity, repository name, direct-child GitHub workflow path
+(`.github/workflows/<name>.yml` or `.yaml`), head, run IDs and attempts, trusted
+actor type, ruleset identity, retention, least-privilege claim, non-null pre/post
+source/ref object IDs, record timing, handoff creation within the write run and
+no later than the commit's second-resolution timestamp, handoff digest, monotonic
+fences, and the resulting
 `resumeChiefOfStaffSession` decision.
 
 Accepted evidence returns `HOSTED_RESUME_EVIDENCE_VALID` and
@@ -109,11 +112,12 @@ Accepted evidence returns `HOSTED_RESUME_EVIDENCE_VALID` and
 `hostedPersistenceVerified: false` and
 `independentGitHubAttestationRequired: true`. The pure evaluator cannot inspect
 GitHub itself or authenticate caller-supplied metadata; its local acceptance is
-never independent proof that a hosted execution occurred. It rejects reused
-runs, stale records, moved heads, cross-repository or conflicting refs, unchanged
-CAS object IDs, unprotected or non-CAS stores, untrusted writer bindings, and
-any recorded dispatch, merge, credential, telemetry-export, or nonzero-paid
-outcome.
+never independent proof that a hosted execution occurred. It rejects reused runs,
+nested workflow paths, stale records, moved heads, cross-repository or conflicting
+refs, null or unchanged CAS object IDs, unprotected or non-CAS stores, handoffs
+created outside the write run or after the commit's recorded second, untrusted
+writer bindings, and any recorded dispatch, merge, credential, telemetry-export,
+or nonzero-paid outcome.
 
 ### 4. Bounded multi-item coordination (`coordinateChiefOfStaff`)
 
@@ -179,7 +183,10 @@ hosted persistence or complete `#214` end-to-end. Every runtime output lists
 2. `DURABLE_CAS_WRITER_UNVERIFIED`: No repository-scoped protected ref writer
    (such as non-force CAS on `refs/heads/work-queue`), ruleset, retention
    policy, and least-privilege workflow token have been independently verified
-   and authorized.
+   and authorized. A read-only API lookup on 2026-12-15 returned HTTP 404 for
+   `refs/heads/work-queue`; because 404 cannot distinguish absence from
+   inaccessible token scope, neither the ref nor its writer, protection,
+   retention, or permissions are claimed as verified.
 3. `OWNER_LIVE_ACTIVATION_REQUIRED`: Separate explicit owner approval is
    required before enabling live workflows, credentials, permissions, dispatch,
    or merge operations.

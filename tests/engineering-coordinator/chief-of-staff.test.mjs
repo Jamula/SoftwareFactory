@@ -500,6 +500,58 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base, resumeRun: {...base.resumeRun, sourceRef: 'refs/heads/feature'}
   }).reason, 'HOSTED_SOURCE_UNTRUSTED');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, headSha: '0'.repeat(40)
+  }).reason, 'INVALID_HOSTED_PROOF_INPUT');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, writeRun: {...base.writeRun, headSha: '0'.repeat(40)}
+  }).reason, 'INVALID_HOSTED_RUN');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, resumeRun: {...base.resumeRun, headSha: '0'.repeat(40)}
+  }).reason, 'INVALID_HOSTED_RUN');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    writeRun: {...base.writeRun, workflowPath: '.github/workflows/nested/chief-of-staff.yml'}
+  }).reason, 'INVALID_HOSTED_RUN');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    resumeRun: {...base.resumeRun, workflowPath: '.github/workflows/nested/chief-of-staff.yml'}
+  }).reason, 'INVALID_HOSTED_RUN');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    writeRun: {...base.writeRun, workflowPath: '.github/workflows/chief-of-staff.yaml'},
+    resumeRun: {...base.resumeRun, workflowPath: '.github/workflows/chief-of-staff.yaml'}
+  }).reason, 'HOSTED_RESUME_EVIDENCE_VALID');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    writeRun: {...base.writeRun, workflowPath: '.github/workflows/_chief-of-staff.yml'},
+    resumeRun: {...base.resumeRun, workflowPath: '.github/workflows/_chief-of-staff.yml'}
+  }).reason, 'HOSTED_RESUME_EVIDENCE_VALID');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    writeRun: {...base.writeRun, workflowPath: '.github/workflows/-chief-of-staff.yml'},
+    resumeRun: {...base.resumeRun, workflowPath: '.github/workflows/-chief-of-staff.yml'}
+  }).reason, 'HOSTED_RESUME_EVIDENCE_VALID');
+  for (const filename of ['build+test.yaml', 'build test.yml']) {
+    const workflowPath = `.github/workflows/${filename}`;
+    assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+      ...base,
+      writeRun: {...base.writeRun, workflowPath},
+      resumeRun: {...base.resumeRun, workflowPath}
+    }).reason, 'HOSTED_RESUME_EVIDENCE_VALID');
+  }
+  for (const workflowPath of [
+    '.github/workflows/build\\test.yml',
+    `.github/workflows/control\u0000name.yml`,
+    `.github/workflows/control\u0085name.yml`,
+    `.github/workflows/control\u009fname.yml`
+  ]) {
+    assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+      ...base,
+      writeRun: {...base.writeRun, workflowPath},
+      resumeRun: {...base.resumeRun, workflowPath}
+    }).reason, 'INVALID_HOSTED_RUN');
+  }
   for (const defaultBranchRef of [
     'refs/heads/main//nested',
     'refs/heads/main.',
@@ -526,6 +578,18 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base, store: {...base.store, preWriteOid: base.store.postWriteOid}
   }).reason, 'HOSTED_CAS_NO_CHANGE');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, resumeRun: {...base.resumeRun, fetchedRecordOid: '0'.repeat(40)}
+  }).reason, 'INVALID_HOSTED_RUN');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, store: {...base.store, preWriteOid: '0'.repeat(40)}
+  }).reason, 'INVALID_HOSTED_STORE_EVIDENCE');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, store: {...base.store, postWriteOid: '0'.repeat(40)}
+  }).reason, 'INVALID_HOSTED_STORE_EVIDENCE');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base, record: {...base.record, objectId: '0'.repeat(40)}
+  }).reason, 'INVALID_HOSTED_RECORD');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({...base, record: null}).reason,
     'HOSTED_RECORD_MISSING');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
@@ -534,6 +598,126 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base, record: {...base.record, repositoryId: 8}
   }).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    record: {...base.record, handoff: {...base.record.handoff, createdAtMs: 1956}}
+  }).reason, 'HOSTED_HANDOFF_OUT_OF_ORDER');
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+    ...base,
+    record: {
+      ...base.record,
+      handoff: {...base.record.handoff, headSha: '0'.repeat(40)}
+    }
+  }).reason, 'INVALID_HANDOFF');
+  const secondBoundary = hostedResumeFixture();
+  secondBoundary.nowMs = 1000000;
+  secondBoundary.maxAgeMs = 200000;
+  secondBoundary.writeRun.startedAtMs = 930000;
+  secondBoundary.writeRun.completedAtMs = 955000;
+  secondBoundary.resumeRun.startedAtMs = 960000;
+  secondBoundary.resumeRun.completedAtMs = 990000;
+  secondBoundary.resumeRun.fetchedAtMs = 970000;
+  secondBoundary.record.committedAtMs = 955000;
+  secondBoundary.record.handoff = createChiefOfStaffHandoff({
+    ...handoffInput(),
+    createdAtMs: 955200,
+    maxAgeMs: 100000
+  }).handoff;
+  secondBoundary.observations = makeReferences().map(item => ({
+    ...item, repositoryId: 7, observedAtMs: 975000, state: 'current'
+  }));
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(secondBoundary).reason,
+    'HOSTED_RESUME_EVIDENCE_VALID');
+  const createdBeforeWriteRun = {
+    ...secondBoundary,
+    record: {
+      ...secondBoundary.record,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 929999,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdBeforeWriteRun).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdAfterMillisecondStart = {
+    ...secondBoundary,
+    writeRun: {...secondBoundary.writeRun, startedAtMs: 930500},
+    record: {
+      ...secondBoundary.record,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 930100,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterMillisecondStart).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdAfterCommit = {
+    ...secondBoundary,
+    record: {
+      ...secondBoundary.record,
+      committedAtMs: 953000,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 954999,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterCommit).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdAfterMillisecondCommit = {
+    ...secondBoundary,
+    writeRun: {...secondBoundary.writeRun, completedAtMs: 955500},
+    record: {
+      ...secondBoundary.record,
+      committedAtMs: 955100,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 955200,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterMillisecondCommit).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdAfterMillisecondCompletion = {
+    ...secondBoundary,
+    writeRun: {...secondBoundary.writeRun, completedAtMs: 955500},
+    record: {
+      ...secondBoundary.record,
+      committedAtMs: 955400,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 955900,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterMillisecondCompletion).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdDuringResume = {
+    ...secondBoundary,
+    resumeRun: {
+      ...secondBoundary.resumeRun,
+      startedAtMs: 955500,
+      fetchedAtMs: 955600,
+      completedAtMs: 990000
+    },
+    record: {
+      ...secondBoundary.record,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 955900,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdDuringResume).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base,
     observations: [{...base.observations[0], observedAtMs: 969}, ...base.observations.slice(1)]
