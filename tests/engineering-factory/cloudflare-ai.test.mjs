@@ -1,0 +1,178 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFile} from 'node:fs/promises';
+import worker, {DailyQuota} from '../../tools/cloudflare-ai/worker.mjs';
+
+const secret = letter => letter.repeat(48);
+const scores = [{label: 'POSITIVE', score: 0.9}, {label: 'NEGATIVE', score: 0.1}];
+function instance(repository = 'Jamula/SoftwareFactory', id = '1001', key = secret('a')) {
+  const db = new DatabaseSync(':memory:');
+  const sql = {exec: (query, ...values) => ({toArray: () => db.prepare(query).all(...values)})};
+  // CREATE must execute immediately, as Cloudflare's sql.exec does.
+  const realExec = sql.exec;
+  sql.exec = (query, ...values) => {
+    if (query.startsWith('CREATE')) { db.exec(query); return {toArray: () => []}; }
+    return realExec(query, ...values);
+  };
+  const quota = new DailyQuota({storage: {sql}});
+  const calls = [];
+  const env = {
+    LIVE_ENABLED: 'true', REPOSITORY: repository, REPOSITORY_ID: id, REQUEST_SECRET: key,
+    FREE_PLAN_VERIFIED_DATE: new Date().toISOString().slice(0, 10),
+    USAGE_VERIFIED_AT: new Date().toISOString(), NEURONS_REMAINING: '9000', MAX_CALLS_PER_DAY: '2',
+    MAX_RESERVED_INPUT_TOKENS_PER_DAY: '1024',
+    QUOTA: {idFromName: name => name, get: () => ({fetch: (url, init) => quota.fetch(new Request(url, init))})},
+    AI: {run: async (...args) => { calls.push(args); return scores; }}
+  };
+  return {env, calls, quota, db};
+}
+function request(env, body = '{"fixture":"positive"}', overrides = {}) {
+  return new Request('https://worker.example/task', {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${env.REQUEST_SECRET}`, 'content-type': 'application/json',
+      'x-repository': env.REPOSITORY, 'x-repository-id': env.REPOSITORY_ID,
+      ...overrides
+    }, body
+  });
+}
+async function check(req, env, status, reason) {
+  const response = await worker.fetch(req, env);
+  assert.equal(response.status, status);
+  assert.equal((await response.json()).reason, reason);
+}
+
+test('isolated repository configurations and quota-backed calls', async () => {
+  const a = instance(), b = instance('Jamula/Spellbook', '2002', secret('b'));
+  const configs = await Promise.all(['softwarefactory', 'spellbook'].map(async name =>
+    JSON.parse(await readFile(new URL(`../../tools/cloudflare-ai/wrangler.${name}.example.jsonc`, import.meta.url)))));
+  assert.notEqual(configs[0].name, configs[1].name);
+  assert.equal(configs[0].vars.REPOSITORY, a.env.REPOSITORY);
+  assert.equal(configs[1].vars.REPOSITORY, b.env.REPOSITORY);
+  assert.ok(configs.every(config => config.vars.LIVE_ENABLED === 'false' && !('REQUEST_SECRET' in config.vars)));
+  await check(request(a.env), a.env, 200, 'OK');
+  await check(request(a.env), a.env, 200, 'OK');
+  await check(request(a.env), a.env, 429, 'DAILY_LIMIT');
+  await check(request(b.env), b.env, 200, 'OK');
+  await check(request(a.env), b.env, 403, 'REPOSITORY_MISMATCH');
+  await check(request(b.env, undefined, {authorization: `Bearer ${a.env.REQUEST_SECRET}`}), b.env, 401, 'UNAUTHORIZED');
+  assert.equal(a.calls.length, 2);
+  assert.equal(b.calls.length, 1);
+  assert.deepEqual(a.calls[0], ['@cf/huggingface/distilbert-sst-2-int8', {text: 'The sunshine makes this a lovely day.'}]);
+  assert.equal(a.db.prepare('select used from quota').get().used, 2);
+  assert.equal(b.db.prepare('select used from quota').get().used, 1);
+  a.db.close(); b.db.close();
+});
+
+test('health and routing are read-only and model access is disabled by default', async () => {
+  const env = {};
+  const response = await worker.fetch(new Request('https://worker.example/health'), env);
+  assert.deepEqual(await response.json(), {reason: 'HEALTHY', liveEnabled: false});
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  await check(new Request('https://worker.example/task', {method: 'POST'}), env, 503, 'DISABLED');
+  await check(new Request('https://worker.example/health?x=1'), env, 404, 'NOT_FOUND');
+  await check(new Request('https://worker.example/task'), env, 404, 'NOT_FOUND');
+});
+
+test('configuration, identity, authorization and fresh budget evidence are mandatory', async () => {
+  const {env, calls, db} = instance();
+  for (const [field, values] of Object.entries({
+    REPOSITORY: ['', 'not-a-repo'], REPOSITORY_ID: ['', '0', '1.2'], REQUEST_SECRET: ['', 'short']
+  })) for (const value of values) {
+    await check(request(env), {...env, [field]: value}, 503, 'CONFIG_INVALID');
+  }
+  await check(request(env, undefined, {'x-repository-id': '999'}), env, 403, 'REPOSITORY_MISMATCH');
+  await check(request(env, undefined, {authorization: ''}), env, 401, 'UNAUTHORIZED');
+  await check(request(env, undefined, {authorization: 'Bearer short'}), env, 401, 'UNAUTHORIZED');
+  for (const [field, values] of Object.entries({
+    FREE_PLAN_VERIFIED_DATE: ['', '2000-01-01'],
+    USAGE_VERIFIED_AT: ['', '2000-01-01T00:00:00.000Z', '9999-01-01T00:00:00.000Z'],
+    NEURONS_REMAINING: ['', '0', '10001'], MAX_CALLS_PER_DAY: ['', '0', '101'],
+    MAX_RESERVED_INPUT_TOKENS_PER_DAY: ['', '511', '51201'],
+    QUOTA: [null], AI: [null, {}]
+  })) for (const value of values) {
+    await check(request(env), {...env, [field]: value}, 503, 'BUDGET_UNAVAILABLE');
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(db.prepare('select count(*) as n from quota').get().n, 0);
+  db.close();
+});
+
+test('only bounded known synthetic fixtures are accepted', async () => {
+  const {env, calls, db} = instance();
+  await check(request(env, '{}', {'content-type': 'text/plain'}), env, 415, 'CONTENT_TYPE');
+  for (const body of ['{}', 'null', '[]', '"positive"', '{', '{"fixture":"unknown"}',
+    '{"fixture":"positive","prompt":"private"}', '{"fixture":"positive","fixture":"negative"}', 'x'.repeat(129)]) {
+    await check(request(env, body), env, 400, 'INVALID_BODY');
+  }
+  await check(new Request('https://worker.example/task', {method: 'POST', headers: request(env).headers}),
+    env, 400, 'INVALID_BODY');
+  await check(request(env, new Uint8Array([0xff])), env, 400, 'INVALID_BODY');
+  await check(request(env, '{"fixture":"negative"}'), env, 200, 'OK');
+  assert.equal(calls[0][1].text, 'The rainy day was quite disappointing.');
+  db.close();
+});
+
+test('quota uses an atomic per-day reservation and fails closed', async () => {
+  const {quota, env, calls, db} = instance();
+  const quotaRequest = (day, limit, tokenLimit = 1024) => new Request('https://quota.internal/', {
+    method: 'POST', body: JSON.stringify({day, limit, tokenLimit})
+  });
+  assert.equal((await quota.fetch(quotaRequest('bad', 1))).status, 503);
+  assert.equal((await quota.fetch(quotaRequest('2026-01-01', 0))).status, 503);
+  const reservations = await Promise.all(Array.from({length: 8}, () => quota.fetch(quotaRequest('2026-01-01', 2))));
+  assert.equal(reservations.filter(result => result.status === 200).length, 2);
+  assert.equal(reservations.filter(result => result.status === 429).length, 6);
+  assert.equal((await quota.fetch(quotaRequest('2026-01-02', 2))).status, 200);
+  assert.equal((await quota.fetch(quotaRequest('2026-01-02', 2, 512))).status, 429);
+  assert.equal((await quota.fetch(quotaRequest('2026-01-03', 1, 511))).status, 503);
+  await check(request(env), {...env, QUOTA: {idFromName() { throw Error('unavailable'); }}}, 503, 'QUOTA_UNAVAILABLE');
+  await check(request(env), {...env, QUOTA: {idFromName: () => 1, get: () => ({fetch: async () => new Response('', {status: 500})})}}, 503, 'QUOTA_UNAVAILABLE');
+  assert.equal(calls.length, 0);
+  db.close();
+});
+
+test('provider failures and malformed output never leak provider data', async () => {
+  for (const result of [null, [], [{label: 'POSITIVE', score: 1}, {label: 'POSITIVE', score: 0}],
+    [{label: 'other', score: 1}, {label: 'NEGATIVE', score: 0}],
+    [{label: 'POSITIVE', score: NaN}, {label: 'NEGATIVE', score: 0}]]) {
+    const {env, db} = instance();
+    env.AI.run = async () => result;
+    await check(request(env), env, 503, 'MODEL_RESPONSE_INVALID');
+    db.close();
+  }
+  const {env, db} = instance();
+  env.AI.run = async () => { throw Error('private data'); };
+  await check(request(env), env, 503, 'MODEL_UNAVAILABLE');
+  db.close();
+});
+
+test('budget evidence expiring during reservation blocks inference', async t => {
+  const {env, calls, db} = instance();
+  const now = Date.now();
+  env.USAGE_VERIFIED_AT = new Date(now - 299000).toISOString();
+  const clock = t.mock.method(Date, 'now', () => now);
+  env.QUOTA = {
+    idFromName: () => 1,
+    get: () => ({fetch: async () => { clock.mock.mockImplementation(() => now + 2000); return new Response(); }})
+  };
+  await check(request(env), env, 503, 'BUDGET_UNAVAILABLE');
+  assert.equal(calls.length, 0);
+  db.close();
+});
+
+test('timeouts reject without sending late model calls or refunding reservations', async () => {
+  const {env, calls, db} = instance();
+  const stuck = new Promise(() => {});
+  const slowQuota = {...env, QUOTA: {idFromName: () => 1, get: () => ({fetch: () => stuck})}};
+  const rejectedQuota = worker.fetch(request(env), slowQuota);
+  assert.equal((await (await rejectedQuota).json()).reason, 'QUOTA_UNAVAILABLE');
+  assert.equal(calls.length, 0);
+
+  const slowModel = {...env, AI: {run: () => stuck}};
+  const rejectedModel = worker.fetch(request(env), slowModel);
+  assert.equal((await (await rejectedModel).json()).reason, 'MODEL_UNAVAILABLE');
+  assert.equal(db.prepare('select used from quota').get().used, 1);
+  db.close();
+});

@@ -1,0 +1,19 @@
+{
+  "name": "sf-ai-1001",
+  "main": "./worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "ai": { "binding": "AI" },
+  "durable_objects": { "bindings": [{ "name": "QUOTA", "class_name": "DailyQuota" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DailyQuota"] }],
+  "vars": {
+    "LIVE_ENABLED": "false",
+    "REPOSITORY": "Jamula/SoftwareFactory",
+    "REPOSITORY_ID": "1001",
+    "MAX_CALLS_PER_DAY": "1",
+    "MAX_RESERVED_INPUT_TOKENS_PER_DAY": "512",
+    "FREE_PLAN_VERIFIED_DATE": "",
+    "USAGE_VERIFIED_AT": "",
+    "NEURONS_REMAINING": ""
+  }
+}
