@@ -13,6 +13,10 @@ Owner standard: **Aspire `17.0.0` AppHost** (`apphost.cs` on `.NET SDK 11.0.101`
 
 ## Local commands
 
+For opt-in, local-only coding assistance in VS Code Dev Containers or Codespaces,
+see [local AI sandbox](local-ai-sandbox.md). It does not replace Aspire orchestration
+or authorize hosted spending, live dispatch, or repository writes.
+
 ```sh
 # 1. Headless Node 26.13.1 suite + >=98% line / >=95% branch gate across all 70+ .mjs modules
 npm ci --ignore-scripts && npm run test:coverage
