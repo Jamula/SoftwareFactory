@@ -62,3 +62,9 @@ node_modules/
 # Code coverage output
 cobertura-coverage.xml
 coverage-evidence.json
+
+# Local AI weights and machine-specific state (never commit model downloads)
+.ollama/
+*.gguf
+.continue/*
+!.continue/config.yaml

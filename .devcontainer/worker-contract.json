@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "mode": "disabled",
+  "liveWrites": false,
+  "dispatch": false,
+  "merge": false,
+  "repositoryAllowlist": [],
+  "maxConcurrentTasks": 1,
+  "modelEndpoint": "http://127.0.0.1:11434",
+  "model": "qwen2.5-coder:1.5b",
+  "cloudFallback": false,
+  "maxIncrementalSpendUsd": 0,
+  "unknownCapacity": "deny",
+  "unknownBudget": "deny",
+  "missingCredential": "deny",
+  "missingAuthorization": "deny",
+  "identity": {
+    "kind": "repository-scoped-github-app-installation",
+    "maxTokenLifetimeSeconds": 3600,
+    "sharedAdminToken": false,
+    "injectIntoTaskContainer": false
+  },
+  "lease": {
+    "authority": "external-durable-compare-and-swap",
+    "requireMonotonicFence": true,
+    "requireExactHead": true,
+    "requireUnexpiredLeaseBeforePublish": true,
+    "localDiskIsAuthority": false
+  },
+  "execution": {
+    "poller": "read-only-metadata",
+    "taskIsolation": "disposable-rootless-container",
+    "taskNetwork": "none",
+    "privileged": false,
+    "dockerSocket": false,
+    "credentialMounts": false,
+    "liveAdapterIncluded": false
+  },
+  "startup": {
+    "local": "explicit-devcontainer-open",
+    "codespaces": "explicit-owner-create",
+    "oci": "human-bootstrap-then-authorized-supervisor",
+    "alwaysOn": "requires-separately-reviewed-supervisor"
+  }
+}

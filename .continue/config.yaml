@@ -1,0 +1,26 @@
+name: SoftwareFactory local only
+version: 1.0.0
+schema: v1
+models:
+  - name: Local CPU coder
+    provider: ollama
+    model: qwen2.5-coder:1.5b
+    apiBase: http://127.0.0.1:11434
+    requestOptions:
+      noProxy: [127.0.0.1]
+    roles: [chat, edit, apply, autocomplete]
+    capabilities: []
+    defaultCompletionOptions:
+      contextLength: 4096
+      maxTokens: 1024
+      temperature: 0
+    autocompleteOptions:
+      maxPromptTokens: 1024
+      debounceDelay: 500
+      onlyMyCode: true
+context:
+  - provider: file
+  - provider: diff
+docs: []
+mcpServers: []
+data: []
