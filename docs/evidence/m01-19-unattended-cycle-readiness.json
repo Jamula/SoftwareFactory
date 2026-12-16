@@ -52,10 +52,21 @@
       ]
     },
     "repositoryVariables": {
-      "FACTORY_AUTOMODE_ENABLED": "true",
-      "FACTORY_GHAW_ENABLED": "true",
+      "FACTORY_AUTOMODE_ENABLED": {
+        "observedValue": "true",
+        "requiredValueForBlockedCohort": "false",
+        "stateAssessment": "CONFIGURATION_CONFLICT",
+        "cohortAdmission": "BLOCKED",
+        "externalOwnerActionRequired": true
+      },
+      "FACTORY_GHAW_ENABLED": {
+        "observedValue": "true",
+        "cohortAdmission": "BLOCKED",
+        "authorizationInferred": false
+      },
       "mutationByThisAudit": false,
-      "authorizationInferred": false
+      "authorizationInferred": false,
+      "scope": "Observation only; this evidence receipt does not enable, authorize, or remediate repository variables."
     },
     "workQueueRef": {
       "ref": "refs/heads/work-queue",
@@ -210,7 +221,7 @@
     "Complete and accept #204 live exact-head independent-review and protected-path evidence.",
     "Record repository-scoped owner go naming exactly three bounded issues.",
     "Verify SoftwareFactory-attributed included Cloud Agent and Sandbox capacity plus enforced $0 overage hard-stops.",
-    "Select three distinct, non-protected-path, disjoint issues, including at least two overlapping lanes and one review-repair lane.",
+    "Select three distinct, non-protected-path, disjoint issues, including at least two concurrently executing lanes with no overlapping changed files and one review-repair lane.",
     "Bind every claim, issue, PR, Cloud Agent run, head, review, check, coverage, queue entry, merge SHA, main SHA, and recovery receipt.",
     "Prove one hosted stop or restart recovers safely or halts deterministically without a duplicate worker.",
     "Reach verified main through native Squash Merge Queue for all three real github-hosted cycles.",
