@@ -4857,22 +4857,27 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
         'permission-value-invalid:caller'
       );
     }
-    const copilotRequestsNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
-      'reusable-automode-enqueue',
-      renderCaller('reusable-automode-enqueue', {
-        workflowPermissions: [...requiredScopes, 'copilot-requests'],
-        jobPermissions: requiredScopes,
-        usesPin: legacyPin,
-        factoryRef: legacyPin
-      }).replace('  copilot-requests: read', '  copilot-requests: none'),
-      legacyPin
-    ));
-    assert.equal(copilotRequestsNone.valid, true);
     for (const supportedScope of [
+      'actions',
       'artifact-metadata',
+      'attestations',
+      'checks',
       'code-quality',
+      'contents',
+      'copilot-requests',
+      'deployments',
+      'discussions',
+      'id-token',
+      'issues',
+      'models',
+      'packages',
+      'pages',
+      'pull-requests',
+      'security-events',
+      'statuses',
       'vulnerability-alerts'
     ]) {
+      if (requiredScopes.includes(supportedScope)) continue;
       const workflowScopeNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
         'reusable-automode-enqueue',
         renderCaller('reusable-automode-enqueue', {
