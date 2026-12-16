@@ -211,8 +211,11 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
   test('malformed snapshots, proxies, getters and inconsistent leases fail closed', () => {
     const getter = Object.defineProperty({...syntheticLease()}, 'owner',
       {enumerable: true, get() { throw Error('invoked'); }});
+    const identityGetter = Object.defineProperty({repositoryId: 'repo-a', owner: 'worker-a'}, 'repositoryId',
+      {enumerable: true, get() { throw Error('invoked'); }});
     assert.equal(evaluate(new Proxy(request(), {})).reason, 'MALFORMED_INPUT');
     assert.equal(evaluate(request({identity: new Proxy({repositoryId: 'repo-a', owner: 'worker-a'}, {})})).reason, 'MALFORMED_INPUT');
+    assert.equal(evaluate(request({identity: identityGetter})).reason, 'MALFORMED_INPUT');
     assert.equal(evaluate(request({leases: [getter]})).reason, 'INVALID_LEASE_EVIDENCE');
     assert.equal(evaluate(request({leases: [new Proxy(syntheticLease(), {})]})).reason, 'INVALID_LEASE_EVIDENCE');
     for (const bad of [
