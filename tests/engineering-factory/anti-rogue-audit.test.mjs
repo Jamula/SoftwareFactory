@@ -1698,11 +1698,13 @@ test('reusable automode derives complete main health while excluding only proven
   };
   const required = [...DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS, {name: 'CodeQL', appId: GITHUB_CODE_SCANNING_APP_ID}].map((check, index) => ({
     id: 100 + index,
+    node_id: `CR_${100 + index}`,
     name: check.name, status: 'completed', conclusion: 'success',
     app: {id: check.appId}, head_sha: COMMIT_SHA
   }));
   const observer = {
     id: 456,
+    node_id: 'CR_456',
     name: 'evaluate / evaluate-shadow', status: 'in_progress', conclusion: null,
     app: {id: GITHUB_ACTIONS_APP_ID}, head_sha: COMMIT_SHA,
     details_url: 'https://github.com/Example/Consumer/actions/runs/123/job/456'
@@ -1720,7 +1722,7 @@ test('reusable automode derives complete main health while excluding only proven
     html_url: observer.details_url
   };
   const graphCheck = check => ({
-    __typename: 'CheckRun', databaseId: check.id, name: check.name,
+    __typename: 'CheckRun', id: check.node_id, name: check.name,
     status: check.status.toUpperCase(), conclusion: check.conclusion?.toUpperCase() ?? null,
     detailsUrl: check.details_url ?? null,
     checkSuite: {commit: {oid: check.head_sha}, app: {databaseId: check.app.id}}
@@ -1737,8 +1739,9 @@ test('reusable automode derives complete main health while excluding only proven
       args => {
         requests.push(args);
         if (args[1] === `repos/Example/Consumer/actions/runs/${runId}`) return runMetadata;
-        if (args[1] === `repos/Example/Consumer/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`) {
-          return {total_count: jobs.length, jobs, ...options.jobInventory};
+        if (args[1].startsWith(`repos/Example/Consumer/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=`)) {
+          const page = Number(new URL(`https://api.github.com/${args[1]}`).searchParams.get('page'));
+          return {total_count: jobs.length, jobs: jobs.slice((page - 1) * 100, page * 100), ...options.jobInventory};
         }
         if (args[1].startsWith(`repos/Example/Consumer/commits/${COMMIT_SHA}/check-runs?`)) {
           const page = Number(new URL(`https://api.github.com/${args[1]}`).searchParams.get('page'));
@@ -1796,13 +1799,16 @@ test('reusable automode derives complete main health while excluding only proven
     {contexts: [null]},
     {contexts: [...passingContexts, passingContexts[0]]},
     {contexts: [{__typename: 'Unknown'}]},
-    {contexts: [{...graphCheck(observer), databaseId: 999}]},
+    {contexts: [{...graphCheck(observer), id: 'CR_999'}]},
+    {contexts: [{...graphCheck(observer), id: null}]},
+    {contexts: [{...graphCheck(observer), id: Number.MAX_SAFE_INTEGER + 1}]},
     {contexts: [{...graphCheck(required[0]), checkSuite: null}]},
-    {contexts: [...passingContexts, {...graphCheck(required[0]), databaseId: 999,
+    {contexts: [...passingContexts, {...graphCheck(required[0]), id: 'CR_999',
       checkSuite: {commit: {oid: COMMIT_SHA}, app: {databaseId: 999}}}]},
-    {contexts: [...passingContexts, {...graphCheck(required[0]), databaseId: 999, conclusion: 'NEUTRAL'}]},
-    {contexts: [...passingContexts, {...graphCheck(required[0]), databaseId: 999, conclusion: 'SKIPPED'}]},
-    {contexts: [...passingContexts, {...graphCheck(required.at(-1)), databaseId: 999, conclusion: 'NEUTRAL'}]},
+    {contexts: [...passingContexts, {...graphCheck(required[0]), id: 'CR_999', conclusion: 'NEUTRAL'}]},
+    {contexts: [...passingContexts, {...graphCheck(required[0]), id: 'CR_999', conclusion: 'SKIPPED'}]},
+    {contexts: [...passingContexts, {...graphCheck(required.at(-1)), id: 'CR_999', conclusion: 'NEUTRAL'}]},
+    {contexts: [{...graphCheck(required[0]), name: 'conflicting-name'}]},
     {graphOid: OTHER_SHA},
     {contextTotal: 5000},
     {contextTotal: passingContexts.length + 2},
@@ -1824,12 +1830,40 @@ test('reusable automode derives complete main health while excluding only proven
     true
   );
   const paginated = Array.from({length: 101}, (_, index) => ({
-    ...required[0], id: 1000 + index, name: `additional-${index}`
+    ...required[0], id: 1000 + index, node_id: `CR_${1000 + index}`, name: `additional-${index}`
   }));
   const complete = evaluateMain([...required, ...paginated, observer]);
   assert.equal(complete.mainHealthy, true);
   assert.ok(complete.requests.some(args => args[1].endsWith('page=2')));
   assert.ok(complete.requests.some(args => args.includes('cursor=100')));
+  const manyChecks = Array.from({length: 251}, (_, index) => ({
+    ...required[0], id: 1000 + index, node_id: `CR_${1000 + index}`, name: `additional-${index}`
+  }));
+  assert.equal(evaluateMain([...required, ...manyChecks, observer]).mainHealthy, true);
+  const distinct = [...required, ...paginated.slice(0, 100 - required.length - 1), observer];
+  assert.equal(distinct.length, 100);
+  assert.equal(evaluateMain([...distinct, distinct[0]], {
+    contexts: distinct.map(graphCheck)
+  }).mainHealthy, false);
+  const largeId = 152361728799;
+  const largeJob = {...job, id: largeId,
+    check_run_url: job.check_run_url.replace('/456', `/${largeId}`),
+    html_url: job.html_url.replace('/456', `/${largeId}`)};
+  assert.equal(evaluateMain([...required, {...observer, id: largeId, node_id: `CR_${largeId}`, details_url: largeJob.html_url}], {
+    jobs: [largeJob], checkId: String(largeId)
+  }).mainHealthy, true);
+  assert.equal(evaluateMain([...required, observer], {
+    contexts: [...passingContexts, {
+      ...graphCheck(required[0]), id: 'CR_9007199254740993', name: 'large-graphql-only'
+    }]
+  }).mainHealthy, true);
+  assert.equal(evaluateMain([...required, observer], {runMetadata: {...run, event: 'schedule'}}).mainHealthy, true);
+  const manyJobs = Array.from({length: 100}, (_, index) => ({...job, id: 5000 + index,
+    name: `unrelated-${index}`, check_run_url: job.check_run_url.replace('/456', `/${5000 + index}`),
+    html_url: job.html_url.replace('/456', `/${5000 + index}`)}));
+  const paginatedJobs = evaluateMain([...required, observer], {jobs: [...manyJobs, job]});
+  assert.equal(paginatedJobs.mainHealthy, true);
+  assert.ok(paginatedJobs.requests.some(args => args[1].includes('/jobs?per_page=100&page=2')));
   for (const options of [
     {runId: ''}, {attempt: 0}, {attempt: 1}, {checkId: ''}, {checkId: '999'},
     {callerRef: 'Example/Consumer/.github/workflows/observer.yml@refs/pull/1/merge'},
@@ -1843,7 +1877,9 @@ test('reusable automode derives complete main health while excluding only proven
       {check_run_url: 'https://api.github.com/repos/Other/Consumer/check-runs/456'},
       {html_url: `${observer.details_url}/untrusted`}
     ].map(delta => ({jobs: [{...job, ...delta}]})),
-    {jobs: []}, {jobs: [job, job]}, {jobInventory: {total_count: 2}}
+    {jobs: []}, {jobs: [job, job]}, {jobInventory: {total_count: 2}},
+    {jobs: [...manyJobs, job], jobInventory: {total_count: 102}},
+    {jobInventory: {total_count: 501}}
   ]) {
     assert.throws(() => evaluateMain([...required, observer], options), /OBSERVER/, JSON.stringify(options));
   }
@@ -1853,7 +1889,7 @@ test('reusable automode derives complete main health while excluding only proven
   };
   for (const otherName of ['validate-policy', 'other / evaluate-shadow']) {
     assert.equal(evaluateMain([...required, observer, {
-      ...observer, id: 457, name: otherName, details_url: unrelatedJob.html_url
+      ...observer, id: 457, node_id: 'CR_457', name: otherName, details_url: unrelatedJob.html_url
     }], {jobs: [job, {...unrelatedJob, name: otherName}]}).mainHealthy, false);
   }
   assert.throws(() => evaluateMain([...required, {...observer, name: required[0].name}], {
