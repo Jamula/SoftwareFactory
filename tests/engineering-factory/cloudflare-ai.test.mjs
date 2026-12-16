@@ -287,7 +287,7 @@ test('stop rejects a symlink substituted while opening source or existing output
   }
 });
 
-test('preflight rejects non-regular source and existing output', async () => {
+test('stop rejects non-regular source and existing output', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sf-stop-preflight-'));
   try {
     const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
@@ -298,6 +298,47 @@ test('preflight rejects non-regular source and existing output', async () => {
     await mkdir(join(dir, '.local-stopped-1001.json'));
     await assert.rejects(stopFile(dir, target), /FILE_INVALID/);
     await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('stop rejects paths replaced after opening without reading the replacement', {skip: process.platform === 'win32'}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-replace-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json'), peer = join(dir, 'peer.json');
+    const output = join(dir, '.local-stopped-1001.json'), saved = join(dir, 'saved.json');
+    const original = JSON.stringify(config), stopped = stoppedConfig(original, target);
+    await writeFile(path, original);
+    await writeFile(peer, original);
+    await writeFile(output, stopped);
+    const open = fs.promises.open;
+    let replaced = path;
+    t.mock.method(fs.promises, 'open', async (name, flags, ...args) => {
+      const file = await open(name, flags, ...args);
+      if (name === replaced && typeof flags === 'number') {
+        await rename(name, saved);
+        await symlink(peer, name);
+      }
+      return file;
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(stopFile(path, target), /FILE_INVALID/);
+      await unlink(path);
+      await rename(saved, path);
+      replaced = output;
+      await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(await readFile(saved, 'utf8'), stopped);
+    assert.equal(await readFile(peer, 'utf8'), original);
+    assert.equal(await readFile(path, 'utf8'), original);
   } finally {
     await rm(dir, {recursive: true, force: true});
   }
@@ -338,7 +379,7 @@ test('Windows rejects junctions and file symlinks without following them', {skip
   }
 });
 
-test('stop fails closed when the output directory is not writable',
+test('stop preserves access errors for unreadable source and unwritable output',
   {skip: typeof process.getuid !== 'function' || process.getuid() === 0}, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'sf-stop-readonly-'));
     try {
@@ -346,8 +387,11 @@ test('stop fails closed when the output directory is not writable',
       config.account_id = 'a'.repeat(32);
       const path = join(dir, 'config.json'), original = JSON.stringify(config);
       await writeFile(path, original);
-      await chmod(dir, 0o500);
       const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+      await chmod(path, 0o000);
+      await assert.rejects(stopFile(path, target), {code: 'EACCES'});
+      await chmod(path, 0o600);
+      await chmod(dir, 0o500);
       await assert.rejects(stopFile(path, target), {code: 'EACCES'});
       const script = fileURLToPath(new URL('../../tools/cloudflare-ai/stop.mjs', import.meta.url));
       const result = spawnSync(process.execPath,

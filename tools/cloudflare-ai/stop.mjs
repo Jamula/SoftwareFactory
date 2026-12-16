@@ -9,12 +9,12 @@ const keys = (value, expected) => value !== null && typeof value === 'object' &&
 const fail = reason => { throw new Error(reason); };
 
 async function readRegularFile(path, reason) {
-  if (!(await lstat(path)).isFile()) fail(reason);
   let file;
   try {
     file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
   } catch (error) {
     if (error.code === 'ELOOP') fail(reason);
+    if (error.code !== 'ENOENT' && !(await lstat(path)).isFile()) fail(reason);
     throw error;
   }
   try {
