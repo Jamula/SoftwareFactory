@@ -97,6 +97,7 @@ const time = value => Number.isSafeInteger(value) && value >= 0;
 const nullableTime = value => value === null || time(value);
 const sha = (value, length) => typeof value === 'string' &&
   (length === 40 ? /^[a-f0-9]{40}$/ : /^[a-f0-9]{64}$/).test(value);
+const objectId = value => sha(value, 40) && value !== '0'.repeat(40);
 const token = (value, max = 80) => typeof value === 'string' && value.length > 0 &&
   value.length <= max && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value);
 const login = value => typeof value === 'string' && !value.includes('..') &&
@@ -225,13 +226,13 @@ function reconcileObservations(references, observations, repositoryId, createdAt
 
 export function reconstructChiefOfStaff(input) {
   if (!shape(input, ['repositoryId', 'headSha', 'nowMs', 'maxAgeMs', 'handoff', 'observations']) ||
-      !positive(input.repositoryId) || !sha(input.headSha, 40) || !time(input.nowMs) ||
+      !positive(input.repositoryId) || !objectId(input.headSha) || !time(input.nowMs) ||
       !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS)
     return denied('INVALID_CONTEXT');
   const {handoff, observations, repositoryId, headSha, nowMs, maxAgeMs} = input;
   if (!shape(handoff, ['schemaVersion', 'repositoryId', 'headSha', 'createdAtMs', 'references']) ||
       handoff.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION || !positive(handoff.repositoryId) ||
-      !sha(handoff.headSha, 40) || !time(handoff.createdAtMs) || !dense(handoff.references) ||
+      !objectId(handoff.headSha) || !time(handoff.createdAtMs) || !dense(handoff.references) ||
       handoff.references.length === 0 || !dense(observations))
     return denied('INVALID_HANDOFF');
   if (handoff.repositoryId !== repositoryId) return denied('REPOSITORY_MISMATCH');
@@ -251,7 +252,7 @@ export function reconstructChiefOfStaff(input) {
 export function createChiefOfStaffHandoff(input) {
   if (!shape(input, ['repositoryId', 'repository', 'headSha', 'sequence', 'generation',
     'createdAtMs', 'maxAgeMs', 'writer', 'references']) ||
-      !positive(input.repositoryId) || !repoName(input.repository) || !sha(input.headSha, 40) ||
+      !positive(input.repositoryId) || !repoName(input.repository) || !objectId(input.headSha) ||
       !positive(input.sequence) || !positive(input.generation) || !time(input.createdAtMs) ||
       !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS)
     return denied('INVALID_HANDOFF_INPUT');
@@ -310,7 +311,7 @@ export function resumeChiefOfStaffSession(input) {
 
   if (!shape(input, ['repositoryId', 'repository', 'authorizedRepositoryIds', 'headSha', 'nowMs',
     'maxAgeMs', 'minSequence', 'minGeneration', 'handoff', 'observations', 'nonAuthoritativeHints']) ||
-      !positive(input.repositoryId) || !repoName(input.repository) || !sha(input.headSha, 40) ||
+      !positive(input.repositoryId) || !repoName(input.repository) || !objectId(input.headSha) ||
       !time(input.nowMs) || !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS ||
       !time(input.minSequence) || !time(input.minGeneration))
     return fail('INVALID_CONTEXT');
@@ -322,7 +323,7 @@ export function resumeChiefOfStaffSession(input) {
   if (!shape(handoff, durableHandoffKeys) ||
       handoff.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION ||
       !positive(handoff.repositoryId) || !repoName(handoff.repository) ||
-      !sha(handoff.headSha, 40) || !positive(handoff.sequence) || !positive(handoff.generation) ||
+      !objectId(handoff.headSha) || !positive(handoff.sequence) || !positive(handoff.generation) ||
       !time(handoff.createdAtMs) || !positive(handoff.maxAgeMs) || handoff.maxAgeMs > MAX_AGE_MS ||
       !sha(handoff.handoffDigest, 64) || !dense(nonAuthoritativeHints, 64))
     return fail('INVALID_HANDOFF');
@@ -411,13 +412,13 @@ function validateHostedRun(run, resume, nowMs, maxAgeMs) {
   if (!shape(run, keys) || run.evidenceSource !== 'github-actions-run' ||
       !positive(run.repositoryId) || !repoName(run.repository) ||
       run.host !== 'github-hosted' || !validPath(run.workflowPath) ||
-      !run.workflowPath.startsWith('.github/workflows/') ||
-      !run.workflowPath.endsWith('.yml') || !positive(run.workflowRunId) ||
-      !positive(run.runAttempt) || !gitRef(run.sourceRef) || !sha(run.headSha, 40) ||
+      !/^\.github\/workflows\/[^/]+\.(?:yml|yaml)$/.test(run.workflowPath) ||
+      !positive(run.workflowRunId) ||
+      !positive(run.runAttempt) || !gitRef(run.sourceRef) || !objectId(run.headSha) ||
       !trustedActorTypes.has(run.actorType) || run.conclusion !== 'success' ||
       !time(run.startedAtMs) || !time(run.completedAtMs) ||
       run.startedAtMs > run.completedAtMs ||
-      (resume && (!sha(run.fetchedRecordOid, 40) || !time(run.fetchedAtMs))))
+      (resume && (!objectId(run.fetchedRecordOid) || !time(run.fetchedAtMs))))
     return 'INVALID_HOSTED_RUN';
   if (!fresh(run.completedAtMs, nowMs, maxAgeMs) ||
       (resume && (!fresh(run.fetchedAtMs, nowMs, maxAgeMs) ||
@@ -449,7 +450,7 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
   ]) ||
       input.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION ||
       !positive(input.repositoryId) || !repoName(input.repository) ||
-      !gitRef(input.defaultBranchRef) || !sha(input.headSha, 40) ||
+      !gitRef(input.defaultBranchRef) || !objectId(input.headSha) ||
       !time(input.nowMs) || !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS ||
       !time(input.minSequence) || !time(input.minGeneration))
     return fail('INVALID_HOSTED_PROOF_INPUT');
@@ -483,7 +484,7 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
       typeof input.store.nonForceCasVerified !== 'boolean' ||
       !positive(input.store.retentionDays) || input.store.retentionDays > 3650 ||
       typeof input.store.leastPrivilegeVerified !== 'boolean' ||
-      !sha(input.store.preWriteOid, 40) || !sha(input.store.postWriteOid, 40))
+      !objectId(input.store.preWriteOid) || !objectId(input.store.postWriteOid))
     return fail('INVALID_HOSTED_STORE_EVIDENCE');
   if (input.store.repositoryId !== input.repositoryId || input.store.repository !== input.repository)
     return fail('HOSTED_REPOSITORY_MISMATCH');
@@ -498,7 +499,7 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
   if (!shape(input.record, hostedRecordKeys) ||
       input.record.evidenceSource !== 'github-ref-object' ||
       !positive(input.record.repositoryId) || !repoName(input.record.repository) ||
-      !gitRef(input.record.ref) || !sha(input.record.objectId, 40) ||
+      !gitRef(input.record.ref) || !objectId(input.record.objectId) ||
       !time(input.record.committedAtMs))
     return fail('INVALID_HOSTED_RECORD');
   if (input.record.repositoryId !== input.repositoryId || input.record.repository !== input.repository)
@@ -520,8 +521,13 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
     item.observedAtMs > input.resumeRun.completedAtMs))
     return fail('HOSTED_OBSERVATION_OUT_OF_ORDER');
 
-  if (!shape(input.record.handoff, durableHandoffKeys))
+  if (!shape(input.record.handoff, durableHandoffKeys) || !time(input.record.handoff.createdAtMs))
     return fail('INVALID_HOSTED_RECORD');
+  if (input.record.handoff.createdAtMs < input.writeRun.startedAtMs ||
+      input.record.handoff.createdAtMs > input.writeRun.completedAtMs ||
+      Math.floor(input.record.handoff.createdAtMs / 1000) >
+        Math.floor(input.record.committedAtMs / 1000))
+    return fail('HOSTED_HANDOFF_OUT_OF_ORDER');
   const writerError = validateWriter(input.record.handoff.writer);
   if (writerError || input.record.handoff.writer.workflowRunId !== input.writeRun.workflowRunId ||
       input.record.handoff.writer.runAttempt !== input.writeRun.runAttempt ||
@@ -646,7 +652,7 @@ export function coordinateChiefOfStaff(input) {
 
   if (!shape(input, ['repositoryId', 'repository', 'authorizedRepositoryIds', 'headSha', 'nowMs',
     'maxAgeMs', 'policy', 'deliveries', 'seenDeliveries', 'claims', 'approvals', 'workItems']) ||
-      !positive(input.repositoryId) || !repoName(input.repository) || !sha(input.headSha, 40) ||
+      !positive(input.repositoryId) || !repoName(input.repository) || !objectId(input.headSha) ||
       !time(input.nowMs) || !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS ||
       !dense(input.deliveries, 128) || !dense(input.seenDeliveries, 250) ||
       !dense(input.claims, 128) || !dense(input.approvals, 128) || !dense(input.workItems, 128))
@@ -685,7 +691,7 @@ export function coordinateChiefOfStaff(input) {
   const seenDeliveries = new Map();
   for (const prior of input.seenDeliveries) {
     if (!shape(prior, seenDeliveryKeys) || !token(prior.deliveryId) || !positive(prior.repositoryId) ||
-        !deliveryKinds.has(prior.kind) || !time(prior.subjectId) || !sha(prior.headSha, 40))
+        !deliveryKinds.has(prior.kind) || !time(prior.subjectId) || !objectId(prior.headSha))
       return fail('INVALID_DELIVERY');
     if (prior.repositoryId !== repositoryId) return fail('REPOSITORY_MISMATCH');
     const priorKey = `${prior.repositoryId}:${prior.deliveryId}`;
@@ -696,7 +702,7 @@ export function coordinateChiefOfStaff(input) {
   const deduplicatedDeliveryIds = [];
   for (const delivery of input.deliveries) {
     if (!shape(delivery, deliveryKeys) || !token(delivery.deliveryId) || !positive(delivery.repositoryId) ||
-        !deliveryKinds.has(delivery.kind) || !time(delivery.subjectId) || !sha(delivery.headSha, 40) ||
+        !deliveryKinds.has(delivery.kind) || !time(delivery.subjectId) || !objectId(delivery.headSha) ||
         !time(delivery.receivedAtMs))
       return fail('INVALID_DELIVERY');
     if (delivery.repositoryId !== repositoryId) return fail('REPOSITORY_MISMATCH');
@@ -764,7 +770,7 @@ export function coordinateChiefOfStaff(input) {
   for (const approval of input.approvals) {
     if (!shape(approval, approvalKeys) || !token(approval.approvalId) ||
         !positive(approval.repositoryId) || !approvalActions.has(approval.action) ||
-        !positive(approval.subjectId) || !sha(approval.headSha, 40) || !login(approval.approver) ||
+        !positive(approval.subjectId) || !objectId(approval.headSha) || !login(approval.approver) ||
         typeof approval.actorType !== 'string' || !login(approval.authorLogin) ||
         !approvalStates.has(approval.state) || !time(approval.approvedAtMs))
       return fail('INVALID_APPROVAL');
@@ -812,8 +818,8 @@ export function coordinateChiefOfStaff(input) {
         !workStates.has(item.state) || !dense(item.dependencies, 32) ||
         !item.dependencies.every(positive) || new Set(item.dependencies).size !== item.dependencies.length ||
         typeof item.requiresOwnerApproval !== 'boolean' || !reviewStates.has(item.reviewState) ||
-        (item.expectedPrHeadSha !== null && !sha(item.expectedPrHeadSha, 40)) ||
-        (item.prHeadSha !== null && !sha(item.prHeadSha, 40)) || !login(item.authorLogin) ||
+        (item.expectedPrHeadSha !== null && !objectId(item.expectedPrHeadSha)) ||
+        (item.prHeadSha !== null && !objectId(item.prHeadSha)) || !login(item.authorLogin) ||
         !time(item.expectedGeneration))
       return fail('INVALID_WORK_ITEM');
     if (workItemsByIssue.has(item.issueNumber)) return fail('DUPLICATE_WORK_ITEM');
@@ -1027,7 +1033,7 @@ export function evaluateChiefOfStaffMilestones(input) {
 
   if (!shape(input, ['repositoryId', 'repository', 'authorizedRepositoryIds', 'headSha',
     'ownerAgreed', 'mutateMilestones', 'milestones', 'crossRepoLearning']) ||
-      !positive(input.repositoryId) || !repoName(input.repository) || !sha(input.headSha, 40) ||
+      !positive(input.repositoryId) || !repoName(input.repository) || !objectId(input.headSha) ||
       typeof input.ownerAgreed !== 'boolean' || typeof input.mutateMilestones !== 'boolean' ||
       !dense(input.milestones, 64) || input.milestones.length === 0)
     return fail('INVALID_MILESTONE_INPUT');
