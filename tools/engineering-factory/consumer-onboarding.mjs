@@ -1681,7 +1681,8 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     : (Object.hasOwn(discoveryInput, 'existingFilesTreeSha')
         ? discoveryInput.existingFilesTreeSha
         : null);
-  if (existingFilesTreeSha !== null && !sha40(existingFilesTreeSha)) {
+  if (existingFilesTreeSha !== null &&
+      (!sha40(existingFilesTreeSha) || existingFilesTreeSha === '0'.repeat(40))) {
     return denyDiscovery('EXISTING_FILES_INVALID');
   }
   const existingEntries = [];

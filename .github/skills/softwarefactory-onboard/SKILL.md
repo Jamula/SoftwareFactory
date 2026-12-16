@@ -208,6 +208,9 @@ gh api 'repos/{owner}/{repo}/git/trees/{defaultBranch}?recursive=1' --jq '{
 # `existingFilesTreeSha` to discovery. Fetch unknown or non-regular entries only as path strings;
 # never dereference a symlink from Contents API data.
 gh api repos/{owner}/{repo}/git/blobs/{entryBlobSha} --jq '.content' | base64 -d
+# In an existing-repository snapshot, place both `existingFiles` and the matching
+# `existingFilesTreeSha` inside `discoveredRepository`; never split or duplicate them at the
+# top-level, where the deterministic validator rejects the split provenance.
 
 # 4. Paginated consumer-native milestones (including description), open issues (including body), and open PR collisions (omit null due_on; inspect
 #    nested pageInfo.hasNextPage too — if outer or inner pagination cannot complete within Stage 0, pass

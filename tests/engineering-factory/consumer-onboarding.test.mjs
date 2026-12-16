@@ -1530,6 +1530,14 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     }).reason,
     'EXISTING_FILES_INVALID'
   );
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...validMinimal,
+      existingFilesTreeSha: '0'.repeat(40),
+      existingFiles: []
+    }).reason,
+    'EXISTING_FILES_INVALID'
+  );
 
   // Absent or incomplete existing-repository discovery inventory blocks readiness with explicit blockers
   const missingAllDiscovered = buildReadOnlyOnboardingPlan({
@@ -4114,8 +4122,18 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
     auditReceipt.defaultBranchHeadSha,
     evidence.liveTargetDiscovery.defaultBranchHeadSha
   );
-  assert.equal(auditReceipt.evaluatorSha, evidence.liveTargetDiscovery.evaluatorSha);
-  assert.equal(auditReceipt.durationMs, evidence.liveTargetDiscovery.durationMs);
+  assert.equal(
+    auditReceipt.evaluatorSha,
+    evidence.liveTargetDiscovery.issueMilestoneAudit.evaluatorSha
+  );
+  assert.equal(
+    auditReceipt.durationMs,
+    evidence.liveTargetDiscovery.issueMilestoneAudit.durationMs
+  );
+  assert.equal(
+    auditReceipt.observedAt,
+    evidence.liveTargetDiscovery.issueMilestoneAudit.observedAt
+  );
   assert.equal(auditReceipt.ownerAuthorizationVerified, false);
   assert.equal(
     createHash('sha256').update(JSON.stringify(auditReceipt.input)).digest('hex'),
@@ -4141,15 +4159,16 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
     targetRepositoryId: 1448979947,
     defaultBranch: 'main',
     defaultBranchHeadSha: 'de1e9b9f7389f39ab4aa5007d4682f684d61658c',
-    observedAt: '2026-12-16T04:06:11.692Z',
-    durationMs: 2080,
+    observedAt: '2026-12-16T00:35:19.417Z',
+    durationMs: 8676,
+    durationScope: 'complete repository, rules, tree, backlog, PR, work-queue, and corrected issue/milestone audit discovery',
     withinStage0Slo: true,
     inventoryComplete: true,
     openIssueCount: 15,
     openMilestoneCount: 4,
     openPullRequestCount: 0,
     workQueueState: 'absent',
-    evaluatorSha: '3e0e5644e0aae14604f0df6e3813d9866da4abdf',
+    evaluatorSha: '15196c3a8f44df36cba9c297d2d1de848a831eb8',
     pinnedFactorySha: 'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f',
     pinnedCheckoutSha: '1208481843e73d1d2506085c654e84255303541d',
     stackProfile: 'ios-webkit-97-90',
@@ -4166,6 +4185,9 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
       valid: true,
       ready: false,
       receiptPath: 'docs/evidence/m01-12-spellbook-stage0-audit.json',
+      observedAt: '2026-12-16T04:06:11.692Z',
+      durationMs: 2080,
+      evaluatorSha: '3e0e5644e0aae14604f0df6e3813d9866da4abdf',
       inputSha256: '5889e8dfadd439416d8d3d443ae0186559d0d6d4d1a9dfe3571956bc92c9dbe2',
       outputSha256: '8d90c1c1640ee3d99ccf7f182a1644bc3f7f9d11d99f03d8e7c516e55dba8fb3',
       readyOpenMilestones: 4,
