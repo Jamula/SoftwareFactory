@@ -600,14 +600,6 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   }).reason, 'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base,
-    record: {...base.record, handoff: {...base.record.handoff, createdAtMs: 929}}
-  }).reason, 'HANDOFF_INTEGRITY_MISMATCH');
-  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
-    ...base,
-    record: {...base.record, handoff: {...base.record.handoff, createdAtMs: 953}}
-  }).reason, 'HANDOFF_INTEGRITY_MISMATCH');
-  assert.equal(verifyChiefOfStaffHostedResumeEvidence({
-    ...base,
     record: {...base.record, handoff: {...base.record.handoff, createdAtMs: 1956}}
   }).reason, 'HOSTED_HANDOFF_OUT_OF_ORDER');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
@@ -636,6 +628,33 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   }));
   assert.equal(verifyChiefOfStaffHostedResumeEvidence(secondBoundary).reason,
     'HOSTED_RESUME_EVIDENCE_VALID');
+  const createdBeforeWriteRun = {
+    ...secondBoundary,
+    record: {
+      ...secondBoundary.record,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 929999,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdBeforeWriteRun).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdAfterCommit = {
+    ...secondBoundary,
+    record: {
+      ...secondBoundary.record,
+      committedAtMs: 953000,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 954999,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterCommit).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
   const createdDuringResume = {
     ...secondBoundary,
     resumeRun: {
