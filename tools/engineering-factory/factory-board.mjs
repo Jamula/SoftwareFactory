@@ -9017,7 +9017,10 @@ export function renderBoardHtml({
 
 export function createStaticPagesHost(
   win,
-  { defaultIntervalSeconds = 60, buildSnapshot = buildFactoryBoardSnapshot } = {},
+  {
+    defaultIntervalSeconds = DEFAULT_INTERVAL_SECONDS,
+    buildSnapshot = buildFactoryBoardSnapshot,
+  } = {},
 ) {
   const doc = win.document;
   const realFetch = win.fetch.bind(win);
@@ -9645,6 +9648,7 @@ export function buildStaticBoardPagesBundle({
   ].join("\n");
   const clientJs =
     `${CLIENT_KPI_PRELUDE}\n` +
+    `const DEFAULT_INTERVAL_SECONDS = ${DEFAULT_INTERVAL_SECONDS};\n` +
     `${staticSnapshotPrelude}\n` +
     `const createStaticPagesHost = ${createStaticPagesHost.toString()};\n` +
     `const initFactoryBoardClient = ${initFactoryBoardClient.toString()};\n` +

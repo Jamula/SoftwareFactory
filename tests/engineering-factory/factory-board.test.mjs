@@ -5567,7 +5567,9 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     );
     assert.notEqual(hostSource, clientSource);
     const generatedHost = new Function("window", hostSource)(fakeHostWin);
-    const generatedSnapshot = (await (await generatedHost.fetch("/api/refresh")).json()).snapshot;
+    const generatedEnvelope = await (await generatedHost.fetch("/api/refresh")).json();
+    assert.equal(generatedEnvelope.config.intervalSeconds, 300);
+    const generatedSnapshot = generatedEnvelope.snapshot;
     assert.equal(generatedSnapshot.source, "github-rest");
     assert.equal(generatedSnapshot.humanDecisionEvidence.complete, true);
     assert.equal(generatedSnapshot.humanDecisionEvidence.receipts.length, 1);
@@ -5752,13 +5754,22 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       assert.deepEqual(sbState.snapshot.unassignedIssues.map((i) => i.number), [3]);
       spellbookHost.stop();
 
+      let defaultHostIntervalMs = 0;
       const badRepoHost = createStaticPagesHost({
         document: { body: { getAttribute: (k) => (k === "data-repo" ? "bad slug" : "") } },
+        setInterval: (_fn, ms) => {
+          defaultHostIntervalMs = ms;
+          return 1;
+        },
+        clearInterval: () => {},
         fetch: async () => new Response("missing", { status: 404 }),
       });
       const badRepoState = await (await badRepoHost.fetch("/api/state")).json();
       assert.equal(badRepoState.snapshot.ok, false);
       assert.equal(badRepoState.snapshot.error.code, "INVALID_REPO_SLUG");
+      assert.equal(badRepoState.config.intervalSeconds, 300);
+      assert.equal(badRepoState.config.status, "Auto-refreshing (300s)");
+      assert.equal(defaultHostIntervalMs, 300_000);
       badRepoHost.stop();
     } finally {
       rmSync(consumerDir, { recursive: true, force: true });
