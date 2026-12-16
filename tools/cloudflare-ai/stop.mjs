@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {parseDocument} from 'yaml';
 
 const keys = (value, expected) => value !== null && typeof value === 'object' && !Array.isArray(value) &&
-  Object.keys(value).sort().join(',') === [...expected].sort().join(',');
+  Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 const fail = reason => { throw new Error(reason); };
 
 export function stoppedConfig(text, target) {

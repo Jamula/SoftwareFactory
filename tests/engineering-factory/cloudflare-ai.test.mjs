@@ -105,6 +105,9 @@ test('offline stop validates exact target, preserves quota, and leaves the peer 
     {durable_objects: {bindings: []}}, {migrations: []}, {ai: {}},
     {vars: {...config.vars, LIVE_ENABLED: 'yes'}}, {main: './other.mjs'}
   ]) assert.throws(() => stoppedConfig(JSON.stringify({...config, ...change}), target), /CONFIG_MISMATCH/);
+  const {MAX_CALLS_PER_DAY, MAX_RESERVED_INPUT_TOKENS_PER_DAY, ...vars} = config.vars;
+  assert.throws(() => stoppedConfig(JSON.stringify({...config, vars: {...vars,
+    'MAX_CALLS_PER_DAY,MAX_RESERVED_INPUT_TOKENS_PER_DAY': '1'}}), target), /CONFIG_MISMATCH/);
 });
 
 test('stop command writes only validated local config and requires explicit target evidence', async () => {

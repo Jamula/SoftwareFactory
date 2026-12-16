@@ -113,6 +113,9 @@ $stoppedConfig = Join-Path (Split-Path $config -Parent) ".local-stopped-$id.json
 Set `$accountId` to the independently verified account ID, not a guessed or shared account. A successful offline command **does not stop a deployed Worker**. To stop the live Worker later, an authorized owner must first verify the authenticated Wrangler account, exact Worker and repository, that the local config and source represent the intended deployment, and that no `CLOUDFLARE_ACCOUNT_ID` or other environment override changes the target. Then, from the same directory and with no `--env` or name override, the single live-owner command is:
 
 ```powershell
+node tools\cloudflare-ai\stop.mjs $config "sf-ai-$id" $repo "$id" $accountId
+if ($LASTEXITCODE -ne 0) { throw 'Offline stop failed; do not deploy' }
+$stoppedConfig = Join-Path (Split-Path $config -Parent) ".local-stopped-$id.json"
 wrangler deploy --config $stoppedConfig
 ```
 
