@@ -558,7 +558,12 @@ jobs:
                 contractVerification.quarantinedSynthetic.length !== 0 ||
                 contractVerification.quarantinedHistoricalProxy.length !== 1 ||
                 contractVerification.quarantinedRejected.length !== 0) {
-              throw new Error(`TELEMETRY_RECEIPT_CONTRACT_INVALID:${contractVerification.reason}`);
+              const contractFailureReason =
+                (contractVerification.valid
+                  ? contractVerification.quarantinedRejected[0]?.quarantineReason
+                  : contractVerification.reason) ??
+                'UNEXPECTED_RECEIPT_CLASSIFICATION';
+              throw new Error(`TELEMETRY_RECEIPT_CONTRACT_INVALID:${contractFailureReason}`);
             }
           }
 

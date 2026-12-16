@@ -5389,6 +5389,12 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
     'utf8'
   );
   assert.match(workflowSource, /verifyAndQuarantineConsumerReceipts/);
+  assert.match(
+    workflowSource,
+    /stage: 'reconcile',\s+outcome: 'unknown',\s+reason: 'NONE'/
+  );
   assert.match(workflowSource, /quarantinedHistoricalProxy\.length !== 1/);
+  assert.match(workflowSource, /quarantinedRejected\[0\]\?\.quarantineReason/);
+  assert.match(workflowSource, /UNEXPECTED_RECEIPT_CLASSIFICATION/);
   assert.match(workflowSource, /TELEMETRY_RECEIPT_CONTRACT_INVALID/);
 });
