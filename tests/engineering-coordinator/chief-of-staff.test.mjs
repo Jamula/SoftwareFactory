@@ -636,6 +636,25 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   }));
   assert.equal(verifyChiefOfStaffHostedResumeEvidence(secondBoundary).reason,
     'HOSTED_RESUME_EVIDENCE_VALID');
+  const createdDuringResume = {
+    ...secondBoundary,
+    resumeRun: {
+      ...secondBoundary.resumeRun,
+      startedAtMs: 955500,
+      fetchedAtMs: 955600,
+      completedAtMs: 990000
+    },
+    record: {
+      ...secondBoundary.record,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 955900,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdDuringResume).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base,
     observations: [{...base.observations[0], observedAtMs: 969}, ...base.observations.slice(1)]

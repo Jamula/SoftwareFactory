@@ -533,7 +533,8 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
   const handoffSecond = Math.floor(input.record.handoff.createdAtMs / 1000);
   if (handoffSecond < Math.floor(input.writeRun.startedAtMs / 1000) ||
       handoffSecond > Math.floor(input.writeRun.completedAtMs / 1000) ||
-      handoffSecond > Math.floor(input.record.committedAtMs / 1000))
+      handoffSecond > Math.floor(input.record.committedAtMs / 1000) ||
+      input.record.handoff.createdAtMs >= input.resumeRun.startedAtMs)
     return fail('HOSTED_HANDOFF_OUT_OF_ORDER');
   const writerError = validateWriter(input.record.handoff.writer);
   if (writerError || input.record.handoff.writer.workflowRunId !== input.writeRun.workflowRunId ||
