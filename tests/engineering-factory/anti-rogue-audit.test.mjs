@@ -1646,6 +1646,221 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
   }
 });
 
+test('reusable automode rejects stale queued main refreshes before policy reads or receipts', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/reusable-automode-enqueue.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /EXPECTED_MAIN_SHA: \$\{\{ inputs.expected_main_sha \}\}/);
+  assert.match(workflow, /OBSERVER_CHECK_RUN_ID: \$\{\{ job.check_run_id \}\}/);
+  const source = workflow.slice(workflow.indexOf('const repoSlug ='), workflow.indexOf('const encodedPolicyPath ='));
+  const readMetadata = new Function(
+    'process', 'join', 'ghJson', 'isSafeRepoRelativePath',
+    `${source}\nreturn defaultBranchOid;`
+  );
+  function invoke(expected, live = COMMIT_SHA) {
+    let reads = 0;
+    const result = () => readMetadata({env: {
+      REPO_SLUG: 'Example/Consumer', REPO_ID: '1234', POLICY_PATH: '.github/softwarefactory-policy.json',
+      RECEIPT_DIR: 'synthetic', EXPECTED_MAIN_SHA: expected
+    }}, (...parts) => parts.join('/'), args => {
+      reads++;
+      assert.equal(args[1], 'graphql');
+      return {data: {repository: {databaseId: 1234, defaultBranchRef: {name: 'main', target: {oid: live}}}}};
+    }, isSafeRepoRelativePath);
+    return {result, reads: () => reads};
+  }
+  const stale = invoke(COMMIT_SHA, OTHER_SHA);
+  assert.throws(stale.result, /EXPECTED_MAIN_SHA_MISMATCH/);
+  assert.equal(stale.reads(), 1);
+  for (const invalid of ['main', 'a'.repeat(39), 'A'.repeat(40), ` ${COMMIT_SHA}`]) {
+    const malformed = invoke(invalid);
+    assert.throws(malformed.result, /INVALID_EXPECTED_MAIN_SHA/);
+    assert.equal(malformed.reads(), 0);
+  }
+  assert.equal(invoke(COMMIT_SHA).result(), COMMIT_SHA);
+  assert.equal(invoke('').result(), COMMIT_SHA);
+});
+
+test('reusable automode derives complete main health while excluding only proven observer jobs', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/reusable-automode-enqueue.yml', import.meta.url), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const repoQuery = workflow.slice(workflow.indexOf('const REPO_QUERY'), workflow.indexOf('const repoMeta'));
+  assert.doesNotMatch(repoQuery, /statusCheckRollup/);
+  const source = workflow.slice(workflow.indexOf('const coverageByPr ='), workflow.indexOf('const OPEN_PRS_QUERY ='));
+  const collect = new Function(
+    'ghJson', 'currentRunId', 'currentRunAttempt', 'callerWorkflowRef', 'observerCheckRunId', 'factoryRef',
+    'owner', 'name', 'repoId', 'defaultBranch', 'defaultBranchOid', 'policy', 'rawCoverageJson',
+    `${source}\nreturn {headOid: defaultBranchOid, rollupState: defaultRollupState,
+      checksComplete: mainChecksComplete, checkRuns: mainCheckRuns};`
+  );
+  const policy = {
+    ...JSON.parse(readFileSync(new URL('../../.github/softwarefactory-policy.json', import.meta.url), 'utf8')),
+    mode: 'shadow',
+    killSwitch: false
+  };
+  const required = [...DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS, {name: 'CodeQL', appId: GITHUB_CODE_SCANNING_APP_ID}].map((check, index) => ({
+    id: 100 + index,
+    name: check.name, status: 'completed', conclusion: 'success',
+    app: {id: check.appId}, head_sha: COMMIT_SHA
+  }));
+  const observer = {
+    id: 456,
+    name: 'evaluate / evaluate-shadow', status: 'in_progress', conclusion: null,
+    app: {id: GITHUB_ACTIONS_APP_ID}, head_sha: COMMIT_SHA,
+    details_url: 'https://github.com/Example/Consumer/actions/runs/123/job/456'
+  };
+  const run = {
+    id: 123, run_attempt: 2, head_sha: COMMIT_SHA, head_branch: 'main', event: 'workflow_run',
+    repository: {id: 1234}, head_repository: {id: 1234}, path: '.github/workflows/observer.yml',
+    referenced_workflows: [{
+      path: `Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@${OTHER_SHA}`, sha: OTHER_SHA
+    }]
+  };
+  const job = {
+    id: 456, run_id: 123, run_attempt: 2, head_sha: COMMIT_SHA,
+    name: observer.name, check_run_url: 'https://api.github.com/repos/Example/Consumer/check-runs/456',
+    html_url: observer.details_url
+  };
+  const graphCheck = check => ({
+    __typename: 'CheckRun', databaseId: check.id, name: check.name,
+    status: check.status.toUpperCase(), conclusion: check.conclusion?.toUpperCase() ?? null,
+    detailsUrl: check.details_url ?? null,
+    checkSuite: {commit: {oid: check.head_sha}, app: {databaseId: check.app.id}}
+  });
+  function evaluateMain(checks, options = {}) {
+    const {
+      total = checks.length, incomplete = false, runId = '123', attempt = 2,
+      runMetadata = run, jobs = [job],
+      contexts = checks.map(graphCheck), contextTotal = contexts.length,
+      graphOid = COMMIT_SHA, callerRef = 'Example/Consumer/.github/workflows/observer.yml@refs/heads/main'
+    } = options;
+    const requests = [];
+    const mainHealth = collect(
+      args => {
+        requests.push(args);
+        if (args[1] === `repos/Example/Consumer/actions/runs/${runId}`) return runMetadata;
+        if (args[1] === `repos/Example/Consumer/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`) {
+          return {total_count: jobs.length, jobs, ...options.jobInventory};
+        }
+        if (args[1].startsWith(`repos/Example/Consumer/commits/${COMMIT_SHA}/check-runs?`)) {
+          const page = Number(new URL(`https://api.github.com/${args[1]}`).searchParams.get('page'));
+          return {total_count: total, incomplete_results: incomplete, check_runs: checks.slice((page - 1) * 100, page * 100)};
+        }
+        assert.equal(args[1], 'graphql');
+        assert.ok(args.includes(`oid=${COMMIT_SHA}`));
+        const cursor = args.find(arg => arg.startsWith('cursor='));
+        const start = cursor ? Number(cursor.slice(7)) : 0;
+        return {data: {repository: {object: {oid: graphOid, statusCheckRollup: {
+          state: 'PENDING',
+          contexts: {
+            totalCount: contextTotal,
+            nodes: contexts.slice(start, start + 100),
+            pageInfo: {hasNextPage: start + 100 < contexts.length, endCursor: String(start + 100)},
+            ...options.contextInventory
+          }
+        }}}}};
+      },
+      runId, attempt, callerRef, options.checkId ?? '456', OTHER_SHA, 'Example', 'Consumer', 1234, 'main', COMMIT_SHA,
+      {mainRequiredChecks: DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS}, ''
+    );
+    return {...evaluateShadowPullRequestsForPolicy({policy, mainHealth, pullRequests: []}), requests};
+  }
+  const healthy = evaluateMain([...required, observer]);
+  assert.equal(healthy.status, 'SHADOW_EVALUATED');
+  assert.equal(healthy.mainHealthy, true);
+  assert.deepEqual(healthy.enqueue, []);
+  for (const checks of [
+    [...required.slice(1), {...required[0], status: 'in_progress', conclusion: null}, observer],
+    [...required.slice(1), observer],
+    [...required, {...observer, name: required[0].name}],
+    [...required, {...observer, name: 'unrelated-job'}],
+    [...required, {...observer, app: {id: 999}}],
+    [...required, {...observer, head_sha: OTHER_SHA}],
+    [...required, {...observer, details_url: observer.details_url.replace('/123/', '/124/')}],
+    [...required, {...observer, details_url: `${observer.details_url}/untrusted`}],
+    [...required, {...observer, details_url: ''}],
+    [...required, {...observer, status: 'completed', conclusion: 'failure'}],
+    [...required, {...observer, status: 'unknown'}],
+    [...required.slice(1), {...required[0], app: {id: 999}}, observer],
+    [...required.slice(1), {...required[0], head_sha: OTHER_SHA}, observer],
+    [...required.slice(0, -1), observer],
+    [...required.slice(0, -1), {...required.at(-1), app: {id: 999}}, observer],
+    [...required.slice(0, -1), {...required.at(-1), status: 'queued', conclusion: null}, observer],
+    [...required, {...observer, name: ''}]
+  ]) {
+    assert.equal(evaluateMain(checks).status, 'SHADOW_BLOCKED_MAIN_UNHEALTHY', JSON.stringify(checks));
+  }
+  const passingContexts = required.map(graphCheck);
+  for (const options of [
+    {contexts: [...passingContexts, {__typename: 'StatusContext', context: 'legacy-ci', state: 'PENDING'}]},
+    {contexts: [...passingContexts, {__typename: 'StatusContext', context: 'legacy-ci', state: 'FAILURE'}]},
+    {contexts: [...passingContexts, {__typename: 'StatusContext', context: '', state: 'SUCCESS'}]},
+    {contexts: [null]},
+    {contexts: [...passingContexts, passingContexts[0]]},
+    {contexts: [{__typename: 'Unknown'}]},
+    {contexts: [{...graphCheck(observer), databaseId: 999}]},
+    {contexts: [{...graphCheck(required[0]), checkSuite: null}]},
+    {contexts: [...passingContexts, {...graphCheck(required[0]), databaseId: 999,
+      checkSuite: {commit: {oid: COMMIT_SHA}, app: {databaseId: 999}}}]},
+    {contexts: [...passingContexts, {...graphCheck(required[0]), databaseId: 999, conclusion: 'NEUTRAL'}]},
+    {contexts: [...passingContexts, {...graphCheck(required[0]), databaseId: 999, conclusion: 'SKIPPED'}]},
+    {contexts: [...passingContexts, {...graphCheck(required.at(-1)), databaseId: 999, conclusion: 'NEUTRAL'}]},
+    {graphOid: OTHER_SHA},
+    {contextTotal: 5000},
+    {contextTotal: passingContexts.length + 2},
+    {contextInventory: {nodes: null}},
+    {contextInventory: {pageInfo: {hasNextPage: true, endCursor: null}}},
+    {total: required.length + 2},
+    {total: 1.5},
+    {total: 1},
+    {total: -1},
+    {incomplete: true},
+    {runMetadata: {...run, head_sha: OTHER_SHA}}
+  ]) {
+    assert.equal(evaluateMain([...required, observer], options).status, 'SHADOW_BLOCKED_MAIN_UNHEALTHY');
+  }
+  assert.equal(
+    evaluateMain([...required, observer], {
+      contexts: [...passingContexts, {__typename: 'StatusContext', context: 'legacy-ci', state: 'SUCCESS'}]
+    }).mainHealthy,
+    true
+  );
+  const paginated = Array.from({length: 101}, (_, index) => ({
+    ...required[0], id: 1000 + index, name: `additional-${index}`
+  }));
+  const complete = evaluateMain([...required, ...paginated, observer]);
+  assert.equal(complete.mainHealthy, true);
+  assert.ok(complete.requests.some(args => args[1].endsWith('page=2')));
+  assert.ok(complete.requests.some(args => args.includes('cursor=100')));
+  for (const options of [
+    {runId: ''}, {attempt: 0}, {attempt: 1}, {checkId: ''}, {checkId: '999'},
+    {callerRef: 'Example/Consumer/.github/workflows/observer.yml@refs/pull/1/merge'},
+    ...[
+      {id: 124}, {repository: {id: 999}}, {head_repository: {id: 999}},
+      {head_branch: 'untrusted'}, {event: 'pull_request'}, {path: '.github/workflows/other.yml'},
+      {referenced_workflows: []}
+    ].map(delta => ({runMetadata: {...run, ...delta}})),
+    ...[
+      {id: 0}, {run_id: 999}, {run_attempt: 1}, {head_sha: OTHER_SHA},
+      {check_run_url: 'https://api.github.com/repos/Other/Consumer/check-runs/456'},
+      {html_url: `${observer.details_url}/untrusted`}
+    ].map(delta => ({jobs: [{...job, ...delta}]})),
+    {jobs: []}, {jobs: [job, job]}, {jobInventory: {total_count: 2}}
+  ]) {
+    assert.throws(() => evaluateMain([...required, observer], options), /OBSERVER/, JSON.stringify(options));
+  }
+  const unrelatedJob = {
+    ...job, id: 457, check_run_url: job.check_run_url.replace('456', '457'),
+    html_url: observer.details_url.replace('456', '457')
+  };
+  for (const otherName of ['validate-policy', 'other / evaluate-shadow']) {
+    assert.equal(evaluateMain([...required, observer, {
+      ...observer, id: 457, name: otherName, details_url: unrelatedJob.html_url
+    }], {jobs: [job, {...unrelatedJob, name: otherName}]}).mainHealthy, false);
+  }
+  assert.throws(() => evaluateMain([...required, {...observer, name: required[0].name}], {
+    jobs: [{...job, name: required[0].name}]
+  }), /OBSERVER_CHECK_NOT_PROVEN/);
+});
+
 test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permissions, disabled-by-default install, availability fail-closed checks, and expression safety', () => {
   const readWorkflow = name =>
     readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8')
