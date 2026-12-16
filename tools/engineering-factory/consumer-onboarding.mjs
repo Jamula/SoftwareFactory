@@ -1031,7 +1031,7 @@ const parseOptInSelection = source => {
 const loadTrustedYamlParser = async () => {
   const evaluatorRequire = createRequire(import.meta.url);
   const rootRequire = createRequire(new URL('../../package.json', import.meta.url));
-  const packagePath = fileURLToPath(new URL('../../node_modules/yaml/', import.meta.url));
+  const packagePath = fileURLToPath(new URL('../../node_modules/yaml', import.meta.url));
   const packageStat = lstatSync(packagePath);
   const realPackagePath = realpathSync(packagePath);
   const resolvedEvaluatorEntry = evaluatorRequire.resolve('yaml');
@@ -1041,6 +1041,7 @@ const loadTrustedYamlParser = async () => {
   const trustedRelativePath = relative(realPackagePath, trustedEntry);
   if (!packageStat.isDirectory() ||
       packageStat.isSymbolicLink() ||
+  realPackagePath !== packagePath ||
       resolvedEvaluatorEntry !== resolvedTrustedEntry ||
       evaluatorEntry !== trustedEntry ||
       trustedRelativePath === '' ||
@@ -1858,9 +1859,12 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     }),
     rollbackPlan: Object.freeze({
       strategy: 'single-commit-revert',
-      commitsToRevert: 1,
+      commitsToRevert: filesToWrite.length > 0 ? 1 : 0,
       singleCommitRevert: true,
-      revertPaths: Object.freeze(plannedFiles.map(file => file.path)),
+      revertPaths: Object.freeze(filesToWrite.map(file => file.path)),
+      preservedExistingPaths: Object.freeze(
+        matchedExistingFiles.map(file => file.existingPath)
+      ),
       disableMode: 'disabled',
       killSwitch: true,
       revokeCredentialId: credentialId,

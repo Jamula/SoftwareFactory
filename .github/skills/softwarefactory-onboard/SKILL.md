@@ -50,6 +50,7 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
            isAbsolute(evaluatorRelativePath) ||
            !yamlPackageStat.isDirectory() ||
            yamlPackageStat.isSymbolicLink() ||
+           realpathSync(yamlPackagePath) !== yamlPackagePath ||
            resolvedEvaluatorYaml !== resolvedTrustedYaml ||
            evaluatorYaml !== trustedYaml ||
            trustedYamlRelativePath === "" ||

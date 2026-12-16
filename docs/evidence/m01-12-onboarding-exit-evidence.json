@@ -54,6 +54,15 @@
       ]
     },
     "existingFileAnalysis": {
+      "classification": "supplemental-live-inventory-not-embedded-in-audit-denial",
+      "provenance": {
+        "source": "read-only GitHub contents at the recorded default-branch head",
+        "targetHeadSha": "de1e9b9f7389f39ab4aa5007d4682f684d61658c",
+        "observedAt": "2026-12-16T00:35:19.417Z",
+        "issueMilestoneAuditIncludedInPlannerInput": false,
+        "separatePlannerReason": "EXISTING_FILE_CONFLICT",
+        "comparisonMethod": "exact planned path plus content equality; case, ancestor, descendant, unknown-content, and mismatched-content collisions remain blocked"
+      },
       "matched": [],
       "conflicts": [
         {
