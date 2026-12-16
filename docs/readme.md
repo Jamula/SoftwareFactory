@@ -71,7 +71,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 
 | Document | Audience | Purpose |
 | --- | --- | --- |
-| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (shipped vs. planned): portable `softwarefactory-onboard` package (`#212`), universal claim lock (`#209`), reusable workflows & reviewer allowlists (`#208`/`#220`), policy-driven Automode (`#225`), optional callers/local MCP (`#226`), solo-maintainer owner-attested control-plane policy, durable `"go"` gate, Live Board `#kpi-grid` (`#222`), and `1`-commit rollback |
+| [Decentralized repository onboarding guide](onboarding.md) | Repository owners / adopting teams | Front-door 7-step lifecycle (shipped vs. planned): portable `softwarefactory-onboard` package (`#212`), universal claim lock (`#209`), reusable workflows & reviewer allowlists (`#208`/`#220`), policy-driven Automode (`#225`), optional callers/local MCP (`#226`), solo-maintainer owner-attested control-plane policy, durable `"go"` gate, Live Board `#kpi-grid` (`#222`) and disabled local chat shell (`#276`), `1`-commit rollback, and exact `#196` live-evidence blockers |
 | [Consumer onboarding reference](consumer-onboarding.md) | Repository owners / maintainers | `#13` 3-stage onboarding rubric (`Discovery <=5 min` → `Stage 1 Shadow PR <=15 min` → `Stage 2 @copilot Merge`), public/private matrix, and `M03` Spellbook / `M04` FamilyTree / `M05` FamilyHub pilot gates |
 | [Consumer adoption contract](consumer-adoption-contract.md) | Security / consumer leads | Version-1 onboarding package verification, dual 40-hex SHA pins (`consumer-shadow-tests.yml`), 6 shadow denials, and `1`-commit independent rollback |
 

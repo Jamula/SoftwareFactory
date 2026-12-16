@@ -44,7 +44,7 @@ These diagrams describe planned capabilities and conditional dependencies, not v
 
 ## Active milestones
 
-**Current synchronization (`2026-12-12`, `main` `d30aa69e2d1df56b6ea56ac4489df0e75bad7e4f`):** all `10 / 10` original M01 foundation issues (`#4`–`#10`, `#17`, `#105`, `#118`) are closed, including owner-closed `#10`. Issue closure is not M01 exit acceptance: the recorded [`m01-08-readiness-audit.json`](evidence/m01-08-readiness-audit.json) remains `accepted: false` / `m01ExitEvidenceReady: false` with `0 / 3` unattended cycles. The live ruleset currently requires `0` native approving reviews, and the registered outer `gh-aw` workflow runs only guarded shadow/smoke/lock modes; `FACTORY_GHAW_ENABLED=true` and a failed scheduled shadow run do not establish live autonomy.
+**Current synchronization (`2026-12-16`, `main` `15196c3a8f44df36cba9c297d2d1de848a831eb8`):** all `10 / 10` original M01 foundation issues (`#4`–`#10`, `#17`, `#105`, `#118`) are closed, including owner-closed `#10`. Issue closure is not M01 exit acceptance: the recorded [`m01-08-readiness-audit.json`](evidence/m01-08-readiness-audit.json) remains `accepted: false` / `m01ExitEvidenceReady: false` with `0 / 3` unattended cycles. The live repository ruleset currently requires `0` native approving reviews, `FACTORY_GHAW_ENABLED=true`, and `FACTORY_AUTOMODE_ENABLED=true`. The outer `gh-aw` implementation still exposes only guarded shadow/smoke/lock modes; the separate Automode apply job can optionally update a branch and enqueue an already eligible pull request. Variable state and queue actions do not establish live consumer autonomy, capacity, billing, or three accepted unattended cycles.
 
 | ID | Outcome | Entry | Exit | ETA/confidence |
 | --- | --- | --- | --- | --- |
