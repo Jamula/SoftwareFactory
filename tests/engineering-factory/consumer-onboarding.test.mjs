@@ -1,7 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import {
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +53,29 @@ import {
   verifyReusableWorkflowCallerUpgrade,
   verifyWorkflowPin
 } from '../../tools/engineering-factory/consumer-onboarding.mjs';
+
+const createIsolatedEvaluator = async parent => {
+  const root = join(parent, 'evaluator');
+  await mkdir(join(root, 'node_modules'), { recursive: true });
+  await copyFile(
+    fileURLToPath(new URL('../../package.json', import.meta.url)),
+    join(root, 'package.json')
+  );
+  await cp(
+    fileURLToPath(new URL('../../tools/', import.meta.url)),
+    join(root, 'tools'),
+    { recursive: true }
+  );
+  await cp(
+    fileURLToPath(new URL('../../node_modules/yaml/', import.meta.url)),
+    join(root, 'node_modules', 'yaml'),
+    { recursive: true }
+  );
+  return Object.freeze({
+    root,
+    modulePath: join(root, 'tools', 'engineering-factory', 'consumer-onboarding.mjs')
+  });
+};
 import { handleMcpConnectorRequest } from '../../tools/engineering-factory/mcp-agent-connector.mjs';
 import { classifyReviewSummary } from '../../tools/engineering-factory/review-batch.mjs';
 
@@ -1349,10 +1382,51 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     );
   }
 
-  // Rejects ANY collision with existing consumer files (even identical content, case-variant, ancestor, or descendant)
+  const partialRerun = buildReadOnlyOnboardingPlan({
+    ...validMinimal,
+    existingFilesTreeSha: reviewedWorkflowSha,
+    existingFiles: [{ ...validPlan.plannedFiles[0], mode: '100644' }]
+  });
+  assert.equal(partialRerun.valid, true);
+  assert.equal(partialRerun.reason, 'READ_ONLY_ONBOARDING_PLAN_READY');
+  assert.equal(partialRerun.idempotentNoOp, false);
+  assert.deepEqual(partialRerun.filesToWrite, [validPlan.plannedFiles[1]]);
+  assert.notEqual(partialRerun.filesToWrite[0], partialRerun.plannedFiles[1]);
+  assert.deepEqual(partialRerun.rollbackPlan.revertPaths, [validPlan.plannedFiles[1].path]);
+  assert.deepEqual(partialRerun.rollbackPlan.preservedExistingPaths, [
+    validPlan.plannedFiles[0].path
+  ]);
+  assert.equal(partialRerun.rollbackPlan.commitsToRevert, 1);
+  assert.deepEqual(
+    partialRerun.existingFileAnalysis.matched,
+    [{
+      plannedPath: validPlan.plannedFiles[0].path,
+      existingPath: validPlan.plannedFiles[0].path
+    }]
+  );
+
+  const idempotentRerun = buildReadOnlyOnboardingPlan({
+    ...validMinimal,
+    mode: 'existing-repository',
+    discoveredRepository: {
+      ...completeDiscovered,
+      existingFilesTreeSha: reviewedWorkflowSha,
+      existingFiles: validPlan.plannedFiles.map(file => ({ ...file, mode: '100644' }))
+    }
+  });
+  assert.equal(idempotentRerun.valid, true);
+  assert.equal(idempotentRerun.idempotentNoOp, true);
+  assert.equal(idempotentRerun.reviewablePrRequired, false);
+  assert.deepEqual(idempotentRerun.filesToWrite, []);
+  assert.deepEqual(idempotentRerun.rollbackPlan.revertPaths, []);
+  assert.equal(idempotentRerun.rollbackPlan.commitsToRevert, 0);
+  assert.deepEqual(
+    idempotentRerun.rollbackPlan.preservedExistingPaths,
+    validPlan.plannedFiles.map(file => file.path)
+  );
+
+  // Unknown, mismatched, case-variant, ancestor, and descendant collisions still fail closed.
   for (const collidingFiles of [
-    [validPlan.plannedFiles[0]],
-    [validPlan.plannedFiles[1]],
     ['.github/softwarefactory-policy.json'],
     ['.GITHUB/workflows/softwarefactory-shadow-replay.yml'],
     ['.github/workflows'],
@@ -1374,6 +1448,88 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     assert.equal(discoveredCollision.valid, false);
     assert.equal(discoveredCollision.reason, 'EXISTING_FILE_CONFLICT');
   }
+
+  for (const [existingEntry, expectedReason] of [
+    ['.github/softwarefactory-policy.json', 'content-unverified'],
+    [
+      {
+        path: '.github/softwarefactory-policy.json',
+        content: validPlan.plannedFiles[1].content
+      },
+      'file-mode-unverified'
+    ],
+    [
+      {
+        path: '.github/softwarefactory-policy.json',
+        content: '{"custom":true}\n',
+        mode: '100644'
+      },
+      'content-mismatch'
+    ],
+    [
+      {
+        path: '.github/softwarefactory-policy.json',
+        content: validPlan.plannedFiles[1].content,
+        mode: '120000'
+      },
+      'non-regular-file'
+    ],
+    [
+      '.GITHUB/softwarefactory-policy.json',
+      'path-collision'
+    ],
+    [
+      {
+        path: '.github/softwarefactory-policy.json',
+        content: validPlan.plannedFiles[1].content,
+        mode: '100644'
+      },
+      'tree-sha-unverified'
+    ]
+  ]) {
+    const collision = buildReadOnlyOnboardingPlan({
+      ...validMinimal,
+      existingFiles: [existingEntry]
+    });
+    assert.equal(collision.reason, 'EXISTING_FILE_CONFLICT');
+    assert.deepEqual(collision.existingFileAnalysis.conflicts, [{
+      plannedPath: validPlan.plannedFiles[1].path,
+      existingPath: typeof existingEntry === 'string'
+        ? existingEntry
+        : existingEntry.path,
+      reason: expectedReason
+    }]);
+  }
+
+  const multipleCollisions = buildReadOnlyOnboardingPlan({
+    ...validMinimal,
+    existingFiles: [
+      '.github/workflows',
+      {
+        path: validPlan.plannedFiles[0].path,
+        content: validPlan.plannedFiles[0].content,
+        mode: '100644'
+      }
+    ]
+  });
+  assert.equal(multipleCollisions.reason, 'EXISTING_FILE_CONFLICT');
+  assert.deepEqual(multipleCollisions.existingFileAnalysis.conflicts, [{
+    plannedPath: validPlan.plannedFiles[0].path,
+    existingPath: null,
+    reason: 'path-collision'
+  }]);
+  assert.deepEqual(
+    multipleCollisions.existingFileAnalysis.filesToWritePaths,
+    [validPlan.plannedFiles[1].path]
+  );
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...validMinimal,
+      existingFilesTreeSha: 'main',
+      existingFiles: []
+    }).reason,
+    'EXISTING_FILES_INVALID'
+  );
 
   // Absent or incomplete existing-repository discovery inventory blocks readiness with explicit blockers
   const missingAllDiscovered = buildReadOnlyOnboardingPlan({
@@ -2848,6 +3004,69 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
   );
 
   const byPath = new Map(allComponentsPlan.plannedFiles.map(file => [file.path, file.content]));
+  const allComponentsRerun = buildReadOnlyOnboardingPlan({
+    ...publishedDiscovery,
+    optInComponents: [
+      'copilot-setup-steps',
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages',
+      'remote-mcp'
+    ],
+    includeDependabot: true,
+    existingFilesTreeSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+    existingFiles: allComponentsPlan.plannedFiles.map(file => ({ ...file, mode: '100644' }))
+  });
+  assert.equal(allComponentsRerun.valid, true);
+  assert.equal(allComponentsRerun.idempotentNoOp, true);
+  assert.deepEqual(allComponentsRerun.filesToWrite, []);
+  assert.equal(allComponentsRerun.existingFileAnalysis.matched.length, 8);
+
+  const dependabotReviewerAliasPlan = buildReadOnlyOnboardingPlan({
+    ...publishedDiscovery,
+    optInComponents: [],
+    includeDependabot: true,
+    existingFilesTreeSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+    existingFiles: [
+      {
+        ...allComponentsPlan.plannedFiles.find(
+          file => file.path === '.github/workflows/softwarefactory-shadow-replay.yml'
+        ),
+        mode: '100644'
+      },
+      {
+        ...allComponentsPlan.plannedFiles.find(
+          file => file.path === '.github/softwarefactory-policy.json'
+        ),
+        mode: '100644'
+      },
+      {
+        path: '.github/dependabot.yaml',
+        content: byPath.get('.github/dependabot.yml'),
+        mode: '100644'
+      }
+    ]
+  });
+  assert.equal(dependabotReviewerAliasPlan.valid, true);
+  assert.equal(dependabotReviewerAliasPlan.idempotentNoOp, true);
+  assert.deepEqual(
+    dependabotReviewerAliasPlan.existingFileAnalysis.matched.map(item => item.existingPath),
+    [
+      '.github/workflows/softwarefactory-shadow-replay.yml',
+      '.github/softwarefactory-policy.json',
+      '.github/dependabot.yaml'
+    ]
+  );
+  assert.deepEqual(dependabotReviewerAliasPlan.rollbackPlan.revertPaths, []);
+  assert.deepEqual(
+    dependabotReviewerAliasPlan.rollbackPlan.preservedExistingPaths,
+    [
+      '.github/workflows/softwarefactory-shadow-replay.yml',
+      '.github/softwarefactory-policy.json',
+      '.github/dependabot.yaml'
+    ]
+  );
+
   const automodeCaller = byPath.get('.github/workflows/softwarefactory-automode-enqueue.yml');
   assert.match(
     automodeCaller,
@@ -3883,9 +4102,174 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
       'utf8'
     )
   );
+  const auditReceipt = JSON.parse(
+    await readFile(
+      new URL('../../docs/evidence/m01-12-spellbook-stage0-audit.json', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.equal(auditReceipt.targetRepository, evidence.liveTargetDiscovery.targetRepository);
+  assert.equal(
+    auditReceipt.defaultBranchHeadSha,
+    evidence.liveTargetDiscovery.defaultBranchHeadSha
+  );
+  assert.equal(auditReceipt.evaluatorSha, evidence.liveTargetDiscovery.evaluatorSha);
+  assert.equal(auditReceipt.durationMs, evidence.liveTargetDiscovery.durationMs);
+  assert.equal(auditReceipt.ownerAuthorizationVerified, false);
+  assert.equal(
+    createHash('sha256').update(JSON.stringify(auditReceipt.input)).digest('hex'),
+    auditReceipt.inputSha256
+  );
+  assert.equal(
+    createHash('sha256').update(JSON.stringify(auditReceipt.output)).digest('hex'),
+    auditReceipt.outputSha256
+  );
+  assert.deepEqual(
+    auditOnboardingIssuesAndMilestones(auditReceipt.input),
+    auditReceipt.output
+  );
   assert.equal(evidence.issue, 193);
   assert.equal(evidence.liveTargetCriterionSatisfied, false);
-  assert.equal(evidence.liveTargetDiscovery.reason, 'OWNER_AUTHORIZATION_REQUIRED');
+  assert.deepEqual(evidence.liveTargetDiscovery, {
+    classification: 'blocked-owner-action-required',
+    performed: true,
+    ownerAuthorizationVerified: false,
+    authorizationReference: null,
+    authorizationReason: 'OWNER_AUTHORIZATION_RECORD_UNAVAILABLE',
+    targetRepository: 'Jamula/Spellbook',
+    targetRepositoryId: 1448979947,
+    defaultBranch: 'main',
+    defaultBranchHeadSha: 'de1e9b9f7389f39ab4aa5007d4682f684d61658c',
+    observedAt: '2026-12-16T04:06:11.692Z',
+    durationMs: 2080,
+    withinStage0Slo: true,
+    inventoryComplete: true,
+    openIssueCount: 15,
+    openMilestoneCount: 4,
+    openPullRequestCount: 0,
+    workQueueState: 'absent',
+    evaluatorSha: '3e0e5644e0aae14604f0df6e3813d9866da4abdf',
+    pinnedFactorySha: 'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f',
+    pinnedCheckoutSha: '1208481843e73d1d2506085c654e84255303541d',
+    stackProfile: 'ios-webkit-97-90',
+    selectedComponents: [
+      'copilot-setup-steps',
+      'reusable-automode-enqueue',
+      'reusable-kpi-telemetry',
+      'reusable-board-pages',
+      'remote-mcp'
+    ],
+    includeDependabot: true,
+    planReason: 'ISSUE_MILESTONE_READINESS_GAPS_FOUND',
+    issueMilestoneAudit: {
+      valid: true,
+      ready: false,
+      receiptPath: 'docs/evidence/m01-12-spellbook-stage0-audit.json',
+      inputSha256: '5889e8dfadd439416d8d3d443ae0186559d0d6d4d1a9dfe3571956bc92c9dbe2',
+      outputSha256: '8d90c1c1640ee3d99ccf7f182a1644bc3f7f9d11d99f03d8e7c516e55dba8fb3',
+      readyOpenMilestones: 4,
+      nonCompliantOpenMilestones: 0,
+      readyOpenIssues: 14,
+      nonCompliantOpenIssues: 1,
+      remediationItems: [
+        {
+          targetType: 'issue',
+          number: 1,
+          reasons: ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA'],
+          ownerApprovalRequired: true
+        }
+      ]
+    },
+    existingFileAnalysis: {
+      classification: 'supplemental-live-inventory-not-embedded-in-audit-denial',
+      provenance: {
+        source: 'read-only GitHub contents at the recorded default-branch head',
+        targetHeadSha: 'de1e9b9f7389f39ab4aa5007d4682f684d61658c',
+        existingFilesTreeSha: 'f8b5dd1bf45a9ff7c2e41d48856983c1ea72d8e2',
+        observedAt: '2026-12-16T00:35:19.417Z',
+        issueMilestoneAuditIncludedInPlannerInput: false,
+        separatePlannerReason: 'EXISTING_FILE_CONFLICT',
+        comparisonMethod: 'exact planned path plus same-tree regular-file mode and content equality; case, ancestor, descendant, unknown-content, symlink, and mismatched-content collisions remain blocked',
+        capturedEntries: [
+          {
+            path: '.github/dependabot.yml',
+            mode: '100644',
+            blobSha: 'ca79ca5b4d5245d3dbcf49889b73d7fd0f076132'
+          },
+          {
+            path: '.github/softwarefactory-policy.json',
+            mode: '100644',
+            blobSha: '8a02ebcad235340ea188bf0966aabf580b951729'
+          },
+          {
+            path: '.github/workflows/copilot-setup-steps.yml',
+            mode: '100644',
+            blobSha: '4fd26150f11616f6fd1caf375e1164555a7fa1d1'
+          },
+          {
+            path: '.github/workflows/softwarefactory-kpi-telemetry.yml',
+            mode: '100644',
+            blobSha: '91fc973ed165bcf70fb6293b68ecb2bf27599d63'
+          },
+          {
+            path: '.github/workflows/softwarefactory-shadow-replay.yml',
+            mode: '100644',
+            blobSha: '6b8b26feaa1a5e5bf9db8aaefea8afcb947c1f9d'
+          }
+        ]
+      },
+      matched: [],
+      conflicts: [
+        {
+          plannedPath: '.github/workflows/softwarefactory-shadow-replay.yml',
+          existingPath: '.github/workflows/softwarefactory-shadow-replay.yml',
+          reason: 'content-mismatch'
+        },
+        {
+          plannedPath: '.github/softwarefactory-policy.json',
+          existingPath: '.github/softwarefactory-policy.json',
+          reason: 'content-mismatch'
+        },
+        {
+          plannedPath: '.github/workflows/copilot-setup-steps.yml',
+          existingPath: '.github/workflows/copilot-setup-steps.yml',
+          reason: 'content-mismatch'
+        },
+        {
+          plannedPath: '.github/workflows/softwarefactory-kpi-telemetry.yml',
+          existingPath: '.github/workflows/softwarefactory-kpi-telemetry.yml',
+          reason: 'content-mismatch'
+        },
+        {
+          plannedPath: '.github/dependabot.yml',
+          existingPath: '.github/dependabot.yml',
+          reason: 'content-mismatch'
+        }
+      ],
+      filesToWritePaths: [
+        '.github/workflows/softwarefactory-automode-enqueue.yml',
+        '.github/workflows/softwarefactory-board-pages.yml',
+        '.vscode/mcp.json'
+      ],
+      idempotentNoOp: false,
+      filesToWriteCount: 3,
+      overwriteExistingFiles: false
+    },
+    copiedMjsFiles: 0,
+    consumerMutationCount: 0,
+    deployments: 0,
+    incrementalSpendUsd: 0,
+    liveActivation: false
+  });
+  assert.equal(
+    auditReceipt.inputSha256,
+    evidence.liveTargetDiscovery.issueMilestoneAudit.inputSha256
+  );
+  assert.equal(
+    auditReceipt.outputSha256,
+    evidence.liveTargetDiscovery.issueMilestoneAudit.outputSha256
+  );
+  assert.equal(evidence.localFixture.synthetic, true);
   assert.equal(evidence.localFixture.classification, 'LOCAL_SYNTHETIC_NOT_LIVE');
 
   const discovery = evidence.localFixture.discovery;
@@ -3942,6 +4326,10 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
     assert.equal(upgraded.valid, true);
     assert.equal(upgraded.zeroCopy, true);
     assert.equal(upgraded.readOnly, true);
+    assert.equal(
+      upgraded.reason,
+      evidence.dependabotUpgradeRollback.upgradeVerdict
+    );
   }
 
   const pinDependentPaths = [
@@ -3969,8 +4357,10 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
       repository: upgradedPlan.repository,
       postPolicy: structuredClone(previousPlan.policy),
       revokedCredentialId: upgradedPlan.rollbackPlan.revokeCredentialId,
-      pinRevertedViaReviewedPr: true,
-      queuedLiveMutations: 0
+      pinRevertedViaReviewedPr:
+        evidence.dependabotUpgradeRollback.rollback.pinRevertedViaReviewedPr,
+      queuedLiveMutations:
+        evidence.dependabotUpgradeRollback.rollback.queuedLiveMutations
     },
     [upgradedPackage, familyTreePkg]
   );
@@ -3979,8 +4369,22 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
     rollback.targetDecision,
     evidence.dependabotUpgradeRollback.rollback.targetDecision
   );
-  assert.equal(upgradedPlan.rollbackPlan.commitsToRevert, 1);
-  assert.equal(upgradedPlan.rollbackPlan.affectsPeerConsumers, false);
+  assert.equal(
+    upgradedPlan.rollbackPlan.commitsToRevert,
+    evidence.dependabotUpgradeRollback.rollback.commitsToRevert
+  );
+  assert.equal(
+    upgradedPlan.rollbackPlan.singleCommitRevert,
+    evidence.dependabotUpgradeRollback.rollback.singleCommitRevert
+  );
+  assert.equal(
+    upgradedPlan.rollbackPlan.affectsPeerConsumers,
+    evidence.dependabotUpgradeRollback.rollback.peerConsumersUnaffected ? false : true
+  );
+  assert.equal(
+    evidence.dependabotUpgradeRollback.rollback.factoryRepositoryUntouched,
+    true
+  );
   assert.deepEqual(rollback.unaffectedPeers, [familyTreePkg.policy.repository]);
 
   for (const record of evidence.exactHeadGovernance.pullRequests) {
@@ -3997,18 +4401,20 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
       record.number,
       record.unresolvedThreads
     ]),
-    [[226, 0], [252, 2]]
+    [[226, 0], [252, 2], [267, 4]]
   );
   assert.equal(
     evidence.exactHeadGovernance.ruleset.requiredApprovingReviewCount,
-    1
+    0
   );
+  assert.equal(evidence.exactHeadGovernance.independentReviewRequired, true);
   assert.equal(evidence.exactHeadGovernance.ruleset.reviewOnPush, false);
   assert.equal(evidence.exactHeadGovernance.ruleset.mergeQueueGroupingStrategy, 'ALLGREEN');
   assert.deepEqual(evidence.ownerActionsRemaining, [
-    'authorize one concrete target repository and the read-only Stage 0 inventory',
-    'record a live target-repository dry-run receipt with $0 spend, zero mutations, and <= 5-minute duration',
-    'record an independent exact-head human governance audit for merged PR 226 and pin-catalog PR 252, then obtain formal APPROVED review on the final follow-up head'
+    'record the auditable Spellbook owner authorization reference for the read-only Stage 0 run',
+    'repair Jamula/Spellbook#1 with non-empty Entry Criteria and Exit Criteria, then rerun the complete read-only audit',
+    'resolve the five Spellbook content-mismatch conflicts through a separately reviewed consumer-owned change; never overwrite them from this factory repository',
+    'record formal independent APPROVED review and resolve the remaining exact-head findings for the final #193 follow-up head'
   ]);
 });
 
@@ -4055,6 +4461,88 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
     componentId,
     reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
     content
+  });
+  const sfRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const runIsolatedYamlGuard = async configure => {
+    const shadowTestDir = await mkdtemp(join(tmpdir(), 'sf-shadow-evaluator-'));
+    const isolatedEvaluator = await createIsolatedEvaluator(shadowTestDir);
+    const shadowMarker = join(shadowTestDir, 'shadow-parser-executed.txt');
+    try {
+      await configure(isolatedEvaluator, shadowTestDir);
+      const result = JSON.parse(execFileSync(process.execPath, [
+        '--input-type=module',
+        '-e',
+        [
+          "import { pathToFileURL } from 'node:url';",
+          'const mod = await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href);',
+          'const result = await mod.verifyReusableWorkflowCallerUpgrade(JSON.parse(process.env.SF_CALLER_REQUEST));',
+          'console.log(JSON.stringify(result));'
+        ].join('\n')
+      ], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          SF_ONBOARDING_MOD: isolatedEvaluator.modulePath,
+          SF_CALLER_REQUEST: JSON.stringify(requestFor('reusable-automode-enqueue')),
+          SF_SHADOW_MARKER: shadowMarker
+        }
+      }));
+      assert.equal(result.reason, 'EVALUATOR_RUNTIME_UNAVAILABLE');
+      await assert.rejects(readFile(shadowMarker, 'utf8'), { code: 'ENOENT' });
+    } finally {
+      await rm(shadowTestDir, { recursive: true, force: true });
+    }
+  };
+  await runIsolatedYamlGuard(async isolatedEvaluator => {
+    const shadowPackageRoot = join(
+      isolatedEvaluator.root,
+      'tools',
+      'engineering-factory',
+      'node_modules',
+      'yaml'
+    );
+    await mkdir(shadowPackageRoot, { recursive: true });
+    await writeFile(
+      join(shadowPackageRoot, 'package.json'),
+      JSON.stringify({ type: 'module', exports: './index.mjs' }),
+      'utf8'
+    );
+    await writeFile(
+      join(shadowPackageRoot, 'index.mjs'),
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "writeFileSync(process.env.SF_SHADOW_MARKER, 'executed');",
+        "export const parseDocument = () => { throw new Error('shadow parser'); };",
+        ''
+      ].join('\n'),
+      'utf8'
+    );
+  });
+  const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  await runIsolatedYamlGuard(async isolatedEvaluator => {
+    const packagePath = join(isolatedEvaluator.root, 'node_modules', 'yaml');
+    await rm(packagePath, { recursive: true, force: true });
+    await symlink(join(sfRoot, 'node_modules', 'yaml'), packagePath, directoryLinkType);
+  });
+  await runIsolatedYamlGuard(async (isolatedEvaluator, shadowTestDir) => {
+    const externalNodeModules = join(shadowTestDir, 'external-node-modules');
+    await cp(
+      join(isolatedEvaluator.root, 'node_modules'),
+      externalNodeModules,
+      { recursive: true }
+    );
+    await rm(join(isolatedEvaluator.root, 'node_modules'), { recursive: true, force: true });
+    await symlink(externalNodeModules, join(isolatedEvaluator.root, 'node_modules'), directoryLinkType);
+  });
+  await runIsolatedYamlGuard(async (isolatedEvaluator, shadowTestDir) => {
+    const externalDirectory = join(shadowTestDir, 'external-parser-helper');
+    await mkdir(externalDirectory);
+    await writeFile(join(externalDirectory, 'helper.mjs'), 'export {};\\n', 'utf8');
+    await symlink(
+      externalDirectory,
+      join(isolatedEvaluator.root, 'node_modules', 'yaml', 'linked-helper'),
+      directoryLinkType
+    );
   });
   const rejectDeterministically = async (request, reason, blocker) => {
     const first = await verifyReusableWorkflowCallerUpgrade(request);
@@ -4314,7 +4802,12 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
   assert.ok(skillRaw.includes('git/blobs/{ledgerBlobSha}'));
   assert.ok(skillRaw.includes('${#SF_VERIFIED_EVALUATOR_SHA} -eq 40'));
   assert.ok(skillRaw.includes('sf_head="$(git -C "$SF_ROOT" rev-parse --verify \'HEAD^{commit}\')"'));
-  assert.ok(skillRaw.includes('await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href)'));
+  assert.ok(skillRaw.includes('await import(evaluatorUrl.href)'));
+  assert.ok(skillRaw.includes('resolvedEvaluatorYaml !== resolvedTrustedYaml'));
+  assert.ok(skillRaw.includes('evaluatorYaml !== trustedYaml'));
+  assert.ok(skillRaw.includes('verifyRegularPackageTree(yamlPackagePath)'));
+  assert.ok(skillRaw.includes('yamlPackageStat.isSymbolicLink()'));
+  assert.ok(skillRaw.includes('100644` / `100755'));
 
   for (const doc of [skillRaw, agentRaw, promptRaw]) {
     for (const comp of ONBOARDING_OPT_IN_COMPONENTS) {
@@ -4358,6 +4851,7 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
 
   const pathAMatch = skillRaw.match(/node --input-type=module -e '([\s\S]*?)'\r?\n   ```/);
   assert.ok(pathAMatch, 'SKILL.md must include the executable Path A node snippet');
+  const sfRoot = fileURLToPath(new URL('../../', import.meta.url));
   const tmpDir = await mkdtemp(join(tmpdir(), 'sf-onboard-path-a-'));
   try {
     const snapFile = join(tmpDir, 'stage0-discovery.json');
@@ -4418,6 +4912,7 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
       encoding: 'utf8',
       env: {
         ...process.env,
+        SF_ROOT: sfRoot,
         SF_ONBOARDING_MOD: fileURLToPath(
           new URL('../../tools/engineering-factory/consumer-onboarding.mjs', import.meta.url)
         ),
@@ -4433,7 +4928,105 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.equal(parsed.callerUpgradesReady, true);
     assert.equal(parsed.callerUpgrades[0].reason, 'REUSABLE_WORKFLOW_CALLER_UPGRADE_COMPATIBLE');
 
+    const assertPathAUnavailable = async (isolatedEvaluator, modulePath = isolatedEvaluator.modulePath) => {
+      assert.throws(
+        () => execFileSync(process.execPath, ['--input-type=module', '-e', pathAMatch[1]], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            SF_ROOT: isolatedEvaluator.root,
+            SF_ONBOARDING_MOD: modulePath,
+            STAGE0_SNAPSHOT_PATH: snapFile,
+            SF_SHADOW_MARKER: shadowMarker
+          }
+        }),
+        error => String(error.stderr).includes('EVALUATOR_RUNTIME_UNAVAILABLE')
+      );
+    };
+    const makeIsolatedCase = async name => {
+      const caseRoot = join(tmpDir, name);
+      await mkdir(caseRoot, { recursive: true });
+      return createIsolatedEvaluator(caseRoot);
+    };
+    const isolatedEvaluator = await createIsolatedEvaluator(tmpDir);
+    const shadowPackageRoot = join(
+      isolatedEvaluator.root,
+      'tools',
+      'engineering-factory',
+      'node_modules',
+      'yaml'
+    );
+    const shadowMarker = join(tmpDir, 'shadow-parser-executed.txt');
+    await mkdir(shadowPackageRoot, { recursive: true });
+    try {
+      await writeFile(
+        join(shadowPackageRoot, 'package.json'),
+        JSON.stringify({ type: 'module', exports: './index.mjs' }),
+        'utf8'
+      );
+      await writeFile(
+        join(shadowPackageRoot, 'index.mjs'),
+        [
+          "import { writeFileSync } from 'node:fs';",
+          "writeFileSync(process.env.SF_SHADOW_MARKER, 'executed');",
+          "export const parseDocument = () => { throw new Error('shadow parser'); };",
+          ''
+        ].join('\n'),
+        'utf8'
+      );
+      await assertPathAUnavailable(isolatedEvaluator);
+      await assert.rejects(readFile(shadowMarker, 'utf8'), { code: 'ENOENT' });
+    } finally {
+      await rm(shadowPackageRoot, { recursive: true, force: true });
+    }
+
+    const incompleteEvaluator = await makeIsolatedCase('incomplete-yaml');
+    await rm(join(incompleteEvaluator.root, 'node_modules', 'yaml', 'dist'), {
+      recursive: true,
+      force: true
+    });
+    await assertPathAUnavailable(incompleteEvaluator);
+
+    if (process.platform !== 'win32') {
+      const linkedEvaluator = await makeIsolatedCase('linked-evaluator');
+      const realEvaluatorPath = `${linkedEvaluator.modulePath}.real`;
+      await copyFile(linkedEvaluator.modulePath, realEvaluatorPath);
+      await rm(linkedEvaluator.modulePath, { force: true });
+      await symlink(realEvaluatorPath, linkedEvaluator.modulePath, 'file');
+      await assertPathAUnavailable(linkedEvaluator);
+    }
+
     const snapshot = JSON.parse(await readFile(snapFile, 'utf8'));
+    delete snapshot.callerUpgrades;
+    await writeFile(snapFile, JSON.stringify(snapshot), 'utf8');
+    const omittedUpgrades = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', pathAMatch[1]], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        SF_ROOT: sfRoot,
+        SF_ONBOARDING_MOD: fileURLToPath(
+          new URL('../../tools/engineering-factory/consumer-onboarding.mjs', import.meta.url)
+        ),
+        STAGE0_SNAPSHOT_PATH: snapFile
+      }
+    }));
+    assert.deepEqual(omittedUpgrades.callerUpgrades, []);
+    assert.equal(omittedUpgrades.callerUpgradesReady, null);
+    snapshot.callerUpgrades = [];
+    await writeFile(snapFile, JSON.stringify(snapshot), 'utf8');
+    const emptyUpgrades = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', pathAMatch[1]], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        SF_ROOT: sfRoot,
+        SF_ONBOARDING_MOD: fileURLToPath(
+          new URL('../../tools/engineering-factory/consumer-onboarding.mjs', import.meta.url)
+        ),
+        STAGE0_SNAPSHOT_PATH: snapFile
+      }
+    }));
+    assert.deepEqual(emptyUpgrades.callerUpgrades, []);
+    assert.equal(emptyUpgrades.callerUpgradesReady, null);
     snapshot.issueMilestoneAudit.issues[0].milestoneNumber = null;
     snapshot.success = {};
     await writeFile(snapFile, JSON.stringify(snapshot), 'utf8');
@@ -4441,6 +5034,7 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
       encoding: 'utf8',
       env: {
         ...process.env,
+        SF_ROOT: sfRoot,
         SF_ONBOARDING_MOD: fileURLToPath(
           new URL('../../tools/engineering-factory/consumer-onboarding.mjs', import.meta.url)
         ),

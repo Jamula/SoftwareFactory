@@ -137,7 +137,7 @@ const plan = buildReadOnlyOnboardingPlan({
 
 ### Stage 1 — Disabled-at-Rest Shadow PR (`<= 15 min`, `STAGE_1_SHADOW_ONBOARDED`)
 
-The base Stage 0 plan emits **`2` reviewable repository-local files** (`overwrittenExistingFiles === 0`; path collisions fail closed with `EXISTING_FILE_CONFLICT`). Selected optional components add files:
+The base Stage 0 plan emits **`2` reviewable repository-local files** (`overwrittenExistingFiles === 0`; head-bound regular-file exact-content matches are idempotent, while unknown or structural/content path collisions fail closed with `EXISTING_FILE_CONFLICT`). Selected optional components add files:
 
 1. **`.github/workflows/softwarefactory-shadow-replay.yml`** — thin, least-privilege caller pinned to a reviewed 40-hex commit SHA (see also [`docs/consumer-shadow-tests.yml`](consumer-shadow-tests.yml)):
 
