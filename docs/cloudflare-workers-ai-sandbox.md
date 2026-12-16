@@ -102,7 +102,7 @@ try {
 
 ### Stop one repository
 
-The offline stop changes only the specified local config. It requires the exact Worker name, repository name, immutable repository ID and 32-character lowercase hexadecimal account ID; it rejects unrecognized config fields, environment overrides, duplicate keys, multiple repositories, mismatches and invalid targets. It needs no credentials or fresh budget evidence, makes no network calls, and leaves Durable Object state intact. Run it from the repository root, with the values independently verified by the owner:
+The offline stop changes only the specified local config. It requires the exact Worker name, repository name, immutable repository ID and 32-character lowercase hexadecimal account ID; it rejects unrecognized config fields, environment overrides, duplicate keys, multiple repositories, mismatches and invalid targets. It needs no credentials or fresh budget evidence, makes no network calls, and leaves Durable Object state intact. Use an owner-controlled config directory and do not modify the config concurrently; the command does not synchronize with other local writers. Run it from the repository root, with the values independently verified by the owner:
 
 ```powershell
 node tools\cloudflare-ai\stop.mjs $config "sf-ai-$id" $repo "$id" $accountId

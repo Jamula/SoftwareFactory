@@ -1,4 +1,4 @@
-import {readFile, lstat, open, rename, unlink} from 'node:fs/promises';
+import {lstat, open, rename, unlink} from 'node:fs/promises';
 import {dirname, basename, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -47,9 +47,17 @@ export function stoppedConfig(text, target) {
 }
 
 export async function stopFile(path, target) {
-  const stat = await lstat(path);
-  if (!stat.isFile() || stat.isSymbolicLink()) fail('FILE_INVALID');
-  const result = stoppedConfig(await readFile(path, 'utf8'), target);
+  const source = await open(path, 'r');
+  let stat, result;
+  try {
+    stat = await source.stat();
+    const entry = await lstat(path);
+    if (!stat.isFile() || !entry.isFile() || entry.isSymbolicLink() ||
+        stat.dev !== entry.dev || stat.ino !== entry.ino) fail('FILE_INVALID');
+    result = stoppedConfig(await source.readFile('utf8'), target);
+  } finally {
+    await source.close();
+  }
   const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   const file = await open(temp, 'wx', stat.mode);
   try {
