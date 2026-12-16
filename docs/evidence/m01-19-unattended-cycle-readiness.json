@@ -196,6 +196,7 @@
     "requiredAcceptanceProof": "A hosted authorized cycle must preserve run attempts, claim generations, CAS revisions, and a terminal receipt proving safe resume or deterministic halt with no duplicate worker."
   },
   "deterministicGoGateValidation": {
+    "expectedRef": "refs/remotes/origin/main",
     "input": {
       "repositoryId": 1471342715,
       "pin": "f290bff317dad48dca87252d0b5d6a8ea0898c9f",
@@ -234,7 +235,7 @@
         "sha256": "69306a827a93c29797b394afed9d50c0014c10ead27f9145f173cb7338be5538"
       }
     ],
-    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {execFileSync} from 'node:child_process'; import {isDeepStrictEqual} from 'node:util'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const g=r.deterministicGoGateValidation; if(r.evaluatedCommit!==g.input.pin) throw Error('AUDITED_COMMIT_MISMATCH'); execFileSync('git',['merge-base','--is-ancestor',r.evaluatedCommit,'HEAD'],{stdio:'ignore'}); for(const source of g.evaluatorSources){const b=fs.readFileSync(source.path,'utf8').replace(/\\r\\n?/g,'\\n'); if(createHash('sha256').update(b).digest('hex')!==source.sha256) throw Error('EVALUATOR_SOURCE_HASH_MISMATCH')} const s=g.componentInventorySource; const b=Buffer.from(fs.readFileSync(s.sourcePath,'utf8').replace(/\\r\\n?/g,'\\n')); if(createHash('sha256').update(b).digest('hex')!==s.sha256) throw Error('COMPONENT_INVENTORY_HASH_MISMATCH'); const expectedComponents=JSON.parse(b.toString()).dossierInput[s.usedField]; const computed=evaluate({...g.input,expectedComponents}); if(!isDeepStrictEqual(computed,g.result)) throw Error('RECORDED_RESULT_MISMATCH'); console.log(JSON.stringify(computed))\"",
+    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {execFileSync} from 'node:child_process'; import {isDeepStrictEqual} from 'node:util'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const g=r.deterministicGoGateValidation; if(r.evaluatedBranch!=='main'||r.evaluatedCommit!==g.input.pin) throw Error('AUDITED_REF_MISMATCH'); const refSha=execFileSync('git',['rev-parse','--verify',g.expectedRef+'^{commit}'],{encoding:'utf8'}).trim(); if(refSha!==r.evaluatedCommit) throw Error('AUDITED_MAIN_SHA_MISMATCH'); execFileSync('git',['merge-base','--is-ancestor',g.expectedRef,'HEAD'],{stdio:'ignore'}); const canonical=x=>x.replace(/\\r\\n?/g,'\\n'); for(const source of g.evaluatorSources){const snapshot=canonical(execFileSync('git',['show',r.evaluatedCommit+':'+source.path],{encoding:'utf8'})); const working=canonical(fs.readFileSync(source.path,'utf8')); if(createHash('sha256').update(snapshot).digest('hex')!==source.sha256||createHash('sha256').update(working).digest('hex')!==source.sha256) throw Error('EVALUATOR_SOURCE_HASH_MISMATCH')} const s=g.componentInventorySource; const inventory=Buffer.from(canonical(execFileSync('git',['show',r.evaluatedCommit+':'+s.sourcePath],{encoding:'utf8'}))); if(createHash('sha256').update(inventory).digest('hex')!==s.sha256) throw Error('COMPONENT_INVENTORY_HASH_MISMATCH'); const expectedComponents=JSON.parse(inventory.toString()).dossierInput[s.usedField]; const computed=evaluate({...g.input,expectedComponents}); if(!isDeepStrictEqual(computed,g.result)) throw Error('RECORDED_RESULT_MISMATCH'); console.log(JSON.stringify(computed))\"",
     "result": {
       "shadow": true,
       "liveActivation": false,
@@ -279,7 +280,7 @@
         "failed": 0
       }
     ],
-    "interpretation": "The command binds execution to the audited main ancestor, verifies the evaluator source hashes, embeds current mutable gate facts, and fails unless the computed result exactly matches this receipt. The older m01-08 file contributes only a hash-pinned expected-component inventory; modeled recovery tests do not establish a live accepted cycle."
+    "interpretation": "The command requires the expected origin/main ref to equal the audited main commit, requires current HEAD to contain that ref, verifies evaluator bytes from both git show and the checkout, embeds current mutable gate facts, and fails unless the computed result exactly matches this receipt. The older m01-08 file contributes only a hash-pinned expected-component inventory from the audited snapshot; modeled recovery tests do not establish a live accepted cycle."
   },
   "requiredAcceptanceChecklist": [
     "Complete and accept #204 live exact-head independent-review and protected-path evidence.",
