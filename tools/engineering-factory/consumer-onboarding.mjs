@@ -190,7 +190,7 @@ const COMMON_REUSABLE_WORKFLOW_PERMISSIONS = Object.freeze([
 ]);
 const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
   Object.assign(Object.create(null), {
-    'reusable-automode-enqueue': COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
+    'reusable-automode-enqueue': Object.freeze([...COMMON_REUSABLE_WORKFLOW_PERMISSIONS, 'statuses']),
     'reusable-kpi-telemetry': Object.freeze([
       ...COMMON_REUSABLE_WORKFLOW_PERMISSIONS,
       'issues'
@@ -910,6 +910,7 @@ const renderAutomodeEnqueueCallerWorkflow = pinnedWorkflowSha => [
   '  actions: read',
   '  pull-requests: read',
   '  checks: read',
+  '  statuses: read',
   'jobs:',
   '  automode-shadow:',
   `    uses: ${REUSABLE_AUTOMODE_WORKFLOW}@${pinnedWorkflowSha}`,

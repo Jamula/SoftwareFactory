@@ -26,6 +26,11 @@ on:
         required: false
         default: false
         type: boolean
+      expected_main_sha:
+        description: Optional immutable default-branch SHA expected by a queued observer refresh; mismatch fails before policy reads or receipts.
+        required: false
+        default: ''
+        type: string
       coverage_evidence_json:
         description: Optional JSON array of verified exact-head candidate coverage items ({prNumber, headSha, expectedComponents, coverageReports, branchless?}).
         required: false
@@ -50,6 +55,7 @@ on:
 permissions:
   contents: read
   actions: read
+  statuses: read
 
 jobs:
   evaluate-shadow:
@@ -61,6 +67,7 @@ jobs:
       actions: read
       pull-requests: read
       checks: read
+      statuses: read
     outputs:
       status: ${{ steps.evaluate.outputs.status }}
       active: ${{ steps.evaluate.outputs.active }}
@@ -151,6 +158,10 @@ jobs:
           REPO_SLUG: ${{ github.repository }}
           REPO_ID: ${{ github.repository_id }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          OBSERVER_CHECK_RUN_ID: ${{ job.check_run_id }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
           FACTORY_REF: ${{ inputs.factory_ref }}
           POLICY_PATH: ${{ inputs.policy_path }}
           CALLER_ENABLED: ${{ inputs.enabled }}
@@ -179,6 +190,11 @@ jobs:
           const repoSlug = String(process.env.REPO_SLUG ?? '');
           const repoId = Number.parseInt(String(process.env.REPO_ID ?? '0'), 10);
           const currentRunId = String(process.env.RUN_ID ?? '');
+          const currentRunAttempt = Number(process.env.RUN_ATTEMPT);
+          const callerWorkflowRef = String(process.env.CALLER_WORKFLOW_REF ?? '');
+          const observerCheckRunId = String(process.env.OBSERVER_CHECK_RUN_ID ?? '');
+          const factoryRef = String(process.env.FACTORY_REF ?? '');
+          const expectedMainSha = String(process.env.EXPECTED_MAIN_SHA ?? '');
           const policyPath = String(process.env.POLICY_PATH ?? '');
           const callerEnabled = String(process.env.CALLER_ENABLED ?? 'false') === 'true';
           const rawCoverageJson = String(process.env.COVERAGE_EVIDENCE_JSON ?? '').trim();
@@ -189,6 +205,9 @@ jobs:
             throw new Error('INVALID_CALLER_REPOSITORY_CONTEXT');
           }
           const [owner, name] = repoSlug.split('/');
+          if (expectedMainSha !== '' && !/^[0-9a-f]{40}$/.test(expectedMainSha)) {
+            throw new Error('INVALID_EXPECTED_MAIN_SHA');
+          }
 
           const REPO_QUERY = `
             query($owner: String!, $name: String!) {
@@ -198,7 +217,6 @@ jobs:
                   name
                   target {
                     oid
-                    ... on Commit { statusCheckRollup { state } }
                   }
                 }
               }
@@ -207,11 +225,11 @@ jobs:
           const repoMeta = ghJson(['api', 'graphql', '-f', `query=${REPO_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`])?.data?.repository;
           const defaultBranch = String(repoMeta?.defaultBranchRef?.name ?? '');
           const defaultBranchOid = String(repoMeta?.defaultBranchRef?.target?.oid ?? '');
-          const defaultRollupState = typeof repoMeta?.defaultBranchRef?.target?.statusCheckRollup?.state === 'string'
-            ? repoMeta.defaultBranchRef.target.statusCheckRollup.state
-            : null;
           if (repoMeta?.databaseId !== repoId || !defaultBranch || !/^[0-9a-f]{40}$/.test(defaultBranchOid)) {
             throw new Error('UNTRUSTED_CALLER_REPOSITORY_METADATA');
+          }
+          if (expectedMainSha !== '' && expectedMainSha !== defaultBranchOid) {
+            throw new Error('EXPECTED_MAIN_SHA_MISMATCH');
           }
 
           const encodedPolicyPath = policyPath.split('/').map(encodeURIComponent).join('/');
@@ -257,19 +275,96 @@ jobs:
           }
 
           const coverageByPr = rawCoverageJson.length > 0 ? JSON.parse(rawCoverageJson) : [];
-          const selfRunPrefix = /^[1-9]\d{0,19}$/.test(currentRunId)
-            ? `https://github.com/${owner}/${name}/actions/runs/${currentRunId}/job/`
-            : null;
-          const mainCheckRuns = [];
+          if (!/^[1-9]\d{0,19}$/.test(currentRunId) ||
+              !/^[1-9]\d{0,19}$/.test(observerCheckRunId) ||
+              !Number.isSafeInteger(currentRunAttempt) || currentRunAttempt <= 0) {
+            throw new Error('INVALID_OBSERVER_RUN_CONTEXT');
+          }
+          const run = ghJson(['api', `repos/${owner}/${name}/actions/runs/${currentRunId}`]);
+          const observerChecks = new Map();
+          if (run?.head_sha === defaultBranchOid) {
+            if (String(run.id) !== currentRunId || run.run_attempt !== currentRunAttempt ||
+                run.repository?.id !== repoId || run.head_repository?.id !== repoId ||
+                run.head_branch !== defaultBranch || !['push', 'workflow_dispatch', 'workflow_run', 'schedule'].includes(run.event) ||
+                typeof run.path !== 'string' || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(run.path) ||
+                callerWorkflowRef !== `${owner}/${name}/${run.path}@refs/heads/${defaultBranch}` ||
+                !Array.isArray(run.referenced_workflows) ||
+                run.referenced_workflows.filter(ref =>
+                  ref?.path === `Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@${factoryRef}` &&
+                  ref.sha === factoryRef).length !== 1) {
+              throw new Error('UNTRUSTED_OBSERVER_RUN');
+            }
+            const observerJobs = [];
+            let jobTotal = null;
+            for (let page = 1; page <= 5; page++) {
+              const jobs = ghJson(['api',
+                `repos/${owner}/${name}/actions/runs/${currentRunId}/attempts/${currentRunAttempt}/jobs?per_page=100&page=${page}`]);
+              if (!Array.isArray(jobs?.jobs) || !Number.isSafeInteger(jobs.total_count) ||
+                  jobs.total_count <= 0 || jobs.total_count > 500 || jobs.jobs.length > 100 ||
+                  (jobTotal !== null && jobs.total_count !== jobTotal)) {
+                throw new Error('INCOMPLETE_OBSERVER_JOBS');
+              }
+              jobTotal = jobs.total_count;
+              observerJobs.push(...jobs.jobs);
+              if (observerJobs.length === jobTotal) break;
+              if (jobs.jobs.length < 100 || observerJobs.length > jobTotal || page === 5) {
+                throw new Error('INCOMPLETE_OBSERVER_JOBS');
+              }
+            }
+            const jobIds = new Set(), jobCheckIds = new Set();
+            for (const job of observerJobs) {
+              if (!Number.isSafeInteger(job.id) || job.id <= 0 || String(job.run_id) !== currentRunId ||
+                  job.run_attempt !== currentRunAttempt || job.head_sha !== defaultBranchOid ||
+                  typeof job.name !== 'string' || typeof job.check_run_url !== 'string' ||
+                  !job.check_run_url.startsWith(`https://api.github.com/repos/${owner}/${name}/check-runs/`) ||
+                  !/^[1-9]\d*$/.test(job.check_run_url.split('/').at(-1)) ||
+                  job.html_url !== `https://github.com/${owner}/${name}/actions/runs/${currentRunId}/job/${job.id}`) {
+                throw new Error('UNTRUSTED_OBSERVER_JOB');
+              }
+              const checkId = job.check_run_url.split('/').at(-1);
+              if (jobIds.has(job.id) || jobCheckIds.has(checkId)) throw new Error('DUPLICATE_OBSERVER_CHECK');
+              jobIds.add(job.id);
+              jobCheckIds.add(checkId);
+              if (checkId === observerCheckRunId &&
+                  !policy.mainRequiredChecks.some(check => check.name === job.name)) {
+                observerChecks.set(checkId, {name: job.name, detailsUrl: job.html_url});
+              }
+            }
+            if (observerChecks.size !== 1) throw new Error('OBSERVER_CHECK_NOT_PROVEN');
+          }
+          const isObserverCheck = (id, checkName, detailsUrl, appId, sha, status, conclusion) => {
+            const job = observerChecks.get(String(id));
+            return job !== undefined && job.name === checkName && job.detailsUrl === detailsUrl &&
+              appId === 15368 && sha === defaultBranchOid &&
+              ['queued', 'in_progress', 'completed', 'waiting', 'requested', 'pending'].includes(status) &&
+              (status === 'completed' ? ['success', 'neutral', 'skipped'].includes(conclusion) : conclusion === null);
+          };
+          const mainChecksById = new Map(), restCheckIds = new Set(), restNodeIds = new Map();
+          // Both APIs expose the same opaque global ID; avoid deprecated numeric GraphQL IDs.
+          const validNodeId = id => typeof id === 'string' && /^[A-Za-z0-9_+/=-]{1,200}$/.test(id);
+          const normalizeCheckId = id => typeof id === 'string' && /^[1-9]\d{0,19}$/.test(id) ? id :
+            Number.isSafeInteger(id) && id > 0 ? String(id) : null;
           let mainRawCount = 0;
           let mainTotalExpected = -1;
           let mainChecksComplete = true;
+          // Reconcile observer evidence across APIs before excluding it from main health.
+          const recordMainCheck = (id, check, detailsUrl, observer) => {
+            const previous = mainChecksById.get(id);
+            if (previous !== undefined) {
+              if (Object.keys(check).some(key => previous.check[key] !== check[key]) ||
+                  previous.detailsUrl !== detailsUrl || previous.observer !== observer) mainChecksComplete = false;
+            } else {
+              mainChecksById.set(id, {check, detailsUrl, observer});
+            }
+          };
           for (let cp = 1; cp <= 5; cp++) {
             const crRes = ghJson([
               'api',
               `repos/${owner}/${name}/commits/${defaultBranchOid}/check-runs?per_page=100&page=${cp}`
             ]);
-            if (crRes?.incomplete_results === true || !Array.isArray(crRes?.check_runs) || typeof crRes?.total_count !== 'number') {
+            if (crRes?.incomplete_results === true || !Array.isArray(crRes?.check_runs) || crRes.check_runs.length > 100 ||
+                !Number.isSafeInteger(crRes?.total_count) || crRes.total_count <= 0 ||
+                (mainTotalExpected !== -1 && mainTotalExpected !== crRes.total_count)) {
               mainChecksComplete = false;
               break;
             }
@@ -277,26 +372,120 @@ jobs:
             const list = crRes.check_runs;
             mainRawCount += list.length;
             for (const cr of list) {
+              const checkId = normalizeCheckId(cr?.id);
               const crName = String(cr?.name ?? '');
               const crSha = String(cr?.head_sha ?? '');
               const crStatus = String(cr?.status ?? '').toLowerCase();
-              const crConclusion = crStatus === 'completed' ? String(cr?.conclusion ?? '').toLowerCase() : null;
+              const crConclusion = cr?.conclusion === null ? null : String(cr?.conclusion ?? '').toLowerCase();
               const crAppId = Number.isSafeInteger(cr?.app?.id) && cr.app.id >= 0 ? cr.app.id : 0;
               const detailsUrl = String(cr?.details_url ?? '');
-              if (!crName || crName.length > 160 || !/^[0-9a-f]{40}$/.test(crSha)) {
+              if (checkId === null || restCheckIds.has(checkId) || !validNodeId(cr?.node_id) || restNodeIds.has(cr.node_id) ||
+                  typeof cr.name !== 'string' || typeof cr.head_sha !== 'string' || typeof cr.status !== 'string' ||
+                  (cr.conclusion !== null && typeof cr.conclusion !== 'string') ||
+                  !crName || crName.length > 160 || !/^[0-9a-f]{40}$/.test(crSha) || crAppId <= 0) {
                 mainChecksComplete = false;
                 break;
               }
-              if (selfRunPrefix !== null && detailsUrl.startsWith(selfRunPrefix) && crAppId === 15368) {
-                continue;
-              }
-              mainCheckRuns.push({name: crName, status: crStatus, conclusion: crConclusion, appId: crAppId, headSha: crSha});
+              restCheckIds.add(checkId);
+              restNodeIds.set(cr.node_id, checkId);
+              recordMainCheck(cr.node_id,
+                {name: crName, status: crStatus, conclusion: crConclusion, appId: crAppId, headSha: crSha},
+                detailsUrl, isObserverCheck(cr.id, crName, detailsUrl, crAppId, crSha, crStatus, crConclusion));
             }
             if (!mainChecksComplete || list.length < 100 || mainRawCount >= mainTotalExpected) break;
           }
-          if (mainTotalExpected <= 0 || mainRawCount < mainTotalExpected || mainCheckRuns.length > 500) {
+          if (mainTotalExpected <= 0 || mainRawCount !== mainTotalExpected || mainRawCount > 500) {
             mainChecksComplete = false;
           }
+          // Rebuild GitHub's rollup from every context, not only REST check runs:
+          // legacy StatusContext failures must survive the observer exclusion.
+          const MAIN_CONTEXTS_QUERY = `
+            query($owner: String!, $name: String!, $oid: String!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                object(expression: $oid) {
+                  ... on Commit {
+                    oid
+                    statusCheckRollup {
+                      contexts(first: 100, after: $cursor) {
+                        totalCount
+                        pageInfo { hasNextPage endCursor }
+                        nodes {
+                          __typename
+                          ... on StatusContext { context state }
+                          ... on CheckRun {
+                            id name status conclusion detailsUrl
+                            checkSuite { commit { oid } app { databaseId } }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          `;
+          let contextCursor = null, contextCount = 0, contextTotal = null, contextsHealthy = true;
+          const contextKeys = new Set();
+          for (let page = 0; page < 5; page++) {
+            const args = ['api', 'graphql', '-f', `query=${MAIN_CONTEXTS_QUERY}`,
+              '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `oid=${defaultBranchOid}`];
+            if (contextCursor !== null) args.push('-f', `cursor=${contextCursor}`);
+            const commit = ghJson(args)?.data?.repository?.object;
+            const contexts = commit?.statusCheckRollup?.contexts;
+            if (commit?.oid !== defaultBranchOid || !Array.isArray(contexts?.nodes) ||
+                !Number.isSafeInteger(contexts.totalCount) || contexts.totalCount <= 0 || contexts.totalCount > 500 ||
+                (contextTotal !== null && contexts.totalCount !== contextTotal) ||
+                typeof contexts.pageInfo?.hasNextPage !== 'boolean') {
+              contextsHealthy = false;
+              break;
+            }
+            contextTotal = contexts.totalCount;
+            contextCount += contexts.nodes.length;
+            if (contexts.nodes.length > 100 || (contexts.pageInfo.hasNextPage && contextCount >= contextTotal)) {
+              contextsHealthy = false;
+              break;
+            }
+            for (const context of contexts.nodes) {
+              const contextKey = `${context?.__typename}:${context?.id ?? context?.context}`;
+              if (contextKeys.has(contextKey)) contextsHealthy = false;
+              contextKeys.add(contextKey);
+              if (context?.__typename === 'StatusContext') {
+                if (typeof context.context !== 'string' || !context.context || context.state !== 'SUCCESS') contextsHealthy = false;
+              } else if (context?.__typename === 'CheckRun') {
+                if (!validNodeId(context.id) ||
+                    typeof context.name !== 'string' || !context.name ||
+                    context.checkSuite?.commit?.oid !== defaultBranchOid ||
+                    !Number.isSafeInteger(context.checkSuite?.app?.databaseId) || context.checkSuite.app.databaseId <= 0) {
+                  contextsHealthy = false;
+                } else {
+                  const detailsUrl = String(context.detailsUrl ?? '');
+                  const status = String(context.status ?? '').toLowerCase();
+                  const conclusion = context.conclusion === null ? null : String(context.conclusion ?? '').toLowerCase();
+                  const observer = isObserverCheck(restNodeIds.get(context.id), context.name, detailsUrl,
+                    context.checkSuite.app.databaseId, context.checkSuite.commit.oid, status, conclusion);
+                  recordMainCheck(context.id, {
+                    name: context.name, status, conclusion,
+                    appId: context.checkSuite.app.databaseId, headSha: context.checkSuite.commit.oid
+                  }, detailsUrl, observer);
+                  if (!observer && (context.status !== 'COMPLETED' || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(context.conclusion))) {
+                    contextsHealthy = false;
+                  }
+                }
+              } else {
+                contextsHealthy = false;
+              }
+            }
+            if (!contextsHealthy || !contexts.pageInfo.hasNextPage) break;
+            const nextCursor = contexts.pageInfo.endCursor;
+            if (page === 4 || typeof nextCursor !== 'string' || !nextCursor || nextCursor === contextCursor) {
+              contextsHealthy = false;
+              break;
+            }
+            contextCursor = nextCursor;
+          }
+          const mainCheckRuns = [...mainChecksById.values()].filter(item => !item.observer).map(item => item.check);
+          if (mainCheckRuns.length > 500) mainChecksComplete = false;
+          const defaultRollupState = contextsHealthy && contextCount === contextTotal ? 'SUCCESS' : null;
 
           const OPEN_PRS_QUERY = `
             query($owner: String!, $name: String!, $base: String!, $cursor: String) {
