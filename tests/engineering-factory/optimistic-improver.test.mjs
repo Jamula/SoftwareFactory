@@ -7,6 +7,7 @@ import {
   BILLING_ATTRIBUTION_SCOPES,
   CONSUMER_RECEIPT_EVIDENCE_CLASSES,
   CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION,
+  CONSUMER_TELEMETRY_INPUT_LIMITS,
   CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION,
   GOVERNED_CONTRACT_DOMAINS,
   KAIZEN_COHORT_SOURCES,
@@ -3515,6 +3516,12 @@ test('verifies default-off revocable consent, quarantines untrusted/unattributed
   assert.equal(CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION, 1);
   assert.equal(CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION, 1);
   assert.equal(MIN_CROSS_CONSUMER_REPOSITORIES, 2);
+  assert.deepEqual(CONSUMER_TELEMETRY_INPUT_LIMITS, {
+    maxTrustedWorkflowShas: 64,
+    maxConsumers: 64,
+    maxReceipts: 2000
+  });
+  assert.equal(Object.isFrozen(CONSUMER_TELEMETRY_INPUT_LIMITS), true);
   assert.deepEqual(BILLING_ATTRIBUTION_SCOPES, ['repository', 'account', 'unverified']);
   assert.deepEqual(CONSUMER_RECEIPT_EVIDENCE_CLASSES, [
     'verified-autonomous-outcome',
@@ -5260,4 +5267,134 @@ test('hardens consumer telemetry provenance, retention boundaries, non-NONE acce
     repoAttributedSpendUsdCents: 0,
     accountOrUnattributedReceiptCount: 0
   });
+
+  const workflowConsumer = makeConsumer(REPO_A, 'example/workflow-producer', POLICY_SHA_A);
+  const workflowReceipt = makeReceipt(REPO_A, 60, POLICY_SHA_A, {
+    evidenceClass: 'historical-github-proxy',
+    gateSummary: null,
+    aiCredits: {
+      attributionScope: 'unverified',
+      aiCreditsUsed: null,
+      incrementalBilledUsdCents: null
+    }
+  });
+  workflowReceipt.receiptId = `rcpt-${REPO_A}-60`;
+  workflowReceipt.executionReceipt = createExecutionReceipt({
+    source: 'github-hosted',
+    repositoryId: REPO_A,
+    receiptId: workflowReceipt.receiptId,
+    observedMs: workflowReceipt.observedAtMs,
+    stage: 'reconcile',
+    outcome: 'unknown',
+    reason: 'NONE',
+    correlation: {
+      traceId: TRACE_ID,
+      spanId: makeSpanId(60)
+    }
+  });
+  workflowReceipt.billingAttribution.cloudSandbox = {
+    attributionScope: 'unverified',
+    sandboxSeconds: null
+  };
+  workflowReceipt.billingAttribution.accountHardStopStatus = 'unknown';
+  const workflowContract = verifyAndQuarantineConsumerReceipts({
+    nowMs: NOW,
+    maxAgeMs: 7 * DAY_MS,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [workflowConsumer],
+    receipts: [workflowReceipt]
+  });
+  assert.equal(workflowContract.valid, true);
+  assert.equal(workflowContract.acceptedVerified.length, 0);
+  assert.equal(workflowContract.quarantinedSynthetic.length, 0);
+  assert.equal(workflowContract.quarantinedHistoricalProxy.length, 1);
+  assert.equal(workflowContract.quarantinedRejected.length, 0);
+  assert.equal(
+    workflowContract.quarantinedHistoricalProxy[0].provenanceAuthentication.authenticated,
+    false
+  );
+
+  const partialConsentConsumer = {
+    ...workflowConsumer,
+    telemetryLearning: {
+      ...workflowConsumer.telemetryLearning,
+      allowedCategories: ['onboarding-usability']
+    }
+  };
+  const partialConsentContract = verifyAndQuarantineConsumerReceipts({
+    nowMs: NOW,
+    maxAgeMs: 7 * DAY_MS,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [partialConsentConsumer],
+    receipts: [workflowReceipt]
+  });
+  assert.equal(partialConsentContract.valid, true);
+  assert.equal(partialConsentContract.quarantinedHistoricalProxy.length, 1);
+  assert.equal(partialConsentContract.quarantinedRejected.length, 0);
+
+  const overflowBase = {
+    nowMs: NOW,
+    maxAgeMs: 60_000,
+    trustedWorkflowShas: [WORKFLOW_SHA],
+    consumers: [workflowConsumer],
+    receipts: []
+  };
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      ...overflowBase,
+      trustedWorkflowShas:
+        new Array(CONSUMER_TELEMETRY_INPUT_LIMITS.maxTrustedWorkflowShas + 1).fill(WORKFLOW_SHA)
+    }).reason,
+    'TRUSTED_WORKFLOW_LIMIT_EXCEEDED'
+  );
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      ...overflowBase,
+      consumers: new Array(CONSUMER_TELEMETRY_INPUT_LIMITS.maxConsumers + 1).fill(workflowConsumer)
+    }).reason,
+    'CONSUMER_REGISTRY_LIMIT_EXCEEDED'
+  );
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      ...overflowBase,
+      receipts: new Array(CONSUMER_TELEMETRY_INPUT_LIMITS.maxReceipts + 1).fill(null)
+    }).reason,
+    'RECEIPT_BATCH_LIMIT_EXCEEDED'
+  );
+  for (const overflow of [
+    {trustedWorkflowShas:
+      new Array(CONSUMER_TELEMETRY_INPUT_LIMITS.maxTrustedWorkflowShas + 1).fill(WORKFLOW_SHA)},
+    {consumers:
+      new Array(CONSUMER_TELEMETRY_INPUT_LIMITS.maxConsumers + 1).fill(workflowConsumer)},
+    {receipts:
+      new Array(CONSUMER_TELEMETRY_INPUT_LIMITS.maxReceipts + 1).fill(null)}
+  ]) {
+    const result = verifyAndQuarantineConsumerReceipts({...overflowBase, ...overflow});
+    assert.equal(result.valid, false);
+    assert.equal(result.acceptedVerified.length, 0);
+    assert.equal(result.quarantinedSynthetic.length, 0);
+    assert.equal(result.quarantinedHistoricalProxy.length, 0);
+    assert.equal(result.quarantinedRejected.length, 0);
+  }
+  assert.equal(
+    verifyAndQuarantineConsumerReceipts({
+      ...overflowBase,
+      receipts: [{...workflowReceipt, receiptId: 'x'.repeat(513)}]
+    }).quarantinedRejected[0].quarantineReason,
+    'PRIVACY_BOUNDARY_VIOLATION'
+  );
+
+  const workflowSource = readFileSync(
+    new URL('../../.github/workflows/reusable-kpi-telemetry.yml', import.meta.url),
+    'utf8'
+  );
+  assert.match(workflowSource, /verifyAndQuarantineConsumerReceipts/);
+  assert.match(
+    workflowSource,
+    /stage: 'reconcile',\s+outcome: 'unknown',\s+reason: 'NONE'/
+  );
+  assert.match(workflowSource, /quarantinedHistoricalProxy\.length !== 1/);
+  assert.match(workflowSource, /quarantinedRejected\[0\]\?\.quarantineReason/);
+  assert.match(workflowSource, /UNEXPECTED_RECEIPT_CLASSIFICATION/);
+  assert.match(workflowSource, /TELEMETRY_RECEIPT_CONTRACT_INVALID/);
 });

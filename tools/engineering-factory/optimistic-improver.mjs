@@ -144,6 +144,16 @@ function denseDataArray(value, maxLen) {
   return true;
 }
 
+function boundedDataArrayState(value, maxLen) {
+  if (types.isProxy(value) ||
+      !Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Array.prototype) {
+    return 'invalid';
+  }
+  if (value.length > maxLen) return 'overflow';
+  return denseDataArray(value, maxLen) ? 'valid' : 'invalid';
+}
+
 const positiveInt = n => Number.isSafeInteger(n) && n > 0;
 const nonnegInt = n => Number.isSafeInteger(n) && n >= 0;
 const finiteNonNeg = n => Number.isFinite(n) && n >= 0;
@@ -1915,6 +1925,11 @@ export function evaluateKaizenCohortReadout(input) {
 export const CONSUMER_TELEMETRY_CONSENT_SCHEMA_VERSION = 1;
 export const CONSUMER_TELEMETRY_RECEIPT_SCHEMA_VERSION = 1;
 export const MIN_CROSS_CONSUMER_REPOSITORIES = 2;
+export const CONSUMER_TELEMETRY_INPUT_LIMITS = Object.freeze({
+  maxTrustedWorkflowShas: 64,
+  maxConsumers: 64,
+  maxReceipts: 2000
+});
 
 export const OFFLINE_PROVENANCE_AUTHENTICATION = Object.freeze({
   status: 'NOT_AUTHENTICATED',
@@ -2406,14 +2421,38 @@ function invalidIngestionResult(reason) {
 export function verifyAndQuarantineConsumerReceipts(input) {
   if (!exactRecord(input, INGESTION_REQUIRED_KEYS) ||
       !nonnegInt(input.nowMs) ||
-      !positiveInt(input.maxAgeMs) ||
-      !denseDataArray(input.trustedWorkflowShas, 64) ||
+      !positiveInt(input.maxAgeMs)) {
+    return invalidIngestionResult('INVALID_INGESTION_INPUT');
+  }
+
+  const trustedWorkflowState = boundedDataArrayState(
+    input.trustedWorkflowShas,
+    CONSUMER_TELEMETRY_INPUT_LIMITS.maxTrustedWorkflowShas
+  );
+  if (trustedWorkflowState === 'overflow') {
+    return invalidIngestionResult('TRUSTED_WORKFLOW_LIMIT_EXCEEDED');
+  }
+  const consumerState = boundedDataArrayState(
+    input.consumers,
+    CONSUMER_TELEMETRY_INPUT_LIMITS.maxConsumers
+  );
+  if (consumerState === 'overflow') {
+    return invalidIngestionResult('CONSUMER_REGISTRY_LIMIT_EXCEEDED');
+  }
+  const receiptState = boundedDataArrayState(
+    input.receipts,
+    CONSUMER_TELEMETRY_INPUT_LIMITS.maxReceipts
+  );
+  if (receiptState === 'overflow') {
+    return invalidIngestionResult('RECEIPT_BATCH_LIMIT_EXCEEDED');
+  }
+  if (trustedWorkflowState !== 'valid' ||
+      consumerState !== 'valid' ||
+      receiptState !== 'valid' ||
       input.trustedWorkflowShas.length === 0 ||
       !input.trustedWorkflowShas.every(hex40NonZero) ||
       new Set(input.trustedWorkflowShas).size !== input.trustedWorkflowShas.length ||
-      !denseDataArray(input.consumers, 64) ||
-      input.consumers.length === 0 ||
-      !denseDataArray(input.receipts, 2000)) {
+      input.consumers.length === 0) {
     return invalidIngestionResult('INVALID_INGESTION_INPUT');
   }
 
