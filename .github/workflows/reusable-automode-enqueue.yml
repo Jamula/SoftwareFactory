@@ -55,6 +55,7 @@ on:
 permissions:
   contents: read
   actions: read
+  statuses: read
 
 jobs:
   evaluate-shadow:
@@ -66,6 +67,7 @@ jobs:
       actions: read
       pull-requests: read
       checks: read
+      statuses: read
     outputs:
       status: ${{ steps.evaluate.outputs.status }}
       active: ${{ steps.evaluate.outputs.active }}
@@ -337,7 +339,6 @@ jobs:
               ['queued', 'in_progress', 'completed', 'waiting', 'requested', 'pending'].includes(status) &&
               (status === 'completed' ? ['success', 'neutral', 'skipped'].includes(conclusion) : conclusion === null);
           };
-          const mainCheckRuns = [];
           const mainChecksById = new Map(), restCheckIds = new Set(), restNodeIds = new Map();
           // Both APIs expose the same opaque global ID; avoid deprecated numeric GraphQL IDs.
           const validNodeId = id => typeof id === 'string' && /^[A-Za-z0-9_+/=-]{1,200}$/.test(id);
@@ -346,13 +347,14 @@ jobs:
           let mainRawCount = 0;
           let mainTotalExpected = -1;
           let mainChecksComplete = true;
-          const recordMainCheck = (id, check) => {
+          // Reconcile observer evidence across APIs before excluding it from main health.
+          const recordMainCheck = (id, check, detailsUrl, observer) => {
             const previous = mainChecksById.get(id);
             if (previous !== undefined) {
-              if (Object.keys(check).some(key => previous[key] !== check[key])) mainChecksComplete = false;
+              if (Object.keys(check).some(key => previous.check[key] !== check[key]) ||
+                  previous.detailsUrl !== detailsUrl || previous.observer !== observer) mainChecksComplete = false;
             } else {
-              mainChecksById.set(id, check);
-              mainCheckRuns.push(check);
+              mainChecksById.set(id, {check, detailsUrl, observer});
             }
           };
           for (let cp = 1; cp <= 5; cp++) {
@@ -374,7 +376,7 @@ jobs:
               const crName = String(cr?.name ?? '');
               const crSha = String(cr?.head_sha ?? '');
               const crStatus = String(cr?.status ?? '').toLowerCase();
-              const crConclusion = crStatus === 'completed' ? String(cr?.conclusion ?? '').toLowerCase() : null;
+              const crConclusion = cr?.conclusion === null ? null : String(cr?.conclusion ?? '').toLowerCase();
               const crAppId = Number.isSafeInteger(cr?.app?.id) && cr.app.id >= 0 ? cr.app.id : 0;
               const detailsUrl = String(cr?.details_url ?? '');
               if (checkId === null || restCheckIds.has(checkId) || !validNodeId(cr?.node_id) || restNodeIds.has(cr.node_id) ||
@@ -386,10 +388,9 @@ jobs:
               }
               restCheckIds.add(checkId);
               restNodeIds.set(cr.node_id, checkId);
-              if (isObserverCheck(cr.id, crName, detailsUrl, crAppId, crSha, crStatus, crConclusion)) {
-                continue;
-              }
-              recordMainCheck(cr.node_id, {name: crName, status: crStatus, conclusion: crConclusion, appId: crAppId, headSha: crSha});
+              recordMainCheck(cr.node_id,
+                {name: crName, status: crStatus, conclusion: crConclusion, appId: crAppId, headSha: crSha},
+                detailsUrl, isObserverCheck(cr.id, crName, detailsUrl, crAppId, crSha, crStatus, crConclusion));
             }
             if (!mainChecksComplete || list.length < 100 || mainRawCount >= mainTotalExpected) break;
           }
@@ -456,16 +457,17 @@ jobs:
                     context.checkSuite?.commit?.oid !== defaultBranchOid ||
                     !Number.isSafeInteger(context.checkSuite?.app?.databaseId) || context.checkSuite.app.databaseId <= 0) {
                   contextsHealthy = false;
-                } else if (!isObserverCheck(restNodeIds.get(context.id), context.name, context.detailsUrl,
-                    context.checkSuite.app.databaseId, context.checkSuite.commit.oid,
-                    String(context.status ?? '').toLowerCase(),
-                    context.conclusion === null ? null : String(context.conclusion ?? '').toLowerCase())) {
+                } else {
+                  const detailsUrl = String(context.detailsUrl ?? '');
+                  const status = String(context.status ?? '').toLowerCase();
+                  const conclusion = context.conclusion === null ? null : String(context.conclusion ?? '').toLowerCase();
+                  const observer = isObserverCheck(restNodeIds.get(context.id), context.name, detailsUrl,
+                    context.checkSuite.app.databaseId, context.checkSuite.commit.oid, status, conclusion);
                   recordMainCheck(context.id, {
-                    name: context.name, status: String(context.status ?? '').toLowerCase(),
-                    conclusion: context.conclusion === null ? null : String(context.conclusion ?? '').toLowerCase(),
+                    name: context.name, status, conclusion,
                     appId: context.checkSuite.app.databaseId, headSha: context.checkSuite.commit.oid
-                  });
-                  if (context.status !== 'COMPLETED' || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(context.conclusion)) {
+                  }, detailsUrl, observer);
+                  if (!observer && (context.status !== 'COMPLETED' || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(context.conclusion))) {
                     contextsHealthy = false;
                   }
                 }
@@ -481,6 +483,7 @@ jobs:
             }
             contextCursor = nextCursor;
           }
+          const mainCheckRuns = [...mainChecksById.values()].filter(item => !item.observer).map(item => item.check);
           if (mainCheckRuns.length > 500) mainChecksComplete = false;
           const defaultRollupState = contextsHealthy && contextCount === contextTotal ? 'SUCCESS' : null;
 

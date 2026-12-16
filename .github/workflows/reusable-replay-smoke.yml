@@ -29,6 +29,7 @@ jobs:
       contents: read
       pull-requests: read
       checks: read
+      statuses: read
     uses: Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml@e4f970140a047d2231da93d0417f4841b87ea589
     with:
       factory_ref: e4f970140a047d2231da93d0417f4841b87ea589

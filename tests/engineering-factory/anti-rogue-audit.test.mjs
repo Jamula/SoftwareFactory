@@ -1792,7 +1792,38 @@ test('reusable automode derives complete main health while excluding only proven
     assert.equal(evaluateMain(checks).status, 'SHADOW_BLOCKED_MAIN_UNHEALTHY', JSON.stringify(checks));
   }
   const passingContexts = required.map(graphCheck);
+  for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) {
+    assert.equal(evaluateMain([...required, {...observer, status}]).mainHealthy, true);
+  }
+  const completedObserver = {...observer, status: 'completed', conclusion: 'success'};
+  for (const conclusion of ['success', 'neutral', 'skipped']) {
+    assert.equal(evaluateMain([...required, {...completedObserver, conclusion}]).mainHealthy, true);
+  }
+  for (const conclusion of ['failure', 'cancelled', 'success', '', undefined]) {
+    assert.equal(evaluateMain([...required, {...observer, conclusion}], {
+      contexts: passingContexts
+    }).status, 'SHADOW_BLOCKED_MAIN_UNHEALTHY', String(conclusion));
+  }
+  for (const delta of [
+    {name: 'different-observer-name'},
+    {detailsUrl: `${observer.details_url}/untrusted`},
+    {conclusion: 'NEUTRAL'},
+    {checkSuite: {commit: {oid: COMMIT_SHA}, app: {databaseId: 999}}}
+  ]) {
+    assert.equal(evaluateMain([...required, completedObserver], {
+      contexts: [...passingContexts, {...graphCheck(completedObserver), ...delta}]
+    }).status, 'SHADOW_BLOCKED_MAIN_UNHEALTHY', JSON.stringify(delta));
+  }
+  assert.equal(evaluateMain([...required.slice(1), observer], {
+    contexts: [
+      ...passingContexts.slice(1),
+      {...graphCheck(observer), name: required[0].name, status: 'COMPLETED', conclusion: 'SUCCESS'}
+    ]
+  }).status, 'SHADOW_BLOCKED_MAIN_UNHEALTHY');
   for (const options of [
+    {contexts: [...passingContexts, {...graphCheck(observer), status: 'COMPLETED', conclusion: 'SUCCESS'}]},
+    {contexts: [...passingContexts, {...graphCheck(observer), detailsUrl: `${observer.details_url}/untrusted`,
+      status: 'COMPLETED', conclusion: 'SUCCESS'}]},
     {contexts: [...passingContexts, {__typename: 'StatusContext', context: 'legacy-ci', state: 'PENDING'}]},
     {contexts: [...passingContexts, {__typename: 'StatusContext', context: 'legacy-ci', state: 'FAILURE'}]},
     {contexts: [...passingContexts, {__typename: 'StatusContext', context: '', state: 'SUCCESS'}]},
@@ -1840,6 +1871,16 @@ test('reusable automode derives complete main health while excluding only proven
     ...required[0], id: 1000 + index, node_id: `CR_${1000 + index}`, name: `additional-${index}`
   }));
   assert.equal(evaluateMain([...required, ...manyChecks, observer]).mainHealthy, true);
+  const boundaryChecks = [...required, ...Array.from({length: 501 - required.length}, (_, index) => ({
+    ...required[0], id: 2000 + index, node_id: `CR_${2000 + index}`, name: `boundary-${index}`
+  }))];
+  for (const count of [500, 501]) {
+    const result = evaluateMain([...boundaryChecks.slice(0, 250), observer], {
+      contexts: [...boundaryChecks.slice(250, count), observer].map(graphCheck)
+    });
+    assert.equal(result.mainHealthy, count === 500, `${count} nonobserver checks across bounded inventories`);
+    assert.equal(result.status, count === 500 ? 'SHADOW_EVALUATED' : 'INVALID_INPUT');
+  }
   const distinct = [...required, ...paginated.slice(0, 100 - required.length - 1), observer];
   assert.equal(distinct.length, 100);
   assert.equal(evaluateMain([...distinct, distinct[0]], {
@@ -2016,6 +2057,7 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
   }
 
   const automodeWf = readWorkflow('reusable-automode-enqueue.yml');
+  assert.equal([...automodeWf.matchAll(/^ +statuses: read$/gm)].length, 2);
   assert.match(automodeWf, /previous_filename/);
   assert.match(automodeWf, /evaluateShadowPullRequestsForPolicy/);
   assert.match(automodeWf, /JOB_WORKFLOW_REF: \$\{\{ job\.workflow_ref \}\}/);

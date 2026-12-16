@@ -2856,6 +2856,7 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
     )
   );
   assert.match(automodeCaller, /\n  actions: read\n/);
+  assert.match(automodeCaller, /\n  statuses: read\n/);
   assert.doesNotMatch(automodeCaller, /:\s*write\b/);
 
   const kpiCaller = byPath.get('.github/workflows/softwarefactory-kpi-telemetry.yml');
@@ -4014,7 +4015,7 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
 
 test('reusable workflow caller upgrade validates request, YAML, pins, and effective permissions', async () => {
   const componentPermissions = new Map([
-    ['reusable-automode-enqueue', ['contents', 'pull-requests', 'checks', 'actions']],
+    ['reusable-automode-enqueue', ['contents', 'pull-requests', 'checks', 'actions', 'statuses']],
     ['reusable-kpi-telemetry', ['contents', 'pull-requests', 'checks', 'actions', 'issues']],
     [
       'reusable-board-pages',
@@ -4403,6 +4404,7 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
               '      pull-requests: read',
               '      checks: read',
               '      actions: read',
+              '      statuses: read',
               `    uses: ${ONBOARDING_OPT_IN_COMPONENTS.find(item =>
                 item.id === 'reusable-automode-enqueue'
               ).upstreamWorkflow}@${PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA}`,
