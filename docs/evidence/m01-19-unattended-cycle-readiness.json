@@ -6,8 +6,8 @@
   "preflightChildIssueNumber": 295,
   "repository": "Jamula/SoftwareFactory",
   "repositoryId": 1471342715,
-  "evaluatedAtUtc": "2026-12-16T03:35:00Z",
-  "evaluatedCommit": "19be77a36b502c15c39668bf44f812ee45d6111c",
+  "evaluatedAtUtc": "2026-12-16T03:46:55Z",
+  "evaluatedCommit": "f290bff317dad48dca87252d0b5d6a8ea0898c9f",
   "evaluatedBranch": "main",
   "summary": {
     "decision": "BLOCKED",
@@ -198,7 +198,7 @@
   "deterministicGoGateValidation": {
     "input": {
       "repositoryId": 1471342715,
-      "pin": "19be77a36b502c15c39668bf44f812ee45d6111c",
+      "pin": "f290bff317dad48dca87252d0b5d6a8ea0898c9f",
       "enrolled": true,
       "stop": false,
       "lineMin": 98,
@@ -224,20 +224,40 @@
       "usedField": "expectedComponents",
       "notUsedForCurrentState": true
     },
-    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const s=r.deterministicGoGateValidation.componentInventorySource; const b=Buffer.from(fs.readFileSync(s.sourcePath,'utf8').replace(/\\r\\n?/g,'\\n')); if(createHash('sha256').update(b).digest('hex')!==s.sha256) throw Error('COMPONENT_INVENTORY_HASH_MISMATCH'); const expectedComponents=JSON.parse(b.toString()).dossierInput[s.usedField]; const input={...r.deterministicGoGateValidation.input,expectedComponents}; console.log(JSON.stringify(evaluate(input)))\"",
+    "evaluatorSources": [
+      {
+        "path": "tools/engineering-factory/pilot-readiness.mjs",
+        "sha256": "207f3cc5400e8fd4cc57e0ecd7d11a6c5015d9d3a9f63bee59cf7c1ab2bed299"
+      },
+      {
+        "path": "tools/engineering-factory/coverage-evidence.mjs",
+        "sha256": "69306a827a93c29797b394afed9d50c0014c10ead27f9145f173cb7338be5538"
+      }
+    ],
+    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {execFileSync} from 'node:child_process'; import {isDeepStrictEqual} from 'node:util'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const g=r.deterministicGoGateValidation; if(r.evaluatedCommit!==g.input.pin) throw Error('AUDITED_COMMIT_MISMATCH'); execFileSync('git',['merge-base','--is-ancestor',r.evaluatedCommit,'HEAD'],{stdio:'ignore'}); for(const source of g.evaluatorSources){const b=fs.readFileSync(source.path,'utf8').replace(/\\r\\n?/g,'\\n'); if(createHash('sha256').update(b).digest('hex')!==source.sha256) throw Error('EVALUATOR_SOURCE_HASH_MISMATCH')} const s=g.componentInventorySource; const b=Buffer.from(fs.readFileSync(s.sourcePath,'utf8').replace(/\\r\\n?/g,'\\n')); if(createHash('sha256').update(b).digest('hex')!==s.sha256) throw Error('COMPONENT_INVENTORY_HASH_MISMATCH'); const expectedComponents=JSON.parse(b.toString()).dossierInput[s.usedField]; const computed=evaluate({...g.input,expectedComponents}); if(!isDeepStrictEqual(computed,g.result)) throw Error('RECORDED_RESULT_MISMATCH'); console.log(JSON.stringify(computed))\"",
     "result": {
-      "reason": "PILOT_ENTRY_BLOCKED",
       "shadow": true,
       "liveActivation": false,
       "accepted": false,
       "pilotEntryReady": false,
       "exitGateReady": false,
       "m01ExitEvidenceReady": false,
+      "reason": "PILOT_ENTRY_BLOCKED",
+      "verifiedPrerequisites": [
+        "noPythonVerified",
+        "mainCodeqlHealthy",
+        "ghAwLockVerified",
+        "unifiedCliVerified",
+        "antiRogueCircuitBreakersVerified",
+        "crossOsAspireRuntimeVerified",
+        "nativeCloudSmokeVerified"
+      ],
       "blockingPrerequisites": [
         "workQueueCasVerified",
         "hardStopBillingVerified",
         "repoScopedLiveAuthVerified"
       ],
+      "cycleSource": null,
       "sampleCount": 0,
       "deliveredCycleCount": 0,
       "syntheticCycleCount": 0,
@@ -259,7 +279,7 @@
         "failed": 0
       }
     ],
-    "interpretation": "The current mutable gate facts are embedded in this receipt; the older file contributes only a hash-pinned expected-component inventory. The evaluator deterministically blocks 0/3 live delivery, and passing modeled recovery tests does not establish a live accepted cycle."
+    "interpretation": "The command binds execution to the audited main ancestor, verifies the evaluator source hashes, embeds current mutable gate facts, and fails unless the computed result exactly matches this receipt. The older m01-08 file contributes only a hash-pinned expected-component inventory; modeled recovery tests do not establish a live accepted cycle."
   },
   "requiredAcceptanceChecklist": [
     "Complete and accept #204 live exact-head independent-review and protected-path evidence.",
