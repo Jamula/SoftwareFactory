@@ -855,6 +855,7 @@ export function verifyMilestoneForecastRecord(record) {
   let activeScopeIssues = baselineScopeCheck.normalizedScope.issueNumbers;
   let forecastActivityMs = Math.max(record.createdAtMs, record.originalForecast.forecastedAtMs);
   let terminalReached = false;
+  let writerProvenanceConsistent = true;
   let revIdx = 0;
   let outIdx = 0;
 
@@ -885,9 +886,6 @@ export function verifyMilestoneForecastRecord(record) {
       }
       const revWriter = validateWriter(entry.writer);
       if (!revWriter.ok) return invalidVerifyResult('TAMPERED_HISTORY');
-      if (!writerProvenanceAdvances(activeWriter, revWriter.writer)) {
-        return invalidVerifyResult('WRITER_PROVENANCE_REGRESSION');
-      }
       const revForecast = validateForecastSnapshot(entry.forecast, entry.recordedAtMs);
       if (!revForecast.ok) return invalidVerifyResult('TAMPERED_HISTORY');
       const revScope = computeScopeDigest(entry.scope);
@@ -901,6 +899,9 @@ export function verifyMilestoneForecastRecord(record) {
           entry.previousEntryDigest !== prevDigest ||
           computeRevisionEntryDigest(entry) !== entry.entryDigest) {
         return invalidVerifyResult('TAMPERED_HISTORY');
+      }
+      if (!writerProvenanceAdvances(activeWriter, revWriter.writer)) {
+        writerProvenanceConsistent = false;
       }
       prevDigest = entry.entryDigest;
       prevTimestamp = entry.recordedAtMs;
@@ -929,9 +930,6 @@ export function verifyMilestoneForecastRecord(record) {
         forecastActivityMs
       );
       if (!outCheck.ok) return invalidVerifyResult(outCheck.reason);
-      if (!writerProvenanceAdvances(activeWriter, entry.outcome.writer)) {
-        return invalidVerifyResult('WRITER_PROVENANCE_REGRESSION');
-      }
       const expectedOutcomeHeadSha = entry.outcome.actualAcceptance
         ? entry.outcome.actualAcceptance.exactHeadSha
         : activeHeadSha;
@@ -942,6 +940,9 @@ export function verifyMilestoneForecastRecord(record) {
           entry.previousEntryDigest !== prevDigest ||
           computeOutcomeEntryDigest(entry) !== entry.entryDigest) {
         return invalidVerifyResult('TAMPERED_HISTORY');
+      }
+      if (!writerProvenanceAdvances(activeWriter, entry.outcome.writer)) {
+        writerProvenanceConsistent = false;
       }
       prevDigest = entry.entryDigest;
       prevTimestamp = entry.recordedAtMs;
@@ -988,6 +989,9 @@ export function verifyMilestoneForecastRecord(record) {
 
   if (computeRecordDigest(record) !== record.recordDigest) {
     return invalidVerifyResult('TAMPERED_HISTORY');
+  }
+  if (!writerProvenanceConsistent) {
+    return invalidVerifyResult('WRITER_PROVENANCE_REGRESSION');
   }
 
   return Object.freeze({

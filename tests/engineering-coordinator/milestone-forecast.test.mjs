@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {
   MILESTONE_FORECAST_SCHEMA_VERSION,
   MIN_CALIBRATED_OUTCOMES,
@@ -103,6 +104,107 @@ const casFence = (record, overrides = {}) => ({
   expectedRecordDigest: record.recordDigest,
   ...overrides
 });
+
+const canonicalJson = value => {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+};
+
+const sha256Json = value =>
+  createHash('sha256').update(canonicalJson(value), 'utf8').digest('hex');
+
+const recordDigest = record => sha256Json({
+  schemaVersion: record.schemaVersion,
+  repositoryId: record.repositoryId,
+  milestoneId: record.milestoneId,
+  milestoneBucket: record.milestoneBucket,
+  baselineHeadSha: record.baselineHeadSha,
+  headSha: record.headSha,
+  createdAtMs: record.createdAtMs,
+  updatedAtMs: record.updatedAtMs,
+  recordVersion: record.recordVersion,
+  scopeVersion: record.scopeVersion,
+  scopeDigest: record.scopeDigest,
+  baselineScopeDigest: record.baselineScopeDigest,
+  baselineScope: record.baselineScope,
+  scope: record.scope,
+  writer: record.writer,
+  ownerTargetMs: record.ownerTargetMs,
+  originalForecast: record.originalForecast,
+  revisions: record.revisions,
+  outcomeHistory: record.outcomeHistory,
+  outcome: record.outcome,
+  baselineDigest: record.baselineDigest,
+  chainHeadDigest: record.chainHeadDigest
+});
+
+const revisionEntryDigest = entry => sha256Json({
+  revisionIndex: entry.revisionIndex,
+  casVersion: entry.casVersion,
+  recordedAtMs: entry.recordedAtMs,
+  headSha: entry.headSha,
+  reasonCode: entry.reasonCode,
+  writer: entry.writer,
+  forecast: entry.forecast,
+  scopeVersion: entry.scopeVersion,
+  scopeDigest: entry.scopeDigest,
+  scopeChanged: entry.scopeChanged,
+  scope: entry.scope,
+  previousEntryDigest: entry.previousEntryDigest
+});
+
+const outcomeEntryDigest = entry => sha256Json({
+  outcomeIndex: entry.outcomeIndex,
+  casVersion: entry.casVersion,
+  recordedAtMs: entry.recordedAtMs,
+  headSha: entry.headSha,
+  outcome: entry.outcome,
+  previousEntryDigest: entry.previousEntryDigest
+});
+
+const withRevisionWriterRegression = (record, writer) => {
+  const mutated = JSON.parse(JSON.stringify(record));
+  const entry = mutated.revisions[mutated.revisions.length - 1];
+  entry.writer = writer;
+  return resealHistory(mutated);
+};
+
+const withOutcomeWriterRegression = (record, writer) => {
+  const mutated = JSON.parse(JSON.stringify(record));
+  const entry = mutated.outcomeHistory[mutated.outcomeHistory.length - 1];
+  entry.outcome.writer = writer;
+  return resealHistory(mutated);
+};
+
+const resealHistory = record => {
+  const mutated = JSON.parse(JSON.stringify(record));
+  let previousEntryDigest = mutated.baselineDigest;
+  let revisionIndex = 0;
+  let outcomeIndex = 0;
+  for (let casVersion = 1; casVersion <= mutated.recordVersion; casVersion += 1) {
+    const revision = mutated.revisions[revisionIndex];
+    if (revision?.casVersion === casVersion) {
+      revision.previousEntryDigest = previousEntryDigest;
+      revision.entryDigest = revisionEntryDigest(revision);
+      previousEntryDigest = revision.entryDigest;
+      revisionIndex += 1;
+    } else {
+      const outcome = mutated.outcomeHistory[outcomeIndex];
+      outcome.previousEntryDigest = previousEntryDigest;
+      outcome.entryDigest = outcomeEntryDigest(outcome);
+      previousEntryDigest = outcome.entryDigest;
+      outcomeIndex += 1;
+    }
+  }
+  if (mutated.outcomeHistory.length > 0) {
+    mutated.outcome = {...mutated.outcomeHistory[mutated.outcomeHistory.length - 1].outcome};
+  }
+  mutated.chainHeadDigest = previousEntryDigest;
+  mutated.recordDigest = recordDigest(mutated);
+  return mutated;
+};
 
 const makeComparableOutcomes = (count, overrides = {}) =>
   Array.from({length: count}, (_, idx) => ({
@@ -572,7 +674,7 @@ test('CAS mutations fail closed on writer and option proxies or getters without 
   }, casFence(genesis, {expectedVersion: 0})).reason, 'INVALID_WRITER');
   assert.equal(getterReads, 0);
 
-  const casWithGetter = {};
+  const casWithGetter = casFence(genesis);
   Object.defineProperty(casWithGetter, 'expectedVersion', {
     enumerable: true,
     get() {
@@ -580,8 +682,15 @@ test('CAS mutations fail closed on writer and option proxies or getters without 
       throw new Error('CAS getter must not execute');
     }
   });
-  assert.equal(appendForecastRevision(genesis, revision, new Proxy({expectedVersion: 0}, {})).reason,
-    'INVALID_CAS_OPTIONS');
+  const casWithProxy = new Proxy(casFence(genesis), {});
+  assert.equal(
+    appendForecastRevision(genesis, revision, casWithProxy).reason,
+    'INVALID_CAS_OPTIONS'
+  );
+  assert.equal(
+    recordMilestoneOutcome(genesis, outcome, casWithProxy).reason,
+    'INVALID_CAS_OPTIONS'
+  );
   assert.equal(appendForecastRevision(genesis, revision, casWithGetter).reason, 'INVALID_CAS_OPTIONS');
   assert.equal(recordMilestoneOutcome(genesis, outcome, casWithGetter).reason, 'INVALID_CAS_OPTIONS');
   assert.equal(getterReads, 0);
@@ -604,6 +713,19 @@ test('CAS mutations fail closed on writer and option proxies or getters without 
   assert.equal(wrongRecord.digestAuthenticatesWriter, false);
   assert.equal(wrongChain.record, null);
   assert.equal(wrongRecord.record, null);
+
+  const incompleteFences = [
+    {expectedVersion: genesis.recordVersion, expectedChainHeadDigest: genesis.chainHeadDigest},
+    {expectedVersion: genesis.recordVersion, expectedRecordDigest: genesis.recordDigest},
+    {expectedChainHeadDigest: genesis.chainHeadDigest, expectedRecordDigest: genesis.recordDigest},
+    {...casFence(genesis), extraField: true},
+    casFence(genesis, {expectedChainHeadDigest: ZERO_SHA64}),
+    casFence(genesis, {expectedRecordDigest: 'not-a-digest'})
+  ];
+  for (const fence of incompleteFences) {
+    assert.equal(appendForecastRevision(genesis, revision, fence).reason, 'INVALID_CAS_OPTIONS');
+    assert.equal(recordMilestoneOutcome(genesis, outcome, fence).reason, 'INVALID_CAS_OPTIONS');
+  }
 });
 
 test('ledger transitions reject reused or regressing writer provenance', () => {
@@ -659,7 +781,98 @@ test('ledger transitions reject reused or regressing writer provenance', () => {
   tamperedReuse.revisions[0].writer = trustedWriter(1100, 2);
   assert.equal(
     verifyMilestoneForecastRecord(tamperedReuse).reason,
+    'TAMPERED_HISTORY'
+  );
+  assert.equal(
+    verifyMilestoneForecastRecord(
+      withRevisionWriterRegression(advanced.record, trustedWriter(1100, 2))
+    ).reason,
     'WRITER_PROVENANCE_REGRESSION'
+  );
+  const revisionRegressionWithStaleRecordDigest =
+    withRevisionWriterRegression(advanced.record, trustedWriter(1100, 2));
+  revisionRegressionWithStaleRecordDigest.recordDigest = 'f'.repeat(64);
+  assert.equal(
+    verifyMilestoneForecastRecord(revisionRegressionWithStaleRecordDigest).reason,
+    'TAMPERED_HISTORY'
+  );
+
+  const advancedOutcome = recordMilestoneOutcome(
+    genesis,
+    makeOutcome(trustedWriter(1100, 3)),
+    casFence(genesis, {expectedVersion: 0})
+  );
+  assert.equal(advancedOutcome.valid, true);
+  const tamperedOutcomeReuse = JSON.parse(JSON.stringify(advancedOutcome.record));
+  tamperedOutcomeReuse.outcomeHistory[0].outcome.writer = trustedWriter(1100, 2);
+  tamperedOutcomeReuse.outcome.writer = trustedWriter(1100, 2);
+  assert.equal(
+    verifyMilestoneForecastRecord(tamperedOutcomeReuse).reason,
+    'TAMPERED_HISTORY'
+  );
+  assert.equal(
+    verifyMilestoneForecastRecord(
+      withOutcomeWriterRegression(advancedOutcome.record, trustedWriter(1100, 2))
+    ).reason,
+    'WRITER_PROVENANCE_REGRESSION'
+  );
+  const outcomeRegressionWithStaleRecordDigest =
+    withOutcomeWriterRegression(advancedOutcome.record, trustedWriter(1100, 2));
+  outcomeRegressionWithStaleRecordDigest.recordDigest = 'f'.repeat(64);
+  assert.equal(
+    verifyMilestoneForecastRecord(outcomeRegressionWithStaleRecordDigest).reason,
+    'TAMPERED_HISTORY'
+  );
+
+  const revisionThenOutcome = recordMilestoneOutcome(
+    advanced.record,
+    {
+      ...makeOutcome(trustedWriter(1100, 4)),
+      recordedAtMs: BASE_TIME + 2 * DAY_MS
+    },
+    casFence(advanced.record)
+  );
+  assert.equal(revisionThenOutcome.valid, true);
+  const revisionThenOutcomeRegression = JSON.parse(
+    JSON.stringify(revisionThenOutcome.record)
+  );
+  revisionThenOutcomeRegression.revisions[0].writer = trustedWriter(1100, 2);
+  const resealedRevisionThenOutcome = resealHistory(revisionThenOutcomeRegression);
+  assert.equal(
+    verifyMilestoneForecastRecord(resealedRevisionThenOutcome).reason,
+    'WRITER_PROVENANCE_REGRESSION'
+  );
+  const revisionThenOutcomeTamper = JSON.parse(
+    JSON.stringify(resealedRevisionThenOutcome)
+  );
+  revisionThenOutcomeTamper.outcomeHistory[0].entryDigest = 'f'.repeat(64);
+  revisionThenOutcomeTamper.recordDigest = recordDigest(revisionThenOutcomeTamper);
+  assert.equal(
+    verifyMilestoneForecastRecord(revisionThenOutcomeTamper).reason,
+    'TAMPERED_HISTORY'
+  );
+
+  const outcomeThenRevision = appendForecastRevision(
+    advancedOutcome.record,
+    makeRevision(trustedWriter(1100, 4)),
+    casFence(advancedOutcome.record)
+  );
+  assert.equal(outcomeThenRevision.valid, true);
+  const outcomeThenRevisionRegression = JSON.parse(JSON.stringify(outcomeThenRevision.record));
+  outcomeThenRevisionRegression.outcomeHistory[0].outcome.writer = trustedWriter(1100, 2);
+  const resealedOutcomeThenRevision = resealHistory(outcomeThenRevisionRegression);
+  assert.equal(
+    verifyMilestoneForecastRecord(resealedOutcomeThenRevision).reason,
+    'WRITER_PROVENANCE_REGRESSION'
+  );
+  const outcomeThenRevisionTamper = JSON.parse(
+    JSON.stringify(resealedOutcomeThenRevision)
+  );
+  outcomeThenRevisionTamper.revisions[0].entryDigest = 'f'.repeat(64);
+  outcomeThenRevisionTamper.recordDigest = recordDigest(outcomeThenRevisionTamper);
+  assert.equal(
+    verifyMilestoneForecastRecord(outcomeThenRevisionTamper).reason,
+    'TAMPERED_HISTORY'
   );
 });
 
@@ -2235,8 +2448,7 @@ test('persistence proof harness replays hosted-CAS contract without claiming liv
     ...fastForward,
     chainHeadDigest: 'f'.repeat(64)
   };
-  const writerRegression = JSON.parse(JSON.stringify(fork));
-  writerRegression.revisions[0].writer.workflowRunId = 1000;
+  const writerRegression = withRevisionWriterRegression(fork, trustedWriter(1000));
   const otherRepository = createValidRecord({repositoryId: 4202});
   const higherVersionFork = appendForecastRevision(fork, {
     recordedAtMs: BASE_TIME + 2 * DAY_MS,
@@ -2431,8 +2643,7 @@ test('persistence proof rejects spoofed writer provenance and unsafe snapshot sh
     ...revision,
     recordDigest: 'f'.repeat(64)
   };
-  const writerRegression = JSON.parse(JSON.stringify(fork));
-  writerRegression.revisions[0].writer.workflowRunId = 9100;
+  const writerRegression = withRevisionWriterRegression(fork, trustedWriter(9100));
   const input = {
     repositoryId: 4201,
     milestoneId: 211,
