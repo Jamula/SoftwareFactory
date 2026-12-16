@@ -1,7 +1,6 @@
-import {lstat, open, rename, unlink} from 'node:fs/promises';
-import {dirname, basename, join} from 'node:path';
+import {lstat, open} from 'node:fs/promises';
+import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {randomUUID} from 'node:crypto';
 import {parseDocument} from 'yaml';
 
 const keys = (value, expected) => value !== null && typeof value === 'object' && !Array.isArray(value) &&
@@ -58,16 +57,26 @@ export async function stopFile(path, target) {
   } finally {
     await source.close();
   }
-  const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
-  const file = await open(temp, 'wx', stat.mode);
+  const output = join(dirname(path), `.local-stopped-${target.id}.json`);
+  let file;
   try {
-    await file.writeFile(result, 'utf8');
-    await file.close();
-    await rename(temp, path);
-  } finally {
-    await file.close();
-    await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    file = await open(output, 'wx', stat.mode);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const existing = await open(output, 'r');
+    try {
+      const current = await existing.stat();
+      const entry = await lstat(output);
+      if (!current.isFile() || !entry.isFile() || entry.isSymbolicLink() ||
+          current.dev !== entry.dev || current.ino !== entry.ino ||
+          await existing.readFile('utf8') !== result) fail('OUTPUT_CONFLICT');
+    } finally {
+      await existing.close();
+    }
+    return output;
   }
+  try { await file.writeFile(result, 'utf8'); } finally { await file.close(); }
+  return output;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -78,9 +87,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     try {
       await stopFile(path, {worker, repository, id, account});
-      console.log('STOP_CONFIG_WRITTEN: no deployment was performed');
+      console.log('STOP_CONFIG_WRITTEN: separate stopped config; no deployment was performed');
     } catch (error) {
-      console.error(['TARGET_INVALID', 'CONFIG_INVALID', 'CONFIG_MISMATCH', 'FILE_INVALID'].includes(error.message)
+      console.error(['TARGET_INVALID', 'CONFIG_INVALID', 'CONFIG_MISMATCH', 'FILE_INVALID', 'OUTPUT_CONFLICT'].includes(error.message)
         ? error.message : 'STOP_FILE_ERROR');
       process.exitCode = 1;
     }

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {readFile, writeFile, mkdtemp, rm, symlink} from 'node:fs/promises';
+import {readFile, writeFile, mkdtemp, rm, symlink, unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -129,15 +129,28 @@ test('stop command writes only validated local config and requires explicit targ
     const ok = spawnSync(process.execPath, args, {encoding: 'utf8'});
     assert.equal(ok.status, 0, ok.stderr);
     assert.match(ok.stdout, /no deployment was performed/);
-    assert.equal(JSON.parse(await readFile(path, 'utf8')).vars.LIVE_ENABLED, 'false');
+    const output = join(dir, '.local-stopped-1001.json');
+    assert.equal(JSON.parse(await readFile(output, 'utf8')).vars.LIVE_ENABLED, 'false');
+    assert.equal(await readFile(path, 'utf8'), original);
     assert.equal(await readFile(peer, 'utf8'), original);
     assert.equal(spawnSync(process.execPath, args, {encoding: 'utf8'}).status, 0);
+    await writeFile(output, 'conflicting content');
+    const conflict = spawnSync(process.execPath, args, {encoding: 'utf8'});
+    assert.equal(conflict.status, 1);
+    assert.match(conflict.stderr, /OUTPUT_CONFLICT/);
+    assert.equal(await readFile(output, 'utf8'), 'conflicting content');
+    assert.equal(await readFile(path, 'utf8'), original);
     await assert.rejects(stopFile(dir, {}), /FILE_INVALID/);
     await assert.rejects(stopFile(join(dir, 'missing'), {}), /ENOENT/);
     if (process.platform !== 'win32') {
       const link = join(dir, 'link');
       await symlink(path, link);
       await assert.rejects(stopFile(link, {}), /FILE_INVALID/);
+      await unlink(output);
+      await symlink(peer, output);
+      const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+      await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+      assert.equal(await readFile(peer, 'utf8'), original);
     }
   } finally {
     await rm(dir, {recursive: true, force: true});
