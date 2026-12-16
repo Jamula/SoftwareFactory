@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
 import {
+  DEFAULT_INTERVAL_SECONDS,
   DEFAULT_REPO,
   buildStaticBoardPagesBundle,
   fetchFactoryBoardSnapshot,
@@ -13,6 +14,6 @@ const result = buildStaticBoardPagesBundle({
   outputDir,
   repo,
   snapshot,
-  intervalSeconds: 60,
+  intervalSeconds: DEFAULT_INTERVAL_SECONDS,
 });
 process.stderr.write(`Built static SoftwareFactory Live Board at ${result.outputDir}\n`);

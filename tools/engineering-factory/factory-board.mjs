@@ -38,7 +38,7 @@ import { telemetrySummary } from "./telemetry.mjs";
 const isNodeProxy = (value) => types.isProxy(value);
 
 export const DEFAULT_REPO = "Jamula/SoftwareFactory";
-export const DEFAULT_INTERVAL_SECONDS = 20;
+export const DEFAULT_INTERVAL_SECONDS = 300;
 export const MIN_INTERVAL_SECONDS = 10;
 export const MAX_INTERVAL_SECONDS = 300;
 export const DEFAULT_TIMEOUT_MS = 5000;
@@ -9518,7 +9518,7 @@ export function buildStaticBoardPagesBundle({
   repo = DEFAULT_REPO,
   title,
   snapshot = null,
-  intervalSeconds = 60,
+  intervalSeconds = DEFAULT_INTERVAL_SECONDS,
   generatedAt = new Date().toISOString(),
   platform = process.platform,
   getEffectiveUid = process.geteuid,
