@@ -179,6 +179,8 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
     const shutdown = overrides => evaluate(request({state: stopped, action: 'shutdown', ...overrides}));
     assert.equal(evaluate(request({identity: {repositoryId: 'repo-a', owner: 'worker-b'}})).reason, 'LEASE_FENCE_REJECTED');
     assert.equal(shutdown({identity: {repositoryId: 'repo-a', owner: 'worker-b'}}).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(shutdown({leases: [{...syntheticLease(), workId: 'work-b'}]}).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(shutdown({leases: [{...syntheticLease(), expiresAt: 201}]}).reason, 'LEASE_FENCE_REJECTED');
     for (const bad of [
       [], [syntheticLease(), syntheticLease()], [syntheticLease('repo-b')],
       [syntheticLease('repo-a', 'worker-b')], [syntheticLease('repo-a', 'worker-a', 2)],
@@ -188,10 +190,16 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
     const receipt = shutdown();
     assert.equal(receipt.reason, 'STOPPED');
     assert.equal(receipt.state.activeLease, null);
-    assert.deepEqual(shutdown({state: receipt.state}), receipt);
+    const replay = shutdown({state: receipt.state});
+    assert.deepEqual(replay, receipt);
+    replay.state.lastStoppedLease.owner = 'changed';
+    assert.equal(receipt.state.lastStoppedLease.owner, 'worker-a');
     assert.equal(shutdown({state: receipt.state, now: 200}).reason, 'LEASE_FENCE_REJECTED');
     assert.equal(shutdown({state: {...receipt.state, lastGeneration: 2}}).reason, 'INVALID_STATE');
     assert.deepEqual(evaluate(request({state: stopped, action: 'stop', leases: []})).state, stopped);
+    const copiedStop = evaluate(request({state: active, action: 'stop', leases: []})).state;
+    copiedStop.activeLease.owner = 'changed';
+    assert.equal(active.activeLease.owner, 'worker-a');
     receipt.state.lastStoppedLease.owner = 'changed';
     assert.equal(stopped.activeLease.owner, 'worker-a');
     assert.equal(active.activeLease.owner, 'worker-a');
