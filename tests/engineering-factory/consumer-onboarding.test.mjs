@@ -4868,6 +4868,33 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
       legacyPin
     ));
     assert.equal(copilotRequestsNone.valid, true);
+    for (const supportedScope of [
+      'artifact-metadata',
+      'code-quality',
+      'vulnerability-alerts'
+    ]) {
+      const workflowScopeNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
+        'reusable-automode-enqueue',
+        renderCaller('reusable-automode-enqueue', {
+          workflowPermissions: [...requiredScopes, supportedScope],
+          usesPin: legacyPin,
+          factoryRef: legacyPin
+        }).replace(`  ${supportedScope}: read`, `  ${supportedScope}: none`),
+        legacyPin
+      ));
+      assert.equal(workflowScopeNone.valid, true);
+      const jobScopeNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
+        'reusable-automode-enqueue',
+        renderCaller('reusable-automode-enqueue', {
+          workflowPermissions: requiredScopes,
+          jobPermissions: [...requiredScopes, supportedScope],
+          usesPin: legacyPin,
+          factoryRef: legacyPin
+        }).replace(`      ${supportedScope}: read`, `      ${supportedScope}: none`),
+        legacyPin
+      ));
+      assert.equal(jobScopeNone.valid, true);
+    }
 
     const workflowWrite = renderCaller('reusable-automode-enqueue', {
       workflowPermissions: [...requiredScopes, 'statuses'],

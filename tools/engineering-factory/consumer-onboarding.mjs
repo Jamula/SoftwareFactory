@@ -190,8 +190,10 @@ const COMMON_REUSABLE_WORKFLOW_PERMISSIONS = Object.freeze([
 ]);
 const SUPPORTED_WORKFLOW_PERMISSION_SCOPES = new Set([
   'actions',
+  'artifact-metadata',
   'attestations',
   'checks',
+  'code-quality',
   'contents',
   'copilot-requests',
   'deployments',
@@ -203,7 +205,8 @@ const SUPPORTED_WORKFLOW_PERMISSION_SCOPES = new Set([
   'pages',
   'pull-requests',
   'security-events',
-  'statuses'
+  'statuses',
+  'vulnerability-alerts'
 ]);
 const WRITE_OR_NONE_PERMISSION_SCOPES = new Set(['copilot-requests', 'id-token']);
 const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
