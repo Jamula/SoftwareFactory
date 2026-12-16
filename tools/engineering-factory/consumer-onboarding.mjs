@@ -1232,7 +1232,10 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
     const permissionMaps = [workflowPermissionMap, jobPermissionMap]
       .filter(map => map !== null);
     if (permissionMaps.some(map =>
-      Object.values(map).some(value => !['read', 'write', 'none'].includes(value))
+      Object.entries(map).some(([scope, value]) =>
+        !['read', 'write', 'none'].includes(value) ||
+        (scope === 'id-token' && value === 'read')
+      )
     )) {
       return deny(
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',

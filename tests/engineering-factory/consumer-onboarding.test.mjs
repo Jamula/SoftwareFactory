@@ -4787,6 +4787,43 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
         'permission-value-invalid:caller'
       );
     }
+    const validIdTokenNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
+      'reusable-automode-enqueue',
+      renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: [...requiredScopes, 'statuses', 'id-token'],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace('  id-token: read', '  id-token: none'),
+      legacyPin
+    ));
+    assert.equal(validIdTokenNone.valid, true);
+    await rejectDeterministically(
+      requestFor(
+        'reusable-automode-enqueue',
+        renderCaller('reusable-automode-enqueue', {
+          workflowPermissions: [...requiredScopes, 'statuses', 'id-token'],
+          usesPin: legacyPin,
+          factoryRef: legacyPin
+        }),
+        legacyPin
+      ),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'permission-value-invalid:caller'
+    );
+    await rejectDeterministically(
+      requestFor(
+        'reusable-automode-enqueue',
+        renderCaller('reusable-automode-enqueue', {
+          workflowPermissions: requiredScopes,
+          jobPermissions: [...requiredScopes, 'statuses', 'id-token'],
+          usesPin: legacyPin,
+          factoryRef: legacyPin
+        }),
+        legacyPin
+      ),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'permission-value-invalid:caller'
+    );
 
     const workflowWrite = renderCaller('reusable-automode-enqueue', {
       workflowPermissions: [...requiredScopes, 'statuses'],
