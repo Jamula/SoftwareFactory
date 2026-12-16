@@ -114,7 +114,7 @@ const validWorkflowPath = value => {
   if (typeof value !== 'string' || value.length > 200 || !value.startsWith(prefix))
     return false;
   const filename = value.slice(prefix.length);
-  return filename.length > 0 && !/[\/\\\x00-\x1f\x7f]/.test(filename) &&
+  return filename.length > 0 && !/[\/\\\p{Cc}]/u.test(filename) &&
     /\.(?:yml|yaml)$/.test(filename);
 };
 const gitRef = value => {

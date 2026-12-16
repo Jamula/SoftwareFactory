@@ -542,7 +542,9 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   }
   for (const workflowPath of [
     '.github/workflows/build\\test.yml',
-    `.github/workflows/control\u0000name.yml`
+    `.github/workflows/control\u0000name.yml`,
+    `.github/workflows/control\u0085name.yml`,
+    `.github/workflows/control\u009fname.yml`
   ]) {
     assert.equal(verifyChiefOfStaffHostedResumeEvidence({
       ...base,
