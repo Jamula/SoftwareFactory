@@ -1,4 +1,5 @@
 import {lstat, open} from 'node:fs/promises';
+import {constants} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseDocument} from 'yaml';
@@ -6,6 +7,25 @@ import {parseDocument} from 'yaml';
 const keys = (value, expected) => value !== null && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 const fail = reason => { throw new Error(reason); };
+
+async function readRegularFile(path, reason) {
+  if (process.platform === 'win32' && !(await lstat(path)).isFile()) fail(reason);
+  let file;
+  try {
+    file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if (error.code === 'ELOOP') fail(reason);
+    throw error;
+  }
+  try {
+    const stat = await file.stat();
+    const entry = await lstat(path);
+    if (!stat.isFile() || !entry.isFile() || stat.dev !== entry.dev || stat.ino !== entry.ino) fail(reason);
+    return {text: await file.readFile('utf8'), stat};
+  } finally {
+    await file.close();
+  }
+}
 
 export function stoppedConfig(text, target) {
   let config;
@@ -46,33 +66,16 @@ export function stoppedConfig(text, target) {
 }
 
 export async function stopFile(path, target) {
-  const source = await open(path, 'r');
-  let stat, result;
-  try {
-    stat = await source.stat();
-    const entry = await lstat(path);
-    if (!stat.isFile() || !entry.isFile() || entry.isSymbolicLink() ||
-        stat.dev !== entry.dev || stat.ino !== entry.ino) fail('FILE_INVALID');
-    result = stoppedConfig(await source.readFile('utf8'), target);
-  } finally {
-    await source.close();
-  }
+  const {text, stat} = await readRegularFile(path, 'FILE_INVALID');
+  const result = stoppedConfig(text, target);
   const output = join(dirname(path), `.local-stopped-${target.id}.json`);
   let file;
   try {
     file = await open(output, 'wx', stat.mode);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    const existing = await open(output, 'r');
-    try {
-      const current = await existing.stat();
-      const entry = await lstat(output);
-      if (!current.isFile() || !entry.isFile() || entry.isSymbolicLink() ||
-          current.dev !== entry.dev || current.ino !== entry.ino ||
-          await existing.readFile('utf8') !== result) fail('OUTPUT_CONFLICT');
-    } finally {
-      await existing.close();
-    }
+    const existing = await readRegularFile(output, 'OUTPUT_CONFLICT');
+    if (existing.text !== result) fail('OUTPUT_CONFLICT');
     return output;
   }
   try { await file.writeFile(result, 'utf8'); } finally { await file.close(); }

@@ -110,6 +110,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Offline stop failed; do not deploy' }
 $stoppedConfig = Join-Path (Split-Path $config -Parent) ".local-stopped-$id.json"
 ```
 
+If the command reports `OUTPUT_CONFLICT`, a prior stopped artifact may differ after re-enabling, or an interrupted write may have left a partial artifact. Do not deploy it. With all local writers stopped, independently verify the target and inspect the exact output path without following links; if it is a link or other non-regular file, stop and investigate. For a regular file, inspect its contents as potentially incomplete and archive **only that output file** to a unique, non-existing name in an owner-controlled location, without overwriting an archive. Do not move or alter the source, another repository's files, Worker, Durable Object namespace, migration, or quota counter. Rerun the offline command and verify the newly created stopped config before any separately authorized deployment. If the artifact or target cannot be verified, stop and investigate rather than removing or replacing it.
+
 Set `$accountId` to the independently verified account ID, not a guessed or shared account. A successful offline command **does not stop a deployed Worker**. To stop the live Worker later, an authorized owner must first verify the authenticated Wrangler account, exact Worker and repository, that the local config and source represent the intended deployment, and that no `CLOUDFLARE_ACCOUNT_ID` or other environment override changes the target. Then, from the same directory and with no `--env` or name override, the single live-owner command is:
 
 ```powershell

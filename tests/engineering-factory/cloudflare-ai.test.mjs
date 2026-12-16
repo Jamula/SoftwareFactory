@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {readFile, writeFile, mkdtemp, rm, symlink, unlink} from 'node:fs/promises';
+import {readFile, writeFile, mkdtemp, mkdir, rm, rmdir, symlink, unlink, rename} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -94,14 +94,16 @@ test('offline stop validates exact target, preserves quota, and leaves the peer 
   for (const change of [
     {worker: 'sf-ai-2002'}, {repository: 'Jamula/Spellbook'}, {repository: ''},
     {repository: 'Jamula/SoftwareFactory,Jamula/Spellbook'}, {id: '2002'}, {account: 'b'.repeat(32)},
-    {account: ''}, {account: undefined}
+    {account: ''}, {account: undefined}, {id: '0'}, {id: 1001}, {repository: 1}, {extra: 'unexpected'}
   ]) assert.throws(() => stoppedConfig(JSON.stringify(config), {...target, ...change}));
+  assert.throws(() => stoppedConfig(JSON.stringify(config), null), /TARGET_INVALID/);
   for (const bad of ['', '{', '{"name":"one","name":"two"}', '[]']) {
     assert.throws(() => stoppedConfig(bad, target), /CONFIG_INVALID|CONFIG_MISMATCH/);
   }
   for (const change of [
     {account_id: undefined}, {env: {production: {}}}, {name: 'other'}, {vars: {...config.vars, REPOSITORY: ''}},
     {vars: {...config.vars, REPOSITORY: ['Jamula/SoftwareFactory', 'Jamula/Spellbook']}},
+    {compatibility_date: 'bad'}, {compatibility_date: null}, {workers_dev: false},
     {durable_objects: {bindings: []}}, {migrations: []}, {ai: {}},
     {vars: {...config.vars, LIVE_ENABLED: 'yes'}}, {main: './other.mjs'}
   ]) assert.throws(() => stoppedConfig(JSON.stringify({...config, ...change}), target), /CONFIG_MISMATCH/);
@@ -128,6 +130,17 @@ test('stop command writes only validated local config and requires explicit targ
     const wrong = spawnSync(process.execPath, [...args.slice(0, -1), 'b'.repeat(32)], {encoding: 'utf8'});
     assert.equal(wrong.status, 1);
     assert.match(wrong.stderr, /CONFIG_MISMATCH/);
+    const invalidTarget = spawnSync(process.execPath, [...args.slice(0, -1), 'bad'], {encoding: 'utf8'});
+    assert.equal(invalidTarget.status, 1);
+    assert.match(invalidTarget.stderr, /TARGET_INVALID/);
+    const missingFile = spawnSync(process.execPath, [args[0], join(dir, 'missing'), ...args.slice(2)], {encoding: 'utf8'});
+    assert.equal(missingFile.status, 1);
+    assert.match(missingFile.stderr, /STOP_FILE_ERROR/);
+    await writeFile(peer, '{');
+    const invalidConfig = spawnSync(process.execPath, [args[0], peer, ...args.slice(2)], {encoding: 'utf8'});
+    assert.equal(invalidConfig.status, 1);
+    assert.match(invalidConfig.stderr, /CONFIG_INVALID/);
+    await writeFile(peer, original);
     assert.equal(await readFile(path, 'utf8'), original);
     const ok = spawnSync(process.execPath, args, {encoding: 'utf8'});
     assert.equal(ok.status, 0, ok.stderr);
@@ -137,24 +150,81 @@ test('stop command writes only validated local config and requires explicit targ
     assert.equal(await readFile(path, 'utf8'), original);
     assert.equal(await readFile(peer, 'utf8'), original);
     assert.equal(spawnSync(process.execPath, args, {encoding: 'utf8'}).status, 0);
+    config.vars.USAGE_VERIFIED_AT = '2026-01-02T00:00:00.000Z';
+    await writeFile(path, JSON.stringify(config));
+    const changed = spawnSync(process.execPath, args, {encoding: 'utf8'});
+    assert.equal(changed.status, 1, changed.stderr);
+    assert.match(changed.stderr, /OUTPUT_CONFLICT/);
+    await rename(output, join(dir, 'prior-archive.json'));
+    const repeated = spawnSync(process.execPath, args, {encoding: 'utf8'});
+    assert.equal(repeated.status, 0, repeated.stderr);
+    assert.equal(JSON.parse(await readFile(output, 'utf8')).vars.USAGE_VERIFIED_AT, config.vars.USAGE_VERIFIED_AT);
     await writeFile(output, 'conflicting content');
     const conflict = spawnSync(process.execPath, args, {encoding: 'utf8'});
     assert.equal(conflict.status, 1);
     assert.match(conflict.stderr, /OUTPUT_CONFLICT/);
     assert.equal(await readFile(output, 'utf8'), 'conflicting content');
-    assert.equal(await readFile(path, 'utf8'), original);
+    assert.equal(await readFile(path, 'utf8'), JSON.stringify(config));
+    await rename(output, join(dir, 'partial-archive.json'));
+    const rerun = spawnSync(process.execPath, args, {encoding: 'utf8'});
+    assert.equal(rerun.status, 0, rerun.stderr);
+    assert.equal(JSON.parse(await readFile(output, 'utf8')).vars.USAGE_VERIFIED_AT, config.vars.USAGE_VERIFIED_AT);
+    assert.equal(await readFile(join(dir, 'partial-archive.json'), 'utf8'), 'conflicting content');
+    assert.equal(await readFile(peer, 'utf8'), original);
+    await writeFile(path, original);
+    await unlink(output);
+    await mkdir(output);
+    const outputDirectory = spawnSync(process.execPath, args, {encoding: 'utf8'});
+    assert.equal(outputDirectory.status, 1);
+    assert.match(outputDirectory.stderr, /OUTPUT_CONFLICT/);
+    await rmdir(output);
     await assert.rejects(stopFile(dir, {}), /FILE_INVALID/);
     await assert.rejects(stopFile(join(dir, 'missing'), {}), /ENOENT/);
     if (process.platform !== 'win32') {
       const link = join(dir, 'link');
       await symlink(path, link);
       await assert.rejects(stopFile(link, {}), /FILE_INVALID/);
-      await unlink(output);
       await symlink(peer, output);
       const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
       await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
       assert.equal(await readFile(peer, 'utf8'), original);
     }
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('stop rejects FIFOs and symlinks promptly without changing other files', {skip: process.platform === 'win32'}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-fifo-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const path = join(dir, 'config.json'), fifo = join(dir, 'fifo'), link = join(dir, 'link');
+    const output = join(dir, '.local-stopped-1001.json');
+    const original = JSON.stringify(config);
+    await writeFile(path, original);
+    const made = spawnSync('mkfifo', [fifo], {encoding: 'utf8'});
+    assert.equal(made.status, 0, made.stderr);
+    await symlink(fifo, link);
+    const script = fileURLToPath(new URL('../../tools/cloudflare-ai/stop.mjs', import.meta.url));
+    const run = source => spawnSync(process.execPath,
+      [script, source, config.name, config.vars.REPOSITORY, config.vars.REPOSITORY_ID, config.account_id],
+      {encoding: 'utf8', timeout: 5000});
+    for (const source of [fifo, link]) {
+      const result = run(source);
+      assert.equal(result.status, 1, result.error?.message);
+      assert.match(result.stderr, /FILE_INVALID/);
+    }
+    await symlink(fifo, output);
+    let result = run(path);
+    assert.equal(result.status, 1, result.error?.message);
+    assert.match(result.stderr, /OUTPUT_CONFLICT/);
+    await unlink(output);
+    assert.equal(spawnSync('mkfifo', [output], {encoding: 'utf8'}).status, 0);
+    result = run(path);
+    assert.equal(result.status, 1, result.error?.message);
+    assert.match(result.stderr, /OUTPUT_CONFLICT/);
+    assert.equal(await readFile(path, 'utf8'), original);
   } finally {
     await rm(dir, {recursive: true, force: true});
   }
