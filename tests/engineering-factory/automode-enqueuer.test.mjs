@@ -1232,7 +1232,7 @@ test('fails closed on malformed inputs, duplicate PR numbers, proxies, getters, 
 });
 
 test('verifies factory-automode-enqueue.yml privilege separation, SHA pinning, and expression safety', () => {
-  const yaml = readFileSync(workflowPath, 'utf8');
+  const yaml = readFileSync(workflowPath, 'utf8').replace(/\r\n?/g, '\n');
   assert.match(yaml, /^name: Factory automode Merge Queue gatekeeper$/m);
   assert.doesNotMatch(yaml, /pull_request_target/);
   assert.match(yaml, /workflow_run:/);
@@ -1284,7 +1284,7 @@ test('verifies factory-automode-enqueue.yml privilege separation, SHA pinning, a
 });
 
 test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scripts fail-closed with mocked gh', () => {
-  const yaml = readFileSync(workflowPath, 'utf8');
+  const yaml = readFileSync(workflowPath, 'utf8').replace(/\r\n?/g, '\n');
   const moduleMatches = [...yaml.matchAll(/node --input-type=module <<'EOF'\r?\n([\s\S]*?)\r?\n {10}EOF/g)];
   assert.equal(moduleMatches.length, 2, 'evaluate and apply-queue-actions ESM script blocks present');
   const evaluateScript = moduleMatches[0][1];
