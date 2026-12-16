@@ -199,7 +199,7 @@
     "source": {
       "sourcePath": "docs/evidence/m01-08-readiness-audit.json",
       "sourceInputPath": "dossierInput",
-      "sha256": "84b03c5e6e37ebb8659b833435df5fde3b6ebb99be479336891af1c499d0c358",
+      "sha256": "b2ed90958209e774c2b31018a96e4f5bbb1700b3de14be7821b60a38b0375adc",
       "projectionKeys": [
         "repositoryId",
         "pin",
@@ -212,7 +212,7 @@
         "cycles"
       ]
     },
-    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const b=fs.readFileSync(r.deterministicGoGateValidation.source.sourcePath); if(createHash('sha256').update(b).digest('hex')!==r.deterministicGoGateValidation.source.sha256) throw Error('SOURCE_HASH_MISMATCH'); const e=JSON.parse(b.toString()).dossierInput; const input=Object.fromEntries(r.deterministicGoGateValidation.source.projectionKeys.map(k=>[k,e[k]])); console.log(JSON.stringify(evaluate(input)))\"",
+    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const b=Buffer.from(fs.readFileSync(r.deterministicGoGateValidation.source.sourcePath,'utf8').replace(/\\r\\n?/g,'\\n')); if(createHash('sha256').update(b).digest('hex')!==r.deterministicGoGateValidation.source.sha256) throw Error('SOURCE_HASH_MISMATCH'); const e=JSON.parse(b.toString()).dossierInput; const input=Object.fromEntries(r.deterministicGoGateValidation.source.projectionKeys.map(k=>[k,e[k]])); console.log(JSON.stringify(evaluate(input)))\"",
     "result": {
       "reason": "PILOT_ENTRY_BLOCKED",
       "shadow": true,
