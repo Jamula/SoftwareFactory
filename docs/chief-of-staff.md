@@ -20,6 +20,25 @@ shadow structures with `shadow: true`, `liveDispatch: false`, and
 
 ## Named role and fresh-execution reconstruction
 
+## Merge-to-completion delivery protocol
+
+An implementation lane is not complete because it has a commit, pushed branch,
+open pull request, passing local test, or idle worker. The lane remains active
+until its scoped pull request merges through the supported Squash Merge Queue
+after exact-head checks and independent review are satisfied. The coordinator
+must continue across ordinary failures by repairing findings, rerunning the
+narrowest proving checks, refreshing a stale base, recovering an eligible queue
+entry, or routing a dependency into another non-overlapping lane.
+
+A human-only gate does not pause unrelated work. The coordinator records the
+exact irreducible approval, account, billing, protected-path, or review
+decision once and continues every independent safe lane. It must not infer or
+fabricate approval, self-approve, bypass rulesets, provision credentials, enable
+live operations, or incur paid usage to force completion. A lane may report an
+external blocker only after bounded safe alternatives are exhausted, and an
+issue cannot be represented as complete until its merge and post-merge evidence
+exist.
+
 `agents/chief-of-staff.md` defines how a fresh GitHub-hosted execution resumes
 without a personal laptop, open interactive chat, or always-on local daemon:
 
