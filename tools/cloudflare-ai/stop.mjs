@@ -1,5 +1,6 @@
-import {lstat, open} from 'node:fs/promises';
+import {link, lstat, open, unlink} from 'node:fs/promises';
 import {constants} from 'node:fs';
+import {randomUUID} from 'node:crypto';
 import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseDocument} from 'yaml';
@@ -14,7 +15,12 @@ async function readRegularFile(path, reason) {
     file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
   } catch (error) {
     if (error.code === 'ELOOP') fail(reason);
-    if (error.code !== 'ENOENT' && !(await lstat(path)).isFile()) fail(reason);
+    let entry;
+    try { entry = await lstat(path); } catch (lookupError) {
+      if (lookupError.code === 'ENOENT') throw error;
+      throw lookupError;
+    }
+    if (!entry.isFile()) fail(reason);
     throw error;
   }
   try {
@@ -69,16 +75,20 @@ export async function stopFile(path, target) {
   const {text, stat} = await readRegularFile(path, 'FILE_INVALID');
   const result = stoppedConfig(text, target);
   const output = join(dirname(path), `.local-stopped-${target.id}.json`);
-  let file;
+  const temporary = join(dirname(path), `.local-stop-tmp-${randomUUID()}.json`);
+  const file = await open(temporary, 'wx', stat.mode);
   try {
-    file = await open(output, 'wx', stat.mode);
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const existing = await readRegularFile(output, 'OUTPUT_CONFLICT');
-    if (existing.text !== result) fail('OUTPUT_CONFLICT');
-    return output;
+    try { await file.writeFile(result, 'utf8'); } finally { await file.close(); }
+    try {
+      await link(temporary, output);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const existing = await readRegularFile(output, 'OUTPUT_CONFLICT');
+      if (existing.text !== result) fail('OUTPUT_CONFLICT');
+    }
+  } finally {
+    await unlink(temporary);
   }
-  try { await file.writeFile(result, 'utf8'); } finally { await file.close(); }
   return output;
 }
 

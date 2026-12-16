@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {readFile, writeFile, mkdtemp, mkdir, rm, rmdir, symlink, unlink, rename, chmod, lstat} from 'node:fs/promises';
+import {readFile, writeFile, mkdtemp, mkdir, rm, rmdir, symlink, unlink, rename, chmod, lstat, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -294,6 +294,39 @@ test('stop rejects a symlink substituted while opening source or existing output
   }
 });
 
+test('stop distinguishes dangling links from missing paths after an ENOENT open', {skip: process.platform === 'win32'}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-dangling-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json'), link = join(dir, 'link'), missing = join(dir, 'missing');
+    const output = join(dir, '.local-stopped-1001.json');
+    const original = JSON.stringify(config);
+    await writeFile(path, original);
+    await symlink(missing, link);
+    await symlink(missing, output);
+    const open = fs.promises.open;
+    const absentError = Object.assign(new Error('open failed'), {code: 'ENOENT'});
+    t.mock.method(fs.promises, 'open', async (name, flags, ...args) => {
+      if ([link, output, missing].includes(name) && typeof flags === 'number') throw absentError;
+      return open(name, flags, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(stopFile(link, target), /FILE_INVALID/);
+      await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+      await assert.rejects(stopFile(missing, target), error => error === absentError);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(await readFile(path, 'utf8'), original);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
 test('stop rejects non-regular source and existing output', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sf-stop-preflight-'));
   try {
@@ -351,6 +384,44 @@ test('stop rejects paths replaced after opening without reading the replacement'
   }
 });
 
+test('stop cleans up temporary output when writing or publishing fails', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-write-failure-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json'), original = JSON.stringify(config);
+    await writeFile(path, original);
+    const open = fs.promises.open;
+    const writeError = Object.assign(new Error('write failed'), {code: 'EIO'});
+    t.mock.method(fs.promises, 'open', async (name, flags, ...args) => {
+      const file = await open(name, flags, ...args);
+      return flags === 'wx' ? {writeFile: async () => { throw writeError; }, close: () => file.close()} : file;
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(stopFile(path, target), error => error === writeError);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await readdir(dir), ['config.json']);
+    const linkError = Object.assign(new Error('hard links unsupported'), {code: 'ENOTSUP'});
+    t.mock.method(fs.promises, 'link', async () => { throw linkError; });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(stopFile(path, target), error => error === linkError);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await readdir(dir), ['config.json']);
+    assert.equal(await readFile(path, 'utf8'), original);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
 test('Windows rejects junctions and file symlinks without following them', {skip: process.platform !== 'win32'}, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sf-stop-windows-link-'));
   try {
@@ -365,6 +436,14 @@ test('Windows rejects junctions and file symlinks without following them', {skip
     await unlink(link);
     await symlink(dir, output, 'junction');
     await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+    await unlink(output);
+    await symlink(join(dir, 'absent'), link, 'junction');
+    await assert.rejects(stopFile(link, target), /FILE_INVALID/);
+    await unlink(link);
+    await symlink(join(dir, 'absent'), output, 'junction');
+    await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+    await assert.rejects(lstat(join(dir, 'absent')), {code: 'ENOENT'});
+    assert.ok((await lstat(output)).isSymbolicLink());
     await unlink(output);
     await t.test('file symlinks', async t => {
       try {
