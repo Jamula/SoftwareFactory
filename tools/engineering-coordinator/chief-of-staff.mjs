@@ -161,6 +161,9 @@ const reference = value => kinds.has(value.kind) && positive(value.id) &&
   sources.has(value.source) && positive(value.sourceId) && sha(value.digest, 64);
 const key = value => `${value.kind}:${value.id}`;
 const fresh = (at, now, maxAge) => time(at) && at <= now && now - at <= maxAge;
+const withinUpperTimeBound = (at, bound) => bound % 1000 === 0
+  ? Math.floor(at / 1000) <= bound / 1000
+  : at <= bound;
 const denied = reason => Object.freeze({shadow: true, accepted: false, reason,
   liveDispatch: false, liveMerge: false});
 const decisionRequest = (code, repositoryId, subjectId, headSha, actionRequired) => Object.freeze({
@@ -530,10 +533,9 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
 
   if (!shape(input.record.handoff, durableHandoffKeys) || !time(input.record.handoff.createdAtMs))
     return fail('INVALID_HOSTED_RECORD');
-  const handoffSecond = Math.floor(input.record.handoff.createdAtMs / 1000);
-  if (handoffSecond < Math.floor(input.writeRun.startedAtMs / 1000) ||
-      handoffSecond > Math.floor(input.writeRun.completedAtMs / 1000) ||
-      handoffSecond > Math.floor(input.record.committedAtMs / 1000) ||
+  if (input.record.handoff.createdAtMs < input.writeRun.startedAtMs ||
+      !withinUpperTimeBound(input.record.handoff.createdAtMs, input.writeRun.completedAtMs) ||
+      !withinUpperTimeBound(input.record.handoff.createdAtMs, input.record.committedAtMs) ||
       input.record.handoff.createdAtMs >= input.resumeRun.startedAtMs)
     return fail('HOSTED_HANDOFF_OUT_OF_ORDER');
   const writerError = validateWriter(input.record.handoff.writer);

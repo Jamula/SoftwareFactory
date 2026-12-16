@@ -641,6 +641,20 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   };
   assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdBeforeWriteRun).reason,
     'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdAfterMillisecondStart = {
+    ...secondBoundary,
+    writeRun: {...secondBoundary.writeRun, startedAtMs: 930500},
+    record: {
+      ...secondBoundary.record,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 930100,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterMillisecondStart).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
   const createdAfterCommit = {
     ...secondBoundary,
     record: {
@@ -654,6 +668,36 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
     }
   };
   assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterCommit).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdAfterMillisecondCommit = {
+    ...secondBoundary,
+    writeRun: {...secondBoundary.writeRun, completedAtMs: 955500},
+    record: {
+      ...secondBoundary.record,
+      committedAtMs: 955100,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 955200,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterMillisecondCommit).reason,
+    'HOSTED_HANDOFF_OUT_OF_ORDER');
+  const createdAfterMillisecondCompletion = {
+    ...secondBoundary,
+    writeRun: {...secondBoundary.writeRun, completedAtMs: 955500},
+    record: {
+      ...secondBoundary.record,
+      committedAtMs: 955400,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 955900,
+        maxAgeMs: 100000
+      }).handoff
+    }
+  };
+  assert.equal(verifyChiefOfStaffHostedResumeEvidence(createdAfterMillisecondCompletion).reason,
     'HOSTED_HANDOFF_OUT_OF_ORDER');
   const createdDuringResume = {
     ...secondBoundary,
