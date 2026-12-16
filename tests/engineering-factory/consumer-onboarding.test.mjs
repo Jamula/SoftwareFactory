@@ -4824,6 +4824,50 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
       'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
       'permission-value-invalid:caller'
     );
+    for (const invalidScope of ['statusez', 'copilot-requests']) {
+      const invalidScopeWorkflow = renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: [...requiredScopes, invalidScope],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace(
+        `  ${invalidScope}: read`,
+        invalidScope === 'statusez'
+          ? '  statusez: none'
+          : '  copilot-requests: read'
+      );
+      await rejectDeterministically(
+        requestFor('reusable-automode-enqueue', invalidScopeWorkflow, legacyPin),
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        'permission-value-invalid:caller'
+      );
+      const invalidScopeJob = renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: requiredScopes,
+        jobPermissions: [...requiredScopes, invalidScope],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace(
+        `      ${invalidScope}: read`,
+        invalidScope === 'statusez'
+          ? '      statusez: none'
+          : '      copilot-requests: read'
+      );
+      await rejectDeterministically(
+        requestFor('reusable-automode-enqueue', invalidScopeJob, legacyPin),
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        'permission-value-invalid:caller'
+      );
+    }
+    const copilotRequestsNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
+      'reusable-automode-enqueue',
+      renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: [...requiredScopes, 'copilot-requests'],
+        jobPermissions: requiredScopes,
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace('  copilot-requests: read', '  copilot-requests: none'),
+      legacyPin
+    ));
+    assert.equal(copilotRequestsNone.valid, true);
 
     const workflowWrite = renderCaller('reusable-automode-enqueue', {
       workflowPermissions: [...requiredScopes, 'statuses'],

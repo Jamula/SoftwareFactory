@@ -188,6 +188,24 @@ const COMMON_REUSABLE_WORKFLOW_PERMISSIONS = Object.freeze([
   'checks',
   'actions'
 ]);
+const SUPPORTED_WORKFLOW_PERMISSION_SCOPES = new Set([
+  'actions',
+  'attestations',
+  'checks',
+  'contents',
+  'copilot-requests',
+  'deployments',
+  'discussions',
+  'id-token',
+  'issues',
+  'models',
+  'packages',
+  'pages',
+  'pull-requests',
+  'security-events',
+  'statuses'
+]);
+const WRITE_OR_NONE_PERMISSION_SCOPES = new Set(['copilot-requests', 'id-token']);
 const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
   Object.assign(Object.create(null), {
     'reusable-automode-enqueue': Object.freeze([...COMMON_REUSABLE_WORKFLOW_PERMISSIONS, 'statuses']),
@@ -1233,8 +1251,9 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
       .filter(map => map !== null);
     if (permissionMaps.some(map =>
       Object.entries(map).some(([scope, value]) =>
+        !SUPPORTED_WORKFLOW_PERMISSION_SCOPES.has(scope) ||
         !['read', 'write', 'none'].includes(value) ||
-        (scope === 'id-token' && value === 'read')
+        (WRITE_OR_NONE_PERMISSION_SCOPES.has(scope) && value === 'read')
       )
     )) {
       return deny(
