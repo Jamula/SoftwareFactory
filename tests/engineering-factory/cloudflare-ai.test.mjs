@@ -76,6 +76,7 @@ test('offline stop validates exact target, preserves quota, and leaves the peer 
   config.vars.LIVE_ENABLED = 'true';
   const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
   const stopped = stoppedConfig(JSON.stringify(config), target);
+  assert.equal(stoppedConfig(`\uFEFF${JSON.stringify(config)}`, target), stopped);
   assert.equal(stoppedConfig(stopped, target), stopped);
   const a = instance(), b = instance('Jamula/Spellbook', '2002', secret('b'));
   await check(request(a.env), a.env, 200, 'OK');

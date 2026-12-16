@@ -11,6 +11,7 @@ const fail = reason => { throw new Error(reason); };
 export function stoppedConfig(text, target) {
   let config;
   try {
+    if (text.startsWith('\uFEFF')) text = text.slice(1);
     config = JSON.parse(text);
     if (parseDocument(text, {uniqueKeys: true}).errors.length) fail('CONFIG_INVALID');
   } catch {
