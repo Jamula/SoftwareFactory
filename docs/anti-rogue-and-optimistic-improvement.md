@@ -243,7 +243,15 @@ default-branch consent.
   `acceptedVerified` (`verified-autonomous-outcome`), `quarantinedSynthetic`
   (`synthetic-fixture`), and `quarantinedHistoricalProxy` (`historical-github-proxy`, aligned
   with `#195` `reusable-kpi-telemetry.yml`), while malformed, unconsented, revoked, stale, or
-  caller-asserted authentication fields land in `quarantinedRejected`.
+  caller-asserted authentication fields land in `quarantinedRejected`. The workflow now
+  runs its locally constructed sharing receipt through this same offline verifier before
+  upload. A producer-contract success means exactly one `historical-github-proxy` record in
+  `quarantinedHistoricalProxy`, no accepted live outcome, and no rejected/synthetic record;
+  otherwise `TELEMETRY_RECEIPT_CONTRACT_INVALID` stops artifact emission. This is schema
+  and category alignment only: `provenanceAuthentication.status` remains
+  `NOT_AUTHENTICATED` and `liveExport` remains `false`. The workflow emits
+  `outcome: "unknown"` for this historical proxy, so it does not claim an unconsented
+  or authenticated gate success when a valid consumer selects only a subset of categories.
 - **Billing attribution & unknown preservation (`BILLING_ATTRIBUTION_SCOPES`):**
   Caller-declared reusable-`workflow_call` Actions compute and artifact storage may carry
   `repository` attribution (billed to the caller repository's owning account, never
@@ -261,6 +269,11 @@ default-branch consent.
   billing summaries are never summed across independent repositories or accounts. Other
   absent or partially measured coverage, gate, stage-duration, rework, or SLO inputs remain
   `null`/`unknown` and cannot support an "all SLOs within target" conclusion.
+  Batch boundaries are also fail-closed and non-partial: `64` trusted workflow pins,
+  `64` registered consumers, and `2,000` receipts are the deterministic caps exported as
+  `CONSUMER_TELEMETRY_INPUT_LIMITS`. Overflow returns
+  `TRUSTED_WORKFLOW_LIMIT_EXCEEDED`, `CONSUMER_REGISTRY_LIMIT_EXCEEDED`, or
+  `RECEIPT_BATCH_LIMIT_EXCEEDED`, respectively, with every aggregate array empty.
 - **Cumulative advisory factory learning (`aggregateCrossConsumerFactoryLearning`):**
   Summarizes each consented repository independently before checking recurring bottlenecks across
   peers, counts only explicit `stage === "acceptance"`, `outcome === "eligible"`, and
@@ -368,4 +381,24 @@ therefore always emits the explicit unauthenticated status above.
      per-repository AI-credit / multi-repo Cloud Sandbox columns. Per-repository AI-credit
      totals stay `null` unless backed by an authoritative per-task meter receipt; no paid
      hosting, external service, or estimated-spend exception is permitted.
+
+### 5.2 Exact operational acceptance prerequisites and current disposition
+
+No item below is authorized by the offline implementation. Each row requires separate,
+durable owner evidence; completion of one row cannot imply approval for another.
+
+| Prerequisite | Owner evidence required before activation | Current disposition |
+|---|---|---|
+| Least-privilege read-only GitHub App | Separate SoftwareFactory owner approval; protected registration record; consumer-side installation approvals; exact `contents: read`, `actions: read`, and `metadata: read` scopes; `sharedAdminToken: false`; zero committed secrets | **Blocked — no approval or App registration evidence** |
+| Protected pull-only ingestion workflow | Separate owner approval for a `.github/workflows/` change, GitHub-hosted execution, and the exact immutable action/workflow pins; repository/run/artifact provenance authentication and least-privilege write-free permissions verified at exact head | **Blocked — not provisioned or enabled** |
+| Consumer consent cohort | At least two repository owners separately commit `telemetryLearning.enabled: true` on their trusted default branches, with reviewed categories, coverage floors, and `1..90`-day retention; one-commit disable/removal is verified before each pull | **Blocked — zero live consumer consents recorded for #205 acceptance** |
+| Acceptance cohort evidence | At least five artifacts independently authenticated as `verified-autonomous-outcome`, stage `acceptance`, outcome `eligible`, reason `NONE`, from at least two consented repositories; authenticated provenance, exact head, and review/gate receipts required | **Blocked — offline/synthetic/historical-proxy evidence is quarantined and cannot count** |
+| Hosting, retention, privacy, and budget | Supported GitHub-hosted runner only; artifact retention within consent; bounded metadata-only payloads; overflow rejection; no source/title/path/body/actor/URL/secret material; `$0.00` unapproved spend and pooled billing `null` | **Offline design/evaluator evidence present; live evidence blocked** |
+
+Revocation is operationally successful only when the next pull re-reads the current
+default-branch policy and excludes that consumer before artifact access. Aggregation must
+fail closed on a partial batch, unauthenticated provenance, unknown retention/consent state,
+or missing cohort evidence. A laptop, open chat, always-on local process, external collector,
+provider call, consumer write token, shared admin token, or paid service is not a permitted
+substitute for any blocked prerequisite.
 

@@ -192,6 +192,7 @@ jobs:
             parseRepositoryGatePolicyJson
           } from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
           import {buildAiCreditAndAutonomyScorecard} from './softwarefactory/tools/engineering-factory/ai-credit-scorecard.mjs';
+          import {verifyAndQuarantineConsumerReceipts} from './softwarefactory/tools/engineering-factory/optimistic-improver.mjs';
           import {decomposeCandidateLatency} from './softwarefactory/tools/engineering-factory/stage-latency.mjs';
           import {createExecutionReceipt} from './softwarefactory/tools/engineering-factory/telemetry.mjs';
 
@@ -461,7 +462,7 @@ jobs:
             receiptId,
             observedMs: nowMs,
             stage: 'reconcile',
-            outcome: 'eligible',
+            outcome: 'unknown',
             reason: 'NONE',
             correlation: {traceId, spanId}
           });
@@ -532,6 +533,34 @@ jobs:
                 learningLoopConsentStatus: policy.telemetryLearningConsentStatus,
                 learningLoopShared: false
               };
+
+          if (learningConsentGranted) {
+            const contractVerification = verifyAndQuarantineConsumerReceipts({
+              nowMs,
+              maxAgeMs: policy.telemetryLearning.retentionDays * 86_400_000,
+              trustedWorkflowShas: [factoryRef],
+              consumers: [{
+                repositoryId: policy.repositoryId,
+                repositorySlug: policy.repository,
+                defaultBranch: policy.baseBranch,
+                policyCommitSha: defaultBranchOid,
+                policySource: 'trusted-default-branch',
+                requiredCoverage: {
+                  minLinePct: policy.coveragePolicy.minLinePercent,
+                  minBranchPct: policy.coveragePolicy.minBranchPercent
+                },
+                telemetryLearning: policy.telemetryLearning
+              }],
+              receipts: [consumerLearningReceipt]
+            });
+            if (!contractVerification.valid ||
+                contractVerification.acceptedVerified.length !== 0 ||
+                contractVerification.quarantinedSynthetic.length !== 0 ||
+                contractVerification.quarantinedHistoricalProxy.length !== 1 ||
+                contractVerification.quarantinedRejected.length !== 0) {
+              throw new Error(`TELEMETRY_RECEIPT_CONTRACT_INVALID:${contractVerification.reason}`);
+            }
+          }
 
           writeFileSync(receiptPath, `${JSON.stringify(consumerLearningReceipt, null, 2)}\n`, 'utf8');
           appendFileSync(
