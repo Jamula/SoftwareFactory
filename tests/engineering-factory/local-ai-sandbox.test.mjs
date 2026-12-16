@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {parse} from 'yaml';
+import {evaluateSyntheticWorkerControl as evaluate} from '../../.devcontainer/synthetic-worker-control.mjs';
 
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const dev = JSON.parse(read('.devcontainer/devcontainer.json'));
@@ -124,7 +125,9 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
   assert.deepEqual(contract, {
     schemaVersion: 1,
     mode: 'disabled', liveWrites: false, dispatch: false, merge: false,
-    repositoryAllowlist: [], maxConcurrentTasks: 1,
+    repositoryAllowlist: [],
+    syntheticControl: {enabled: false, repositoryStop: true, leaseFencedShutdown: true, authoritative: false},
+    maxConcurrentTasks: 1,
     modelEndpoint: 'http://127.0.0.1:11434', model: 'qwen2.5-coder:1.5b',
     cloudFallback: false, maxIncrementalSpendUsd: 0,
     unknownCapacity: 'deny', unknownBudget: 'deny',
@@ -147,6 +150,67 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
       oci: 'human-bootstrap-then-authorized-supervisor',
       alwaysOn: 'requires-separately-reviewed-supervisor'
     }
+  });
+
+  const initialState = repositoryId => ({
+    repositoryId, stopped: false, lastGeneration: 0, activeLease: null, lastStoppedLease: null
+  });
+  const syntheticLease = (repositoryId = 'repo-a', owner = 'worker-a', generation = 1) =>
+    ({repositoryId, owner, workId: 'work-a', generation, expiresAt: 200});
+  const request = (overrides = {}) => ({
+    enabled: true, allowlist: ['repo-a', 'repo-b'], identity: {repositoryId: 'repo-a', owner: 'worker-a'},
+    state: initialState('repo-a'), action: 'admit', leases: [syntheticLease()], now: 100, ...overrides
+  });
+
+  test('synthetic admission is default disabled, repository scoped, and blocked by a stop', () => {
+    assert.equal(evaluate(request({enabled: false})).reason, 'DISABLED');
+    assert.equal(evaluate(request({allowlist: []})).reason, 'REPOSITORY_NOT_ALLOWED');
+    assert.equal(evaluate(request({allowlist: ['repo-a', 'repo-a']})).reason, 'MALFORMED_INPUT');
+    const stop = evaluate(request({action: 'stop', leases: []}));
+    assert.equal(stop.reason, 'STOP_REQUESTED');
+    assert.equal(evaluate(request({state: stop.state})).reason, 'REPOSITORY_STOPPED');
+  });
+
+  test('stop fences active work by repository, owner, generation and expiry and is idempotent', () => {
+    const active = evaluate(request()).state;
+    const stopped = evaluate(request({state: active, action: 'stop', leases: []})).state;
+    const shutdown = overrides => evaluate(request({state: stopped, action: 'shutdown', ...overrides}));
+    for (const bad of [
+      [], [syntheticLease(), syntheticLease()], [syntheticLease('repo-b')],
+      [syntheticLease('repo-a', 'worker-b')], [syntheticLease('repo-a', 'worker-a', 2)],
+      [{...syntheticLease(), expiresAt: 100}], [{}]
+    ]) assert.equal(shutdown({leases: bad}).ok, false);
+    assert.equal(shutdown({identity: {repositoryId: 'repo-b', owner: 'worker-a'}}).reason, 'INVALID_STATE');
+    const receipt = shutdown();
+    assert.equal(receipt.reason, 'STOPPED');
+    assert.equal(receipt.state.activeLease, null);
+    assert.deepEqual(shutdown({state: receipt.state}), receipt);
+    assert.deepEqual(evaluate(request({state: stopped, action: 'stop', leases: []})).state, stopped);
+    receipt.state.lastStoppedLease.owner = 'changed';
+    assert.equal(stopped.activeLease.owner, 'worker-a');
+    assert.equal(active.activeLease.owner, 'worker-a');
+  });
+
+  test('synthetic peers remain isolated and stale generations cannot be readmitted', () => {
+    const peer = request({identity: {repositoryId: 'repo-b', owner: 'worker-b'},
+      state: initialState('repo-b'), leases: [syntheticLease('repo-b', 'worker-b')]});
+    const peerActive = evaluate(peer);
+    const stopA = evaluate(request({action: 'stop', leases: []}));
+    assert.equal(stopA.state.stopped, true);
+    assert.equal(peerActive.reason, 'ADMITTED');
+    assert.equal(peerActive.state.stopped, false);
+    assert.equal(evaluate(request({state: {...initialState('repo-a'), lastGeneration: 1}})).reason, 'LEASE_FENCE_REJECTED');
+  });
+
+  test('malformed snapshots, proxies, getters and inconsistent leases fail closed', () => {
+    const getter = Object.defineProperty({}, 'repositoryId', {enumerable: true, get() { throw Error('invoked'); }});
+    for (const bad of [
+      request({identity: getter}), request({state: new Proxy({}, {})}),
+      request({leases: new Proxy([], {})}), request({leases: [new Proxy({}, {})]}),
+      request({state: {...initialState('repo-a'), activeLease: syntheticLease('repo-b')}}),
+      request({state: {...initialState('repo-a'), lastGeneration: 2, activeLease: syntheticLease()}}),
+      request({action: 'shutdown'}), request({action: 'stop', leases: [syntheticLease()]})
+    ]) assert.equal(evaluate(bad).ok, false);
   });
 });
 
