@@ -3066,8 +3066,9 @@ export function verifyDocDiagramsAndMarkdown({ repoRoot = DEFAULT_REPO_ROOT } = 
     if (!existsSync(absPath)) {
       return { valid: false, reason: `MISSING_DIAGRAM_FILE:${item.relPath}` };
     }
-    const diskSvg = readFileSync(absPath, 'utf8');
-    if (diskSvg !== item.svg) {
+    const diskSvg = readFileSync(absPath, 'utf8').replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    const generatedSvg = item.svg.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    if (diskSvg !== generatedSvg) {
       return { valid: false, reason: `STALE_DIAGRAM_FILE:${item.relPath}` };
     }
   }

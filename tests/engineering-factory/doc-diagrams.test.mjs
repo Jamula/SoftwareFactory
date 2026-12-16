@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { parse as parseYaml } from 'yaml';
 import {
   DOC_DIAGRAM_SPECS,
   MIN_EFFECTIVE_MOBILE_CSS_PX,
@@ -254,6 +255,13 @@ test('verifyDocDiagramsAndMarkdown fails closed on all Mermaid fence variants (l
     writeFileSync(join(tempRoot, 'docs/guide.md'), '# Guide\n', 'utf8');
     assert.equal(verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).valid, true);
 
+    writeFileSync(
+      join(tempRoot, generated[0].relPath),
+      generated[0].svg.replaceAll('\n', '\r\n'),
+      'utf8'
+    );
+    assert.equal(verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).valid, true);
+
     writeFileSync(join(tempRoot, generated[0].relPath), `${generated[0].svg}<!-- drift -->`, 'utf8');
     assert.equal(
       verifyDocDiagramsAndMarkdown({ repoRoot: tempRoot }).reason,
@@ -270,31 +278,88 @@ test('front-door guides match the solo-maintainer governance and merged receipt 
   const docsIndex = readRepoFile('docs/readme.md');
   const onboarding = readRepoFile('docs/onboarding.md');
   const kpi = readRepoFile('docs/kpi-metrics.md');
+  const workflowSource = readRepoFile('.github/workflows/reusable-kpi-telemetry.yml');
+  const workflow = parseYaml(workflowSource);
+  const frontDoorState = JSON.parse(readRepoFile('docs/evidence/m01-13-front-door-state.json'));
 
   assert.match(readme, /Decentralized onboarding guide/);
   assert.match(readme, /KPI & telemetry specification/);
   assert.match(docsIndex, /Decentralized onboarding/);
   assert.match(docsIndex, /KPI & telemetry spec/);
 
+  assert.match(onboarding, new RegExp(frontDoorState.defaultBranch.headSha));
   assert.match(onboarding, /required_approving_review_count: 0/);
   assert.match(onboarding, /no second maintainer exists/);
   assert.match(onboarding, /exact-head Copilot summary/);
   assert.match(onboarding, /owner-attested\/manual, not autonomous/);
   assert.match(onboarding, /54c0273a15823fe80ce9b5037cc898e5d0977059/);
   assert.match(onboarding, /fe21aeaad7f079512328e27e384b4509033da2a9/);
+  assert.match(onboarding, /can optionally update a branch and enqueue an eligible pull request/);
+  assert.match(onboarding, /has no dequeue path/);
+  assert.match(readme, /FACTORY_AUTOMODE_ENABLED=true/);
+  assert.doesNotMatch(readme, /FACTORY_AUTOMODE_ENABLED=false/);
+  assert.match(readme, /chat shell is shipped disabled-by-default/);
+
+  const workflowInputs = workflow.on.workflow_call.inputs;
+  const workflowOutputs = workflow.on.workflow_call.outputs;
+  assert.deepEqual(Object.keys(workflowInputs), [
+    'factory_ref',
+    'policy_path',
+    'enabled',
+    'window_days',
+    'share_with_software_factory',
+    'milestone_bucket',
+    'artifact_name'
+  ]);
+  assert.deepEqual(Object.keys(workflowOutputs), [
+    'status',
+    'merged_pr_count',
+    'pr_cycle_p50_ms',
+    'learning_loop_shared'
+  ]);
+  for (const field of [...Object.keys(workflowInputs), ...Object.keys(workflowOutputs)]) {
+    assert.match(kpi, new RegExp(`\\b${field}\\b`), `missing documented workflow field ${field}`);
+  }
 
   for (const field of [
+    'schemaVersion',
+    'shadow',
+    'readOnly',
+    'liveMutation',
+    'localArtifactOnly',
+    'externalExportPerformed',
+    'status',
+    'repositoryId',
+    'windowDays',
+    'billingAccountingStatus',
+    'incrementalBilledUsdCents',
+    'learningLoopConsentStatus',
+    'learningLoopShared',
     'policyCommitSha',
+    'stageLatencySampleCount',
+    'historicalProxySummary',
+    'receiptId',
+    'evidenceClass',
+    'milestoneBucket',
+    'observedAtMs',
     'consentBinding',
     'provenance',
-    'executionReceipt',
     'billingAttribution',
-    'historicalProxySummary',
-    'learning_loop_shared'
+    'executionReceipt',
+    'gateSummary'
   ]) {
+    assert.match(workflowSource, new RegExp(`\\b${field}\\b\\s*[:,]`), `missing workflow receipt field ${field}`);
     assert.match(kpi, new RegExp(`\\b${field}\\b`), `missing documented receipt field ${field}`);
   }
   assert.match(kpi, /status: "DISABLED_BY_POLICY".*not measured/s);
   assert.match(kpi, /implementation and deterministic-test evidence/);
-  assert.match(kpi, /neither provides live autonomy or hosted receipt evidence/);
+  assert.match(kpi, /None provides live autonomy, an owner-authorized target walkthrough, or a hosted caller-local receipt/);
+  assert.match(kpi, /LIVE_HOSTED_CONSUMER_RECEIPT_REQUIRED/);
+
+  assert.equal(frontDoorState.status, 'OPEN_BLOCKED_ON_OWNER_EVIDENCE');
+  assert.equal(frontDoorState.accepted, false);
+  assert.deepEqual(
+    frontDoorState.liveEvidenceBlockers.map(({ reason }) => reason),
+    ['OWNER_AUTHORIZATION_REQUIRED', 'LIVE_HOSTED_CONSUMER_RECEIPT_REQUIRED']
+  );
 });

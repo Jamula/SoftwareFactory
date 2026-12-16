@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "issue": 196,
+  "repository": "Jamula/SoftwareFactory",
+  "repositoryId": 1471342715,
+  "observedAt": "2026-12-16T00:31:09Z",
+  "status": "OPEN_BLOCKED_ON_OWNER_EVIDENCE",
+  "accepted": false,
+  "safeDocumentationReconciled": true,
+  "defaultBranch": {
+    "name": "main",
+    "headSha": "15196c3a8f44df36cba9c297d2d1de848a831eb8",
+    "headPullRequest": 276,
+    "providerObserved": true
+  },
+  "repositoryRuleset": {
+    "id": 28054442,
+    "name": "Default-Branch-Ruleset",
+    "enforcement": "active",
+    "providerObserved": true,
+    "bypassActors": [],
+    "pullRequest": {
+      "allowedMergeMethods": [
+        "squash"
+      ],
+      "requiredApprovingReviewCount": 0,
+      "requireLastPushApproval": false,
+      "requiredReviewThreadResolution": true,
+      "dismissStaleReviewsOnPush": true,
+      "requireCodeOwnerReview": false
+    },
+    "requiredStatusChecks": [
+      {
+        "context": "build-test",
+        "integrationId": 15368
+      },
+      {
+        "context": "upload-coverage-javascript",
+        "integrationId": 15368
+      },
+      {
+        "context": "windows-aspire-runtime",
+        "integrationId": 15368
+      }
+    ],
+    "strictRequiredStatusChecksPolicy": true,
+    "codeCoverage": {
+      "minimumCoverage": 98,
+      "maxCoverageDrop": 0
+    },
+    "copilotCodeReview": {
+      "reviewOnPush": false,
+      "reviewDraftPullRequests": false
+    },
+    "mergeQueue": {
+      "groupingStrategy": "ALLGREEN",
+      "mergeMethod": "SQUASH",
+      "minEntriesToMerge": 1,
+      "minEntriesToMergeWaitMinutes": 5,
+      "maxEntriesToBuild": 5,
+      "maxEntriesToMerge": 5,
+      "checkResponseTimeoutMinutes": 60
+    }
+  },
+  "repositoryVariables": {
+    "FACTORY_GHAW_ENABLED": "true",
+    "FACTORY_AUTOMODE_ENABLED": "true",
+    "automodeApplyActions": [
+      "optional-branch-update",
+      "enqueue-pull-request"
+    ],
+    "automodeDequeueImplemented": false,
+    "providerObserved": true,
+    "activationProof": false
+  },
+  "m01Readiness": {
+    "originalFoundationIssuesClosed": true,
+    "accepted": false,
+    "m01ExitEvidenceReady": false,
+    "deliveredLiveUnattendedCycles": 0,
+    "requiredLiveUnattendedCycles": 3,
+    "reason": "THREE_ACCEPTED_UNATTENDED_CYCLES_NOT_RECORDED"
+  },
+  "mergedEvidence": [
+    {
+      "pullRequest": 225,
+      "mergeCommit": "54c0273a15823fe80ce9b5037cc898e5d0977059",
+      "proves": "policy-driven Automode implementation and deterministic tests",
+      "doesNotProve": "consumer autonomy, live dispatch, or protected control-plane authorization"
+    },
+    {
+      "pullRequest": 226,
+      "mergeCommit": "fe21aeaad7f079512328e27e384b4509033da2a9",
+      "proves": "disabled-at-rest caller generation, local MCP configuration, and expired-lease contracts",
+      "doesNotProve": "a real target walkthrough or hosted KPI receipt"
+    },
+    {
+      "pullRequest": 270,
+      "mergeCommit": "f87b3ce617be7d56cff7d3d7feeb749f222ace33",
+      "proves": "front-door governance and receipt-contract reconciliation",
+      "doesNotProve": "live operator evidence"
+    },
+    {
+      "pullRequest": 272,
+      "mergeCommit": "237e8b1d84b96b5a82675214c587475ab23c8811",
+      "proves": "owner-authorized Stage 0/1 collector evidence contracts",
+      "doesNotProve": "a real authorized target run"
+    },
+    {
+      "pullRequest": 273,
+      "mergeCommit": "a7f2fa1b11012972231a6ccd036a43456e3fb559",
+      "proves": "offline loopback MCP client and owner-gate behavior",
+      "doesNotProve": "external hosting or live provider calls"
+    },
+    {
+      "pullRequest": 274,
+      "mergeCommit": "8f89ebd89b90d34d3745d58b29436214efa5a8de",
+      "proves": "offline consumer receipt quarantine hardening",
+      "doesNotProve": "live cross-repository transport"
+    },
+    {
+      "pullRequest": 275,
+      "mergeCommit": "15af37443a50d2d951cd52b7cabd50d90bbd95a8",
+      "proves": "Board receipt provenance continuity",
+      "doesNotProve": "a hosted caller-local KPI artifact"
+    },
+    {
+      "pullRequest": 276,
+      "mergeCommit": "15196c3a8f44df36cba9c297d2d1de848a831eb8",
+      "proves": "disabled-by-default local Canvas chat Phase 1",
+      "doesNotProve": "Pages/provider activation, persistence, or write capability"
+    }
+  ],
+  "liveEvidenceBlockers": [
+    {
+      "criterion": "real target-repository walkthrough",
+      "performed": false,
+      "ownerAuthorizationVerified": false,
+      "reason": "OWNER_AUTHORIZATION_REQUIRED",
+      "consumerMutationCount": null
+    },
+    {
+      "criterion": "hosted caller-local KPI receipt",
+      "performed": false,
+      "ownerAuthorizationVerified": false,
+      "reason": "LIVE_HOSTED_CONSUMER_RECEIPT_REQUIRED",
+      "artifactObserved": false
+    }
+  ],
+  "diagramValidation": {
+    "performed": true,
+    "reason": "DOC_DIAGRAMS_VERIFIED",
+    "diagramCount": 32,
+    "markdownFilesChecked": 57,
+    "docTests": {
+      "passed": 4,
+      "total": 4
+    },
+    "commands": [
+      "node scripts/render-doc-diagrams.mjs --check",
+      "node --test tests/engineering-factory/doc-diagrams.test.mjs"
+    ]
+  },
+  "nonClaims": [
+    "repository variables do not authorize live autonomy",
+    "Automode queue actions do not prove accepted unattended delivery",
+    "disabled and synthetic receipts are not hosted walkthrough evidence",
+    "organization ruleset 16162572 was not re-read by the repository-scoped token"
+  ]
+}
