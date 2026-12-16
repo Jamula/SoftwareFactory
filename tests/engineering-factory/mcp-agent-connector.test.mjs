@@ -3416,7 +3416,10 @@ test('handleMcpFetchRequest enforces MCP 2025-06-18 Streamable HTTP, loopback-on
     assert.equal((await res.json()).reason, 'INVALID_CONNECTOR_CONTEXT');
   }
 
-  const healthRes = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/healthz'));
+  const healthRequest = new Request('http://127.0.0.1:3847/healthz');
+  assert.equal(healthRequest.headers.get('host'), null);
+  assert.equal(healthRequest.headers.get('origin'), null);
+  const healthRes = await handleMcpFetchRequest(healthRequest);
   assert.equal(healthRes.status, 200);
   assert.equal(healthRes.headers.get('cache-control'), 'no-store');
   assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
@@ -3572,7 +3575,7 @@ test('handleMcpFetchRequest enforces MCP 2025-06-18 Streamable HTTP, loopback-on
   assert.ok(observedStages.some(s => s.stage === 'evaluate' && s.outcome === 'blocked' && s.reason === 'POLICY'));
 });
 
-test('handleMcpFetchRequest fails closed on DNS rebinding, credentials, unsupported methods/headers, and >64 KiB streams', async () => {
+test('handleMcpFetchRequest fails closed on DNS rebinding, credentials, unsupported methods/headers, and the 64 KiB boundary', async () => {
   const secretBearer = `Bearer ${GHP}SyntheticHttpCanary987654`;
   for (const [req, expectedStatus, expectedReason] of [
     [new Request('https://evil.example/mcp', { method: 'POST' }), 403, 'NON_LOOPBACK_HOST_FORBIDDEN'],
@@ -3627,6 +3630,25 @@ test('handleMcpFetchRequest fails closed on DNS rebinding, credentials, unsuppor
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
   }));
   assert.equal(wildcardAccept.status, 200);
+
+  const exactLimitPrefix = JSON.stringify({ jsonrpc: '2.0', id: 'limit-ok', method: 'ping' });
+  const exactLimitBody = exactLimitPrefix.padEnd(MAX_MCP_REQUEST_BYTES, ' ');
+  assert.equal(Buffer.byteLength(exactLimitBody), MAX_MCP_REQUEST_BYTES);
+  const exactLimitPost = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: exactLimitBody
+  }));
+  assert.equal(exactLimitPost.status, 200);
+  assert.equal((await exactLimitPost.json()).id, 'limit-ok');
+
+  const aboveLimitPost = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: `${exactLimitBody} `
+  }));
+  assert.equal(aboveLimitPost.status, 413);
+  assert.equal((await aboveLimitPost.json()).error.data.reason, 'PAYLOAD_TOO_LARGE');
 
   // Empty body, invalid UTF-8, malformed JSON, array batch, and streaming >64 KiB abort
   const emptyPost = await handleMcpFetchRequest(new Request('http://127.0.0.1:3847/mcp', {
@@ -3756,6 +3778,13 @@ test('a separate zero-checkout client completes MCP HTTP flow while remote hosti
       };
       const initialize = await post(1, 'initialize', { protocolVersion: '${MCP_PROTOCOL_VERSION}' });
       const tools = await post(2, 'tools/list');
+      if (!tools.result.tools.every(tool =>
+        tool.annotations?.readOnlyHint === true &&
+        tool.annotations?.destructiveHint === false &&
+        tool.annotations?.openWorldHint === false
+      )) {
+        throw new Error('tool surface is not read-only');
+      }
       const blockedBoardCall = await post(3, 'tools/call', {
         name: 'get_factory_board_snapshot',
         arguments: { repositoryId: ${FACTORY_REPO_ID}, repository: 'Jamula/SoftwareFactory' }
@@ -3911,6 +3940,12 @@ test('createMcpHttpServer and runMcpCli bind exclusively to loopback, enforce ra
     );
     assert.match(rebindRaw, /^HTTP\/1\.1 403 /);
     assert.match(rebindRaw, /NON_LOOPBACK_HOST_FORBIDDEN/);
+
+    const missingHostRaw = await rawHttpExchange(
+      'GET /healthz HTTP/1.0\r\nConnection: close\r\n\r\n'
+    );
+    assert.match(missingHostRaw, /^HTTP\/1\.[01] 403 /);
+    assert.match(missingHostRaw, /NON_LOOPBACK_HOST_FORBIDDEN/);
 
     const dupHostRaw = await rawHttpExchange(
       `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${info.port}\r\nHost: 127.0.0.1:${info.port}\r\nConnection: close\r\n\r\n`
