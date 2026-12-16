@@ -168,21 +168,14 @@ const withRevisionWriterRegression = (record, writer) => {
   const mutated = JSON.parse(JSON.stringify(record));
   const entry = mutated.revisions[mutated.revisions.length - 1];
   entry.writer = writer;
-  entry.entryDigest = revisionEntryDigest(entry);
-  mutated.chainHeadDigest = entry.entryDigest;
-  mutated.recordDigest = recordDigest(mutated);
-  return mutated;
+  return resealHistory(mutated);
 };
 
 const withOutcomeWriterRegression = (record, writer) => {
   const mutated = JSON.parse(JSON.stringify(record));
   const entry = mutated.outcomeHistory[mutated.outcomeHistory.length - 1];
   entry.outcome.writer = writer;
-  entry.entryDigest = outcomeEntryDigest(entry);
-  mutated.outcome = {...entry.outcome};
-  mutated.chainHeadDigest = entry.entryDigest;
-  mutated.recordDigest = recordDigest(mutated);
-  return mutated;
+  return resealHistory(mutated);
 };
 
 const resealHistory = record => {
