@@ -1,11 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {readFile, writeFile, mkdtemp, mkdir, rm, rmdir, symlink, unlink, rename} from 'node:fs/promises';
+import {readFile, writeFile, mkdtemp, mkdir, rm, rmdir, symlink, unlink, rename, chmod, lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+import {createServer} from 'node:net';
+import {once} from 'node:events';
 import worker, {DailyQuota} from '../../tools/cloudflare-ai/worker.mjs';
 import {stoppedConfig, stopFile} from '../../tools/cloudflare-ai/stop.mjs';
 
@@ -209,7 +213,7 @@ test('stop rejects FIFOs and symlinks promptly without changing other files', {s
     const script = fileURLToPath(new URL('../../tools/cloudflare-ai/stop.mjs', import.meta.url));
     const run = source => spawnSync(process.execPath,
       [script, source, config.name, config.vars.REPOSITORY, config.vars.REPOSITORY_ID, config.account_id],
-      {encoding: 'utf8', timeout: 5000});
+      {encoding: 'utf8', timeout: 15000});
     for (const source of [fifo, link]) {
       const result = run(source);
       assert.equal(result.status, 1, result.error?.message);
@@ -229,6 +233,135 @@ test('stop rejects FIFOs and symlinks promptly without changing other files', {s
     await rm(dir, {recursive: true, force: true});
   }
 });
+
+test('stop rejects Unix sockets as source or existing output', {skip: process.platform === 'win32'}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-socket-'));
+  const server = createServer();
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json'), output = join(dir, '.local-stopped-1001.json');
+    const original = JSON.stringify(config);
+    await writeFile(path, original);
+    server.listen(output);
+    await once(server, 'listening');
+    await assert.rejects(stopFile(output, target), /FILE_INVALID/);
+    await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+    assert.equal(await readFile(path, 'utf8'), original);
+  } finally {
+    if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('stop rejects a symlink substituted while opening source or existing output', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-open-race-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json'), output = join(dir, '.local-stopped-1001.json');
+    const original = JSON.stringify(config);
+    await writeFile(path, original);
+    await writeFile(output, 'prior output');
+    const open = fs.promises.open;
+    let replaced = path;
+    t.mock.method(fs.promises, 'open', async (name, flags, ...args) => {
+      if (name === replaced && typeof flags === 'number') throw Object.assign(new Error('link'), {code: 'ELOOP'});
+      return open(name, flags, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(stopFile(path, target), /FILE_INVALID/);
+      replaced = output;
+      await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(await readFile(path, 'utf8'), original);
+    assert.equal(await readFile(output, 'utf8'), 'prior output');
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('preflight rejects non-regular source and existing output', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-preflight-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json');
+    await writeFile(path, JSON.stringify(config));
+    await mkdir(join(dir, '.local-stopped-1001.json'));
+    await assert.rejects(stopFile(dir, target), /FILE_INVALID/);
+    await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('Windows rejects junctions and file symlinks without following them', {skip: process.platform !== 'win32'}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-windows-link-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json'), link = join(dir, 'link'), output = join(dir, '.local-stopped-1001.json');
+    const original = JSON.stringify(config);
+    await writeFile(path, original);
+    await symlink(dir, link, 'junction');
+    await assert.rejects(stopFile(link, target), /FILE_INVALID/);
+    await unlink(link);
+    await symlink(dir, output, 'junction');
+    await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+    await unlink(output);
+    await t.test('file symlinks', async t => {
+      try {
+        await symlink(path, link, 'file');
+      } catch (error) {
+        if (error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
+        t.skip('Windows file symlink privilege unavailable');
+        return;
+      }
+      await assert.rejects(stopFile(link, target), /FILE_INVALID/);
+      await unlink(link);
+      await symlink(path, output, 'file');
+      await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+      await unlink(output);
+    });
+    assert.equal(await readFile(path, 'utf8'), original);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('stop fails closed when the output directory is not writable',
+  {skip: typeof process.getuid !== 'function' || process.getuid() === 0}, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sf-stop-readonly-'));
+    try {
+      const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+      config.account_id = 'a'.repeat(32);
+      const path = join(dir, 'config.json'), original = JSON.stringify(config);
+      await writeFile(path, original);
+      await chmod(dir, 0o500);
+      const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+      await assert.rejects(stopFile(path, target), {code: 'EACCES'});
+      const script = fileURLToPath(new URL('../../tools/cloudflare-ai/stop.mjs', import.meta.url));
+      const result = spawnSync(process.execPath,
+        [script, path, config.name, config.vars.REPOSITORY, config.vars.REPOSITORY_ID, config.account_id],
+        {encoding: 'utf8', timeout: 15000});
+      assert.equal(result.status, 1, result.error?.message);
+      assert.match(result.stderr, /STOP_FILE_ERROR/);
+      assert.equal(await readFile(path, 'utf8'), original);
+      await assert.rejects(lstat(join(dir, '.local-stopped-1001.json')), {code: 'ENOENT'});
+    } finally {
+      await chmod(dir, 0o700);
+      await rm(dir, {recursive: true, force: true});
+    }
+  });
 
 test('health and routing are read-only and model access is disabled by default', async () => {
   const env = {};

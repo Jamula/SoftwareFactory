@@ -9,7 +9,7 @@ const keys = (value, expected) => value !== null && typeof value === 'object' &&
 const fail = reason => { throw new Error(reason); };
 
 async function readRegularFile(path, reason) {
-  if (process.platform === 'win32' && !(await lstat(path)).isFile()) fail(reason);
+  if (!(await lstat(path)).isFile()) fail(reason);
   let file;
   try {
     file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
