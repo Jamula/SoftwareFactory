@@ -47,8 +47,13 @@ $c = Get-Content tools\cloudflare-ai\wrangler.softwarefactory.example.jsonc -Raw
 $c.name = "sf-ai-$id"
 $c.vars.REPOSITORY = $repo
 $c.vars.REPOSITORY_ID = "$id"
+$accountId = Read-Host 'Exact approved Cloudflare account ID'
+if ($accountId -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid account ID' }
+$c | Add-Member -NotePropertyName account_id -NotePropertyValue $accountId
 $c | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $config
 ```
+
+The account ID is stored only in the ignored local config. Confirm it against the separately approved account; neither the repository name nor a local config proves account ownership.
 
 For each config, locally bundle and preview **disabled only**:
 
@@ -95,13 +100,25 @@ try {
 } finally { Remove-Variable plain,secure -ErrorAction SilentlyContinue }
 ```
 
-Immediately disable that Worker after testing, without resetting its counter:
+### Stop one repository
+
+The offline stop creates a separate `.local-stopped-<repository ID>.json` in the same directory; it never replaces the source or an existing different output. Repeating it with the same input is idempotent; an existing different output requires owner investigation. It requires the exact Worker name, repository name, immutable repository ID and 32-character lowercase hexadecimal account ID; it rejects unrecognized config fields, environment overrides, duplicate keys, multiple repositories, mismatches and invalid targets. It needs no credentials or fresh budget evidence, makes no network calls, and leaves Durable Object state intact. Use an owner-controlled config directory and do not modify the config concurrently; the command does not synchronize with other local writers. Run it from the repository root, with the values independently verified by the owner:
 
 ```powershell
-$c = Get-Content $config -Raw | ConvertFrom-Json
-$c.vars.LIVE_ENABLED = 'false'
-$c | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $config
-wrangler deploy --config $config
+node tools\cloudflare-ai\stop.mjs $config "sf-ai-$id" $repo "$id" $accountId
+if ($LASTEXITCODE -ne 0) { throw 'Offline stop failed; do not deploy' }
+$stoppedConfig = Join-Path (Split-Path $config -Parent) ".local-stopped-$id.json"
 ```
+
+Set `$accountId` to the independently verified account ID, not a guessed or shared account. A successful offline command **does not stop a deployed Worker**. To stop the live Worker later, an authorized owner must first verify the authenticated Wrangler account, exact Worker and repository, that the local config and source represent the intended deployment, and that no `CLOUDFLARE_ACCOUNT_ID` or other environment override changes the target. Then, from the same directory and with no `--env` or name override, the single live-owner command is:
+
+```powershell
+node tools\cloudflare-ai\stop.mjs $config "sf-ai-$id" $repo "$id" $accountId
+if ($LASTEXITCODE -ne 0) { throw 'Offline stop failed; do not deploy' }
+$stoppedConfig = Join-Path (Split-Path $config -Parent) ".local-stopped-$id.json"
+wrangler deploy --config $stoppedConfig
+```
+
+This deployment is a separate human approval and credential gate, not performed by the stop script. Confirm successful deployment and `GET /health` reports `liveEnabled: false`; a failed or uncertain deployment is not proof of a stop. Requests already in flight may still reach the model, and the health check alone does not establish that all old requests have drained. Do not delete the Worker, namespace, migration, or counter to stop it. A later re-enable requires a separate authorized deployment and fresh evidence.
 
 A 401/403 denies authentication/identity, 429 denies a spent local reservation limit, and 503 denies disabled, missing/stale evidence, unavailable quota, or invalid/unavailable model output. Investigate without printing secret-bearing headers. The live Worker depends on Cloudflare, not a developer laptop; daily re-verification and enabling remain explicit owner operations, not automatic activation.
