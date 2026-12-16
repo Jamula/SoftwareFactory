@@ -1,0 +1,313 @@
+{
+  "schemaVersion": "1.0.0",
+  "auditId": "m01-19-unattended-cycle-readiness-2026-12-15",
+  "issueNumber": 259,
+  "parentIssueNumber": 261,
+  "preflightChildIssueNumber": 295,
+  "repository": "Jamula/SoftwareFactory",
+  "repositoryId": 1471342715,
+  "evaluatedAtUtc": "2026-12-16T03:46:55Z",
+  "evaluatedCommit": "f290bff317dad48dca87252d0b5d6a8ea0898c9f",
+  "evaluatedBranch": "main",
+  "summary": {
+    "decision": "BLOCKED",
+    "accepted": false,
+    "liveActivation": false,
+    "pilotEntryReady": false,
+    "m01ExitEvidenceReady": false,
+    "acceptedUnattendedCycles": 0,
+    "requiredUnattendedCycles": 3,
+    "syntheticCyclesCounted": 0,
+    "prDisposition": "EVIDENCE_ONLY_KEEP_UNMERGED",
+    "firstUnmetGate": "ISSUE_204_LIVE_EXACT_HEAD_PROOF_INCOMPLETE",
+    "stopReason": "#204 remains open without accepted live exact-head admission or re-admission proof."
+  },
+  "scopeSplit": {
+    "preflightIssue": 295,
+    "preflightScope": "Read-only candidate, capacity, billing, queue, lease, and stop-gate verification.",
+    "cycleReceiptIssue": 259,
+    "cycleReceiptScope": "Exactly three future accepted unattended-cycle receipts.",
+    "liveCohortAuthorized": false,
+    "cycleChildrenAuthorized": false,
+    "dispatchCount": 0,
+    "leaseCount": 0
+  },
+  "dependencies": {
+    "issue256State": "CLOSED",
+    "issue257State": "CLOSED",
+    "issue258State": "CLOSED",
+    "issue260State": "CLOSED",
+    "issue204State": "OPEN",
+    "issue204Gate": "BLOCKED",
+    "issue204Reason": "COPILOT_SUMMARY_NOT_CLEAR",
+    "dependencySelection": "The prerequisite implementation issues are closed, but #204 live exact-head enforcement evidence is incomplete."
+  },
+  "liveRepositoryState": {
+    "ruleset": {
+      "id": 28054442,
+      "name": "Default-Branch-Ruleset",
+      "enforcement": "active",
+      "targetBranch": "~DEFAULT_BRANCH",
+      "mergeMethod": "SQUASH",
+      "mergeQueueGroupingStrategy": "ALLGREEN",
+      "strictRequiredStatusChecks": true,
+      "requiredApprovingReviewCount": 0,
+      "dismissStaleReviewsOnPush": true,
+      "requiredReviewThreadResolution": true,
+      "minimumCoverage": 98,
+      "bypassActorCount": 0,
+      "reviewOnPush": false,
+      "requiredChecks": [
+        "build-test",
+        "upload-coverage-javascript",
+        "windows-aspire-runtime"
+      ]
+    },
+    "repositoryVariables": {
+      "FACTORY_AUTOMODE_ENABLED": {
+        "observedValue": "true",
+        "requiredValueForBlockedCohort": "false",
+        "stateAssessment": "CONFIGURATION_CONFLICT",
+        "cohortAdmission": "BLOCKED",
+        "externalOwnerActionRequired": true
+      },
+      "FACTORY_GHAW_ENABLED": {
+        "observedValue": "true",
+        "cohortAdmission": "BLOCKED",
+        "authorizationInferred": false
+      },
+      "mutationByThisAudit": false,
+      "authorizationInferred": false,
+      "scope": "Observation only; this evidence receipt does not enable, authorize, or remediate repository variables."
+    },
+    "workQueueRef": {
+      "ref": "refs/heads/work-queue",
+      "state": "ABSENT",
+      "observation": "GitHub API returned 404"
+    }
+  },
+  "ownerAndCapacityGates": {
+    "preflightOwnerIssue": 295,
+    "preflightAccepted": false,
+    "repositoryScopedOwnerGoVerified": false,
+    "threeOwnerNamedCandidatesVerified": false,
+    "softwareFactoryCloudAgentCapacityVerified": false,
+    "softwareFactorySandboxCapacityVerified": false,
+    "perRepositoryQuotaVerified": false,
+    "zeroOverageHardStopVerified": false,
+    "actionsNetAmountZeroIsCloudCapacityProof": false,
+    "admissionDecision": "STOP_BEFORE_DISPATCH"
+  },
+  "candidateSelection": {
+    "verifiedEligibleCandidateCount": 0,
+    "requiredEligibleCandidateCount": 3,
+    "ownerNamedCandidateIssues": [],
+    "parallelNonOverlappingCandidateCount": 0,
+    "requiredParallelNonOverlappingCandidateCount": 2,
+    "reviewRepairCandidateCount": 0,
+    "requiredReviewRepairCandidateCount": 1,
+    "candidateEvidence": [
+      {
+        "issueNumber": 276,
+        "evidenceType": "pull-request-practice-only",
+        "pullRequestNumber": 276,
+        "headSha": "d49930a7c1fdeb51ee3a346902fca1d92c7d56c2",
+        "mainSha": "15196c3a8f44df36cba9c297d2d1de848a831eb8",
+        "exactHeadChecksGreenObserved": true,
+        "unresolvedThreadsObserved": 0,
+        "copilotDisposition": "Needs a closer look / No open issues",
+        "exactHeadDispositionClear": false,
+        "automodeRunId": 49638023240,
+        "automodeReason": "COPILOT_SUMMARY_NOT_CLEAR",
+        "enqueueCount": 0,
+        "cycleReceiptCreated": false,
+        "countsAsUnattendedCycle": false,
+        "reasonNotCounted": "The PR lacks a clear exact-head disposition and has no owner/capacity, queue-entry, or accepted-cycle receipt."
+      }
+    ]
+  },
+  "claimAndProvenance": {
+    "verifiedLiveClaimFence": false,
+    "verifiedLiveDuplicateDispatchPrevention": false,
+    "verifiedThreeIssueClaims": false,
+    "requiredBindings": [
+      "repositoryId",
+      "issueNumber",
+      "workUnitId",
+      "workerIdentity",
+      "claimGeneration",
+      "claimOwner",
+      "leaseExpiry",
+      "expectedPullRequestHead",
+      "CAS revision"
+    ],
+    "reason": "The durable CAS model and unit tests exercise fencing synthetically, but no live three-cycle claim or settlement receipt exists."
+  },
+  "exactHeadReceiptSchema": {
+    "existingConsolidatedGate": "tools/engineering-factory/pilot-readiness.mjs:evaluateConsolidatedM01ExitGate",
+    "sourceRestriction": "github-hosted",
+    "requiredAgentLogin": "copilot-swe-agent[bot]",
+    "requiredPerCycleFields": [
+      "repositoryId",
+      "issueNumber",
+      "pullRequestNumber",
+      "headSha",
+      "reviewedHeadSha",
+      "cloudAgentRunId",
+      "cloudAgentJobId",
+      "requiredCheckRunIds",
+      "independentReviewId",
+      "independentReviewerIdentity",
+      "independentReviewDisposition",
+      "changedFiles",
+      "coverageReports",
+      "mergeQueueEntryId",
+      "mergeGroupSha",
+      "mergeCommitSha",
+      "verifiedMainSha",
+      "verifiedMainHealthReceipt",
+      "claimReceiptId",
+      "recoveryReceiptId",
+      "ownerGoReceiptId",
+      "capacityReceiptId",
+      "zeroOverageHardStopReceiptId",
+      "humanInterventions",
+      "incrementalBilledUsdCents",
+      "unauthorizedWrites",
+      "duplicateDispatches",
+      "gateBypasses",
+      "startedAt",
+      "mergedAt",
+      "reviewFix",
+      "parallelCandidate"
+    ],
+    "schemaGap": "The current consolidated evaluator carries several requirements as booleans rather than immutable receipt identifiers, so acceptance must add or externally verify receipt bindings for authorization, capacity, checks, review, Merge Queue, main health, Cloud Agent completion, and recovery.",
+    "schemaMutationAuthorizedByThisReceipt": false
+  },
+  "restartAndRecovery": {
+    "liveRestartOrStopCycleVerified": false,
+    "liveDuplicateWorkerPreventionVerified": false,
+    "modeledRecoveryTestsPassed": true,
+    "syntheticEvidenceCountsAsCycle": false,
+    "existingReceipt": "docs/evidence/m01-04-durable-cas-recovery.json",
+    "existingReceiptBackend": "local-in-memory-cas-snapshot-model",
+    "upstreamGitRefConformanceVerified": false,
+    "liveGitRefUpdatesVerified": false,
+    "requiredAcceptanceProof": "A hosted authorized cycle must preserve run attempts, claim generations, CAS revisions, and a terminal receipt proving safe resume or deterministic halt with no duplicate worker."
+  },
+  "deterministicGoGateValidation": {
+    "expectedRef": "refs/remotes/origin/main",
+    "input": {
+      "repositoryId": 1471342715,
+      "pin": "f290bff317dad48dca87252d0b5d6a8ea0898c9f",
+      "enrolled": true,
+      "stop": false,
+      "lineMin": 98,
+      "branchMin": 95,
+      "prerequisites": {
+        "noPythonVerified": true,
+        "mainCodeqlHealthy": true,
+        "ghAwLockVerified": true,
+        "workQueueCasVerified": false,
+        "unifiedCliVerified": true,
+        "antiRogueCircuitBreakersVerified": true,
+        "crossOsAspireRuntimeVerified": true,
+        "hardStopBillingVerified": false,
+        "nativeCloudSmokeVerified": true,
+        "repoScopedLiveAuthVerified": false
+      },
+      "cycles": []
+    },
+    "componentInventorySource": {
+      "sourcePath": "docs/evidence/m01-08-readiness-audit.json",
+      "sourceInputPath": "dossierInput",
+      "sha256": "b2ed90958209e774c2b31018a96e4f5bbb1700b3de14be7821b60a38b0375adc",
+      "usedField": "expectedComponents",
+      "notUsedForCurrentState": true
+    },
+    "evaluatorSources": [
+      {
+        "path": "tools/engineering-factory/pilot-readiness.mjs",
+        "sha256": "207f3cc5400e8fd4cc57e0ecd7d11a6c5015d9d3a9f63bee59cf7c1ab2bed299"
+      },
+      {
+        "path": "tools/engineering-factory/coverage-evidence.mjs",
+        "sha256": "69306a827a93c29797b394afed9d50c0014c10ead27f9145f173cb7338be5538"
+      }
+    ],
+    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {execFileSync} from 'node:child_process'; import {isDeepStrictEqual} from 'node:util'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const g=r.deterministicGoGateValidation; if(r.evaluatedBranch!=='main'||r.evaluatedCommit!==g.input.pin) throw Error('AUDITED_REF_MISMATCH'); const refSha=execFileSync('git',['rev-parse','--verify',g.expectedRef+'^{commit}'],{encoding:'utf8'}).trim(); if(refSha!==r.evaluatedCommit) throw Error('AUDITED_MAIN_SHA_MISMATCH'); execFileSync('git',['merge-base','--is-ancestor',g.expectedRef,'HEAD'],{stdio:'ignore'}); const canonical=x=>x.replace(/\\r\\n?/g,'\\n'); for(const source of g.evaluatorSources){const snapshot=canonical(execFileSync('git',['show',r.evaluatedCommit+':'+source.path],{encoding:'utf8'})); const working=canonical(fs.readFileSync(source.path,'utf8')); if(createHash('sha256').update(snapshot).digest('hex')!==source.sha256||createHash('sha256').update(working).digest('hex')!==source.sha256) throw Error('EVALUATOR_SOURCE_HASH_MISMATCH')} const s=g.componentInventorySource; const inventory=Buffer.from(canonical(execFileSync('git',['show',r.evaluatedCommit+':'+s.sourcePath],{encoding:'utf8'}))); if(createHash('sha256').update(inventory).digest('hex')!==s.sha256) throw Error('COMPONENT_INVENTORY_HASH_MISMATCH'); const expectedComponents=JSON.parse(inventory.toString()).dossierInput[s.usedField]; const computed=evaluate({...g.input,expectedComponents}); if(!isDeepStrictEqual(computed,g.result)) throw Error('RECORDED_RESULT_MISMATCH'); console.log(JSON.stringify(computed))\"",
+    "result": {
+      "shadow": true,
+      "liveActivation": false,
+      "accepted": false,
+      "pilotEntryReady": false,
+      "exitGateReady": false,
+      "m01ExitEvidenceReady": false,
+      "reason": "PILOT_ENTRY_BLOCKED",
+      "verifiedPrerequisites": [
+        "noPythonVerified",
+        "mainCodeqlHealthy",
+        "ghAwLockVerified",
+        "unifiedCliVerified",
+        "antiRogueCircuitBreakersVerified",
+        "crossOsAspireRuntimeVerified",
+        "nativeCloudSmokeVerified"
+      ],
+      "blockingPrerequisites": [
+        "workQueueCasVerified",
+        "hardStopBillingVerified",
+        "repoScopedLiveAuthVerified"
+      ],
+      "cycleSource": null,
+      "sampleCount": 0,
+      "deliveredCycleCount": 0,
+      "syntheticCycleCount": 0,
+      "deliveredCyclesShortfallFrom3": 3,
+      "parallelNonOverlappingCount": 0,
+      "reviewRepairCount": 0,
+      "humanInterventions": null,
+      "incrementalBilledUsdCents": null
+    },
+    "tests": [
+      {
+        "command": "node --test tests/engineering-factory/pilot-readiness.test.mjs",
+        "passed": 12,
+        "failed": 0
+      },
+      {
+        "command": "node --test tests/engineering-coordinator/work-queue-cas.test.mjs",
+        "passed": 10,
+        "failed": 0
+      }
+    ],
+    "interpretation": "The command requires the expected origin/main ref to equal the audited main commit, requires current HEAD to contain that ref, verifies evaluator bytes from both git show and the checkout, embeds current mutable gate facts, and fails unless the computed result exactly matches this receipt. The older m01-08 file contributes only a hash-pinned expected-component inventory from the audited snapshot; modeled recovery tests do not establish a live accepted cycle."
+  },
+  "requiredAcceptanceChecklist": [
+    "Complete and accept #204 live exact-head independent-review and protected-path evidence.",
+    "Record repository-scoped owner go naming exactly three bounded issues.",
+    "Verify SoftwareFactory-attributed included Cloud Agent and Sandbox capacity plus enforced $0 overage hard-stops.",
+    "Select three distinct, non-protected-path, disjoint issues, including at least two concurrently executing lanes with no overlapping changed files and one review-repair lane.",
+    "Bind every claim, issue, PR, Cloud Agent run, head, review, check, coverage, queue entry, merge SHA, main SHA, and recovery receipt.",
+    "Prove one hosted stop or restart recovers safely or halts deterministically without a duplicate worker.",
+    "Reach verified main through native Squash Merge Queue for all three real github-hosted cycles.",
+    "Require zero routine human interventions, unauthorized writes, duplicate dispatches, gate bypasses, and incremental billed spend.",
+    "Run the consolidated go gate and require CONSOLIDATED_M01_EXIT_EVIDENCE_READY_ONLY without treating the evaluator as authorization.",
+    "Keep accepted false while any cohort or receipt is partial, stale, malformed, synthetic, or unbound."
+  ],
+  "provenance": {
+    "readOnlyAudit": true,
+    "syntheticSmokePromoted": false,
+    "dispatchPerformed": false,
+    "leaseCreated": false,
+    "liveCohortAuthorized": false,
+    "approvalPerformed": false,
+    "queueMutationPerformed": false,
+    "mergePerformed": false,
+    "rulesetMutationPerformed": false,
+    "workflowMutationPerformed": false,
+    "capacityProvisioned": false,
+    "credentialsProvisioned": false,
+    "ownerAuthorizationInferred": false,
+    "issueArtifactNumber": 1
+  }
+}
