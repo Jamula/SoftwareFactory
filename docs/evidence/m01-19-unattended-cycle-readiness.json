@@ -196,23 +196,35 @@
     "requiredAcceptanceProof": "A hosted authorized cycle must preserve run attempts, claim generations, CAS revisions, and a terminal receipt proving safe resume or deterministic halt with no duplicate worker."
   },
   "deterministicGoGateValidation": {
-    "source": {
+    "input": {
+      "repositoryId": 1471342715,
+      "pin": "19be77a36b502c15c39668bf44f812ee45d6111c",
+      "enrolled": true,
+      "stop": false,
+      "lineMin": 98,
+      "branchMin": 95,
+      "prerequisites": {
+        "noPythonVerified": true,
+        "mainCodeqlHealthy": true,
+        "ghAwLockVerified": true,
+        "workQueueCasVerified": false,
+        "unifiedCliVerified": true,
+        "antiRogueCircuitBreakersVerified": true,
+        "crossOsAspireRuntimeVerified": true,
+        "hardStopBillingVerified": false,
+        "nativeCloudSmokeVerified": true,
+        "repoScopedLiveAuthVerified": false
+      },
+      "cycles": []
+    },
+    "componentInventorySource": {
       "sourcePath": "docs/evidence/m01-08-readiness-audit.json",
       "sourceInputPath": "dossierInput",
       "sha256": "b2ed90958209e774c2b31018a96e4f5bbb1700b3de14be7821b60a38b0375adc",
-      "projectionKeys": [
-        "repositoryId",
-        "pin",
-        "enrolled",
-        "stop",
-        "lineMin",
-        "branchMin",
-        "prerequisites",
-        "expectedComponents",
-        "cycles"
-      ]
+      "usedField": "expectedComponents",
+      "notUsedForCurrentState": true
     },
-    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const b=Buffer.from(fs.readFileSync(r.deterministicGoGateValidation.source.sourcePath,'utf8').replace(/\\r\\n?/g,'\\n')); if(createHash('sha256').update(b).digest('hex')!==r.deterministicGoGateValidation.source.sha256) throw Error('SOURCE_HASH_MISMATCH'); const e=JSON.parse(b.toString()).dossierInput; const input=Object.fromEntries(r.deterministicGoGateValidation.source.projectionKeys.map(k=>[k,e[k]])); console.log(JSON.stringify(evaluate(input)))\"",
+    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const s=r.deterministicGoGateValidation.componentInventorySource; const b=Buffer.from(fs.readFileSync(s.sourcePath,'utf8').replace(/\\r\\n?/g,'\\n')); if(createHash('sha256').update(b).digest('hex')!==s.sha256) throw Error('COMPONENT_INVENTORY_HASH_MISMATCH'); const expectedComponents=JSON.parse(b.toString()).dossierInput[s.usedField]; const input={...r.deterministicGoGateValidation.input,expectedComponents}; console.log(JSON.stringify(evaluate(input)))\"",
     "result": {
       "reason": "PILOT_ENTRY_BLOCKED",
       "shadow": true,
@@ -222,6 +234,8 @@
       "exitGateReady": false,
       "m01ExitEvidenceReady": false,
       "blockingPrerequisites": [
+        "workQueueCasVerified",
+        "hardStopBillingVerified",
         "repoScopedLiveAuthVerified"
       ],
       "sampleCount": 0,
@@ -245,7 +259,7 @@
         "failed": 0
       }
     ],
-    "interpretation": "The evaluator deterministically blocks the current dossier. Passing modeled recovery tests does not establish a live accepted cycle."
+    "interpretation": "The current mutable gate facts are embedded in this receipt; the older file contributes only a hash-pinned expected-component inventory. The evaluator deterministically blocks 0/3 live delivery, and passing modeled recovery tests does not establish a live accepted cycle."
   },
   "requiredAcceptanceChecklist": [
     "Complete and accept #204 live exact-head independent-review and protected-path evidence.",
