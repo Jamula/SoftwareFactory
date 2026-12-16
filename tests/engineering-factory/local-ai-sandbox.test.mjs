@@ -174,20 +174,30 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
   });
 
   test('stop fences active work by repository, owner, generation and expiry and is idempotent', () => {
-    const active = evaluate(request()).state;
+    const admissionLease = syntheticLease();
+    const active = evaluate(request({leases: [admissionLease]})).state;
+    const admissionCopy = evaluate(request({leases: [admissionLease]})).state;
+    admissionCopy.activeLease.owner = 'changed';
+    assert.equal(admissionLease.owner, 'worker-a');
+    assert.equal(evaluate(request({leases: [syntheticLease('repo-b')]})).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(evaluate(request({state: active, leases: [syntheticLease('repo-a', 'worker-a', 2)]})).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(evaluate(request({state: active, action: 'shutdown'})).reason, 'STOP_NOT_REQUESTED');
     const stopped = evaluate(request({state: active, action: 'stop', leases: []})).state;
     const shutdown = overrides => evaluate(request({state: stopped, action: 'shutdown', ...overrides}));
     assert.equal(evaluate(request({identity: {repositoryId: 'repo-a', owner: 'worker-b'}})).reason, 'LEASE_FENCE_REJECTED');
     assert.equal(shutdown({identity: {repositoryId: 'repo-a', owner: 'worker-b'}}).reason, 'LEASE_FENCE_REJECTED');
     assert.equal(shutdown({leases: [{...syntheticLease(), workId: 'work-b'}]}).reason, 'LEASE_FENCE_REJECTED');
     assert.equal(shutdown({leases: [{...syntheticLease(), expiresAt: 201}]}).reason, 'LEASE_FENCE_REJECTED');
+    const otherOwner = {identity: {repositoryId: 'repo-a', owner: 'worker-b'}, leases: [syntheticLease('repo-a', 'worker-b')]};
+    assert.equal(shutdown(otherOwner).reason, 'LEASE_FENCE_REJECTED');
     for (const bad of [
       [], [syntheticLease(), syntheticLease()], [syntheticLease('repo-b')],
       [syntheticLease('repo-a', 'worker-b')], [syntheticLease('repo-a', 'worker-a', 2)],
       [{...syntheticLease(), expiresAt: 100}], [{}]
     ]) assert.equal(shutdown({leases: bad}).ok, false);
     assert.equal(shutdown({identity: {repositoryId: 'repo-b', owner: 'worker-a'}}).reason, 'INVALID_STATE');
-    const receipt = shutdown();
+    const shutdownLease = syntheticLease();
+    const receipt = shutdown({leases: [shutdownLease]});
     assert.equal(receipt.reason, 'STOPPED');
     assert.equal(receipt.state.activeLease, null);
     const replay = shutdown({state: receipt.state});
@@ -196,11 +206,17 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
     assert.equal(receipt.state.lastStoppedLease.owner, 'worker-a');
     assert.equal(shutdown({state: receipt.state, now: 200}).reason, 'LEASE_FENCE_REJECTED');
     assert.equal(shutdown({state: {...receipt.state, lastGeneration: 2}}).reason, 'INVALID_STATE');
+    assert.equal(shutdown({state: receipt.state, ...otherOwner}).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(shutdown({state: receipt.state, leases: [{...syntheticLease(), workId: 'work-b'}]}).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(shutdown({state: receipt.state, leases: [{...syntheticLease(), expiresAt: 201}]}).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(evaluate(request({state: {...receipt.state, stopped: false},
+      leases: [syntheticLease('repo-a', 'worker-a', 2)]})).reason, 'INVALID_STATE');
     assert.deepEqual(evaluate(request({state: stopped, action: 'stop', leases: []})).state, stopped);
     const copiedStop = evaluate(request({state: active, action: 'stop', leases: []})).state;
     copiedStop.activeLease.owner = 'changed';
     assert.equal(active.activeLease.owner, 'worker-a');
     receipt.state.lastStoppedLease.owner = 'changed';
+    assert.equal(shutdownLease.owner, 'worker-a');
     assert.equal(stopped.activeLease.owner, 'worker-a');
     assert.equal(active.activeLease.owner, 'worker-a');
   });

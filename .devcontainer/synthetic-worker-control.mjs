@@ -42,6 +42,7 @@ export function evaluateSyntheticWorkerControl(input) {
       (state.activeLease !== null && (state.activeLease.repositoryId !== repositoryId ||
         state.activeLease.generation !== state.lastGeneration)) ||
       (state.lastStoppedLease !== null && (state.lastStoppedLease.repositoryId !== repositoryId ||
+        !state.stopped ||
         state.lastStoppedLease.generation > state.lastGeneration ||
         (state.activeLease === null && state.lastStoppedLease.generation !== state.lastGeneration))) ||
       (state.activeLease !== null && state.lastStoppedLease !== null &&
