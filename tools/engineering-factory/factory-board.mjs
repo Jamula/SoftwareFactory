@@ -5083,17 +5083,6 @@ export function computeBoardKpiCards(
       statusTone: "muted",
       sub: "Unavailable until verified read",
     }));
-  const freshnessCards = (freshness) => {
-    const statusLabel = freshness.stale ? "STALE" : "UNVERIFIED";
-    return CARD_DEFS.map(([id, label]) => ({
-      id,
-      label,
-      value: id === "cycle-time" ? "—" : "Unavailable",
-      statusLabel,
-      statusTone: "muted",
-      sub: freshness.reason,
-    }));
-  };
   const validFreshnessOptions =
     freshnessOptions &&
     typeof freshnessOptions === "object" &&
@@ -5107,6 +5096,65 @@ export function computeBoardKpiCards(
     !Array.isArray(slos) &&
     isPlainSnapshotData(slos) &&
     isValidBoardKpiSlos(slos);
+  const fmtDuration = (ms) => {
+    if (ms < 120_000 && ms % 60_000 !== 0) {
+      return `${Math.round(ms / 1000)}s`;
+    }
+    if (ms < 3_600_000) {
+      const mins = ms / 60_000;
+      return `${Number.isInteger(mins) ? mins : mins.toFixed(1)}m`;
+    }
+    const hrs = ms / 3_600_000;
+    return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
+  };
+  const freshnessCards = (freshness) => {
+    const statusLabel = freshness.stale ? "STALE" : "UNVERIFIED";
+    const fallbackTarget = (id) => {
+      if (!validSlos) return null;
+      if (id === "cycle-time") {
+        return `SLO: p50 <= ${fmtDuration(slos.creationToMergeP50Ms)}`;
+      }
+      if (id === "throughput") {
+        return "Target: selected PR window throughput (GitHub proxy, not acceptance)";
+      }
+      if (id === "ci-health") {
+        return `SLO: p50 ${slos.ciStrictLessInitial ? "<" : "<="} ${fmtDuration(slos.ciLastRequiredCheckP50Ms)}`;
+      }
+      if (id === "review-queue") {
+        return `SLO: <= ${fmtDuration(slos.eligibleToMergeP95Ms)} eligible->merge`;
+      }
+      if (id === "gate-compliance") {
+        const rawRepo =
+          snapshot && typeof snapshot === "object" && isPlainSnapshotData(snapshot)
+            ? readOwnPlainProp(snapshot, "repo")
+            : null;
+        const repoSlug =
+          typeof rawRepo === "string" &&
+          /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(rawRepo.trim())
+            ? rawRepo
+            : null;
+        const floor = repoSlug
+          ? resolveMinimumCoverageFloor(
+              repoSlug,
+              repoSlug.trim().toLowerCase() === slos.defaultRepo.toLowerCase(),
+              slos,
+            )
+          : null;
+        return floor
+          ? `SLO: >=${floor.minLinePct}%L / >=${floor.minBranchPct}%B · 0 bypasses`
+          : "SLO: repo-policy coverage floor · 0 bypasses";
+      }
+      return "SLO: $0.00 repo spend · verified hard-stop · 0 bypasses";
+    };
+    return CARD_DEFS.map(([id, label]) => ({
+      id,
+      label,
+      value: id === "cycle-time" ? "—" : "Unavailable",
+      statusLabel,
+      statusTone: "muted",
+      sub: [fallbackTarget(id), freshness.reason].filter(Boolean).join(" · "),
+    }));
+  };
   const rawPaused = validFreshnessOptions
     ? readOwnPlainProp(freshnessOptions, "paused")
     : "invalid";
@@ -5148,18 +5196,6 @@ export function computeBoardKpiCards(
   ) {
     return unavailableCards();
   }
-
-  const fmtDuration = (ms) => {
-    if (ms < 120_000 && ms % 60_000 !== 0) {
-      return `${Math.round(ms / 1000)}s`;
-    }
-    if (ms < 3_600_000) {
-      const mins = ms / 60_000;
-      return `${Number.isInteger(mins) ? mins : mins.toFixed(1)}m`;
-    }
-    const hrs = ms / 3_600_000;
-    return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
-  };
 
   const freshness =
     preliminaryFreshness ??
@@ -6967,23 +7003,39 @@ export function initFactoryBoardClient(win) {
     cards
       .map(
         (k) =>
-          '<div class="kpi-card" data-kpi="' +
+          '<div class="kpi-card" role="group" aria-labelledby="kpi-label-' +
+          esc(k.id) +
+          '" aria-describedby="kpi-value-' +
+          esc(k.id) +
+          " kpi-status-" +
+          esc(k.id) +
+          " kpi-sub-" +
+          esc(k.id) +
+          '" data-kpi="' +
           esc(k.id) +
           '">' +
           '<div class="kpi-top">' +
-          '<span class="kpi-label">' +
+          '<span class="kpi-label" id="kpi-label-' +
+          esc(k.id) +
+          '">' +
           esc(k.label) +
           "</span>" +
-          '<span class="pill' +
+          '<span id="kpi-status-' +
+          esc(k.id) +
+          '" class="pill' +
           (k.statusTone ? " " + k.statusTone : "") +
           '">' +
           esc(k.statusLabel) +
           "</span>" +
           "</div>" +
-          '<span class="kpi-value">' +
+          '<span class="kpi-value" id="kpi-value-' +
+          esc(k.id) +
+          '">' +
           esc(k.value) +
           "</span>" +
-          '<span class="kpi-sub">' +
+          '<span class="kpi-sub" id="kpi-sub-' +
+          esc(k.id) +
+          '">' +
           esc(k.sub) +
           "</span>" +
           "</div>",
@@ -8777,7 +8829,7 @@ export function renderBoardHtml({
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
     .kpi-card { border: 1px solid var(--board-border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-    .kpi-label { color: var(--board-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: var(--font-weight-semibold, 600); }
+    .kpi-label { color: var(--board-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: var(--font-weight-semibold, 600); min-width: 0; overflow-wrap: anywhere; }
     .kpi-value { font-size: 20px; font-weight: var(--font-weight-semibold, 600); line-height: 24px; }
     .kpi-sub { color: var(--board-muted); font-size: 12px; }
     .kpi-value, .kpi-sub { overflow-wrap: anywhere; word-break: break-word; }

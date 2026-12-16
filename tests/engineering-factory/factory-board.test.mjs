@@ -255,6 +255,12 @@ test("snapshot freshness contract is boundary-inclusive and fail-closed on unkno
     ),
     true,
   );
+  assert.match(receiptLimitedCards[0].sub, /SLO: p50 <= 10m/);
+  assert.match(receiptLimitedCards[1].sub, /Target: selected PR window throughput/);
+  assert.match(receiptLimitedCards[2].sub, /SLO: p50 < 75s/);
+  assert.match(receiptLimitedCards[3].sub, /SLO: <= 2m eligible->merge/);
+  assert.match(receiptLimitedCards[4].sub, /SLO: >=98%L \/ >=95%B · 0 bypasses/);
+  assert.match(receiptLimitedCards[5].sub, /SLO: \$0\.00 repo spend/);
   assert.equal(
     computeBoardKpiCards(
       { ...boardSnapshot, generatedAt: "invalid" },
@@ -4160,6 +4166,14 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   assert.match(elements.get("error-banner").textContent, /Partial bounded inventory/);
   assert.match(elements.get("kpi-grid").innerHTML, /PR Cycle Time \(Proxy\)/);
   assert.match(elements.get("kpi-grid").innerHTML, /Delivery Throughput \(Proxy\)/);
+  assert.match(
+    elements.get("kpi-grid").innerHTML,
+    /role="group" aria-labelledby="kpi-label-cycle-time" aria-describedby="kpi-value-cycle-time kpi-status-cycle-time kpi-sub-cycle-time"/,
+  );
+  assert.match(
+    elements.get("kpi-grid").innerHTML,
+    /id="kpi-label-cycle-time">PR Cycle Time \(Proxy\)<\/span>/,
+  );
   assert.match(elements.get("kpi-grid").innerHTML, /2 merged \(This week \(7d\) proxy, not acceptance\) · ≥ 3 open/);
   assert.match(elements.get("kpi-grid").innerHTML, /SLO: p50 &lt; 75s/);
   assert.match(elements.get("kpi-grid").innerHTML, /Coverage &amp; Gate Compliance/);
