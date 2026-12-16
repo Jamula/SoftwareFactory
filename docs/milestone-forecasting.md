@@ -129,9 +129,13 @@ writer metadata is nevertheless payload-bound: baseline writer data participates
 in `baselineDigest`; revision writer data participates in its `entryDigest`; and
 outcome writer data participates in the outcome entry digest through the
 `outcome` payload. Altering provenance metadata therefore fails integrity
-verification. Reuse or regression of a previous transition's run/attempt pair
-also fails closed. Intact hashes and monotonic claimed identifiers still do not
-authenticate that provenance.
+verification. Transition and full-record integrity are verified before a
+`WRITER_PROVENANCE_REGRESSION` result is emitted, so a stale writer edit with
+unrecomputed hashes is rejected as tampering rather than treated as a
+provenance transition. Reuse or regression of a previous transition's
+run/attempt pair with digest-consistent history still fails closed. Intact
+hashes and monotonic claimed identifiers still do not authenticate that
+provenance.
 
 ### Reproducible offline hosted-CAS proof harness
 
