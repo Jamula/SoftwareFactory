@@ -131,6 +131,20 @@ An explicitly present `branchless` field must be a dense array; the canonical
 bot classifier also rejects connector logins such as
 `chatgpt-codex-connector` as reviewers.
 
+Accepted Stage 0 output now includes an exact transition receipt bound to the
+repository slug, immutable repository ID, explicit owner authorization, and
+the disabled-only Stage 1 destination. Stage 1 rejects missing, normalized,
+case-changed, consent-weakened, or replay-mismatched transition evidence
+before it accepts the disabled wiring plan. Stage 0 also reports the observed
+fresh-evidence window against a `300000` ms deadline. That window is not a
+claim that hosted collection completed within five minutes: until a trusted
+hosted receipt supplies the wall-clock duration, the receipt remains
+`accepted: false` with `LIVE_HOSTED_COLLECTION_TIMING_REQUIRED`.
+Legacy version-1 Stage 0 artifacts that predate the additive transition and
+timing receipts remain replayable because Stage 1 rebuilds and compares the
+canonical accepted source snapshot; current outputs always include both
+receipts.
+
 Closed historical issues and unreferenced closed milestones are skipped by
 the reused audits. Every open issue and milestone must be substantive:
 placeholder, HTML-entity-only, markup-only, `TBD.`, `N/A.`, and pending values
@@ -192,6 +206,10 @@ descendants of a generated path. The appended issue template rejects both
 case-insensitive `.yml` and `.yaml` spellings, including directory collisions.
 Stage 1 also carries the accepted `maxAiCredits` and `maxDailyAiCredits` into
 the disabled `gh-aw` contract instead of replacing stricter caps with defaults.
+Its own transition receipt is bound to the same repository, ID, and explicit
+owner authorization and names the Stage 2 owner gate without enabling it.
+Stage 2 rejects a missing or weakened transition receipt before evaluating
+the still-unimplemented live transition.
 
 ## Default-off `gh-aw` onboarding contract
 
@@ -280,12 +298,16 @@ runtime limits, with a separate `1000` daily guardrail. The daily guardrail is
 not admission evidence. Accounting and hard-stop evidence must both be no
 older than 60 seconds at admission.
 
-`GHAW_ONBOARDING_WORKFLOW_CONTRACT` is the canonical verifier input:
+`GHAW_ONBOARDING_WORKFLOW_CONTRACT` version `2` is the canonical verifier
+input; version-1 contracts fail with `GHAW_CONTRACT_VERSION_UNSUPPORTED`
+because they cannot assert the discovery duration:
 
 - `enabled: false`.
 - `safeOutputs.staged: true`.
 - positive, bounded `maxAiCredits: 100` and
   `maxDailyAiCredits: 1000`; the daily cap is not admission evidence.
+- A read-only discovery maximum duration of `300000` ms. The verifier treats
+  a missing, non-positive, or longer duration as invalid contract evidence.
 - Read-only `contents: read`, `issues: read`, `pull-requests: read`,
   `checks: read`, and `actions: read` discovery for private-consumer metadata;
   any write scope is rejected.
