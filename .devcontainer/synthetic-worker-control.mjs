@@ -42,11 +42,8 @@ export function evaluateSyntheticWorkerControl(input) {
       (state.activeLease !== null && (state.activeLease.repositoryId !== repositoryId ||
         state.activeLease.generation !== state.lastGeneration)) ||
       (state.lastStoppedLease !== null && (state.lastStoppedLease.repositoryId !== repositoryId ||
-        !state.stopped ||
-        state.lastStoppedLease.generation > state.lastGeneration ||
-        (state.activeLease === null && state.lastStoppedLease.generation !== state.lastGeneration))) ||
-      (state.activeLease !== null && state.lastStoppedLease !== null &&
-        state.activeLease.generation <= state.lastStoppedLease.generation)) return deny('INVALID_STATE');
+        !state.stopped || state.activeLease !== null ||
+        state.lastStoppedLease.generation !== state.lastGeneration))) return deny('INVALID_STATE');
   if (input.action === 'stop') {
     if (input.leases.length !== 0) return deny('INVALID_LEASE_EVIDENCE');
     return {ok: true, reason: 'STOP_REQUESTED', state: {...copyState(state), stopped: true}};

@@ -211,6 +211,10 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
     assert.equal(shutdown({state: receipt.state, leases: [{...syntheticLease(), expiresAt: 201}]}).reason, 'LEASE_FENCE_REJECTED');
     assert.equal(evaluate(request({state: {...receipt.state, stopped: false},
       leases: [syntheticLease('repo-a', 'worker-a', 2)]})).reason, 'INVALID_STATE');
+    const laterLease = syntheticLease('repo-a', 'worker-a', 2);
+    const mixedState = {...receipt.state, lastGeneration: 2, activeLease: laterLease};
+    assert.deepEqual(shutdown({state: mixedState, leases: [laterLease]}),
+      {ok: false, reason: 'INVALID_STATE', state: null});
     assert.deepEqual(evaluate(request({state: stopped, action: 'stop', leases: []})).state, stopped);
     const copiedStop = evaluate(request({state: active, action: 'stop', leases: []})).state;
     copiedStop.activeLease.owner = 'changed';
