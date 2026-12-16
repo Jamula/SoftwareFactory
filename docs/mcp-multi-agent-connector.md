@@ -49,8 +49,10 @@ Programmatic exports in `tools/engineering-factory/mcp-agent-connector.mjs`:
 }
 ```
 
-For Copilot CLI, add an entry to `~/.copilot/mcp-config.json`, replacing the
-path with the absolute path to this checkout (or pointing to `http://127.0.0.1:3847/mcp` when the local HTTP server is running):
+For Copilot CLI, add entries to `~/.copilot/mcp-config.json`, replacing the
+path with the absolute path to this checkout. The HTTP entry requires the
+loopback server command above (or the explicit-start Aspire resource) to be
+running first:
 
 ```json
 {
@@ -59,6 +61,11 @@ path with the absolute path to this checkout (or pointing to `http://127.0.0.1:3
       "type": "stdio",
       "command": "node",
       "args": ["/path/to/SoftwareFactory/bin/softwarefactory-mcp.mjs", "--transport", "stdio"],
+      "tools": ["*"]
+    },
+    "softwarefactory-http": {
+      "type": "http",
+      "url": "http://127.0.0.1:3847/mcp",
       "tools": ["*"]
     }
   }
@@ -93,6 +100,43 @@ Current read-only lifecycle boundaries (intentionally fail-closed):
 | Client E2E | The stdio subprocess path and Streamable HTTP initialize / `tools/list` / read-only tool-call flow are tested. The HTTP client subprocess runs from an unrelated temporary working directory without importing or copying this repository; this is topology evidence, not remote-host proof. | A cloud or zero-local-checkout consumer reaching an owner-operated endpoint. No endpoint or client has been selected. |
 | Provider reads | Default board access performs no provider calls and returns `BOARD_TRANSPORT_REQUIRED`; an injected synthetic transport is repository-bound, and identity spoofing cannot call it. | Live GitHub or other provider calls, credential provisioning, repository scopes, or a trusted production transport injection. |
 | Telemetry | Synthetic traces, metrics, and correlated logs are accepted only through authenticated loopback OTLP. Cross-repo consent is default-off and an enabled request fails closed as `CROSS_REPO_LEARNING_TRANSPORT_UNAVAILABLE`. | A cross-repository telemetry destination, field allowlist, retention policy, authenticated export path, or live receipt claim. |
+
+The Streamable HTTP boundary treats the validated URL authority as the host
+for Web-Standard `Request` handlers. A node HTTP request without `Host` is
+rejected, while native local clients may omit `Origin`; any supplied `Origin`
+or `Host` must match a loopback allowlist, and `Sec-Fetch-Site: cross-site` is
+always rejected. The exact request ceiling is also proven: `65,536` bytes are
+accepted when the JSON-RPC envelope is valid and `65,537` bytes fail with
+`413 PAYLOAD_TOO_LARGE`, including chunked streams.
+
+### 6. Exact host and deployment readiness record
+
+The local proof was last reviewed against `15196c3a8f44df36cba9c297d2d1de848a831eb8`
+on current `main`, including the offline client and owner-gate checks merged by
+[#273](https://github.com/Jamula/SoftwareFactory/pull/273) at
+`a7f2fa1b11012972231a6ccd036a43456e3fb559`. The supported readiness state is
+exactly:
+
+- **Local stdio:** supported, including newline and `Content-Length` framing.
+- **Local Streamable HTTP:** supported only on `127.0.0.1` or `::1`; the
+  zero-checkout client completes initialize, tool discovery, and a blocked
+  board read without a provider transport.
+- **Remote host:** not accepted or deployed; no operator, endpoint, DNS name,
+  TLS/termination trust model, client allowlist, or operational owner is
+  approved.
+- **Remote authentication:** not accepted or provisioned; no Bearer issuer,
+  scopes, storage, distribution, rotation, or revocation is approved. The
+  current loopback listener rejects supplied credential headers.
+- **Remote client E2E:** deferred; no owner-selected cloud/consumer client,
+  repository enrollment, endpoint, or bounded test window exists.
+- **Live provider and telemetry:** deferred; no live provider call or
+  cross-repository export is authorized, and the default CLI performs neither.
+
+This record proves local behavior only. It must not be cited as a remote
+hosting receipt, deployment receipt, authentication receipt, provider receipt,
+or telemetry-export receipt.
+
+### Local verification command
 
 Re-run the zero-copy local client proof and focused security boundaries without network access:
 
