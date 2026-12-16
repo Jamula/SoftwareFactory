@@ -203,8 +203,8 @@ const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
   })
 );
 const LEGACY_AUTOMODE_PERMISSION_PINS = Object.freeze([
-  PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
-  PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+  'e4f970140a047d2231da93d0417f4841b87ea589',
+  'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f'
 ]);
 
 export const requiredReusableWorkflowPermissions = (componentId, reviewedWorkflowSha) =>
@@ -1195,26 +1195,53 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
     const hasJobPermissions = Object.hasOwn(job, 'permissions');
     const workflowPermissions = hasWorkflowPermissions ? workflow.permissions : undefined;
     const jobPermissions = hasJobPermissions ? job.permissions : undefined;
-    const permissionMap = hasJobPermissions ? jobPermissions : workflowPermissions;
+    const workflowPermissionMap = workflowPermissions !== null &&
+      typeof workflowPermissions === 'object' &&
+      !Array.isArray(workflowPermissions)
+      ? workflowPermissions
+      : null;
+    const jobPermissionMap = jobPermissions !== null &&
+      typeof jobPermissions === 'object' &&
+      !Array.isArray(jobPermissions)
+      ? jobPermissions
+      : null;
+    const readAllOverridden =
+      workflowPermissions === 'read-all' &&
+      jobPermissionMap !== null;
     if (hasWorkflowPermissions &&
-        (workflowPermissions === null || typeof workflowPermissions !== 'object' ||
-          Array.isArray(workflowPermissions))) {
+        workflowPermissionMap === null &&
+        !readAllOverridden) {
+      return workflowPermissions === 'write-all'
+        ? deny(
+          'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+          `write-permission-forbidden:${jobName}`
+        )
+        : deny(
+          'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+          `permissions-required:${jobName}`
+        );
+    }
+    if (hasJobPermissions && jobPermissionMap === null) {
       return deny(
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
-        `permissions-required:${jobName}`
+        jobPermissions === 'write-all'
+          ? `write-permission-forbidden:${jobName}`
+          : `permissions-required:${jobName}`
       );
     }
-    if (hasJobPermissions &&
-        (jobPermissions === null || typeof jobPermissions !== 'object' ||
-          Array.isArray(jobPermissions))) {
+    const permissionMaps = [workflowPermissionMap, jobPermissionMap]
+      .filter(map => map !== null);
+    if (permissionMaps.some(map =>
+      Object.values(map).some(value => !['read', 'write', 'none'].includes(value))
+    )) {
       return deny(
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
-        `permissions-required:${jobName}`
+        `permission-value-invalid:${jobName}`
       );
     }
-    if ([workflowPermissions, jobPermissions]
-      .filter(map => map !== undefined)
-      .some(map => Object.values(map).some(value => value === 'write'))) {
+    if (permissionMaps.some(map =>
+      Object.values(map).some(value => value === 'write')
+    )) {
       return deny(
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
         `write-permission-forbidden:${jobName}`
@@ -1230,7 +1257,8 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
         `job-permissions-broaden-scope:${jobName}`
       );
     }
-    if (permissionMap === undefined) {
+    const permissionMap = hasJobPermissions ? jobPermissionMap : workflowPermissionMap;
+    if (permissionMap === null) {
       return deny(
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
         `permissions-required:${jobName}`
