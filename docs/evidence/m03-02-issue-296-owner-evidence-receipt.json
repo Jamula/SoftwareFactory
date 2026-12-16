@@ -14,14 +14,14 @@
     "githubMutationsPerformed": 0,
     "liveConsumerCodeExecuted": false,
     "paidServiceUsed": false,
-    "canonicalization": "For each normalizedSnapshot below: jq -S -c serializes the embedded JSON in lexicographically sorted key order, then SHA-256 hashes the resulting compact UTF-8 bytes.",
+    "canonicalization": "For each normalizedSnapshot and normalizedResponse below: jq -j -S -c serializes the embedded JSON in lexicographically sorted key order without a terminal newline, then SHA-256 hashes the resulting compact UTF-8 bytes.",
     "observations": [
       {
         "id": "SPELLBOOK_PR_159_STATE",
         "capturedAt": "2026-12-16T04:37:54.557Z",
         "sourceUrl": "https://api.github.com/repos/Jamula/Spellbook/pulls/159",
         "durableHeadUrl": "https://github.com/Jamula/Spellbook/commit/7b5eed37aeaa947386b58a99e654261a5f5c2d48",
-        "normalizedSnapshotSha256": "c5b9edac0ed3c0bf39637fa07cca8a56cd36852d3c501a1b9e0994157ca9dcb1",
+        "normalizedSnapshotSha256": "3f12934b2ab57b4f80560ab9d8fe67d6ca6cbc7e63e557817d3fa125055acbbb",
         "normalizedSnapshot": {
           "number": 159,
           "state": "OPEN",
@@ -41,7 +41,7 @@
         "capturedAt": "2026-12-16T04:37:54.557Z",
         "sourceUrl": "https://api.github.com/repos/Jamula/SoftwareFactory/pulls/301",
         "durableHeadUrl": "https://github.com/Jamula/SoftwareFactory/commit/0506f134abaf45bb8c4234ccb94cd01b14252f04",
-        "normalizedSnapshotSha256": "cbc53f7cdbe3376bfc32dd72e278e199c9abd2525ad10f097dd37c7d388be806",
+        "normalizedSnapshotSha256": "71ee0a8990491f3fdd86dfcc8db2d44441aa8e5b83af810f31b8303be12da279",
         "normalizedSnapshot": {
           "number": 301,
           "state": "OPEN",
@@ -62,7 +62,7 @@
         "id": "SPELLBOOK_RULESET_26750893_STATE",
         "capturedAt": "2026-12-16T04:37:54.557Z",
         "sourceUrl": "https://api.github.com/repos/Jamula/Spellbook/rulesets/26750893",
-        "normalizedSnapshotSha256": "f3f329d62907a50c5d92fa7b8d62e1bafed26f263057364018ae952e39da96a2",
+        "normalizedSnapshotSha256": "0843c98cc4683c2a1b5de26821c2633651e7b87ab0ab390b9fd2207b4abda810",
         "normalizedSnapshot": {
           "id": 26750893,
           "name": "Default-Branch-Ruleset",
@@ -302,7 +302,7 @@
           "capturedAt": "2026-12-16T04:37:54.557Z",
           "endpoint": "https://api.github.com/orgs/Jamula/settings/billing/actions",
           "httpStatus": 403,
-          "normalizedResponseSha256": "cf9554eb0061791f540b6256ab54f03c4e866491edc06da2f8fea0a209ef35ee",
+          "normalizedResponseSha256": "4653171ec251b2e94d20f29a5033340e5f20801b24cc391bc38de01af8037e7a",
           "normalizedResponse": {
             "status": 403,
             "message": "Resource not accessible by integration",
@@ -314,7 +314,7 @@
           "capturedAt": "2026-12-16T04:37:54.557Z",
           "endpoint": "https://api.github.com/repos/Jamula/Spellbook/settings/billing/actions",
           "httpStatus": 404,
-          "normalizedResponseSha256": "cb7fe489bd95e0d40b044f97f97df864a2fa61caf8eb42983839fb46fde5e24b",
+          "normalizedResponseSha256": "e81c8fc9eeeead02e2169bd2e1a558effa87b3972585514e8ed642f8759abcca",
           "normalizedResponse": {
             "status": 404,
             "message": "Not Found",
@@ -326,7 +326,7 @@
           "capturedAt": "2026-12-16T04:37:54.557Z",
           "endpoint": "https://api.github.com/orgs/Jamula/copilot/billing",
           "httpStatus": 403,
-          "normalizedResponseSha256": "e538fd41455826191088a53da5a42b79f944c9322982477032e9bccc58df0027",
+          "normalizedResponseSha256": "2fcc47773e665aede8fcf5171fcce8e390a7dde3e49d6ea779a26cd12113f524",
           "normalizedResponse": {
             "status": 403,
             "message": "Resource not accessible by integration",
