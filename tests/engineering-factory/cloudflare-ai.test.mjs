@@ -234,8 +234,15 @@ test('stop rejects FIFOs and symlinks promptly without changing other files', {s
   }
 });
 
-test('stop rejects Unix sockets as source or existing output', {skip: process.platform === 'win32'}, async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-socket-'));
+test('stop rejects Unix sockets as source or existing output', {skip: process.platform === 'win32'}, async t => {
+  let dir;
+  try {
+    dir = await mkdtemp(join('/tmp', 'sf-stop-socket-'));
+  } catch (error) {
+    if (!['ENOENT', 'EACCES', 'EROFS'].includes(error.code)) throw error;
+    t.skip(`short socket directory unavailable: ${error.code}`);
+    return;
+  }
   const server = createServer();
   try {
     const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
