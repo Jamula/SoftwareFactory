@@ -101,8 +101,9 @@ allowlist, state, time and lease snapshots; none are authenticated or durable.
 Each repository has its own stop state and monotonic lease generation. A stop
 blocks admission; an active synthetic unit transitions to stopped only when the
 repository, owner, work ID, generation and expiry match one unexpired lease.
-Repeated shutdown returns the same receipt. Missing, duplicate, malformed, stale,
-or cross-repository evidence is rejected. This model neither stops a real process
+Repeated shutdown returns the same receipt while the lease is still unexpired;
+an expired retry is rejected without changing state. Missing, duplicate, malformed,
+stale, or cross-repository evidence is rejected. This model neither stops a real process
 nor supplies an external CAS lease, kill switch, identity, or live authorization.
 The eventual adapter must independently provide and verify those boundaries.
 

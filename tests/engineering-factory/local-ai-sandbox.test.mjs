@@ -185,6 +185,7 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
     assert.equal(receipt.reason, 'STOPPED');
     assert.equal(receipt.state.activeLease, null);
     assert.deepEqual(shutdown({state: receipt.state}), receipt);
+    assert.equal(shutdown({state: receipt.state, now: 200}).reason, 'LEASE_FENCE_REJECTED');
     assert.deepEqual(evaluate(request({state: stopped, action: 'stop', leases: []})).state, stopped);
     receipt.state.lastStoppedLease.owner = 'changed';
     assert.equal(stopped.activeLease.owner, 'worker-a');
