@@ -1647,13 +1647,16 @@ test('verifyCausalProvenanceChain and evaluateAntiRogueCircuitBreaker enforce ca
 });
 
 test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permissions, disabled-by-default install, availability fail-closed checks, and expression safety', () => {
+  const readWorkflow = name =>
+    readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8')
+      .replace(/\r\n/g, '\n');
   const workflowFiles = [
     'reusable-automode-enqueue.yml',
     'reusable-kpi-telemetry.yml',
     'reusable-board-pages.yml'
   ];
   for (const name of workflowFiles) {
-    const wf = readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8');
+    const wf = readWorkflow(name);
     assert.equal(wf.includes('\t'), false, name);
     assert.equal(wf.includes('\r'), false, name);
     assert.match(wf, /technical availability dependency/, name);
@@ -1761,7 +1764,7 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     }
   }
 
-  const automodeWf = readFileSync(new URL('../../.github/workflows/reusable-automode-enqueue.yml', import.meta.url), 'utf8');
+  const automodeWf = readWorkflow('reusable-automode-enqueue.yml');
   assert.match(automodeWf, /previous_filename/);
   assert.match(automodeWf, /evaluateShadowPullRequestsForPolicy/);
   assert.match(automodeWf, /JOB_WORKFLOW_REF: \$\{\{ job\.workflow_ref \}\}/);
@@ -1770,7 +1773,7 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     /Jamula\/SoftwareFactory\/\.github\/workflows\/reusable-automode-enqueue\.yml@\$FACTORY_REF/
   );
 
-  const kpiWf = readFileSync(new URL('../../.github/workflows/reusable-kpi-telemetry.yml', import.meta.url), 'utf8');
+  const kpiWf = readWorkflow('reusable-kpi-telemetry.yml');
   assert.match(kpiWf, /\n      actions: read\n/);
   assert.match(kpiWf, /JOB_WORKFLOW_REF: \$\{\{ job\.workflow_ref \}\}/);
   assert.match(
@@ -1789,7 +1792,7 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
   assert.doesNotMatch(kpiWf, /durationMs:\s*p50Ms/);
   assert.match(kpiWf, /billingAccountingStatus: 'unverified'/);
 
-  const replayWf = readFileSync(new URL('../../.github/workflows/reusable-replay-smoke.yml', import.meta.url), 'utf8');
+  const replayWf = readWorkflow('reusable-replay-smoke.yml');
   for (const workflow of ['reusable-automode-enqueue', 'reusable-kpi-telemetry', 'reusable-board-pages']) {
     assert.match(replayWf, new RegExp(`${workflow}\\.yml@e4f970140a047d2231da93d0417f4841b87ea589`));
   }

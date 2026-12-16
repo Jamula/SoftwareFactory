@@ -1266,7 +1266,7 @@ test('verifies factory-automode-enqueue.yml privilege separation, SHA pinning, a
   assert.match(applySection, /execFileSync/);
 
   // Ensure zero ${{ ... }} template interpolation inside run: blocks
-  const runMatches = [...yaml.matchAll(/^ {8}run: \|-?\n((?: {10}.*\n|\n)+)/gm)];
+  const runMatches = [...yaml.matchAll(/^ {8}run: \|-?\r?\n((?:(?: {10}.*)?\r?\n)+)/gm)];
   assert.ok(runMatches.length >= 2);
   for (const [, scriptBody] of runMatches) {
     assert.doesNotMatch(scriptBody, /\$\{\{/);
@@ -1285,7 +1285,7 @@ test('verifies factory-automode-enqueue.yml privilege separation, SHA pinning, a
 
 test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scripts fail-closed with mocked gh', () => {
   const yaml = readFileSync(workflowPath, 'utf8');
-  const moduleMatches = [...yaml.matchAll(/node --input-type=module <<'EOF'\n([\s\S]*?)\n {10}EOF/g)];
+  const moduleMatches = [...yaml.matchAll(/node --input-type=module <<'EOF'\r?\n([\s\S]*?)\r?\n {10}EOF/g)];
   assert.equal(moduleMatches.length, 2, 'evaluate and apply-queue-actions ESM script blocks present');
   const evaluateScript = moduleMatches[0][1];
   const applyScript = moduleMatches[1][1];
@@ -2103,6 +2103,26 @@ test('supports caller repository policy parameterization from .github/softwarefa
     'package-lock.json',
     'package.json'
   ];
+  const intentionallyUnmappedRootFiles = [
+    '.gitignore',
+    'AGENTS.md',
+    'CONTRIBUTING.md',
+    'LICENSE',
+    'NOTICE',
+    'README.md',
+    'VERSION',
+    'apphost.run.json',
+    'aspire.config.json'
+  ];
+  const trackedRootFiles = execFileSync('git', ['ls-files', '-z'], {
+    cwd: join(here, '..', '..'),
+    encoding: 'utf8'
+  }).split('\0').filter(file => file && !file.includes('/')).sort();
+  const classifiedRootFiles = [
+    ...rootControlPlaneFiles.filter(file => trackedRootFiles.includes(file)),
+    ...intentionallyUnmappedRootFiles
+  ].sort();
+  assert.deepEqual(trackedRootFiles, classifiedRootFiles);
   assert.deepEqual(
     checkedInRawPolicy.owners
       .filter(entry => !entry.prefix.endsWith('/'))
@@ -2128,7 +2148,7 @@ test('supports caller repository policy parameterization from .github/softwarefa
     assert.equal(rootPolicyRes.enqueue.length, 1, file);
     assert.equal(rootPolicyRes.decisions[0].reason, 'ELIGIBLE', file);
   }
-  for (const file of ['README.md', 'package.json.backup']) {
+  for (const file of [...intentionallyUnmappedRootFiles, 'package.json.backup']) {
     const unmappedRootRes = evaluateAutomodePullRequests(makeInput([
       makeEligiblePr({
         files: [file],
