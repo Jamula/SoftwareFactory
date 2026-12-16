@@ -3,10 +3,11 @@
   "auditId": "m01-19-unattended-cycle-readiness-2026-12-15",
   "issueNumber": 259,
   "parentIssueNumber": 261,
+  "preflightChildIssueNumber": 295,
   "repository": "Jamula/SoftwareFactory",
   "repositoryId": 1471342715,
-  "evaluatedAtUtc": "2026-12-16T03:11:21Z",
-  "evaluatedCommit": "15196c3a8f44df36cba9c297d2d1de848a831eb8",
+  "evaluatedAtUtc": "2026-12-16T03:35:00Z",
+  "evaluatedCommit": "19be77a36b502c15c39668bf44f812ee45d6111c",
   "evaluatedBranch": "main",
   "summary": {
     "decision": "BLOCKED",
@@ -17,8 +18,19 @@
     "acceptedUnattendedCycles": 0,
     "requiredUnattendedCycles": 3,
     "syntheticCyclesCounted": 0,
+    "prDisposition": "EVIDENCE_ONLY_KEEP_UNMERGED",
     "firstUnmetGate": "ISSUE_204_LIVE_EXACT_HEAD_PROOF_INCOMPLETE",
     "stopReason": "#204 remains open without accepted live exact-head admission or re-admission proof."
+  },
+  "scopeSplit": {
+    "preflightIssue": 295,
+    "preflightScope": "Read-only candidate, capacity, billing, queue, lease, and stop-gate verification.",
+    "cycleReceiptIssue": 259,
+    "cycleReceiptScope": "Exactly three future accepted unattended-cycle receipts.",
+    "liveCohortAuthorized": false,
+    "cycleChildrenAuthorized": false,
+    "dispatchCount": 0,
+    "leaseCount": 0
   },
   "dependencies": {
     "issue256State": "CLOSED",
@@ -75,6 +87,8 @@
     }
   },
   "ownerAndCapacityGates": {
+    "preflightOwnerIssue": 295,
+    "preflightAccepted": false,
     "repositoryScopedOwnerGoVerified": false,
     "threeOwnerNamedCandidatesVerified": false,
     "softwareFactoryCloudAgentCapacityVerified": false,
@@ -182,7 +196,23 @@
     "requiredAcceptanceProof": "A hosted authorized cycle must preserve run attempts, claim generations, CAS revisions, and a terminal receipt proving safe resume or deterministic halt with no duplicate worker."
   },
   "deterministicGoGateValidation": {
-    "command": "node -e import evaluateConsolidatedM01ExitGate over the exact-key projection of docs/evidence/m01-08-readiness-audit.json",
+    "source": {
+      "sourcePath": "docs/evidence/m01-08-readiness-audit.json",
+      "sourceInputPath": "dossierInput",
+      "sha256": "84b03c5e6e37ebb8659b833435df5fde3b6ebb99be479336891af1c499d0c358",
+      "projectionKeys": [
+        "repositoryId",
+        "pin",
+        "enrolled",
+        "stop",
+        "lineMin",
+        "branchMin",
+        "prerequisites",
+        "expectedComponents",
+        "cycles"
+      ]
+    },
+    "command": "node --input-type=module -e \"import fs from 'node:fs'; import {createHash} from 'node:crypto'; import {evaluateConsolidatedM01ExitGate as evaluate} from './tools/engineering-factory/pilot-readiness.mjs'; const r=JSON.parse(fs.readFileSync('docs/evidence/m01-19-unattended-cycle-readiness.json','utf8')); const b=fs.readFileSync(r.deterministicGoGateValidation.source.sourcePath); if(createHash('sha256').update(b).digest('hex')!==r.deterministicGoGateValidation.source.sha256) throw Error('SOURCE_HASH_MISMATCH'); const e=JSON.parse(b.toString()).dossierInput; const input=Object.fromEntries(r.deterministicGoGateValidation.source.projectionKeys.map(k=>[k,e[k]])); console.log(JSON.stringify(evaluate(input)))\"",
     "result": {
       "reason": "PILOT_ENTRY_BLOCKED",
       "shadow": true,
@@ -233,6 +263,8 @@
     "readOnlyAudit": true,
     "syntheticSmokePromoted": false,
     "dispatchPerformed": false,
+    "leaseCreated": false,
+    "liveCohortAuthorized": false,
     "approvalPerformed": false,
     "queueMutationPerformed": false,
     "mergePerformed": false,
