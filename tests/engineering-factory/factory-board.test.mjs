@@ -26,7 +26,6 @@ import {
   BOARD_KPI_SLOS,
   BOARD_SNAPSHOT_FRESHNESS,
   CANONICAL_MILESTONES,
-  DEFAULT_INTERVAL_SECONDS,
   DEFAULT_MAX_ATTENTION_ITEMS,
   DEFAULT_PR_TIMEFRAME,
   DEFAULT_REPO,
@@ -3216,7 +3215,6 @@ test("createBoardPoller coalesces concurrent refreshes, reschedules intervals, p
 
   const poller = createBoardPoller({
     repo: DEFAULT_REPO,
-    intervalSeconds: DEFAULT_INTERVAL_SECONDS,
     timers: fakeTimers,
     fetchSnapshot: async ({ repo }) => {
       fetchCalls += 1;
@@ -3237,11 +3235,13 @@ test("createBoardPoller coalesces concurrent refreshes, reschedules intervals, p
 
   const p1 = poller.start();
   const p2 = poller.refresh();
-  assert.equal(scheduledMs, 20_000);
+  assert.equal(scheduledMs, 300_000);
   assert.equal(unrefCalled, true);
 
   releaseFetch();
   const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.config.intervalSeconds, 300);
+  assert.equal(r1.config.status, "Auto-refreshing (300s)");
   assert.equal(fetchCalls, 1);
   assert.equal(r1.snapshot.generatedAt, r2.snapshot.generatedAt);
   assert.equal(events.length, 1);
@@ -3330,6 +3330,8 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
   assert.match(html, /--true-color-red/);
   assert.match(html, /Board &lt;&quot;Test&quot;&gt;/);
   assert.match(html, /data-repo="Jamula\/SoftwareFactory"/);
+  assert.match(html, /<option value="300" selected>300s<\/option>/);
+  assert.doesNotMatch(html, /<option value="20" selected>20s<\/option>/);
   assert.match(html, /minmax\(min\(100%, 320px\), 1fr\)/);
   assert.match(html, /@media \(max-width: 640px\)[\s\S]*\.kpi-grid\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   assert.match(html, /id="updated-text" role="status" aria-live="polite"/);
@@ -3393,10 +3395,10 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
     (err) => err instanceof MockCanvasError && err.code === "invalid_interval",
   );
 
-  // Open canvas instance and verify loopback 127.0.0.1 URL + default 20s status
+  // Open canvas instance and verify loopback 127.0.0.1 URL + default 300s status
   const opened = await spec.open({ canvasId: "factory-board", instanceId: "inst-1" });
   assert.equal(opened.title, "SoftwareFactory Live Board");
-  assert.equal(opened.status, "Auto-refreshing (20s)");
+  assert.equal(opened.status, "Auto-refreshing (300s)");
   assert.match(opened.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
 
   // Idempotent reopen returns same server URL and honors updated interval (omitted or matching repo)
@@ -4836,6 +4838,13 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
 
   const outDir = mkdtempSync(join(tmpdir(), "sf-pages-bundle-"));
   try {
+    const defaultBuild = buildStaticBoardPagesBundle({ outputDir: outDir });
+    assert.equal(defaultBuild.intervalSeconds, 300);
+    assert.equal(
+      JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8")).config.intervalSeconds,
+      300,
+    );
+
     const built = buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 30 });
     assert.equal(built.repo, DEFAULT_REPO);
     assert.equal(built.intervalSeconds, 30);
@@ -5560,7 +5569,9 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     );
     assert.notEqual(hostSource, clientSource);
     const generatedHost = new Function("window", hostSource)(fakeHostWin);
-    const generatedSnapshot = (await (await generatedHost.fetch("/api/refresh")).json()).snapshot;
+    const generatedEnvelope = await (await generatedHost.fetch("/api/refresh")).json();
+    assert.equal(generatedEnvelope.config.intervalSeconds, 300);
+    const generatedSnapshot = generatedEnvelope.snapshot;
     assert.equal(generatedSnapshot.source, "github-rest");
     assert.equal(generatedSnapshot.humanDecisionEvidence.complete, true);
     assert.equal(generatedSnapshot.humanDecisionEvidence.receipts.length, 1);
@@ -5745,13 +5756,22 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       assert.deepEqual(sbState.snapshot.unassignedIssues.map((i) => i.number), [3]);
       spellbookHost.stop();
 
+      let defaultHostIntervalMs = 0;
       const badRepoHost = createStaticPagesHost({
         document: { body: { getAttribute: (k) => (k === "data-repo" ? "bad slug" : "") } },
+        setInterval: (_fn, ms) => {
+          defaultHostIntervalMs = ms;
+          return 1;
+        },
+        clearInterval: () => {},
         fetch: async () => new Response("missing", { status: 404 }),
       });
       const badRepoState = await (await badRepoHost.fetch("/api/state")).json();
       assert.equal(badRepoState.snapshot.ok, false);
       assert.equal(badRepoState.snapshot.error.code, "INVALID_REPO_SLUG");
+      assert.equal(badRepoState.config.intervalSeconds, 300);
+      assert.equal(badRepoState.config.status, "Auto-refreshing (300s)");
+      assert.equal(defaultHostIntervalMs, 300_000);
       badRepoHost.stop();
     } finally {
       rmSync(consumerDir, { recursive: true, force: true });

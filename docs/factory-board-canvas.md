@@ -21,7 +21,7 @@ Because `.github/extensions/factory-board/extension.mjs` lives under `.github/ex
 1. Ask Copilot to open the `factory-board` canvas (for example: *"Open the SoftwareFactory Live Board canvas"*), or invoke `open_canvas({ canvasId: "factory-board", instanceId: "board-1" })`.
 2. Optional `open` input parameters:
    - `repo`: `"owner/name"` (defaults to `"Jamula/SoftwareFactory"`).
-   - `intervalSeconds`: integer from `10` to `300` (defaults to `20`).
+   - `intervalSeconds`: integer from `10` to `300` (defaults to `300`, or five minutes).
 3. Supported agent-callable canvas actions on an open `instanceId`:
    - `refresh`: Immediately refreshes live GitHub metadata, broadcasts the updated snapshot over SSE to connected viewers, and returns the raw milestone/PR summary.
    - `set_interval`: Accepts `{ "intervalSeconds": <10..300> }` to reschedule background auto-refresh; throws `CanvasError("invalid_interval", ...)` if out of bounds.

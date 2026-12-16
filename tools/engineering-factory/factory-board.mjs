@@ -38,7 +38,7 @@ import { telemetrySummary } from "./telemetry.mjs";
 const isNodeProxy = (value) => types.isProxy(value);
 
 export const DEFAULT_REPO = "Jamula/SoftwareFactory";
-export const DEFAULT_INTERVAL_SECONDS = 20;
+export const DEFAULT_INTERVAL_SECONDS = 300;
 export const MIN_INTERVAL_SECONDS = 10;
 export const MAX_INTERVAL_SECONDS = 300;
 export const DEFAULT_TIMEOUT_MS = 5000;
@@ -8948,11 +8948,11 @@ export function renderBoardHtml({
         <label for="interval-select" class="meta-row">Interval</label>
         <select id="interval-select" aria-label="Auto-refresh interval">
           <option value="10">10s</option>
-          <option value="20" selected>20s</option>
+          <option value="20">20s</option>
           <option value="30">30s</option>
           <option value="60">60s</option>
           <option value="120">120s</option>
-          <option value="300">300s</option>
+          <option value="300" selected>300s</option>
         </select>
         <button type="button" id="toggle-pause" aria-pressed="false" disabled>Auto-refresh state unavailable</button>
         <button type="button" id="refresh-now" class="primary">Refresh now</button>
@@ -9017,7 +9017,10 @@ export function renderBoardHtml({
 
 export function createStaticPagesHost(
   win,
-  { defaultIntervalSeconds = 60, buildSnapshot = buildFactoryBoardSnapshot } = {},
+  {
+    defaultIntervalSeconds = DEFAULT_INTERVAL_SECONDS,
+    buildSnapshot = buildFactoryBoardSnapshot,
+  } = {},
 ) {
   const doc = win.document;
   const realFetch = win.fetch.bind(win);
@@ -9518,7 +9521,7 @@ export function buildStaticBoardPagesBundle({
   repo = DEFAULT_REPO,
   title,
   snapshot = null,
-  intervalSeconds = 60,
+  intervalSeconds = DEFAULT_INTERVAL_SECONDS,
   generatedAt = new Date().toISOString(),
   platform = process.platform,
   getEffectiveUid = process.geteuid,
@@ -9645,6 +9648,7 @@ export function buildStaticBoardPagesBundle({
   ].join("\n");
   const clientJs =
     `${CLIENT_KPI_PRELUDE}\n` +
+    `const DEFAULT_INTERVAL_SECONDS = ${DEFAULT_INTERVAL_SECONDS};\n` +
     `${staticSnapshotPrelude}\n` +
     `const createStaticPagesHost = ${createStaticPagesHost.toString()};\n` +
     `const initFactoryBoardClient = ${initFactoryBoardClient.toString()};\n` +
