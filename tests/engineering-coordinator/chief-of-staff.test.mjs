@@ -532,6 +532,24 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
     writeRun: {...base.writeRun, workflowPath: '.github/workflows/-chief-of-staff.yml'},
     resumeRun: {...base.resumeRun, workflowPath: '.github/workflows/-chief-of-staff.yml'}
   }).reason, 'HOSTED_RESUME_EVIDENCE_VALID');
+  for (const filename of ['build+test.yaml', 'build test.yml']) {
+    const workflowPath = `.github/workflows/${filename}`;
+    assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+      ...base,
+      writeRun: {...base.writeRun, workflowPath},
+      resumeRun: {...base.resumeRun, workflowPath}
+    }).reason, 'HOSTED_RESUME_EVIDENCE_VALID');
+  }
+  for (const workflowPath of [
+    '.github/workflows/build\\test.yml',
+    `.github/workflows/control\u0000name.yml`
+  ]) {
+    assert.equal(verifyChiefOfStaffHostedResumeEvidence({
+      ...base,
+      writeRun: {...base.writeRun, workflowPath},
+      resumeRun: {...base.resumeRun, workflowPath}
+    }).reason, 'INVALID_HOSTED_RUN');
+  }
   for (const defaultBranchRef of [
     'refs/heads/main//nested',
     'refs/heads/main.',
@@ -581,14 +599,14 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base,
     record: {...base.record, handoff: {...base.record.handoff, createdAtMs: 929}}
-  }).reason, 'HOSTED_HANDOFF_OUT_OF_ORDER');
+  }).reason, 'HANDOFF_INTEGRITY_MISMATCH');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base,
     record: {...base.record, handoff: {...base.record.handoff, createdAtMs: 953}}
   }).reason, 'HANDOFF_INTEGRITY_MISMATCH');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base,
-    record: {...base.record, handoff: {...base.record.handoff, createdAtMs: 956}}
+    record: {...base.record, handoff: {...base.record.handoff, createdAtMs: 1956}}
   }).reason, 'HOSTED_HANDOFF_OUT_OF_ORDER');
   assert.equal(verifyChiefOfStaffHostedResumeEvidence({
     ...base,
@@ -605,10 +623,10 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
   secondBoundary.resumeRun.startedAtMs = 960000;
   secondBoundary.resumeRun.completedAtMs = 990000;
   secondBoundary.resumeRun.fetchedAtMs = 970000;
-  secondBoundary.record.committedAtMs = 950000;
+  secondBoundary.record.committedAtMs = 955000;
   secondBoundary.record.handoff = createChiefOfStaffHandoff({
     ...handoffInput(),
-    createdAtMs: 950500,
+    createdAtMs: 955200,
     maxAgeMs: 100000
   }).handoff;
   secondBoundary.observations = makeReferences().map(item => ({

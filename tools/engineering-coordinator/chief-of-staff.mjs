@@ -109,6 +109,14 @@ const validPath = value => typeof value === 'string' && value.length > 0 && valu
   !value.startsWith('/') && !value.includes('\\') && !value.includes(':') &&
   /^[A-Za-z0-9._/-]+$/.test(value) &&
   !value.split('/').some(part => part.length === 0 || part === '.' || part === '..');
+const validWorkflowPath = value => {
+  const prefix = '.github/workflows/';
+  if (typeof value !== 'string' || value.length > 200 || !value.startsWith(prefix))
+    return false;
+  const filename = value.slice(prefix.length);
+  return filename.length > 0 && !/[\/\\\x00-\x1f\x7f]/.test(filename) &&
+    /\.(?:yml|yaml)$/.test(filename);
+};
 const gitRef = value => {
   if (typeof value !== 'string' || value.length > 200 ||
       !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) || value.includes('..'))
@@ -411,8 +419,7 @@ function validateHostedRun(run, resume, nowMs, maxAgeMs) {
   const keys = resume ? hostedResumeRunKeys : hostedRunKeys;
   if (!shape(run, keys) || run.evidenceSource !== 'github-actions-run' ||
       !positive(run.repositoryId) || !repoName(run.repository) ||
-      run.host !== 'github-hosted' || !validPath(run.workflowPath) ||
-      !/^\.github\/workflows\/[^/]+\.(?:yml|yaml)$/.test(run.workflowPath) ||
+      run.host !== 'github-hosted' || !validWorkflowPath(run.workflowPath) ||
       !positive(run.workflowRunId) ||
       !positive(run.runAttempt) || !gitRef(run.sourceRef) || !objectId(run.headSha) ||
       !trustedActorTypes.has(run.actorType) || run.conclusion !== 'success' ||
@@ -523,10 +530,10 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
 
   if (!shape(input.record.handoff, durableHandoffKeys) || !time(input.record.handoff.createdAtMs))
     return fail('INVALID_HOSTED_RECORD');
-  if (input.record.handoff.createdAtMs < input.writeRun.startedAtMs ||
-      input.record.handoff.createdAtMs > input.writeRun.completedAtMs ||
-      Math.floor(input.record.handoff.createdAtMs / 1000) >
-        Math.floor(input.record.committedAtMs / 1000))
+  const handoffSecond = Math.floor(input.record.handoff.createdAtMs / 1000);
+  if (handoffSecond < Math.floor(input.writeRun.startedAtMs / 1000) ||
+      handoffSecond > Math.floor(input.writeRun.completedAtMs / 1000) ||
+      handoffSecond > Math.floor(input.record.committedAtMs / 1000))
     return fail('HOSTED_HANDOFF_OUT_OF_ORDER');
   const writerError = validateWriter(input.record.handoff.writer);
   if (writerError || input.record.handoff.writer.workflowRunId !== input.writeRun.workflowRunId ||
