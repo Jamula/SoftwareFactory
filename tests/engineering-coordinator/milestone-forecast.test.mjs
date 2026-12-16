@@ -185,6 +185,34 @@ const withOutcomeWriterRegression = (record, writer) => {
   return mutated;
 };
 
+const resealHistory = record => {
+  const mutated = JSON.parse(JSON.stringify(record));
+  let previousEntryDigest = mutated.baselineDigest;
+  let revisionIndex = 0;
+  let outcomeIndex = 0;
+  for (let casVersion = 1; casVersion <= mutated.recordVersion; casVersion += 1) {
+    const revision = mutated.revisions[revisionIndex];
+    if (revision?.casVersion === casVersion) {
+      revision.previousEntryDigest = previousEntryDigest;
+      revision.entryDigest = revisionEntryDigest(revision);
+      previousEntryDigest = revision.entryDigest;
+      revisionIndex += 1;
+    } else {
+      const outcome = mutated.outcomeHistory[outcomeIndex];
+      outcome.previousEntryDigest = previousEntryDigest;
+      outcome.entryDigest = outcomeEntryDigest(outcome);
+      previousEntryDigest = outcome.entryDigest;
+      outcomeIndex += 1;
+    }
+  }
+  if (mutated.outcomeHistory.length > 0) {
+    mutated.outcome = {...mutated.outcomeHistory[mutated.outcomeHistory.length - 1].outcome};
+  }
+  mutated.chainHeadDigest = previousEntryDigest;
+  mutated.recordDigest = recordDigest(mutated);
+  return mutated;
+};
+
 const makeComparableOutcomes = (count, overrides = {}) =>
   Array.from({length: count}, (_, idx) => ({
     repositoryId: 4201,
@@ -800,6 +828,57 @@ test('ledger transitions reject reused or regressing writer provenance', () => {
   outcomeRegressionWithStaleRecordDigest.recordDigest = 'f'.repeat(64);
   assert.equal(
     verifyMilestoneForecastRecord(outcomeRegressionWithStaleRecordDigest).reason,
+    'TAMPERED_HISTORY'
+  );
+
+  const revisionThenOutcome = recordMilestoneOutcome(
+    advanced.record,
+    {
+      ...makeOutcome(trustedWriter(1100, 4)),
+      recordedAtMs: BASE_TIME + 2 * DAY_MS
+    },
+    casFence(advanced.record)
+  );
+  assert.equal(revisionThenOutcome.valid, true);
+  const revisionThenOutcomeRegression = JSON.parse(
+    JSON.stringify(revisionThenOutcome.record)
+  );
+  revisionThenOutcomeRegression.revisions[0].writer = trustedWriter(1100, 2);
+  const resealedRevisionThenOutcome = resealHistory(revisionThenOutcomeRegression);
+  assert.equal(
+    verifyMilestoneForecastRecord(resealedRevisionThenOutcome).reason,
+    'WRITER_PROVENANCE_REGRESSION'
+  );
+  const revisionThenOutcomeTamper = JSON.parse(
+    JSON.stringify(resealedRevisionThenOutcome)
+  );
+  revisionThenOutcomeTamper.outcomeHistory[0].entryDigest = 'f'.repeat(64);
+  revisionThenOutcomeTamper.recordDigest = recordDigest(revisionThenOutcomeTamper);
+  assert.equal(
+    verifyMilestoneForecastRecord(revisionThenOutcomeTamper).reason,
+    'TAMPERED_HISTORY'
+  );
+
+  const outcomeThenRevision = appendForecastRevision(
+    advancedOutcome.record,
+    makeRevision(trustedWriter(1100, 4)),
+    casFence(advancedOutcome.record)
+  );
+  assert.equal(outcomeThenRevision.valid, true);
+  const outcomeThenRevisionRegression = JSON.parse(JSON.stringify(outcomeThenRevision.record));
+  outcomeThenRevisionRegression.outcomeHistory[0].outcome.writer = trustedWriter(1100, 2);
+  const resealedOutcomeThenRevision = resealHistory(outcomeThenRevisionRegression);
+  assert.equal(
+    verifyMilestoneForecastRecord(resealedOutcomeThenRevision).reason,
+    'WRITER_PROVENANCE_REGRESSION'
+  );
+  const outcomeThenRevisionTamper = JSON.parse(
+    JSON.stringify(resealedOutcomeThenRevision)
+  );
+  outcomeThenRevisionTamper.revisions[0].entryDigest = 'f'.repeat(64);
+  outcomeThenRevisionTamper.recordDigest = recordDigest(outcomeThenRevisionTamper);
+  assert.equal(
+    verifyMilestoneForecastRecord(outcomeThenRevisionTamper).reason,
     'TAMPERED_HISTORY'
   );
 });
