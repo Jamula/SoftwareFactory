@@ -134,8 +134,9 @@ full-record integrity are verified before a `WRITER_PROVENANCE_REGRESSION`
 result is emitted. A stale edit to a writer that would reuse or regress a
 run/attempt with unrecomputed hashes is therefore rejected as
 `TAMPERED_HISTORY`; digest-consistent reuse or regression still produces
-`WRITER_PROVENANCE_REGRESSION`. Malformed or untrusted writer metadata can
-instead retain its earlier shape/trust result rather than being classified as
+`WRITER_PROVENANCE_REGRESSION`. Malformed or untrusted baseline or outcome
+writer metadata instead returns `INVALID_WRITER` or `UNTRUSTED_WRITER` before
+its digest is checked; the proof harness does not count either result as
 tampering. Intact hashes and monotonic claimed identifiers still do not
 authenticate that provenance.
 
