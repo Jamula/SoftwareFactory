@@ -1,7 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import {
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1374,7 +1384,8 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
 
   const partialRerun = buildReadOnlyOnboardingPlan({
     ...validMinimal,
-    existingFiles: [validPlan.plannedFiles[0]]
+    existingFilesTreeSha: reviewedWorkflowSha,
+    existingFiles: [{ ...validPlan.plannedFiles[0], mode: '100644' }]
   });
   assert.equal(partialRerun.valid, true);
   assert.equal(partialRerun.reason, 'READ_ONLY_ONBOARDING_PLAN_READY');
@@ -1399,7 +1410,8 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     mode: 'existing-repository',
     discoveredRepository: {
       ...completeDiscovered,
-      existingFiles: [...validPlan.plannedFiles]
+      existingFilesTreeSha: reviewedWorkflowSha,
+      existingFiles: validPlan.plannedFiles.map(file => ({ ...file, mode: '100644' }))
     }
   });
   assert.equal(idempotentRerun.valid, true);
@@ -1436,6 +1448,88 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     assert.equal(discoveredCollision.valid, false);
     assert.equal(discoveredCollision.reason, 'EXISTING_FILE_CONFLICT');
   }
+
+  for (const [existingEntry, expectedReason] of [
+    ['.github/softwarefactory-policy.json', 'content-unverified'],
+    [
+      {
+        path: '.github/softwarefactory-policy.json',
+        content: validPlan.plannedFiles[1].content
+      },
+      'file-mode-unverified'
+    ],
+    [
+      {
+        path: '.github/softwarefactory-policy.json',
+        content: '{"custom":true}\n',
+        mode: '100644'
+      },
+      'content-mismatch'
+    ],
+    [
+      {
+        path: '.github/softwarefactory-policy.json',
+        content: validPlan.plannedFiles[1].content,
+        mode: '120000'
+      },
+      'non-regular-file'
+    ],
+    [
+      '.GITHUB/softwarefactory-policy.json',
+      'path-collision'
+    ],
+    [
+      {
+        path: '.github/softwarefactory-policy.json',
+        content: validPlan.plannedFiles[1].content,
+        mode: '100644'
+      },
+      'tree-sha-unverified'
+    ]
+  ]) {
+    const collision = buildReadOnlyOnboardingPlan({
+      ...validMinimal,
+      existingFiles: [existingEntry]
+    });
+    assert.equal(collision.reason, 'EXISTING_FILE_CONFLICT');
+    assert.deepEqual(collision.existingFileAnalysis.conflicts, [{
+      plannedPath: validPlan.plannedFiles[1].path,
+      existingPath: typeof existingEntry === 'string'
+        ? existingEntry
+        : existingEntry.path,
+      reason: expectedReason
+    }]);
+  }
+
+  const multipleCollisions = buildReadOnlyOnboardingPlan({
+    ...validMinimal,
+    existingFiles: [
+      '.github/workflows',
+      {
+        path: validPlan.plannedFiles[0].path,
+        content: validPlan.plannedFiles[0].content,
+        mode: '100644'
+      }
+    ]
+  });
+  assert.equal(multipleCollisions.reason, 'EXISTING_FILE_CONFLICT');
+  assert.deepEqual(multipleCollisions.existingFileAnalysis.conflicts, [{
+    plannedPath: validPlan.plannedFiles[0].path,
+    existingPath: null,
+    reason: 'path-collision'
+  }]);
+  assert.deepEqual(
+    multipleCollisions.existingFileAnalysis.filesToWritePaths,
+    [validPlan.plannedFiles[1].path]
+  );
+  assert.equal(
+    buildReadOnlyOnboardingPlan({
+      ...validMinimal,
+      existingFilesTreeSha: 'main',
+      existingFiles: []
+    }).reason,
+    'EXISTING_FILES_INVALID'
+  );
 
   // Absent or incomplete existing-repository discovery inventory blocks readiness with explicit blockers
   const missingAllDiscovered = buildReadOnlyOnboardingPlan({
@@ -2920,7 +3014,8 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
       'remote-mcp'
     ],
     includeDependabot: true,
-    existingFiles: [...allComponentsPlan.plannedFiles]
+    existingFilesTreeSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+    existingFiles: allComponentsPlan.plannedFiles.map(file => ({ ...file, mode: '100644' }))
   });
   assert.equal(allComponentsRerun.valid, true);
   assert.equal(allComponentsRerun.idempotentNoOp, true);
@@ -2931,16 +3026,24 @@ test('supports zero-copy opt-in components and Dependabot updates while wiring p
     ...publishedDiscovery,
     optInComponents: [],
     includeDependabot: true,
+    existingFilesTreeSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
     existingFiles: [
-      allComponentsPlan.plannedFiles.find(
-        file => file.path === '.github/workflows/softwarefactory-shadow-replay.yml'
-      ),
-      allComponentsPlan.plannedFiles.find(
-        file => file.path === '.github/softwarefactory-policy.json'
-      ),
+      {
+        ...allComponentsPlan.plannedFiles.find(
+          file => file.path === '.github/workflows/softwarefactory-shadow-replay.yml'
+        ),
+        mode: '100644'
+      },
+      {
+        ...allComponentsPlan.plannedFiles.find(
+          file => file.path === '.github/softwarefactory-policy.json'
+        ),
+        mode: '100644'
+      },
       {
         path: '.github/dependabot.yaml',
-        content: byPath.get('.github/dependabot.yml')
+        content: byPath.get('.github/dependabot.yml'),
+        mode: '100644'
       }
     ]
   });
@@ -3999,25 +4102,53 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
       'utf8'
     )
   );
+  const auditReceipt = JSON.parse(
+    await readFile(
+      new URL('../../docs/evidence/m01-12-spellbook-stage0-audit.json', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.equal(auditReceipt.targetRepository, evidence.liveTargetDiscovery.targetRepository);
+  assert.equal(
+    auditReceipt.defaultBranchHeadSha,
+    evidence.liveTargetDiscovery.defaultBranchHeadSha
+  );
+  assert.equal(auditReceipt.evaluatorSha, evidence.liveTargetDiscovery.evaluatorSha);
+  assert.equal(auditReceipt.durationMs, evidence.liveTargetDiscovery.durationMs);
+  assert.equal(auditReceipt.ownerAuthorizationVerified, false);
+  assert.equal(
+    createHash('sha256').update(JSON.stringify(auditReceipt.input)).digest('hex'),
+    auditReceipt.inputSha256
+  );
+  assert.equal(
+    createHash('sha256').update(JSON.stringify(auditReceipt.output)).digest('hex'),
+    auditReceipt.outputSha256
+  );
+  assert.deepEqual(
+    auditOnboardingIssuesAndMilestones(auditReceipt.input),
+    auditReceipt.output
+  );
   assert.equal(evidence.issue, 193);
   assert.equal(evidence.liveTargetCriterionSatisfied, false);
   assert.deepEqual(evidence.liveTargetDiscovery, {
     classification: 'blocked-owner-action-required',
     performed: true,
-    ownerAuthorizationVerified: true,
+    ownerAuthorizationVerified: false,
+    authorizationReference: null,
+    authorizationReason: 'OWNER_AUTHORIZATION_RECORD_UNAVAILABLE',
     targetRepository: 'Jamula/Spellbook',
     targetRepositoryId: 1448979947,
     defaultBranch: 'main',
     defaultBranchHeadSha: 'de1e9b9f7389f39ab4aa5007d4682f684d61658c',
-    observedAt: '2026-12-16T00:35:19.417Z',
-    durationMs: 8667,
+    observedAt: '2026-12-16T04:06:11.692Z',
+    durationMs: 2080,
     withinStage0Slo: true,
     inventoryComplete: true,
     openIssueCount: 15,
     openMilestoneCount: 4,
     openPullRequestCount: 0,
     workQueueState: 'absent',
-    evaluatorSha: '15196c3a8f44df36cba9c297d2d1de848a831eb8',
+    evaluatorSha: '3e0e5644e0aae14604f0df6e3813d9866da4abdf',
     pinnedFactorySha: 'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f',
     pinnedCheckoutSha: '1208481843e73d1d2506085c654e84255303541d',
     stackProfile: 'ios-webkit-97-90',
@@ -4033,6 +4164,9 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
     issueMilestoneAudit: {
       valid: true,
       ready: false,
+      receiptPath: 'docs/evidence/m01-12-spellbook-stage0-audit.json',
+      inputSha256: '5889e8dfadd439416d8d3d443ae0186559d0d6d4d1a9dfe3571956bc92c9dbe2',
+      outputSha256: '8d90c1c1640ee3d99ccf7f182a1644bc3f7f9d11d99f03d8e7c516e55dba8fb3',
       readyOpenMilestones: 4,
       nonCompliantOpenMilestones: 0,
       readyOpenIssues: 14,
@@ -4051,10 +4185,38 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
       provenance: {
         source: 'read-only GitHub contents at the recorded default-branch head',
         targetHeadSha: 'de1e9b9f7389f39ab4aa5007d4682f684d61658c',
+        existingFilesTreeSha: 'f8b5dd1bf45a9ff7c2e41d48856983c1ea72d8e2',
         observedAt: '2026-12-16T00:35:19.417Z',
         issueMilestoneAuditIncludedInPlannerInput: false,
         separatePlannerReason: 'EXISTING_FILE_CONFLICT',
-        comparisonMethod: 'exact planned path plus content equality; case, ancestor, descendant, unknown-content, and mismatched-content collisions remain blocked'
+        comparisonMethod: 'exact planned path plus same-tree regular-file mode and content equality; case, ancestor, descendant, unknown-content, symlink, and mismatched-content collisions remain blocked',
+        capturedEntries: [
+          {
+            path: '.github/dependabot.yml',
+            mode: '100644',
+            blobSha: 'ca79ca5b4d5245d3dbcf49889b73d7fd0f076132'
+          },
+          {
+            path: '.github/softwarefactory-policy.json',
+            mode: '100644',
+            blobSha: '8a02ebcad235340ea188bf0966aabf580b951729'
+          },
+          {
+            path: '.github/workflows/copilot-setup-steps.yml',
+            mode: '100644',
+            blobSha: '4fd26150f11616f6fd1caf375e1164555a7fa1d1'
+          },
+          {
+            path: '.github/workflows/softwarefactory-kpi-telemetry.yml',
+            mode: '100644',
+            blobSha: '91fc973ed165bcf70fb6293b68ecb2bf27599d63'
+          },
+          {
+            path: '.github/workflows/softwarefactory-shadow-replay.yml',
+            mode: '100644',
+            blobSha: '6b8b26feaa1a5e5bf9db8aaefea8afcb947c1f9d'
+          }
+        ]
       },
       matched: [],
       conflicts: [
@@ -4099,6 +4261,14 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
     incrementalSpendUsd: 0,
     liveActivation: false
   });
+  assert.equal(
+    auditReceipt.inputSha256,
+    evidence.liveTargetDiscovery.issueMilestoneAudit.inputSha256
+  );
+  assert.equal(
+    auditReceipt.outputSha256,
+    evidence.liveTargetDiscovery.issueMilestoneAudit.outputSha256
+  );
   assert.equal(evidence.localFixture.synthetic, true);
   assert.equal(evidence.localFixture.classification, 'LOCAL_SYNTHETIC_NOT_LIVE');
 
@@ -4241,6 +4411,7 @@ test('issue 193 exit evidence binds local zero-copy proof, Dependabot rollback, 
   assert.equal(evidence.exactHeadGovernance.ruleset.reviewOnPush, false);
   assert.equal(evidence.exactHeadGovernance.ruleset.mergeQueueGroupingStrategy, 'ALLGREEN');
   assert.deepEqual(evidence.ownerActionsRemaining, [
+    'record the auditable Spellbook owner authorization reference for the read-only Stage 0 run',
     'repair Jamula/Spellbook#1 with non-empty Entry Criteria and Exit Criteria, then rerun the complete read-only audit',
     'resolve the five Spellbook content-mismatch conflicts through a separately reviewed consumer-owned change; never overwrite them from this factory repository',
     'record formal independent APPROVED review and resolve the remaining exact-head findings for the final #193 follow-up head'
@@ -4291,18 +4462,46 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
     reviewedWorkflowSha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
     content
   });
-  const shadowTestDir = await mkdtemp(join(tmpdir(), 'sf-shadow-evaluator-'));
-  const isolatedEvaluator = await createIsolatedEvaluator(shadowTestDir);
-  const shadowPackageRoot = join(
-    isolatedEvaluator.root,
-    'tools',
-    'engineering-factory',
-    'node_modules',
-    'yaml'
-  );
-  const shadowMarker = join(shadowTestDir, 'shadow-parser-executed.txt');
-  await mkdir(shadowPackageRoot, { recursive: true });
-  try {
+  const sfRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const runIsolatedYamlGuard = async configure => {
+    const shadowTestDir = await mkdtemp(join(tmpdir(), 'sf-shadow-evaluator-'));
+    const isolatedEvaluator = await createIsolatedEvaluator(shadowTestDir);
+    const shadowMarker = join(shadowTestDir, 'shadow-parser-executed.txt');
+    try {
+      await configure(isolatedEvaluator, shadowTestDir);
+      const result = JSON.parse(execFileSync(process.execPath, [
+        '--input-type=module',
+        '-e',
+        [
+          "import { pathToFileURL } from 'node:url';",
+          'const mod = await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href);',
+          'const result = await mod.verifyReusableWorkflowCallerUpgrade(JSON.parse(process.env.SF_CALLER_REQUEST));',
+          'console.log(JSON.stringify(result));'
+        ].join('\n')
+      ], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          SF_ONBOARDING_MOD: isolatedEvaluator.modulePath,
+          SF_CALLER_REQUEST: JSON.stringify(requestFor('reusable-automode-enqueue')),
+          SF_SHADOW_MARKER: shadowMarker
+        }
+      }));
+      assert.equal(result.reason, 'EVALUATOR_RUNTIME_UNAVAILABLE');
+      await assert.rejects(readFile(shadowMarker, 'utf8'), { code: 'ENOENT' });
+    } finally {
+      await rm(shadowTestDir, { recursive: true, force: true });
+    }
+  };
+  await runIsolatedYamlGuard(async isolatedEvaluator => {
+    const shadowPackageRoot = join(
+      isolatedEvaluator.root,
+      'tools',
+      'engineering-factory',
+      'node_modules',
+      'yaml'
+    );
+    await mkdir(shadowPackageRoot, { recursive: true });
     await writeFile(
       join(shadowPackageRoot, 'package.json'),
       JSON.stringify({ type: 'module', exports: './index.mjs' }),
@@ -4318,29 +4517,33 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
       ].join('\n'),
       'utf8'
     );
-    const shadowed = JSON.parse(execFileSync(process.execPath, [
-      '--input-type=module',
-      '-e',
-      [
-        "import { pathToFileURL } from 'node:url';",
-        'const mod = await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href);',
-        'const result = await mod.verifyReusableWorkflowCallerUpgrade(JSON.parse(process.env.SF_CALLER_REQUEST));',
-        'console.log(JSON.stringify(result));'
-      ].join('\n')
-    ], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        SF_ONBOARDING_MOD: isolatedEvaluator.modulePath,
-        SF_CALLER_REQUEST: JSON.stringify(requestFor('reusable-automode-enqueue')),
-        SF_SHADOW_MARKER: shadowMarker
-      }
-    }));
-    assert.equal(shadowed.reason, 'EVALUATOR_RUNTIME_UNAVAILABLE');
-    await assert.rejects(readFile(shadowMarker, 'utf8'), { code: 'ENOENT' });
-  } finally {
-    await rm(shadowTestDir, { recursive: true, force: true });
-  }
+  });
+  const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  await runIsolatedYamlGuard(async isolatedEvaluator => {
+    const packagePath = join(isolatedEvaluator.root, 'node_modules', 'yaml');
+    await rm(packagePath, { recursive: true, force: true });
+    await symlink(join(sfRoot, 'node_modules', 'yaml'), packagePath, directoryLinkType);
+  });
+  await runIsolatedYamlGuard(async (isolatedEvaluator, shadowTestDir) => {
+    const externalNodeModules = join(shadowTestDir, 'external-node-modules');
+    await cp(
+      join(isolatedEvaluator.root, 'node_modules'),
+      externalNodeModules,
+      { recursive: true }
+    );
+    await rm(join(isolatedEvaluator.root, 'node_modules'), { recursive: true, force: true });
+    await symlink(externalNodeModules, join(isolatedEvaluator.root, 'node_modules'), directoryLinkType);
+  });
+  await runIsolatedYamlGuard(async (isolatedEvaluator, shadowTestDir) => {
+    const externalDirectory = join(shadowTestDir, 'external-parser-helper');
+    await mkdir(externalDirectory);
+    await writeFile(join(externalDirectory, 'helper.mjs'), 'export {};\\n', 'utf8');
+    await symlink(
+      externalDirectory,
+      join(isolatedEvaluator.root, 'node_modules', 'yaml', 'linked-helper'),
+      directoryLinkType
+    );
+  });
   const rejectDeterministically = async (request, reason, blocker) => {
     const first = await verifyReusableWorkflowCallerUpgrade(request);
     const second = await verifyReusableWorkflowCallerUpgrade(request);
@@ -4602,7 +4805,9 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
   assert.ok(skillRaw.includes('await import(evaluatorUrl.href)'));
   assert.ok(skillRaw.includes('resolvedEvaluatorYaml !== resolvedTrustedYaml'));
   assert.ok(skillRaw.includes('evaluatorYaml !== trustedYaml'));
+  assert.ok(skillRaw.includes('verifyRegularPackageTree(yamlPackagePath)'));
   assert.ok(skillRaw.includes('yamlPackageStat.isSymbolicLink()'));
+  assert.ok(skillRaw.includes('100644` / `100755'));
 
   for (const doc of [skillRaw, agentRaw, promptRaw]) {
     for (const comp of ONBOARDING_OPT_IN_COMPONENTS) {
@@ -4723,6 +4928,26 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
     assert.equal(parsed.callerUpgradesReady, true);
     assert.equal(parsed.callerUpgrades[0].reason, 'REUSABLE_WORKFLOW_CALLER_UPGRADE_COMPATIBLE');
 
+    const assertPathAUnavailable = async (isolatedEvaluator, modulePath = isolatedEvaluator.modulePath) => {
+      assert.throws(
+        () => execFileSync(process.execPath, ['--input-type=module', '-e', pathAMatch[1]], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            SF_ROOT: isolatedEvaluator.root,
+            SF_ONBOARDING_MOD: modulePath,
+            STAGE0_SNAPSHOT_PATH: snapFile,
+            SF_SHADOW_MARKER: shadowMarker
+          }
+        }),
+        error => String(error.stderr).includes('EVALUATOR_RUNTIME_UNAVAILABLE')
+      );
+    };
+    const makeIsolatedCase = async name => {
+      const caseRoot = join(tmpDir, name);
+      await mkdir(caseRoot, { recursive: true });
+      return createIsolatedEvaluator(caseRoot);
+    };
     const isolatedEvaluator = await createIsolatedEvaluator(tmpDir);
     const shadowPackageRoot = join(
       isolatedEvaluator.root,
@@ -4749,22 +4974,26 @@ test('portable softwarefactory-onboard skill, custom agent, and prompt declare v
         ].join('\n'),
         'utf8'
       );
-      assert.throws(
-        () => execFileSync(process.execPath, ['--input-type=module', '-e', pathAMatch[1]], {
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            SF_ROOT: isolatedEvaluator.root,
-            SF_ONBOARDING_MOD: isolatedEvaluator.modulePath,
-            STAGE0_SNAPSHOT_PATH: snapFile,
-            SF_SHADOW_MARKER: shadowMarker
-          }
-        }),
-        error => String(error.stderr).includes('EVALUATOR_RUNTIME_UNAVAILABLE')
-      );
+      await assertPathAUnavailable(isolatedEvaluator);
       await assert.rejects(readFile(shadowMarker, 'utf8'), { code: 'ENOENT' });
     } finally {
       await rm(shadowPackageRoot, { recursive: true, force: true });
+    }
+
+    const incompleteEvaluator = await makeIsolatedCase('incomplete-yaml');
+    await rm(join(incompleteEvaluator.root, 'node_modules', 'yaml', 'dist'), {
+      recursive: true,
+      force: true
+    });
+    await assertPathAUnavailable(incompleteEvaluator);
+
+    if (process.platform !== 'win32') {
+      const linkedEvaluator = await makeIsolatedCase('linked-evaluator');
+      const realEvaluatorPath = `${linkedEvaluator.modulePath}.real`;
+      await copyFile(linkedEvaluator.modulePath, realEvaluatorPath);
+      await rm(linkedEvaluator.modulePath, { force: true });
+      await symlink(realEvaluatorPath, linkedEvaluator.modulePath, 'file');
+      await assertPathAUnavailable(linkedEvaluator);
     }
 
     const snapshot = JSON.parse(await readFile(snapFile, 'utf8'));

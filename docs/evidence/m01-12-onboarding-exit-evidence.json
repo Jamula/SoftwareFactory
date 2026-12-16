@@ -8,20 +8,22 @@
   "liveTargetDiscovery": {
     "classification": "blocked-owner-action-required",
     "performed": true,
-    "ownerAuthorizationVerified": true,
+    "ownerAuthorizationVerified": false,
+    "authorizationReference": null,
+    "authorizationReason": "OWNER_AUTHORIZATION_RECORD_UNAVAILABLE",
     "targetRepository": "Jamula/Spellbook",
     "targetRepositoryId": 1448979947,
     "defaultBranch": "main",
     "defaultBranchHeadSha": "de1e9b9f7389f39ab4aa5007d4682f684d61658c",
-    "observedAt": "2026-12-16T00:35:19.417Z",
-    "durationMs": 8667,
+    "observedAt": "2026-12-16T04:06:11.692Z",
+    "durationMs": 2080,
     "withinStage0Slo": true,
     "inventoryComplete": true,
     "openIssueCount": 15,
     "openMilestoneCount": 4,
     "openPullRequestCount": 0,
     "workQueueState": "absent",
-    "evaluatorSha": "15196c3a8f44df36cba9c297d2d1de848a831eb8",
+    "evaluatorSha": "3e0e5644e0aae14604f0df6e3813d9866da4abdf",
     "pinnedFactorySha": "d30aa69e2d1df56b6ea56ac4489df0e75bad7e4f",
     "pinnedCheckoutSha": "1208481843e73d1d2506085c654e84255303541d",
     "stackProfile": "ios-webkit-97-90",
@@ -37,6 +39,9 @@
     "issueMilestoneAudit": {
       "valid": true,
       "ready": false,
+      "receiptPath": "docs/evidence/m01-12-spellbook-stage0-audit.json",
+      "inputSha256": "5889e8dfadd439416d8d3d443ae0186559d0d6d4d1a9dfe3571956bc92c9dbe2",
+      "outputSha256": "8d90c1c1640ee3d99ccf7f182a1644bc3f7f9d11d99f03d8e7c516e55dba8fb3",
       "readyOpenMilestones": 4,
       "nonCompliantOpenMilestones": 0,
       "readyOpenIssues": 14,
@@ -58,10 +63,38 @@
       "provenance": {
         "source": "read-only GitHub contents at the recorded default-branch head",
         "targetHeadSha": "de1e9b9f7389f39ab4aa5007d4682f684d61658c",
+        "existingFilesTreeSha": "f8b5dd1bf45a9ff7c2e41d48856983c1ea72d8e2",
         "observedAt": "2026-12-16T00:35:19.417Z",
         "issueMilestoneAuditIncludedInPlannerInput": false,
         "separatePlannerReason": "EXISTING_FILE_CONFLICT",
-        "comparisonMethod": "exact planned path plus content equality; case, ancestor, descendant, unknown-content, and mismatched-content collisions remain blocked"
+        "comparisonMethod": "exact planned path plus same-tree regular-file mode and content equality; case, ancestor, descendant, unknown-content, symlink, and mismatched-content collisions remain blocked",
+        "capturedEntries": [
+          {
+            "path": ".github/dependabot.yml",
+            "mode": "100644",
+            "blobSha": "ca79ca5b4d5245d3dbcf49889b73d7fd0f076132"
+          },
+          {
+            "path": ".github/softwarefactory-policy.json",
+            "mode": "100644",
+            "blobSha": "8a02ebcad235340ea188bf0966aabf580b951729"
+          },
+          {
+            "path": ".github/workflows/copilot-setup-steps.yml",
+            "mode": "100644",
+            "blobSha": "4fd26150f11616f6fd1caf375e1164555a7fa1d1"
+          },
+          {
+            "path": ".github/workflows/softwarefactory-kpi-telemetry.yml",
+            "mode": "100644",
+            "blobSha": "91fc973ed165bcf70fb6293b68ecb2bf27599d63"
+          },
+          {
+            "path": ".github/workflows/softwarefactory-shadow-replay.yml",
+            "mode": "100644",
+            "blobSha": "6b8b26feaa1a5e5bf9db8aaefea8afcb947c1f9d"
+          }
+        ]
       },
       "matched": [],
       "conflicts": [
@@ -282,6 +315,7 @@
     ]
   },
   "ownerActionsRemaining": [
+    "record the auditable Spellbook owner authorization reference for the read-only Stage 0 run",
     "repair Jamula/Spellbook#1 with non-empty Entry Criteria and Exit Criteria, then rerun the complete read-only audit",
     "resolve the five Spellbook content-mismatch conflicts through a separately reviewed consumer-owned change; never overwrite them from this factory repository",
     "record formal independent APPROVED review and resolve the remaining exact-head findings for the final #193 follow-up head"

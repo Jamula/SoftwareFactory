@@ -1,8 +1,8 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluate, validPolicy } from './core.mjs';
 import { parseIssueReadinessSections } from './issue-event.mjs';
@@ -761,6 +761,7 @@ const DISCOVERY_INPUT_KEYS = new Set([
   'visibility',
   'unsupportedResources',
   'existingFiles',
+  'existingFilesTreeSha',
   'discoveredRepository'
 ]);
 const REQUIRED_DISCOVERED_REPO_FIELDS = Object.freeze([
@@ -779,7 +780,8 @@ const DISCOVERED_REPO_KEYS = new Set([
   'requireStrictUpToDate',
   'allowCommentedBotApproval',
   'migrationFreezeClear',
-  'visibility'
+  'visibility',
+  'existingFilesTreeSha'
 ]);
 
 const JSON_CHAR_ESCAPES = Object.freeze(
@@ -1028,26 +1030,55 @@ const parseOptInSelection = source => {
   };
 };
 
+const pathWithin = (root, candidate) => {
+  const childPath = relative(root, candidate);
+  return childPath !== '' &&
+    childPath !== '..' &&
+    !childPath.startsWith(`..${sep}`) &&
+    !isAbsolute(childPath);
+};
+
+const verifyRegularPackageTree = root => {
+  const pending = [root];
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const entryPath = resolve(directory, entry.name);
+      const entryStat = lstatSync(entryPath);
+      const realEntryPath = realpathSync(entryPath);
+      if (entryStat.isSymbolicLink() ||
+          !pathWithin(root, realEntryPath) ||
+          (!entryStat.isDirectory() && !entryStat.isFile())) {
+        throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
+      }
+      if (entryStat.isDirectory()) pending.push(entryPath);
+    }
+  }
+};
+
 const loadTrustedYamlParser = async () => {
   const evaluatorRequire = createRequire(import.meta.url);
   const rootRequire = createRequire(new URL('../../package.json', import.meta.url));
+  const evaluatorPath = fileURLToPath(import.meta.url);
   const packagePath = fileURLToPath(new URL('../../node_modules/yaml', import.meta.url));
+  const evaluatorStat = lstatSync(evaluatorPath);
   const packageStat = lstatSync(packagePath);
   const realPackagePath = realpathSync(packagePath);
+  if (evaluatorStat.isSymbolicLink() ||
+      realpathSync(evaluatorPath) !== evaluatorPath ||
+      !packageStat.isDirectory() ||
+      packageStat.isSymbolicLink() ||
+      realPackagePath !== packagePath) {
+    throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
+  }
+  verifyRegularPackageTree(realPackagePath);
   const resolvedEvaluatorEntry = evaluatorRequire.resolve('yaml');
   const resolvedTrustedEntry = rootRequire.resolve('yaml');
   const evaluatorEntry = realpathSync(resolvedEvaluatorEntry);
   const trustedEntry = realpathSync(resolvedTrustedEntry);
-  const trustedRelativePath = relative(realPackagePath, trustedEntry);
-  if (!packageStat.isDirectory() ||
-      packageStat.isSymbolicLink() ||
-  realPackagePath !== packagePath ||
-      resolvedEvaluatorEntry !== resolvedTrustedEntry ||
+  if (resolvedEvaluatorEntry !== resolvedTrustedEntry ||
       evaluatorEntry !== trustedEntry ||
-      trustedRelativePath === '' ||
-      trustedRelativePath === '..' ||
-      trustedRelativePath.startsWith(`..${sep}`) ||
-      isAbsolute(trustedRelativePath)) {
+      !pathWithin(realPackagePath, trustedEntry)) {
     throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
   }
   const parser = await import(pathToFileURL(trustedEntry).href);
@@ -1525,6 +1556,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       return denyDiscovery('DISCOVERED_REPOSITORY_INVALID');
     }
     if (Object.hasOwn(discoveryInput, 'existingFiles') ||
+        Object.hasOwn(discoveryInput, 'existingFilesTreeSha') ||
         (Object.hasOwn(discoveryInput, 'visibility') &&
           Object.hasOwn(discovered, 'visibility') &&
           discoveryInput.visibility !== discovered.visibility)) {
@@ -1640,13 +1672,32 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
   if (!dense(rawExistingFiles, 256)) {
     return denyDiscovery('EXISTING_FILES_INVALID');
   }
+  const knownGitFileModes = new Set(['100644', '100755', '120000', '160000']);
+  const existingFilesTreeSha = hasDiscovered
+    ? (Object.hasOwn(discovered, 'existingFilesTreeSha')
+        ? discovered.existingFilesTreeSha
+        : null)
+    : (Object.hasOwn(discoveryInput, 'existingFilesTreeSha')
+        ? discoveryInput.existingFilesTreeSha
+        : null);
+  if (existingFilesTreeSha !== null && !sha40(existingFilesTreeSha)) {
+    return denyDiscovery('EXISTING_FILES_INVALID');
+  }
   const existingEntries = [];
   for (const entry of rawExistingFiles) {
     if (typeof entry === 'string') {
       if (!repoPath(entry)) return denyDiscovery('EXISTING_FILES_INVALID');
-      existingEntries.push(Object.freeze({ path: entry, content: null }));
-    } else if (exact(entry, ['path', 'content']) && repoPath(entry.path) && typeof entry.content === 'string') {
-      existingEntries.push(Object.freeze({ path: entry.path, content: entry.content }));
+      existingEntries.push(Object.freeze({ path: entry, content: null, mode: null }));
+    } else if ((exact(entry, ['path', 'content']) ||
+        exact(entry, ['path', 'content', 'mode'])) &&
+        repoPath(entry.path) &&
+        typeof entry.content === 'string' &&
+        (!Object.hasOwn(entry, 'mode') || knownGitFileModes.has(entry.mode))) {
+      existingEntries.push(Object.freeze({
+        path: entry.path,
+        content: entry.content,
+        mode: Object.hasOwn(entry, 'mode') ? entry.mode : null
+      }));
     } else {
       return denyDiscovery('EXISTING_FILES_INVALID');
     }
@@ -1737,7 +1788,9 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     }
     if (colliding.length === 1 &&
         candidatePaths.includes(colliding[0].path) &&
-        colliding[0].content === planned.content) {
+        colliding[0].content === planned.content &&
+        ['100644', '100755'].includes(colliding[0].mode) &&
+        existingFilesTreeSha !== null) {
       matchedExistingFiles.push(Object.freeze({
         plannedPath: planned.path,
         existingPath: colliding[0].path
@@ -1750,11 +1803,17 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       existingPath: colliding.length === 1 ? colliding[0].path : null,
       reason: colliding.length !== 1
         ? 'path-collision'
+        : !candidatePaths.includes(colliding[0].path)
+          ? 'path-collision'
         : colliding[0].content === null
           ? 'content-unverified'
-          : candidatePaths.includes(colliding[0].path)
-            ? 'content-mismatch'
-            : 'path-collision'
+          : colliding[0].mode === null
+            ? 'file-mode-unverified'
+            : !['100644', '100755'].includes(colliding[0].mode)
+              ? 'non-regular-file'
+              : colliding[0].content !== planned.content
+                ? 'content-mismatch'
+                : 'tree-sha-unverified'
     }));
   }
   if (conflicts.length > 0) {
@@ -1764,6 +1823,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
         matched: Object.freeze(matchedExistingFiles),
         conflicts: Object.freeze(existingFileConflicts),
         filesToWritePaths: Object.freeze(filesToWrite.map(file => file.path)),
+        treeSha: existingFilesTreeSha,
         idempotentNoOp: false
       })
     });
@@ -1900,6 +1960,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
       matched: Object.freeze(matchedExistingFiles),
       conflicts: Object.freeze([]),
       filesToWritePaths: Object.freeze(filesToWrite.map(file => file.path)),
+      treeSha: existingFilesTreeSha,
       idempotentNoOp: filesToWrite.length === 0
     }),
     prerequisites: Object.freeze([
