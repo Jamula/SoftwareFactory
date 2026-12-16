@@ -40,7 +40,9 @@ fabricate approval, self-approve, bypass rulesets, provision credentials, enable
 live operations, or incur paid usage to force completion. A lane may report an
 external blocker only after bounded safe alternatives are exhausted, and an
 issue cannot be represented as complete until its merge and post-merge evidence
-exist.
+exist. Alternatives consume the lane's persisted `attempts/maxAttempts` fence
+and stop at `executionDeadlineMs`; exhausted attempts or time become terminal
+`exhausted` / `EXECUTION_TIMEOUT` evidence rather than a fresh retry budget.
 
 ## Named role and fresh-execution reconstruction
 
