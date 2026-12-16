@@ -3330,6 +3330,8 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
   assert.match(html, /--true-color-red/);
   assert.match(html, /Board &lt;&quot;Test&quot;&gt;/);
   assert.match(html, /data-repo="Jamula\/SoftwareFactory"/);
+  assert.match(html, /<option value="300" selected>300s<\/option>/);
+  assert.doesNotMatch(html, /<option value="20" selected>20s<\/option>/);
   assert.match(html, /minmax\(min\(100%, 320px\), 1fr\)/);
   assert.match(html, /@media \(max-width: 640px\)[\s\S]*\.kpi-grid\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   assert.match(html, /id="updated-text" role="status" aria-live="polite"/);

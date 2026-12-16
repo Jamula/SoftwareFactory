@@ -8948,11 +8948,11 @@ export function renderBoardHtml({
         <label for="interval-select" class="meta-row">Interval</label>
         <select id="interval-select" aria-label="Auto-refresh interval">
           <option value="10">10s</option>
-          <option value="20" selected>20s</option>
+          <option value="20">20s</option>
           <option value="30">30s</option>
           <option value="60">60s</option>
           <option value="120">120s</option>
-          <option value="300">300s</option>
+          <option value="300" selected>300s</option>
         </select>
         <button type="button" id="toggle-pause" aria-pressed="false" disabled>Auto-refresh state unavailable</button>
         <button type="button" id="refresh-now" class="primary">Refresh now</button>
