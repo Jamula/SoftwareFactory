@@ -422,6 +422,39 @@ test('stop cleans up temporary output when writing or publishing fails', async t
   }
 });
 
+test('stop rechecks output created concurrently during publication', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-publish-race-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json'), output = join(dir, '.local-stopped-1001.json');
+    const original = JSON.stringify(config), stopped = stoppedConfig(original, target);
+    await writeFile(path, original);
+    let competing = stopped;
+    t.mock.method(fs.promises, 'link', async () => {
+      await writeFile(output, competing);
+      throw Object.assign(new Error('already exists'), {code: 'EEXIST'});
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.equal(await stopFile(path, target), output);
+      assert.equal(await readFile(output, 'utf8'), stopped);
+      await unlink(output);
+      competing = 'different';
+      await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+      assert.equal(await readFile(output, 'utf8'), competing);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual((await readdir(dir)).sort(), ['.local-stopped-1001.json', 'config.json']);
+    assert.equal(await readFile(path, 'utf8'), original);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
 test('Windows rejects junctions and file symlinks without following them', {skip: process.platform !== 'win32'}, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sf-stop-windows-link-'));
   try {
@@ -477,6 +510,16 @@ test('stop preserves access errors for unreadable source and unwritable output',
       await chmod(path, 0o000);
       await assert.rejects(stopFile(path, target), {code: 'EACCES'});
       await chmod(path, 0o600);
+      const output = await stopFile(path, target), stopped = await readFile(output, 'utf8');
+      await chmod(dir, 0o500);
+      assert.equal(await stopFile(path, target), output);
+      assert.equal(await readFile(output, 'utf8'), stopped);
+      await writeFile(path, JSON.stringify({...config, vars: {...config.vars, USAGE_VERIFIED_AT: '2026-01-02T00:00:00.000Z'}}));
+      await assert.rejects(stopFile(path, target), /OUTPUT_CONFLICT/);
+      assert.equal(await readFile(output, 'utf8'), stopped);
+      await chmod(dir, 0o700);
+      await unlink(output);
+      await writeFile(path, original);
       await chmod(dir, 0o500);
       await assert.rejects(stopFile(path, target), {code: 'EACCES'});
       const script = fileURLToPath(new URL('../../tools/cloudflare-ai/stop.mjs', import.meta.url));

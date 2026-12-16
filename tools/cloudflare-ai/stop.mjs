@@ -33,6 +33,11 @@ async function readRegularFile(path, reason) {
   }
 }
 
+async function requireMatchingOutput(path, result) {
+  const existing = await readRegularFile(path, 'OUTPUT_CONFLICT');
+  if (existing.text !== result) fail('OUTPUT_CONFLICT');
+}
+
 export function stoppedConfig(text, target) {
   let config;
   try {
@@ -75,6 +80,12 @@ export async function stopFile(path, target) {
   const {text, stat} = await readRegularFile(path, 'FILE_INVALID');
   const result = stoppedConfig(text, target);
   const output = join(dirname(path), `.local-stopped-${target.id}.json`);
+  try {
+    await requireMatchingOutput(output, result);
+    return output;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   const temporary = join(dirname(path), `.local-stop-tmp-${randomUUID()}.json`);
   const file = await open(temporary, 'wx', stat.mode);
   try {
@@ -83,8 +94,7 @@ export async function stopFile(path, target) {
       await link(temporary, output);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      const existing = await readRegularFile(output, 'OUTPUT_CONFLICT');
-      if (existing.text !== result) fail('OUTPUT_CONFLICT');
+      await requireMatchingOutput(output, result);
     }
   } finally {
     await unlink(temporary);
