@@ -209,7 +209,9 @@ node tools/engineering-factory/run.mjs --smoke
 ```
 
 Configuration tests require no Docker, cloud account, credentials, inference or
-network. They do not prove container/extension compatibility or actual egress
+network. The sandbox test also enforces 98% line and 95% branch coverage on the
+synthetic control component independently of the factory coverage inventory.
+They do not prove container/extension compatibility or actual egress
 isolation. Test an image build and interactive inference separately on the chosen
 host before relying on it; never infer billing authorization from passing tests.
 

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {parse} from 'yaml';
 import {evaluateSyntheticWorkerControl as evaluate} from '../../.devcontainer/synthetic-worker-control.mjs';
 
@@ -175,6 +177,8 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
     const active = evaluate(request()).state;
     const stopped = evaluate(request({state: active, action: 'stop', leases: []})).state;
     const shutdown = overrides => evaluate(request({state: stopped, action: 'shutdown', ...overrides}));
+    assert.equal(evaluate(request({identity: {repositoryId: 'repo-a', owner: 'worker-b'}})).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(shutdown({identity: {repositoryId: 'repo-a', owner: 'worker-b'}}).reason, 'LEASE_FENCE_REJECTED');
     for (const bad of [
       [], [syntheticLease(), syntheticLease()], [syntheticLease('repo-b')],
       [syntheticLease('repo-a', 'worker-b')], [syntheticLease('repo-a', 'worker-a', 2)],
@@ -186,6 +190,7 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
     assert.equal(receipt.state.activeLease, null);
     assert.deepEqual(shutdown({state: receipt.state}), receipt);
     assert.equal(shutdown({state: receipt.state, now: 200}).reason, 'LEASE_FENCE_REJECTED');
+    assert.equal(shutdown({state: {...receipt.state, lastGeneration: 2}}).reason, 'INVALID_STATE');
     assert.deepEqual(evaluate(request({state: stopped, action: 'stop', leases: []})).state, stopped);
     receipt.state.lastStoppedLease.owner = 'changed';
     assert.equal(stopped.activeLease.owner, 'worker-a');
@@ -204,15 +209,35 @@ test('worker contract fails closed and cannot be mistaken for an enabled executo
   });
 
   test('malformed snapshots, proxies, getters and inconsistent leases fail closed', () => {
-    const getter = Object.defineProperty({}, 'repositoryId', {enumerable: true, get() { throw Error('invoked'); }});
+    const getter = Object.defineProperty({...syntheticLease()}, 'owner',
+      {enumerable: true, get() { throw Error('invoked'); }});
+    assert.equal(evaluate(new Proxy(request(), {})).reason, 'MALFORMED_INPUT');
+    assert.equal(evaluate(request({identity: new Proxy({repositoryId: 'repo-a', owner: 'worker-a'}, {})})).reason, 'MALFORMED_INPUT');
+    assert.equal(evaluate(request({leases: [getter]})).reason, 'INVALID_LEASE_EVIDENCE');
+    assert.equal(evaluate(request({leases: [new Proxy(syntheticLease(), {})]})).reason, 'INVALID_LEASE_EVIDENCE');
     for (const bad of [
-      request({identity: getter}), request({state: new Proxy({}, {})}),
-      request({leases: new Proxy([], {})}), request({leases: [new Proxy({}, {})]}),
+      request({state: new Proxy(initialState('repo-a'), {})}),
+      request({leases: new Proxy([syntheticLease()], {})}),
       request({state: {...initialState('repo-a'), activeLease: syntheticLease('repo-b')}}),
       request({state: {...initialState('repo-a'), lastGeneration: 2, activeLease: syntheticLease()}}),
       request({action: 'shutdown'}), request({action: 'stop', leases: [syntheticLease()]})
     ]) assert.equal(evaluate(bad).ok, false);
   });
+});
+
+test('enforces synthetic component coverage gate', () => {
+  const env = {...process.env};
+  delete env.NODE_V8_COVERAGE;
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, [
+    '--test', '--experimental-test-coverage',
+    '--test-coverage-include=.devcontainer/synthetic-worker-control.mjs',
+    '--test-coverage-lines=98', '--test-coverage-branches=95',
+    '--test-name-pattern=worker contract fails',
+    fileURLToPath(import.meta.url)
+  ], {cwd: fileURLToPath(new URL('../..', import.meta.url)), env, encoding: 'utf8'});
+  assert.equal(result.status, 0, `${result.error ?? ''}\n${result.stderr}\n${result.stdout}`);
+  assert.match(result.stdout, /synthetic-worker-control\.mjs/);
 });
 
 test('documentation and portable skill preserve the disabled capability and hosted identity boundary', () => {
