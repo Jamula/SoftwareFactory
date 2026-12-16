@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {
   AUTONOMOUS_ONBOARDING_CONTRACT_VERSION,
+  AUTONOMOUS_ONBOARDING_STATE_MACHINE,
   GHAW_ONBOARDING_WORKFLOW_CONTRACT,
   REQUIRED_STAGE1_COMPONENTS,
   STAGE1_ISSUE_TEMPLATE_PATH,
@@ -281,6 +282,23 @@ test('Stage 0 deterministically evaluates metadata, readiness, zero spend, and p
       result.readinessReport.budget.maxAiCredits);
     assert.equal(result.readinessReport.openIssuesAudited, 1);
     assert.equal(result.readinessReport.openMilestonesAudited, 1);
+    assert.deepEqual(result.transition, {
+      from: AUTONOMOUS_ONBOARDING_STATE_MACHINE.stage0.stage,
+      to: AUTONOMOUS_ONBOARDING_STATE_MACHINE.stage0.nextStage,
+      repository: REPOSITORY,
+      repositoryId: REPOSITORY_ID,
+      ownerAuthorizationRequired: true,
+      ownerAuthorized: true,
+      liveActivation: false
+    });
+    assert.deepEqual(result.collectionTiming, {
+      deadlineMs: 300_000,
+      observedEvidenceWindowMs: 1_000,
+      evidenceWithinDeadline: true,
+      wallClockDurationMs: null,
+      accepted: false,
+      reason: 'LIVE_HOSTED_COLLECTION_TIMING_REQUIRED'
+    });
     assert.equal(result.discoveryPlan.policy.mode, 'disabled');
     assert.equal(result.discoveryPlan.policy.killSwitch, true);
     assert.equal(Object.isFrozen(result.evaluationInput), true);
@@ -1490,6 +1508,19 @@ test('Stage 1 creates a disabled-at-rest zero-copy plan with one-commit rollback
     assert.equal(result.policy.killSwitch, true);
     assert.equal(result.repository, REPOSITORY);
     assert.equal(result.repositoryId, REPOSITORY_ID);
+    assert.deepEqual(result.transition, {
+      from: AUTONOMOUS_ONBOARDING_STATE_MACHINE.stage1.stage,
+      to: AUTONOMOUS_ONBOARDING_STATE_MACHINE.stage1.nextStage,
+      repository: REPOSITORY,
+      repositoryId: REPOSITORY_ID,
+      ownerAuthorizationRequired: true,
+      ownerAuthorized: true,
+      liveActivation: false
+    });
+    assert.equal(
+      result.ghAwContract.discoveryJob.maxDurationMs,
+      GHAW_ONBOARDING_WORKFLOW_CONTRACT.discoveryJob.maxDurationMs
+    );
     assert.equal(result.rollbackPlan.commitsToRevert, 1);
     assert.ok(result.plannedFiles.some(file => file.path === STAGE1_ISSUE_TEMPLATE_PATH));
     assert.ok(result.plannedFiles.every(file => !/\.(?:mjs|cs)$/i.test(file.path)));
@@ -1624,6 +1655,16 @@ test('Stage 1 reuses a deep accepted Stage 0 snapshot after source input mutatio
   assert.equal(result.reason, 'AUTONOMOUS_STAGE1_DISABLED_PLAN_READY');
 });
 
+test('Stage 1 remains compatible with pre-transition version 1 Stage 0 artifacts', () => {
+  const legacy = JSON.parse(JSON.stringify(readyStage0()));
+  delete legacy.transition;
+  delete legacy.collectionTiming;
+  const result = planAutonomousStage1Wiring(stage1Input(legacy));
+  assert.equal(result.valid, true);
+  assert.equal(result.reason, 'AUTONOMOUS_STAGE1_DISABLED_PLAN_READY');
+  assert.equal(result.transition.ownerAuthorized, true);
+});
+
 test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', () => {
   const cases = [
     [
@@ -1693,6 +1734,34 @@ test('Stage 1 rejects replay tampering against the accepted Stage 0 snapshot', (
   assert.equal(
     planAutonomousStage1Wiring(stage1Input(invalidLocalGates)).reason,
     'STAGE0_ACCEPTED_SNAPSHOT_TAMPERED'
+  );
+
+  const tamperedTransition = JSON.parse(JSON.stringify(readyStage0()));
+  tamperedTransition.transition.repositoryId += 1;
+  assert.equal(
+    planAutonomousStage1Wiring(stage1Input(tamperedTransition)).reason,
+    'STAGE0_TRANSITION_EVIDENCE_INVALID'
+  );
+
+  const mismatchedTransition = JSON.parse(JSON.stringify(readyStage0()));
+  mismatchedTransition.transition.to = 'stage-2-owner-gated-go';
+  assert.equal(
+    planAutonomousStage1Wiring(stage1Input(mismatchedTransition)).reason,
+    'STAGE0_TRANSITION_EVIDENCE_INVALID'
+  );
+
+  const normalizedIdentityMismatch = JSON.parse(JSON.stringify(readyStage0()));
+  normalizedIdentityMismatch.transition.repository = REPOSITORY.toUpperCase();
+  assert.equal(
+    planAutonomousStage1Wiring(stage1Input(normalizedIdentityMismatch)).reason,
+    'STAGE0_TRANSITION_EVIDENCE_INVALID'
+  );
+
+  const consentTamper = JSON.parse(JSON.stringify(readyStage0()));
+  consentTamper.transition.ownerAuthorized = false;
+  assert.equal(
+    planAutonomousStage1Wiring(stage1Input(consentTamper)).reason,
+    'STAGE0_TRANSITION_EVIDENCE_INVALID'
   );
 });
 
@@ -1833,10 +1902,13 @@ test('Stage 1 rejects mutations, weak rollback, unsupported selection, and issue
 });
 
 test('gh-aw contract is verified only when disabled, staged, separated, capped, and isolated', () => {
-  assert.equal(verifyGhAwOnboardingContract(GHAW_ONBOARDING_WORKFLOW_CONTRACT).valid, true);
-  assert.ok(verifyGhAwOnboardingContract(GHAW_ONBOARDING_WORKFLOW_CONTRACT).maxAiCredits > 0);
+  const verified = verifyGhAwOnboardingContract(GHAW_ONBOARDING_WORKFLOW_CONTRACT);
+  assert.equal(verified.valid, true);
+  assert.ok(verified.maxAiCredits > 0);
+  assert.equal(verified.maxDiscoveryDurationMs, 300_000);
   const clone = () => JSON.parse(JSON.stringify(GHAW_ONBOARDING_WORKFLOW_CONTRACT));
   const cases = [
+    [c => { c.version = 1; }, 'GHAW_CONTRACT_VERSION_UNSUPPORTED'],
     [c => { c.enabled = true; }, 'GHAW_WORKFLOW_MUST_DEFAULT_OFF'],
     [c => { c.preInferenceAdmission.runsBeforeAgent = false; },
       'PRE_INFERENCE_ADMISSION_REQUIRED'],
@@ -1859,6 +1931,9 @@ test('gh-aw contract is verified only when disabled, staged, separated, capped, 
     [c => { c.safeOutputs.maxDailyAiCredits = 0; }, 'GHAW_SOFT_CAPS_INVALID'],
     [c => { c.safeOutputs.maxDailyAiCredits = c.safeOutputs.maxAiCredits - 1; }, 'GHAW_SOFT_CAPS_INVALID'],
     [c => { c.safeOutputs.maxAiCredits = 1_000_000_001; }, 'GHAW_SOFT_CAPS_INVALID'],
+    [c => { delete c.discoveryJob.maxDurationMs; }, 'GHAW_CONTRACT_INPUT_INVALID'],
+    [c => { c.discoveryJob.maxDurationMs = 0; }, 'GHAW_DISCOVERY_DURATION_INVALID'],
+    [c => { c.discoveryJob.maxDurationMs = 300_001; }, 'GHAW_DISCOVERY_DURATION_INVALID'],
     [c => { c.discoveryJob.name = 'other-discovery'; }, 'GHAW_DISCOVERY_JOB_NAME_INVALID'],
     [c => { c.writeJob.name = c.discoveryJob.name; }, 'SAFE_OUTPUT_WRITE_JOB_SEPARATION_REQUIRED'],
     [c => { delete c.discoveryJob.permissions.issues; }, 'READ_ONLY_DISCOVERY_JOB_REQUIRED'],
@@ -2549,6 +2624,15 @@ test('Stage 2 is explicit-owner-gated, offline, and remains unimplemented for li
   assert.equal(result.explicitOwnerGated, true);
   assert.equal(result.consumerGoEvaluation.valid, false);
 
+  const legacyStage1 = JSON.parse(JSON.stringify(result.stage1 ?? readyStage1()));
+  delete legacyStage1.transition;
+  const legacyResult = evaluateAutonomousStage2Go({
+    ...fixture,
+    stage1: legacyStage1
+  });
+  assert.equal(legacyResult.valid, false);
+  assert.equal(legacyResult.reason, 'LIVE_GO_TRANSITION_UNIMPLEMENTED');
+
   const stage1Approval = stage2Fixture();
   stage1Approval.goApproval.targetStage = 'stage-1-shadow-pr';
   assert.equal(
@@ -2562,6 +2646,12 @@ test('Stage 2 rejects synthetic, non-durable, proxy, bot, and incomplete governa
   const stage1Missing = stage2Fixture();
   stage1Missing.stage1 = {valid: true};
   assert.equal(evaluateAutonomousStage2Go(stage1Missing).reason, 'STAGE1_DISABLED_PLAN_REQUIRED');
+  const stage1TransitionMismatch = JSON.parse(JSON.stringify(stage2Fixture()));
+  stage1TransitionMismatch.stage1.transition.ownerAuthorized = false;
+  assert.equal(
+    evaluateAutonomousStage2Go(stage1TransitionMismatch).reason,
+    'STAGE1_DISABLED_PLAN_REQUIRED'
+  );
   for (const [path, value, reason] of [
     ['synthetic', true, 'SYNTHETIC_STAGE2_EVIDENCE_FORBIDDEN'],
     ['durable', false, 'DURABLE_OWNER_APPROVAL_REQUIRED'],
@@ -2627,9 +2717,12 @@ test('Stage 2 reuses consumer go approval and preserves its fail-closed reason c
 test('Stage 2 binds Stage 1 repository and billing identity to the live go approval', () => {
   for (const [mutate, reason] of [
     [fixture => { fixture.goApproval.repository = 'synthetic/other'; }, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH'],
+    [fixture => { fixture.goApproval.repository = REPOSITORY.toUpperCase(); }, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH'],
     [fixture => { fixture.goApproval.repositoryId += 1; }, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH'],
     [fixture => { fixture.goApproval.executionRepository = 'synthetic/other'; }, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH'],
-    [fixture => { fixture.stage1.policy.repository = 'synthetic/other'; }, 'STAGE1_DISABLED_PLAN_REQUIRED']
+    [fixture => { fixture.goApproval.executionRepository = REPOSITORY.toUpperCase(); }, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH'],
+    [fixture => { fixture.stage1.policy.repository = 'synthetic/other'; }, 'STAGE1_DISABLED_PLAN_REQUIRED'],
+    [fixture => { fixture.stage1.policy.repository = REPOSITORY.toUpperCase(); }, 'STAGE1_DISABLED_PLAN_REQUIRED']
   ]) {
     const fixture = stage2Fixture();
     fixture.stage1 = JSON.parse(JSON.stringify(fixture.stage1));

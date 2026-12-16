@@ -19,7 +19,7 @@ export const REQUIRED_STAGE1_COMPONENTS = Object.freeze([
 ]);
 export const STAGE1_ISSUE_TEMPLATE_PATH = '.github/ISSUE_TEMPLATE/factory-task.yml';
 export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
-  version: 1,
+  version: 2,
   enabled: false,
   preInferenceAdmission: Object.freeze({
     name: 'pre-inference-admission',
@@ -38,6 +38,7 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
   }),
   discoveryJob: Object.freeze({
     name: 'stage-0-discovery',
+    maxDurationMs: 300_000,
     permissions: Object.freeze({
       contents: 'read',
       issues: 'read',
@@ -63,6 +64,27 @@ export const GHAW_ONBOARDING_WORKFLOW_CONTRACT = Object.freeze({
     metadataOnly: true,
     shellExecution: false,
     forwardedToWriteJob: false
+  })
+});
+
+export const AUTONOMOUS_ONBOARDING_STATE_MACHINE = Object.freeze({
+  stage0: Object.freeze({
+    stage: 'stage-0-discovery',
+    nextStage: 'stage-1-disabled-wiring',
+    ownerAuthorizationRequired: true,
+    liveActivation: false
+  }),
+  stage1: Object.freeze({
+    stage: 'stage-1-disabled-wiring',
+    nextStage: 'stage-2-owner-gated-go',
+    ownerAuthorizationRequired: true,
+    liveActivation: false
+  }),
+  stage2: Object.freeze({
+    stage: 'stage-2-owner-gated-go',
+    nextStage: null,
+    ownerAuthorizationRequired: true,
+    liveActivation: false
   })
 });
 
@@ -281,6 +303,45 @@ const checkListsMatch = (left, right) => {
 };
 const isFresh = (observedAtMs, nowMs, maxAgeMs) =>
   time(observedAtMs) && observedAtMs <= nowMs && nowMs - observedAtMs <= maxAgeMs;
+const stageTransition = (definition, repository, repositoryId) => Object.freeze({
+  from: definition.stage,
+  to: definition.nextStage,
+  repository,
+  repositoryId,
+  ownerAuthorizationRequired: definition.ownerAuthorizationRequired,
+  ownerAuthorized: true,
+  liveActivation: definition.liveActivation
+});
+const validStageTransition = (value, definition, repository, repositoryId) =>
+  exact(value, [
+    'from', 'to', 'repository', 'repositoryId',
+    'ownerAuthorizationRequired', 'ownerAuthorized', 'liveActivation'
+  ]) &&
+  repoSlug(value.repository) &&
+  positive(value.repositoryId) &&
+  repoSlug(repository) &&
+  positive(repositoryId) &&
+  value.from === definition.stage &&
+  value.to === definition.nextStage &&
+  value.repository === repository &&
+  value.repositoryId === repositoryId &&
+  value.ownerAuthorizationRequired === true &&
+  value.ownerAuthorized === true &&
+  value.liveActivation === false;
+const onboardingObservedWindowMs = (stage0) => {
+  const evidence = stage0.evidence;
+  const observedAt = [
+    stage0.discovery.observedAtMs,
+    evidence.repository.observedAtMs,
+    evidence.ruleset.observedAtMs,
+    evidence.issues.observedAtMs,
+    evidence.coverage.observedAtMs,
+    evidence.budget.observedAtMs,
+    evidence.budget.hardStopReceipt.observedMs,
+    evidence.privacy.observedAtMs
+  ];
+  return stage0.nowMs - Math.min(...observedAt);
+};
 const isProtectedPath = path => PROTECTED_PREFIXES.some(prefix =>
   identity(path) === prefix || identity(path).startsWith(`${prefix}/`));
 const pathInventory = value => denseArray(value, 256) &&
@@ -956,6 +1017,11 @@ export function evaluateAutonomousStage0(input) {
     },
     privacy: 'metadata-only-untrusted-input-isolated'
   };
+  const transition = stageTransition(
+    AUTONOMOUS_ONBOARDING_STATE_MACHINE.stage0,
+    input.repository,
+    input.repositoryId
+  );
   const acceptedSnapshot = canonicalSnapshot({
     evaluationInput: input,
     discoveryPlan: plan,
@@ -978,7 +1044,16 @@ export function evaluateAutonomousStage0(input) {
     issueMilestoneAudit: acceptedSnapshot.issueMilestoneAudit,
     repositoryIssueReadiness: acceptedSnapshot.repositoryIssueReadiness,
     evaluationInput: acceptedSnapshot.evaluationInput,
-    readinessReport: acceptedSnapshot.readinessReport
+    readinessReport: acceptedSnapshot.readinessReport,
+    transition,
+    collectionTiming: Object.freeze({
+      deadlineMs: MAX_EVIDENCE_AGE_MS,
+      observedEvidenceWindowMs: onboardingObservedWindowMs(input),
+      evidenceWithinDeadline: true,
+      wallClockDurationMs: null,
+      accepted: false,
+      reason: 'LIVE_HOSTED_COLLECTION_TIMING_REQUIRED'
+    })
   });
 }
 
@@ -1065,6 +1140,19 @@ export function planAutonomousStage1Wiring(input) {
   }
   const replay = evaluateAutonomousStage0(original.evaluationInput);
   if (!replay.valid) return denied(stage, replay.reason);
+  if (Object.hasOwn(original, 'transition') &&
+      !validStageTransition(
+        original.transition,
+        AUTONOMOUS_ONBOARDING_STATE_MACHINE.stage0,
+        original.evaluationInput.repository,
+        original.evaluationInput.repositoryId
+      )) {
+    return denied(stage, 'STAGE0_TRANSITION_EVIDENCE_INVALID');
+  }
+  if (Object.hasOwn(original, 'transition') &&
+      !exactDataEqual(original.transition, replay.transition)) {
+    return denied(stage, 'STAGE0_TRANSITION_EVIDENCE_MISMATCH');
+  }
   const evaluationNowMs = input.evaluationNowMs;
   const stage0NowMs = replay.evaluationInput.nowMs;
   if (evaluationNowMs < stage0NowMs ||
@@ -1194,6 +1282,11 @@ export function planAutonomousStage1Wiring(input) {
       maxDailyAiCredits: budget.maxDailyAiCredits
     }
   });
+  const transition = stageTransition(
+    AUTONOMOUS_ONBOARDING_STATE_MACHINE.stage1,
+    replay.discoveryPlan.repository,
+    replay.discoveryPlan.repositoryId
+  );
   return Object.freeze({
     valid: true,
     ready: true,
@@ -1222,7 +1315,8 @@ export function planAutonomousStage1Wiring(input) {
       killSwitch: true
     }),
     selectedComponents: Object.freeze([...selected]),
-    ghAwContract
+    ghAwContract,
+    transition
   });
 }
 
@@ -1419,11 +1513,15 @@ export function evaluateGhAwPreInferenceAdmission(input) {
 export function verifyGhAwOnboardingContract(input) {
   const stage = 'gh-aw-onboarding-contract';
   const expected = GHAW_ONBOARDING_WORKFLOW_CONTRACT;
+  if (!dataObject(input)) return denied(stage, 'GHAW_CONTRACT_INPUT_INVALID');
+  if (input.version !== expected.version) {
+    return denied(stage, 'GHAW_CONTRACT_VERSION_UNSUPPORTED');
+  }
   if (!exact(input, [
     'version', 'enabled', 'preInferenceAdmission', 'safeOutputs',
     'discoveryJob', 'writeJob', 'untrustedInput'
   ]) ||
-      input.version !== 1 || typeof input.enabled !== 'boolean' ||
+      typeof input.enabled !== 'boolean' ||
       !exact(input.preInferenceAdmission, Object.keys(expected.preInferenceAdmission)) ||
       !['runsBeforeAgent', 'requiresVerifiedAccounting', 'rejectsEstimatedAccounting',
         'requiresIncludedCapacity', 'requiresZeroDollarHardStop']
@@ -1433,9 +1531,10 @@ export function verifyGhAwOnboardingContract(input) {
       !Number.isSafeInteger(input.safeOutputs.maxAiCredits) ||
       !Number.isSafeInteger(input.safeOutputs.maxDailyAiCredits) ||
       !exact(input.discoveryJob, [
-        'name', 'permissions', 'mutations', 'receivesUntrustedInput'
+        'name', 'maxDurationMs', 'permissions', 'mutations', 'receivesUntrustedInput'
       ]) ||
       !token(input.discoveryJob.name, 100) ||
+      !Number.isSafeInteger(input.discoveryJob.maxDurationMs) ||
       typeof input.discoveryJob.mutations !== 'boolean' ||
       typeof input.discoveryJob.receivesUntrustedInput !== 'boolean' ||
       !exact(input.writeJob, [
@@ -1475,6 +1574,10 @@ export function verifyGhAwOnboardingContract(input) {
       input.discoveryJob.mutations || !input.discoveryJob.receivesUntrustedInput) {
     return denied(stage, 'READ_ONLY_DISCOVERY_JOB_REQUIRED');
   }
+  if (input.discoveryJob.maxDurationMs <= 0 ||
+      input.discoveryJob.maxDurationMs > MAX_EVIDENCE_AGE_MS) {
+    return denied(stage, 'GHAW_DISCOVERY_DURATION_INVALID');
+  }
   if (input.discoveryJob.name !== expected.discoveryJob.name) {
     return denied(stage, 'GHAW_DISCOVERY_JOB_NAME_INVALID');
   }
@@ -1501,6 +1604,7 @@ export function verifyGhAwOnboardingContract(input) {
     staged: true,
     maxAiCredits: input.safeOutputs.maxAiCredits,
     maxDailyAiCredits: input.safeOutputs.maxDailyAiCredits,
+    maxDiscoveryDurationMs: input.discoveryJob.maxDurationMs,
     readWriteSeparated: true,
     untrustedInputIsolated: true
   });
@@ -1533,12 +1637,19 @@ export function evaluateAutonomousStage2Go(input) {
       !repoSlug(input.stage1.repository) || !positive(input.stage1.repositoryId) ||
       !dataObject(input.stage1.policy) ||
       !repoSlug(input.stage1.policy.repository) ||
-      identity(input.stage1.policy.repository) !== identity(input.stage1.repository) ||
+      input.stage1.policy.repository !== input.stage1.repository ||
       input.stage1.policy?.mode !== 'disabled' ||
       input.stage1.policy?.killSwitch !== true ||
       !token(input.stage1.billedAccountScope, 64) ||
       !validPerProductAttribution(input.stage1.perProductAttribution) ||
-      !validBillingAttribution(input.stage1.billingAttribution)) {
+      !validBillingAttribution(input.stage1.billingAttribution) ||
+      (Object.hasOwn(input.stage1, 'transition') &&
+        !validStageTransition(
+          input.stage1.transition,
+          AUTONOMOUS_ONBOARDING_STATE_MACHINE.stage1,
+          input.stage1.repository,
+          input.stage1.repositoryId
+        ))) {
     return denied(stage, 'STAGE1_DISABLED_PLAN_REQUIRED');
   }
   if (!repoSlug(input.goApproval.repository) ||
@@ -1548,9 +1659,9 @@ export function evaluateAutonomousStage2Go(input) {
       !validPerProductAttribution(input.goApproval.perProductAttribution)) {
     return denied(stage, 'AUTONOMOUS_STAGE2_INPUT_INVALID');
   }
-  if (identity(input.goApproval.repository) !== identity(input.stage1.repository) ||
+  if (input.goApproval.repository !== input.stage1.repository ||
       input.goApproval.repositoryId !== input.stage1.repositoryId ||
-      identity(input.goApproval.executionRepository) !== identity(input.stage1.repository)) {
+      input.goApproval.executionRepository !== input.stage1.repository) {
     return denied(stage, 'STAGE1_REPOSITORY_EVIDENCE_MISMATCH');
   }
   if (input.goApproval.billedAccountScope !== input.stage1.billedAccountScope ||
