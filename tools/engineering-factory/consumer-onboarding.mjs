@@ -1,5 +1,9 @@
 // Deterministic, metadata-only consumer onboarding, isolation and rollback contract verifier.
 import { types } from 'node:util';
+import { lstatSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { isAbsolute, relative, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluate, validPolicy } from './core.mjs';
 import { parseIssueReadinessSections } from './issue-event.mjs';
 
@@ -1024,6 +1028,34 @@ const parseOptInSelection = source => {
   };
 };
 
+const loadTrustedYamlParser = async () => {
+  const evaluatorRequire = createRequire(import.meta.url);
+  const rootRequire = createRequire(new URL('../../package.json', import.meta.url));
+  const packagePath = fileURLToPath(new URL('../../node_modules/yaml/', import.meta.url));
+  const packageStat = lstatSync(packagePath);
+  const realPackagePath = realpathSync(packagePath);
+  const resolvedEvaluatorEntry = evaluatorRequire.resolve('yaml');
+  const resolvedTrustedEntry = rootRequire.resolve('yaml');
+  const evaluatorEntry = realpathSync(resolvedEvaluatorEntry);
+  const trustedEntry = realpathSync(resolvedTrustedEntry);
+  const trustedRelativePath = relative(realPackagePath, trustedEntry);
+  if (!packageStat.isDirectory() ||
+      packageStat.isSymbolicLink() ||
+      resolvedEvaluatorEntry !== resolvedTrustedEntry ||
+      evaluatorEntry !== trustedEntry ||
+      trustedRelativePath === '' ||
+      trustedRelativePath === '..' ||
+      trustedRelativePath.startsWith(`..${sep}`) ||
+      isAbsolute(trustedRelativePath)) {
+    throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
+  }
+  const parser = await import(pathToFileURL(trustedEntry).href);
+  if (typeof parser.parseDocument !== 'function') {
+    throw new Error('EVALUATOR_RUNTIME_UNAVAILABLE');
+  }
+  return parser;
+};
+
 // Dependabot can bump a reusable `uses:` pin independently. A reviewed caller upgrade
 // is compatible only when `factory_ref` is the same SHA and every permission required
 // by the reusable component remains granted to the calling job (or workflow).
@@ -1063,7 +1095,7 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
 
   let parseDocument;
   try {
-    ({ parseDocument } = await import('yaml'));
+    ({ parseDocument } = await loadTrustedYamlParser());
   } catch {
     return deny('EVALUATOR_RUNTIME_UNAVAILABLE');
   }
@@ -1607,18 +1639,18 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
   if (!dense(rawExistingFiles, 256)) {
     return denyDiscovery('EXISTING_FILES_INVALID');
   }
-  const existingPaths = [];
+  const existingEntries = [];
   for (const entry of rawExistingFiles) {
     if (typeof entry === 'string') {
       if (!repoPath(entry)) return denyDiscovery('EXISTING_FILES_INVALID');
-      existingPaths.push(entry);
+      existingEntries.push(Object.freeze({ path: entry, content: null }));
     } else if (exact(entry, ['path', 'content']) && repoPath(entry.path) && typeof entry.content === 'string') {
-      existingPaths.push(entry.path);
+      existingEntries.push(Object.freeze({ path: entry.path, content: entry.content }));
     } else {
       return denyDiscovery('EXISTING_FILES_INVALID');
     }
   }
-  if (!unique(existingPaths.map(identity))) {
+  if (!unique(existingEntries.map(entry => identity(entry.path)))) {
     return denyDiscovery('EXISTING_FILES_INVALID');
   }
 
@@ -1682,22 +1714,54 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
   }
   const plannedFiles = Object.freeze(plannedEntries);
 
-  const normalizedExisting = existingPaths.map(identity);
+  const matchedExistingFiles = [];
+  const existingFileConflicts = [];
+  const filesToWrite = [];
   const conflicts = [];
   for (const planned of plannedFiles) {
     const candidatePaths = planned.path === DEPENDABOT_FILE_PATH
       ? [planned.path, DEPENDABOT_ALIAS_PATH]
       : [planned.path];
-    if (candidatePaths.some(candidate => {
+    const colliding = existingEntries.filter(entry => candidatePaths.some(candidate => {
       const pp = identity(candidate);
-      return normalizedExisting.some(ep => ep === pp || pp.startsWith(`${ep}/`) || ep.startsWith(`${pp}/`));
-    })) {
-      conflicts.push(planned.path);
+      const ep = identity(entry.path);
+      return ep === pp || pp.startsWith(`${ep}/`) || ep.startsWith(`${pp}/`);
+    }));
+    if (colliding.length === 0) {
+      filesToWrite.push(planned);
+      continue;
     }
+    if (colliding.length === 1 &&
+        candidatePaths.includes(colliding[0].path) &&
+        colliding[0].content === planned.content) {
+      matchedExistingFiles.push(Object.freeze({
+        plannedPath: planned.path,
+        existingPath: colliding[0].path
+      }));
+      continue;
+    }
+    conflicts.push(planned.path);
+    existingFileConflicts.push(Object.freeze({
+      plannedPath: planned.path,
+      existingPath: colliding.length === 1 ? colliding[0].path : null,
+      reason: colliding.length !== 1
+        ? 'path-collision'
+        : colliding[0].content === null
+          ? 'content-unverified'
+          : candidatePaths.includes(colliding[0].path)
+            ? 'content-mismatch'
+            : 'path-collision'
+    }));
   }
   if (conflicts.length > 0) {
     return denyDiscovery('EXISTING_FILE_CONFLICT', {
-      conflicts: Object.freeze(conflicts)
+      conflicts: Object.freeze(conflicts),
+      existingFileAnalysis: Object.freeze({
+        matched: Object.freeze(matchedExistingFiles),
+        conflicts: Object.freeze(existingFileConflicts),
+        filesToWritePaths: Object.freeze(filesToWrite.map(file => file.path)),
+        idempotentNoOp: false
+      })
     });
   }
 
@@ -1728,7 +1792,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     liveMutations: 0,
     deployments: 0,
     incrementalSpendUsd: 0,
-    reviewablePrRequired: true,
+    reviewablePrRequired: filesToWrite.length > 0,
     repository: discoveryInput.repository,
     repositoryId: discoveryInput.repositoryId,
     stackProfile: discoveryInput.stackProfile,
@@ -1823,6 +1887,14 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     ...(issueMilestoneAuditReport !== null ? { issueMilestoneAudit: issueMilestoneAuditReport } : {}),
     ...(milestoneExpectationPlan !== null ? { milestoneExpectationPlan } : {}),
     plannedFiles,
+    filesToWrite: Object.freeze(filesToWrite),
+    idempotentNoOp: filesToWrite.length === 0,
+    existingFileAnalysis: Object.freeze({
+      matched: Object.freeze(matchedExistingFiles),
+      conflicts: Object.freeze([]),
+      filesToWritePaths: Object.freeze(filesToWrite.map(file => file.path)),
+      idempotentNoOp: filesToWrite.length === 0
+    }),
     prerequisites: Object.freeze([
       'm01-autonomous-pilot-accepted',
       'explicit-owner-authorization',

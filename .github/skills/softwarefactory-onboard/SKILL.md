@@ -23,12 +23,42 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
      sf_status="$(git -C "$SF_ROOT" status --porcelain)" && [[ -z "$sf_status" ]] && \
      [[ -f "$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" ]] && \
      [[ -d "$SF_ROOT/node_modules/yaml" ]] && \
+     SF_ROOT="$SF_ROOT" \
      SF_ONBOARDING_MOD="$SF_ROOT/tools/engineering-factory/consumer-onboarding.mjs" \
      STAGE0_SNAPSHOT_PATH="/path/to/stage0-discovery.json" \
      node --input-type=module -e '
-       import { readFileSync } from "node:fs";
+       import { lstatSync, readFileSync, realpathSync } from "node:fs";
+       import { createRequire } from "node:module";
+       import { isAbsolute, relative, resolve, sep } from "node:path";
        import { pathToFileURL } from "node:url";
-       const mod = await import(pathToFileURL(process.env.SF_ONBOARDING_MOD).href);
+       const sfRoot = realpathSync(process.env.SF_ROOT);
+       const evaluatorPath = resolve(process.env.SF_ONBOARDING_MOD);
+       const evaluatorUrl = pathToFileURL(evaluatorPath);
+       const evaluatorRelativePath = relative(sfRoot, realpathSync(evaluatorPath));
+       const yamlPackagePath = resolve(sfRoot, "node_modules", "yaml");
+       const yamlPackageStat = lstatSync(yamlPackagePath);
+       const evaluatorRequire = createRequire(evaluatorUrl);
+       const rootRequire = createRequire(pathToFileURL(resolve(sfRoot, "package.json")));
+       const resolvedEvaluatorYaml = evaluatorRequire.resolve("yaml");
+       const resolvedTrustedYaml = rootRequire.resolve("yaml");
+       const evaluatorYaml = realpathSync(resolvedEvaluatorYaml);
+       const trustedYaml = realpathSync(resolvedTrustedYaml);
+       const trustedYamlRelativePath = relative(realpathSync(yamlPackagePath), trustedYaml);
+       if (lstatSync(evaluatorPath).isSymbolicLink() ||
+           evaluatorRelativePath === ".." ||
+           evaluatorRelativePath.startsWith(`..${sep}`) ||
+           isAbsolute(evaluatorRelativePath) ||
+           !yamlPackageStat.isDirectory() ||
+           yamlPackageStat.isSymbolicLink() ||
+           resolvedEvaluatorYaml !== resolvedTrustedYaml ||
+           evaluatorYaml !== trustedYaml ||
+           trustedYamlRelativePath === "" ||
+           trustedYamlRelativePath === ".." ||
+           trustedYamlRelativePath.startsWith(`..${sep}`) ||
+           isAbsolute(trustedYamlRelativePath)) {
+         throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
+       }
+       const mod = await import(evaluatorUrl.href);
        const requiredExports = [
          "buildReadOnlyOnboardingPlan",
          "evaluateConsumerOnboardingSuccess",
@@ -68,11 +98,14 @@ Because zero-copy onboarding ships **zero `.mjs` files** into consumer repositor
              ))
            : null;
        if (callerUpgrades === null) throw new Error("CALLER_UPGRADES_INVALID");
+       const callerUpgradesReady = callerUpgrades.length === 0
+           ? null
+           : callerUpgrades.every(result => result.valid === true);
        console.log(JSON.stringify({
          plan,
          success,
          callerUpgrades,
-         callerUpgradesReady: callerUpgrades.every(result => result.valid === true),
+           callerUpgradesReady,
          issueMilestoneAudit: plan.issueMilestoneAudit ?? null,
          milestones: snap.valueMilestonePlan ? mod.evaluateValueMilestonePlan(snap.valueMilestonePlan) : null,
          goBoundary: snap.goApproval ? mod.evaluateConsumerGoApproval(snap.goApproval) : null
@@ -228,6 +261,7 @@ Present the à-la-carte opt-in menu (`ONBOARDING_OPT_IN_COMPONENTS` + `includeDe
 
 1. **Validate Stage 0 dry-run plan** with `buildReadOnlyOnboardingPlan(discoveryInput)` (including optional `backlogDiscovery`, `issueMilestoneAudit`, and default-off `telemetryOptIn`):
    - Confirm `valid === true` (`READ_ONLY_ONBOARDING_PLAN_READY`) or surface exact fail-closed reasons (`EXISTING_FILE_CONFLICT`, `LOCAL_GATE_WEAKENED`, `CHECKOUT_PIN_UNVERIFIED`, `UNSUPPORTED_OPT_IN_COMPONENT`, `COMPONENT_CONTRACT_UNAVAILABLE`, `REMOTE_MCP_HOSTING_UNAPPROVED`, `PRIORITIZED_ISSUE_NOT_ELIGIBLE`, `ISSUE_MILESTONE_READINESS_GAPS_FOUND`, `UNAPPROVED_MILESTONE_MUTATION_FORBIDDEN`).
+   - When content is available, exact planned-content matches at the same path (including an exact `.github/dependabot.yaml` alias) are idempotent matches and appear in `filesToWrite` zero times. Path-only, case-variant, ancestor, descendant, or content-mismatched collisions remain `EXISTING_FILE_CONFLICT`; never overwrite or normalize them during Stage 0.
 2. **Distinguish Stage 1 plan approval from live autonomous `"go"` (`evaluateConsumerGoApproval`):**
    - **Stage 1 shadow PR plan approval (`targetStage: "stage-1-shadow-pr"`):** Once `userPriorityConfirmed === true` (`prioritizedPlanAgreed: true`), user confirmation authorizes proposing only the reviewable **disabled-at-rest Stage 1 PR** (`mode: "disabled"`, `killSwitch: true`). Merging that PR achieves `STAGE_1_SHADOW_ONBOARDED` (`accepted: false`, `liveActivation: false`).
    - **Live autonomous owner `"go"` (`targetStage: "live-autonomous-delivery"` — currently unimplemented / fail-closed `LIVE_GO_TRANSITION_UNIMPLEMENTED`):** Never claim a working durable owner-`"go"` live transition or hosted consumer session until verified. Ephemeral chat approval is rejected (`CHAT_GO_APPROVAL_NOT_DURABLE`), `core.mjs` currently models `['disabled', 'shadow']` only, and live consumer dispatch remains blocked behind `M01` (`#10`), `#194`/`#195` reusable workflows, consumer readiness (e.g., `Jamula/Spellbook#103`), verified `$0` overage hard-stops, and a durable GitHub-recorded activation gate.
