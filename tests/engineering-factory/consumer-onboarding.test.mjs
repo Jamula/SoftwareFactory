@@ -4454,6 +4454,13 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
   const component = id => ONBOARDING_OPT_IN_COMPONENTS.find(item => item.id === id);
   const renderPermissions = (indent, scopes) =>
     scopes.flatMap(scope => [`${indent}${scope}: read`]);
+  const renderPermissionBlock = (indent, scopes) =>
+    typeof scopes === 'string'
+      ? [`${indent}permissions: ${scopes}`]
+      : [
+        `${indent}permissions:`,
+        ...renderPermissions(`${indent}  `, scopes)
+      ];
   const renderCaller = (componentId, {
     workflowPermissions = componentPermissions.get(componentId),
     jobPermissions,
@@ -4464,18 +4471,12 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
     'on: workflow_dispatch',
     ...(workflowPermissions === undefined
       ? []
-      : [
-        'permissions:',
-        ...renderPermissions('  ', workflowPermissions)
-      ]),
+      : renderPermissionBlock('', workflowPermissions)),
     'jobs:',
     '  caller:',
     ...(jobPermissions === undefined
       ? []
-      : [
-        '    permissions:',
-        ...renderPermissions('      ', jobPermissions)
-      ]),
+      : renderPermissionBlock('    ', jobPermissions)),
     `    uses: ${component(componentId).upstreamWorkflow}@${usesPin}`,
     '    with:',
     `      factory_ref: ${factoryRef}`,
@@ -4638,14 +4639,14 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
   assert.deepEqual(
     requiredReusableWorkflowPermissions(
       'reusable-automode-enqueue',
-      PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA
+      'e4f970140a047d2231da93d0417f4841b87ea589'
     ),
     ['contents', 'pull-requests', 'checks']
   );
   assert.deepEqual(
     requiredReusableWorkflowPermissions(
       'reusable-automode-enqueue',
-      PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+      'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f'
     ),
     ['contents', 'pull-requests', 'checks', 'actions']
   );
@@ -4669,8 +4670,8 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
   );
 
   for (const legacyPin of [
-    PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA,
-    PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA
+    'e4f970140a047d2231da93d0417f4841b87ea589',
+    'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f'
   ]) {
     const requiredScopes = requiredReusableWorkflowPermissions(
       'reusable-automode-enqueue',
@@ -4702,6 +4703,16 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
       legacyPin
     ));
     assert.equal(withStatuses.valid, true);
+    const statusNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
+      'reusable-automode-enqueue',
+      renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: [...requiredScopes, 'statuses'],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace('  statuses: read', '  statuses: none'),
+      legacyPin
+    ));
+    assert.equal(statusNone.valid, true);
 
     const matchingJobOverride = await verifyReusableWorkflowCallerUpgrade(requestFor(
       'reusable-automode-enqueue',
@@ -4753,6 +4764,142 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
       'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
       'checks-read-required:caller'
     );
+    for (const malformedStatuses of ['banana', '[write]']) {
+      const malformedWorkflowStatuses = renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: [...requiredScopes, 'statuses'],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace(`  statuses: read`, `  statuses: ${malformedStatuses}`);
+      await rejectDeterministically(
+        requestFor('reusable-automode-enqueue', malformedWorkflowStatuses, legacyPin),
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        'permission-value-invalid:caller'
+      );
+      const malformedJobStatuses = renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: requiredScopes,
+        jobPermissions: [...requiredScopes, 'statuses'],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace(`      statuses: read`, `      statuses: ${malformedStatuses}`);
+      await rejectDeterministically(
+        requestFor('reusable-automode-enqueue', malformedJobStatuses, legacyPin),
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        'permission-value-invalid:caller'
+      );
+    }
+    const validIdTokenNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
+      'reusable-automode-enqueue',
+      renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: [...requiredScopes, 'statuses', 'id-token'],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace('  id-token: read', '  id-token: none'),
+      legacyPin
+    ));
+    assert.equal(validIdTokenNone.valid, true);
+    await rejectDeterministically(
+      requestFor(
+        'reusable-automode-enqueue',
+        renderCaller('reusable-automode-enqueue', {
+          workflowPermissions: [...requiredScopes, 'statuses', 'id-token'],
+          usesPin: legacyPin,
+          factoryRef: legacyPin
+        }),
+        legacyPin
+      ),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'permission-value-invalid:caller'
+    );
+    await rejectDeterministically(
+      requestFor(
+        'reusable-automode-enqueue',
+        renderCaller('reusable-automode-enqueue', {
+          workflowPermissions: requiredScopes,
+          jobPermissions: [...requiredScopes, 'statuses', 'id-token'],
+          usesPin: legacyPin,
+          factoryRef: legacyPin
+        }),
+        legacyPin
+      ),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'permission-value-invalid:caller'
+    );
+    for (const invalidScope of ['statusez', 'copilot-requests']) {
+      const invalidScopeWorkflow = renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: [...requiredScopes, invalidScope],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace(
+        `  ${invalidScope}: read`,
+        invalidScope === 'statusez'
+          ? '  statusez: none'
+          : '  copilot-requests: read'
+      );
+      await rejectDeterministically(
+        requestFor('reusable-automode-enqueue', invalidScopeWorkflow, legacyPin),
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        'permission-value-invalid:caller'
+      );
+      const invalidScopeJob = renderCaller('reusable-automode-enqueue', {
+        workflowPermissions: requiredScopes,
+        jobPermissions: [...requiredScopes, invalidScope],
+        usesPin: legacyPin,
+        factoryRef: legacyPin
+      }).replace(
+        `      ${invalidScope}: read`,
+        invalidScope === 'statusez'
+          ? '      statusez: none'
+          : '      copilot-requests: read'
+      );
+      await rejectDeterministically(
+        requestFor('reusable-automode-enqueue', invalidScopeJob, legacyPin),
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        'permission-value-invalid:caller'
+      );
+    }
+    for (const supportedScope of [
+      'actions',
+      'artifact-metadata',
+      'attestations',
+      'checks',
+      'code-quality',
+      'contents',
+      'copilot-requests',
+      'deployments',
+      'discussions',
+      'id-token',
+      'issues',
+      'models',
+      'packages',
+      'pages',
+      'pull-requests',
+      'security-events',
+      'statuses',
+      'vulnerability-alerts'
+    ]) {
+      if (requiredScopes.includes(supportedScope)) continue;
+      const workflowScopeNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
+        'reusable-automode-enqueue',
+        renderCaller('reusable-automode-enqueue', {
+          workflowPermissions: [...requiredScopes, supportedScope],
+          usesPin: legacyPin,
+          factoryRef: legacyPin
+        }).replace(`  ${supportedScope}: read`, `  ${supportedScope}: none`),
+        legacyPin
+      ));
+      assert.equal(workflowScopeNone.valid, true);
+      const jobScopeNone = await verifyReusableWorkflowCallerUpgrade(requestFor(
+        'reusable-automode-enqueue',
+        renderCaller('reusable-automode-enqueue', {
+          workflowPermissions: requiredScopes,
+          jobPermissions: [...requiredScopes, supportedScope],
+          usesPin: legacyPin,
+          factoryRef: legacyPin
+        }).replace(`      ${supportedScope}: read`, `      ${supportedScope}: none`),
+        legacyPin
+      ));
+      assert.equal(jobScopeNone.valid, true);
+    }
 
     const workflowWrite = renderCaller('reusable-automode-enqueue', {
       workflowPermissions: [...requiredScopes, 'statuses'],
@@ -4911,6 +5058,29 @@ test('reusable workflow caller upgrade validates request, YAML, pins, and effect
       })
     ));
     assert.equal(jobResult.valid, true);
+    const readAllWithJobOverride = await verifyReusableWorkflowCallerUpgrade(requestFor(
+      componentId,
+      renderCaller(componentId, {
+        workflowPermissions: 'read-all',
+        jobPermissions: requiredScopes
+      })
+    ));
+    assert.equal(readAllWithJobOverride.valid, true);
+    await rejectDeterministically(
+      requestFor(componentId, renderCaller(componentId, {
+        workflowPermissions: 'read-all'
+      })),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'permissions-required:caller'
+    );
+    await rejectDeterministically(
+      requestFor(componentId, renderCaller(componentId, {
+        workflowPermissions: 'write-all',
+        jobPermissions: requiredScopes
+      })),
+      'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+      'write-permission-forbidden:caller'
+    );
 
     for (const scope of requiredScopes) {
       await rejectDeterministically(
