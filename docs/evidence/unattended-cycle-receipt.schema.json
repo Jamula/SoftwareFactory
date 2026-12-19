@@ -142,8 +142,137 @@
         },
         "sha256": {
           "$ref": "#/$defs/sha256"
+        },
+        "reviewId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "reviewerIdentity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\s]+$"
+        },
+        "reviewerIsBot": {
+          "type": "boolean"
+        },
+        "reviewedHeadSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "reviewState": {
+          "enum": [
+            "APPROVED",
+            "COMMENTED"
+          ]
+        },
+        "occurredAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summaryDisposition": {
+          "enum": [
+            "clear",
+            "actionable",
+            "uncertain",
+            "not_applicable"
+          ]
+        },
+        "unresolvedSummaryFindings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blockingReviewCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "headSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "checkRuns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "checkRunId",
+              "headSha",
+              "status",
+              "conclusion",
+              "completedAt"
+            ],
+            "properties": {
+              "checkRunId": {
+                "$ref": "#/$defs/positiveInteger"
+              },
+              "headSha": {
+                "$ref": "#/$defs/commitSha"
+              },
+              "status": {
+                "const": "completed"
+              },
+              "conclusion": {
+                "const": "success"
+              },
+              "completedAt": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "review"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "reviewId",
+              "reviewerIdentity",
+              "reviewerIsBot",
+              "reviewedHeadSha",
+              "reviewState",
+              "occurredAt",
+              "summary",
+              "summaryDisposition",
+              "unresolvedSummaryFindings",
+              "blockingReviewCount"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "checks"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "headSha",
+              "checkRuns"
+            ]
+          }
+        }
+      ]
     },
     "issueAdmissionProof": {
       "type": "object",
@@ -272,6 +401,244 @@
           }
         }
       ]
+    },
+    "reviewHistoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "reviewId",
+        "reviewerIdentity",
+        "reviewerIsBot",
+        "reviewedHeadSha",
+        "state",
+        "occurredAt",
+        "summary",
+        "summaryDisposition",
+        "unresolvedSummaryFindings",
+        "blockingReviewCount"
+      ],
+      "properties": {
+        "sequence": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "reviewId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "reviewerIdentity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\s]+$"
+        },
+        "reviewerIsBot": {
+          "type": "boolean"
+        },
+        "reviewedHeadSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "state": {
+          "enum": [
+            "APPROVED",
+            "COMMENTED",
+            "CHANGES_REQUESTED",
+            "DISMISSED",
+            "PENDING"
+          ]
+        },
+        "occurredAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summaryDisposition": {
+          "enum": [
+            "clear",
+            "actionable",
+            "uncertain",
+            "not_applicable"
+          ]
+        },
+        "unresolvedSummaryFindings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blockingReviewCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "reviewDismissal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reviewId",
+        "dismissedAt",
+        "dismissedByIdentity",
+        "reason"
+      ],
+      "properties": {
+        "reviewId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "dismissedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dismissedByIdentity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\s]+$"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      }
+    },
+    "queueAdmission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "admissionOrdinal",
+        "admissionKind",
+        "headSha",
+        "mergeQueueEntryId",
+        "admittedAt",
+        "independentReviewId",
+        "independentReviewSequence",
+        "reviewClearAt",
+        "requiredChecksSucceededAt",
+        "reviewClearBeforeAdmission",
+        "checksSucceededBeforeAdmission",
+        "independentReviewReceiptId",
+        "requiredCheckRunIds",
+        "requiredCheckReceiptIds",
+        "sourceReferenceReceiptId"
+      ],
+      "properties": {
+        "admissionOrdinal": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "admissionKind": {
+          "enum": [
+            "INITIAL",
+            "REENTRY"
+          ]
+        },
+        "headSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "mergeQueueEntryId": {
+          "$ref": "#/$defs/opaqueId"
+        },
+        "admittedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "independentReviewId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "independentReviewSequence": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "reviewClearAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requiredChecksSucceededAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reviewClearBeforeAdmission": {
+          "const": true
+        },
+        "checksSucceededBeforeAdmission": {
+          "const": true
+        },
+        "independentReviewReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "requiredCheckRunIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/positiveInteger"
+          }
+        },
+        "requiredCheckReceiptIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/receiptId"
+          }
+        },
+        "sourceReferenceReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        }
+      }
+    },
+    "laptopOfflineInterval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "actuallyOffline",
+        "offlineStartedAt",
+        "offlineEndedAt",
+        "executionSource",
+        "producerType",
+        "producerIdentityProviderVerified",
+        "producerRunId",
+        "producerJobId",
+        "receiptId",
+        "sourceReferenceReceiptId"
+      ],
+      "properties": {
+        "actuallyOffline": {
+          "const": true
+        },
+        "offlineStartedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "offlineEndedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executionSource": {
+          "const": "github-hosted"
+        },
+        "producerType": {
+          "enum": [
+            "copilot-cloud-agent",
+            "github-actions"
+          ]
+        },
+        "producerIdentityProviderVerified": {
+          "const": true
+        },
+        "producerRunId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "producerJobId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "receiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "sourceReferenceReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        }
+      }
     },
     "cohortAdmissionAttestation": {
       "type": "object",
@@ -573,15 +940,24 @@
         "requiredCheckReceiptIds",
         "independentReviewId",
         "independentReviewerIdentity",
+        "independentReviewerIsBot",
+        "independentReviewerIdentityProviderVerified",
         "independentReviewDisposition",
         "independentReviewSummary",
         "independentReviewSummaryDisposition",
         "independentReviewUnresolvedSummaryFindings",
         "independentReviewBlockingReviewCount",
         "independentReviewReceiptId",
+        "independentReviewHistoryComplete",
+        "independentReviewHistoryReceiptId",
+        "independentReviewHistory",
+        "independentReviewDismissalHistoryComplete",
+        "independentReviewDismissalHistoryReceiptId",
+        "independentReviewDismissalHistory",
         "reviewIndependent",
         "laptopOfflineVerified",
         "laptopOfflineReceiptId",
+        "laptopOfflineInterval",
         "checksPassed",
         "securityClear",
         "threadsResolved",
@@ -592,10 +968,13 @@
         "expectedComponentsReceiptId",
         "coverageReceiptId",
         "squashQueueMerged",
+        "queueAdmissionHistoryComplete",
+        "queueAdmissions",
         "mergeQueueEntryId",
         "mergeGroupSha",
         "mergeCommitSha",
         "mainVerified",
+        "mainHealthVerifiedAt",
         "verifiedMainSha",
         "verifiedMainHealthReceipt",
         "claimReceiptId",
@@ -714,6 +1093,12 @@
           "maxLength": 200,
           "pattern": "^[^\\s]+$"
         },
+        "independentReviewerIsBot": {
+          "type": "boolean"
+        },
+        "independentReviewerIdentityProviderVerified": {
+          "const": true
+        },
         "independentReviewDisposition": {
           "enum": [
             "APPROVED",
@@ -738,6 +1123,36 @@
         "independentReviewReceiptId": {
           "$ref": "#/$defs/receiptId"
         },
+        "independentReviewHistoryComplete": {
+          "const": true
+        },
+        "independentReviewHistoryReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "independentReviewHistory": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 250,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/reviewHistoryEntry"
+          }
+        },
+        "independentReviewDismissalHistoryComplete": {
+          "const": true
+        },
+        "independentReviewDismissalHistoryReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "independentReviewDismissalHistory": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 250,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/reviewDismissal"
+          }
+        },
         "reviewIndependent": {
           "const": true
         },
@@ -746,6 +1161,9 @@
         },
         "laptopOfflineReceiptId": {
           "$ref": "#/$defs/receiptId"
+        },
+        "laptopOfflineInterval": {
+          "$ref": "#/$defs/laptopOfflineInterval"
         },
         "checksPassed": {
           "const": true
@@ -798,6 +1216,18 @@
         "squashQueueMerged": {
           "const": true
         },
+        "queueAdmissionHistoryComplete": {
+          "const": true
+        },
+        "queueAdmissions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/queueAdmission"
+          }
+        },
         "mergeQueueEntryId": {
           "$ref": "#/$defs/opaqueId"
         },
@@ -809,6 +1239,10 @@
         },
         "mainVerified": {
           "const": true
+        },
+        "mainHealthVerifiedAt": {
+          "type": "integer",
+          "minimum": 0
         },
         "verifiedMainSha": {
           "$ref": "#/$defs/commitSha"
@@ -875,7 +1309,57 @@
           "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/sourceReference"
-          }
+          },
+          "allOf": [
+            {
+              "contains": {
+                "properties": {
+                  "kind": {
+                    "const": "laptop-offline-receipt"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              }
+            },
+            {
+              "contains": {
+                "properties": {
+                  "kind": {
+                    "const": "review-history"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              }
+            },
+            {
+              "contains": {
+                "properties": {
+                  "kind": {
+                    "const": "review-dismissal-history"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              }
+            },
+            {
+              "contains": {
+                "properties": {
+                  "kind": {
+                    "const": "queue-admission"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              }
+            }
+          ]
         },
         "receiptSha256": {
           "$ref": "#/$defs/sha256"
@@ -917,6 +1401,9 @@
                   "copilot-pull-request-reviewer",
                   "copilot-pull-request-reviewer[bot]"
                 ]
+              },
+              "independentReviewerIsBot": {
+                "const": true
               }
             }
           }
