@@ -6,7 +6,6 @@ import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
 import {hasConsistentReviewSequence, protectedPathOwnerApproval} from './review-history.mjs';
 import {
-  EXACT_PROTECTED_CONTROL_PLANE_PATHS,
   isProtectedPathForPolicy,
   isSafeRepoRelativePath
 } from './protected-paths.mjs';

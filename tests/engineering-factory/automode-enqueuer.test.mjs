@@ -160,6 +160,7 @@ test('exports frozen protected control-plane prefixes and enforces kill-switch, 
     'docs/engineering-standards.md',
     'tools/engineering-factory/core.mjs',
     'tools/engineering-factory/protected-squash.mjs',
+    'tools/engineering-factory/protected-paths.mjs',
     'tools/engineering-factory/platform-merge-gates.mjs',
     'tools/engineering-factory/coverage-evidence.mjs',
     'tools/engineering-factory/budget.mjs',
@@ -181,7 +182,6 @@ test('exports frozen protected control-plane prefixes and enforces kill-switch, 
     'tests/engineering-factory/coverage-reporter.mjs',
     'tools/engineering-factory/review-batch.mjs',
     'tools/engineering-factory/automode-enqueuer.mjs',
-    'tools/engineering-factory/protected-paths.mjs',
     'tools/engineering-factory/main-health-audit.mjs'
   ]);
   assert.equal(MAX_ENQUEUE_PER_TICK, 5);

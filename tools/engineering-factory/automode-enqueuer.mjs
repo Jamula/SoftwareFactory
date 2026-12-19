@@ -10,10 +10,7 @@ import {
   parseRepositoryGatePolicyJson,
   validateRepositoryGatePolicy
 } from './anti-rogue-audit.mjs';
-import {
-  isProtectedAutomodePath,
-  PROTECTED_CONTROL_PLANE_PREFIXES
-} from './protected-paths.mjs';
+import {isProtectedAutomodePath} from './protected-paths.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
 import {hasConsistentReviewSequence, protectedPathOwnerApproval} from './review-history.mjs';

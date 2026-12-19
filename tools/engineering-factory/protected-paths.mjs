@@ -6,6 +6,7 @@ export const EXACT_PROTECTED_CONTROL_PLANE_PATHS = Object.freeze([
   'docs/engineering-standards.md',
   'tools/engineering-factory/core.mjs',
   'tools/engineering-factory/protected-squash.mjs',
+  'tools/engineering-factory/protected-paths.mjs',
   'tools/engineering-factory/platform-merge-gates.mjs',
   'tools/engineering-factory/coverage-evidence.mjs',
   'tools/engineering-factory/budget.mjs',
@@ -34,7 +35,6 @@ export const PROTECTED_CONTROL_PLANE_PREFIXES = Object.freeze([
     'tests/engineering-factory/coverage-reporter.mjs',
     'tools/engineering-factory/review-batch.mjs',
     'tools/engineering-factory/automode-enqueuer.mjs',
-    'tools/engineering-factory/protected-paths.mjs',
     'tools/engineering-factory/main-health-audit.mjs',
     'tools/engineering-factory/gh-aw-lock-verifier.mjs',
     'tools/engineering-factory/protected-squash.mjs'

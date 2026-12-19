@@ -312,6 +312,32 @@ test('proposeOptimisticImprovements generates isolated non-overlapping proposals
   });
   assert.equal(improverSelfProposal.proposals[0].requiresHumanApproval, true);
 
+  const protectedPathsProposal = proposeOptimisticImprovements({
+    scorecard: {...scorecard, bottlenecks: []},
+    knowledgeLanes: [
+      {
+        laneId: 'sf-protected-paths',
+        repositoryId: SF_REPO_ID,
+        scope: 'factory-velocity',
+        ownedPaths: ['tools/engineering-factory/protected-paths.mjs']
+      }
+    ],
+    failureTaxonomy: [],
+    feedbackItems: [
+      {
+        id: 'protected-paths-tune',
+        repositoryId: SF_REPO_ID,
+        laneId: 'sf-protected-paths',
+        source: 'operator',
+        metricName: 'classificationMs',
+        baselineValue: 10,
+        targetValue: 5,
+        targetPaths: ['tools/engineering-factory/protected-paths.mjs']
+      }
+    ]
+  });
+  assert.equal(protectedPathsProposal.proposals[0].requiresHumanApproval, true);
+
   const secPathProposal = proposeOptimisticImprovements({
     scorecard: {...scorecard, bottlenecks: []},
     knowledgeLanes: [

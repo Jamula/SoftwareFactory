@@ -1411,6 +1411,7 @@ test('validates 4-part provider capabilities, peer leases, protected control-pla
     '.github/workflows/validate.yml',
     '.github/rulesets/main.json',
     'tools/engineering-factory/core.mjs',
+    'tools/engineering-factory/protected-paths.mjs',
     SELF_EVALUATOR_PATH,
     'tools/engineering-factory'
   ]) {
