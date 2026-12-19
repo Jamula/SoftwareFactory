@@ -849,6 +849,24 @@ test('recovery receipt reuses hosted proof validation and rejects malformed reco
   });
   assert.equal(receiptFailure.reason, 'EVIDENCE_REVOKED');
   assert.deepEqual(receiptFailure.ownerDecisionRequests, hostedFailure.ownerDecisionRequests);
+
+  const hostedSuccess = verifyChiefOfStaffHostedResumeEvidence(base.hostedResumeEvidence);
+  const receiptSpecificFailure = createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], casUpdate: false}, base.runRecords[1]]
+  });
+  assert.equal(receiptSpecificFailure.reason, 'RECOVERY_CAS_UNVERIFIED');
+  assert.deepEqual(receiptSpecificFailure.ownerDecisionRequests,
+    hostedSuccess.ownerDecisionRequests);
+
+  const crossRepositoryFailure = createChiefOfStaffRecoveryReceipt({
+    ...base,
+    repositoryId: 8,
+    runRecords: base.runRecords.map(run => ({...run, repositoryId: 8})),
+    hostedResumeEvidence: revokedProof
+  });
+  assert.equal(crossRepositoryFailure.reason, 'REPOSITORY_MISMATCH');
+  assert.deepEqual(crossRepositoryFailure.ownerDecisionRequests, []);
 });
 
 test('recovery receipt fences run identity, idempotency, duplicate workers, and generation reuse', () => {
@@ -950,7 +968,7 @@ test('recovery receipt accepts GitHub completion-second transitions with explici
       committedAtMs: 950,
       handoff: createChiefOfStaffHandoff({
         ...handoffInput(),
-        createdAtMs: 900,
+        createdAtMs: 925,
         maxAgeMs: 5000
       }).handoff
     },
@@ -1000,10 +1018,60 @@ test('recovery receipt fences the handoff commit to the stopped worker ownership
   }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
   assert.equal(createChiefOfStaffRecoveryReceipt({
     ...base,
+    hostedResumeEvidence: {
+      ...base.hostedResumeEvidence,
+      record: {
+        ...base.hostedResumeEvidence.record,
+        handoff: createChiefOfStaffHandoff({
+          ...handoffInput(),
+          createdAtMs: 952
+        }).handoff
+      }
+    },
     runRecords: [{
       ...base.runRecords[0], leaseAcquiredAtMs: 952, transitionAtMs: 952
     }, base.runRecords[1]]
   }).reason, 'SYNTHETIC_RECOVERY_RECEIPT_VALID');
+
+  const secondResolution = recoveryReceiptFixture();
+  secondResolution.hostedResumeEvidence.nowMs = 2000;
+  secondResolution.hostedResumeEvidence.maxAgeMs = 3000;
+  secondResolution.hostedResumeEvidence.writeRun.startedAtMs = 900;
+  secondResolution.hostedResumeEvidence.writeRun.completedAtMs = 1000;
+  secondResolution.hostedResumeEvidence.resumeRun.startedAtMs = 1500;
+  secondResolution.hostedResumeEvidence.resumeRun.completedAtMs = 1900;
+  secondResolution.hostedResumeEvidence.resumeRun.fetchedAtMs = 1600;
+  secondResolution.hostedResumeEvidence.record.committedAtMs = 1000;
+  secondResolution.hostedResumeEvidence.record.handoff = createChiefOfStaffHandoff({
+    ...handoffInput(),
+    createdAtMs: 1025,
+    maxAgeMs: 3000
+  }).handoff;
+  secondResolution.hostedResumeEvidence.observations = makeReferences().map(item => ({
+    ...item, repositoryId: 7, observedAtMs: 1700, state: 'current'
+  }));
+  secondResolution.runRecords[0] = {
+    ...secondResolution.runRecords[0],
+    leaseAcquiredAtMs: 1020,
+    leaseExpiresAtMs: 1400,
+    transitionAtMs: 1100
+  };
+  secondResolution.runRecords[1] = {
+    ...secondResolution.runRecords[1],
+    leaseAcquiredAtMs: 1500,
+    leaseExpiresAtMs: 2500,
+    transitionAtMs: 1700
+  };
+  assert.equal(createChiefOfStaffRecoveryReceipt(secondResolution).reason,
+    'SYNTHETIC_RECOVERY_RECEIPT_VALID');
+
+  secondResolution.hostedResumeEvidence.record.handoff = createChiefOfStaffHandoff({
+    ...handoffInput(),
+    createdAtMs: 1101,
+    maxAgeMs: 3000
+  }).handoff;
+  assert.equal(createChiefOfStaffRecoveryReceipt(secondResolution).reason,
+    'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
 });
 
 test('coordinateChiefOfStaff plans bounded non-overlapping work with deduplicated deliveries', () => {
