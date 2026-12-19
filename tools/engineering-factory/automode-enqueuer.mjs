@@ -15,6 +15,7 @@ import {
 } from './anti-rogue-audit.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
+import {protectedPathOwnerApproval} from './review-history.mjs';
 
 export const SOFTWARE_FACTORY_REPO = SOFTWARE_FACTORY_REPOSITORY;
 export const SOFTWARE_FACTORY_REPO_ID = SOFTWARE_FACTORY_REPOSITORY_ID;
@@ -252,10 +253,11 @@ function validatePrStructure(pr) {
     return false;
   }
   for (const rev of pr.reviews) {
-    if (!exactPlainObject(rev, ['id', 'reviewerLogin', 'reviewerIsBot', 'state', 'commitOid', 'body'], []) ||
+    if (!exactPlainObject(rev, ['id', 'reviewerLogin', 'reviewerIsBot', 'state', 'commitOid', 'body'], ['sequence']) ||
         !isPositiveInt(rev.id) || !isLogin(rev.reviewerLogin) || typeof rev.reviewerIsBot !== 'boolean' ||
         !REVIEW_STATES.has(rev.state) || (rev.commitOid !== null && !isSha40(rev.commitOid)) ||
-        typeof rev.body !== 'string' || rev.body.length > 65536 || rev.body.includes('\u0000')) {
+        typeof rev.body !== 'string' || rev.body.length > 65536 || rev.body.includes('\u0000') ||
+        (rev.sequence !== undefined && !isPositiveInt(rev.sequence))) {
       return false;
     }
   }
@@ -334,14 +336,21 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
   const humanApprovedExactHead = approvedHumanLogins.size > 0;
 
   if (protectedFiles.length > 0) {
-    const ownersApproved = humanApprovedExactHead && (
-      effectivePolicy.owners === null ||
-      protectedFiles.every(pf =>
-        matchingOwnersForPath(pf, effectivePolicy.owners).some(o => approvedHumanLogins.has(o.owner.toLowerCase()))
-      )
-    );
-    if (!ownersApproved) {
-      return {kind: 'SKIP', reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'};
+    const ownerApproval = protectedPathOwnerApproval({
+      head: pr.headRefOid,
+      protectedPaths: protectedFiles,
+      reviews: pr.reviews,
+      author: pr.authorLogin,
+      owners: effectivePolicy.owners,
+      reviewers: effectivePolicy.reviewers
+    });
+    if (!ownerApproval.ok) {
+      return {
+        kind: 'SKIP',
+        reason: ownerApproval.reason === 'AMBIGUOUS_REVIEW_HISTORY'
+          ? 'REVIEWS_INCOMPLETE'
+          : 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+      };
     }
   }
   if (effectivePolicy.owners !== null &&
@@ -517,7 +526,8 @@ export function evaluateAutomodePullRequests(input) {
 
   const seenNumbers = new Set();
   for (const pr of input.pullRequests) {
-    if (!validatePrStructure(pr) || seenNumbers.has(pr.number)) return closedResult('INVALID_INPUT');
+    if (!validatePrStructure(pr) || seenNumbers.has(pr.number) ||
+        new Set(pr.reviews.map(review => review.id)).size !== pr.reviews.length) return closedResult('INVALID_INPUT');
     seenNumbers.add(pr.number);
   }
 
@@ -552,9 +562,24 @@ export function evaluateAutomodePullRequests(input) {
     if (res.kind === 'BEHIND') return Object.freeze({number, action: 'SKIP', reason: 'BEHIND_DEFERRED'});
     return Object.freeze({number, action: 'SKIP', reason: res.reason});
   });
+  const reviewEvidence = outcomes.flatMap(({number}) => {
+    const pr = input.pullRequests.find(candidate => candidate.number === number);
+    const protectedPaths = pr.files.filter(file => isProtectedAutomodePath(file, effectivePolicy));
+    if (protectedPaths.length === 0) return [];
+    const evidence = protectedPathOwnerApproval({
+      head: pr.headRefOid,
+      protectedPaths,
+      reviews: pr.reviews,
+      author: pr.authorLogin,
+      owners: effectivePolicy.owners,
+      reviewers: effectivePolicy.reviewers
+    });
+    return Object.freeze([{number, ...evidence.receipt}]);
+  });
 
   return Object.freeze({
     active: true, reason: 'EVALUATED',
-    enqueue: Object.freeze(enqueue), updateBranch: Object.freeze(updateBranch), decisions: Object.freeze(decisions)
+    enqueue: Object.freeze(enqueue), updateBranch: Object.freeze(updateBranch),
+    decisions: Object.freeze(decisions), reviewEvidence: Object.freeze(reviewEvidence)
   });
 }

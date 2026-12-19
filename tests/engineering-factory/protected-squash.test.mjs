@@ -102,6 +102,74 @@ test('checks fresh coverage, threads, security, review history, required produce
     'PLATFORM_POLICY_INCOMPLETE');
 });
 
+test('guarded squash requires fresh protected-path owner approval after a head change', () => {
+  const headB = 'e'.repeat(40);
+  const clear = (id, candidateHead) => ({
+    id,
+    sequence: id,
+    reviewer,
+    reviewerIsBot: true,
+    head: candidateHead,
+    state: 'COMMENTED',
+    summaryDisposition: 'clear'
+  });
+  const owner = (id, candidateHead, login = 'synthetic-owner') => ({
+    id,
+    sequence: id,
+    reviewer: login,
+    reviewerIsBot: false,
+    head: candidateHead,
+    state: 'APPROVED'
+  });
+  const atHead = (candidateHead, reviewHistory) => {
+    const e = evidence();
+    e.policy = {
+      ...e.policy,
+      reviewers: [reviewer, 'synthetic-owner', 'human-reviewer'],
+      owners: [{prefix: '.github/', owner: 'synthetic-owner'}]
+    };
+    e.head = candidateHead;
+    e.snapshot.head = candidateHead;
+    e.snapshot.observedHead = candidateHead;
+    e.snapshot.paths = ['.github/workflows/factory-automode-enqueue.yml'];
+    e.snapshot.checks = checks.map(check => ({
+      ...check,
+      head: candidateHead,
+      status: 'completed',
+      conclusion: 'success'
+    }));
+    e.coverageReports = [{
+      component: 'component',
+      head: candidateHead,
+      lines: 98,
+      lineTotal: 100,
+      branches: 95,
+      branchTotal: 100
+    }];
+    e.reviewHistory = reviewHistory;
+    e.threads = {head: candidateHead, resolved: true};
+    e.security = {head: candidateHead, clear: true};
+    e.platformReview = {
+      head: candidateHead,
+      complete: true,
+      independent: true,
+      summaryDisposition: 'clear',
+      findings: []
+    };
+    return e;
+  };
+  const runAtHead = (candidateHead, reviewHistory) =>
+    guardedSquashEvidence({...intent, expectedHead: candidateHead}, atHead(candidateHead, reviewHistory)).reason;
+
+  assert.equal(runAtHead(head, [clear(1, head), owner(2, head)]), 'SHADOW_SQUASH_ELIGIBLE');
+  assert.equal(runAtHead(headB, [clear(1, headB), owner(2, head)]),
+    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  assert.equal(runAtHead(headB, [clear(1, headB), owner(3, headB, 'human-reviewer')]),
+    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  assert.equal(runAtHead(headB, [clear(1, headB), owner(2, head), owner(3, headB)]),
+    'SHADOW_SQUASH_ELIGIBLE');
+});
+
 test('rejects complex metadata without executing accessors, proxies or custom iteration', () => {
   const e = evidence();
   let calls = 0;

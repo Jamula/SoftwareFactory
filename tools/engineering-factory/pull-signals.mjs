@@ -129,6 +129,7 @@ function normalizeReviewHistoryRows(value, hasNext, expectedHead) {
     rows.push({
       id: row.id,
       reviewer: row.user.login,
+      reviewerIsBot: row.user.type === 'Bot' || /\[bot\]$/i.test(row.user.login),
       head: row.commit_id,
       state: row.state,
       submittedMs: Date.parse(row.submitted_at),
@@ -137,7 +138,14 @@ function normalizeReviewHistoryRows(value, hasNext, expectedHead) {
   }
   rows.sort((a, b) => (a.submittedMs - b.submittedMs) || (a.id - b.id));
   const records = rows.map((row, index) => {
-    const entry = {sequence: index + 1, reviewer: row.reviewer, head: row.head, state: row.state};
+    const entry = {
+      id: row.id,
+      sequence: index + 1,
+      reviewer: row.reviewer,
+      reviewerIsBot: row.reviewerIsBot,
+      head: row.head,
+      state: row.state
+    };
     if (row.head === expectedHead && row.state === 'COMMENTED' && copilot(row.reviewer)) {
       const classified = classifyReviewSummary(row.id, row.body);
       entry.summaryDisposition = classified.summaryDisposition;

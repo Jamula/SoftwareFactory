@@ -2060,6 +2060,11 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
   assert.equal([...automodeWf.matchAll(/^ +statuses: read$/gm)].length, 2);
   assert.match(automodeWf, /previous_filename/);
   assert.match(automodeWf, /evaluateShadowPullRequestsForPolicy/);
+  assert.match(automodeWf, /schemaVersion: '1\.1\.0'/);
+  assert.match(automodeWf, /reviewEvidence: verdict\.reviewEvidence/);
+  assert.match(automodeWf, /INVALID_AUTOMODE_REVIEW_RECEIPT/);
+  assert.match(automodeWf, /binding\.reviewedHeadSha/);
+  assert.match(automodeWf, /item\.protectedPaths/);
   assert.match(automodeWf, /JOB_WORKFLOW_REF: \$\{\{ job\.workflow_ref \}\}/);
   assert.match(
     automodeWf,
@@ -2478,6 +2483,89 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
     coverageByPr: makeCov()
   });
   assert.equal(ownerApprovedRename.shadowEligibleCount, 1);
+  assert.deepEqual(ownerApprovedRename.reviewEvidence, [{
+    number: 208,
+    headSha: COMMIT_SHA,
+    protectedPaths: ['.github/workflows/ci.yml'],
+    requiredOwners: [{path: '.github/workflows/ci.yml', owners: ['cyrusjamula']}],
+    reviewBindings: [
+      {
+        reviewId: 101,
+        reviewer: 'copilot-pull-request-reviewer[bot]',
+        reviewerIsBot: true,
+        state: 'COMMENTED',
+        reviewedHeadSha: COMMIT_SHA,
+        independent: true,
+        owner: null,
+        allowlisted: true
+      },
+      {
+        reviewId: 106,
+        reviewer: 'cyrusjamula',
+        reviewerIsBot: false,
+        state: 'APPROVED',
+        reviewedHeadSha: COMMIT_SHA,
+        independent: true,
+        owner: 'cyrusjamula',
+        allowlisted: true
+      }
+    ]
+  }]);
+
+  const headA = COMMIT_SHA;
+  const headB = OTHER_SHA;
+  const protectedAt = (headSha, reviews) => makePr({
+    headRefOid: headSha,
+    files: ['.github/workflows/ci.yml'],
+    reviews,
+    checkRuns: makePr().checkRuns.map(check => ({...check, headSha}))
+  });
+  const botAt = headSha => ({
+    id: headSha === headA ? 201 : 202,
+    reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+    reviewerIsBot: true,
+    state: 'COMMENTED',
+    commitOid: headSha,
+    body: CLEAR_SUMMARY
+  });
+  const ownerAt = (id, headSha, reviewer = 'cyrusjamula') => ({
+    id,
+    reviewerLogin: reviewer,
+    reviewerIsBot: false,
+    state: 'APPROVED',
+    commitOid: headSha,
+    body: 'Exact-head owner approval'
+  });
+  const shadowAt = (headSha, reviews) => evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [protectedAt(headSha, reviews)],
+    coverageByPr: makeCov(208, headSha)
+  });
+
+  assert.equal(shadowAt(headA, [botAt(headA), ownerAt(203, headA)]).shadowEligibleCount, 1);
+  assert.equal(
+    shadowAt(headB, [botAt(headB), ownerAt(203, headA)]).decisions[0].reason,
+    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+  );
+  assert.equal(
+    shadowAt(headB, [botAt(headB), ownerAt(204, headB, 'unlisted-human')]).decisions[0].reason,
+    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL'
+  );
+  const shadowFreshB = shadowAt(headB, [
+    botAt(headB), ownerAt(203, headA), ownerAt(204, headB)
+  ]);
+  assert.equal(shadowFreshB.shadowEligibleCount, 1);
+  assert.equal(shadowFreshB.reviewEvidence[0].headSha, headB);
+  assert.equal(shadowFreshB.reviewEvidence[0].reviewBindings[1].reviewId, 204);
+
+  const duplicateReview = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr({reviews: [makePr().reviews[0], makePr().reviews[0]]})],
+    coverageByPr: makeCov()
+  });
+  assert.equal(duplicateReview.reason, 'DUPLICATE_REVIEW_EVIDENCE');
 
   // Missing coverage evidence vs below-threshold coverage vs branchless justification
   const noCov = evaluateShadowPullRequestsForPolicy({
