@@ -1,0 +1,434 @@
+{
+  "schemaVersion": 1,
+  "issue": 296,
+  "repository": "Jamula/SoftwareFactory",
+  "milestone": "M03",
+  "title": "Spellbook owner-evidence receipt",
+  "status": "BLOCKED_OPEN",
+  "evidenceKind": "metadata-only-owner-evidence-receipt",
+  "recordedAt": "2026-12-16T04:37:54.557Z",
+  "license": "Apache-2.0",
+  "provenance": {
+    "source": "user-authoritative facts supplied for SoftwareFactory #296 plus read-only GitHub metadata snapshots",
+    "captureMode": "local-metadata-only",
+    "githubMutationsPerformed": 0,
+    "liveConsumerCodeExecuted": false,
+    "paidServiceUsed": false,
+    "canonicalization": "For each normalizedSnapshot and normalizedResponse below: jq -j -S -c serializes the embedded JSON in lexicographically sorted key order without a terminal newline, then SHA-256 hashes the resulting compact UTF-8 bytes.",
+    "observations": [
+      {
+        "id": "SPELLBOOK_PR_159_STATE",
+        "capturedAt": "2026-12-16T04:37:54.557Z",
+        "sourceUrl": "https://api.github.com/repos/Jamula/Spellbook/pulls/159",
+        "durableHeadUrl": "https://github.com/Jamula/Spellbook/commit/7b5eed37aeaa947386b58a99e654261a5f5c2d48",
+        "normalizedSnapshotSha256": "3f12934b2ab57b4f80560ab9d8fe67d6ca6cbc7e63e557817d3fa125055acbbb",
+        "normalizedSnapshot": {
+          "number": 159,
+          "state": "OPEN",
+          "isDraft": false,
+          "headSha": "7b5eed37aeaa947386b58a99e654261a5f5c2d48",
+          "mergeStateStatus": "BLOCKED",
+          "mergeQueueEntry": null,
+          "reviewDecision": null,
+          "reviewStatesObserved": [
+            "COMMENTED"
+          ],
+          "greenChecks": 15
+        }
+      },
+      {
+        "id": "SOFTWAREFACTORY_PR_301_STATE",
+        "capturedAt": "2026-12-16T04:37:54.557Z",
+        "sourceUrl": "https://api.github.com/repos/Jamula/SoftwareFactory/pulls/301",
+        "durableHeadUrl": "https://github.com/Jamula/SoftwareFactory/commit/0506f134abaf45bb8c4234ccb94cd01b14252f04",
+        "normalizedSnapshotSha256": "71ee0a8990491f3fdd86dfcc8db2d44441aa8e5b83af810f31b8303be12da279",
+        "normalizedSnapshot": {
+          "number": 301,
+          "state": "OPEN",
+          "isDraft": false,
+          "headSha": "0506f134abaf45bb8c4234ccb94cd01b14252f04",
+          "mergeStateStatus": "CLEAN",
+          "mergeQueueEntry": null,
+          "reviewDecision": null,
+          "reviewStatesObserved": [
+            "COMMENTED"
+          ],
+          "greenChecks": 16
+        },
+        "headChangedSinceAuthoritativeObservation": true,
+        "precedingAuthoritativeHeadSha": "68944e4325493a80110b3e60d016c2ff2332c9cb"
+      },
+      {
+        "id": "SPELLBOOK_RULESET_26750893_STATE",
+        "capturedAt": "2026-12-16T04:37:54.557Z",
+        "sourceUrl": "https://api.github.com/repos/Jamula/Spellbook/rulesets/26750893",
+        "normalizedSnapshotSha256": "0843c98cc4683c2a1b5de26821c2633651e7b87ab0ab390b9fd2207b4abda810",
+        "normalizedSnapshot": {
+          "id": 26750893,
+          "name": "Default-Branch-Ruleset",
+          "enforcement": "active",
+          "target": "branch",
+          "sourceType": "Repository",
+          "source": "Jamula/Spellbook",
+          "conditionInclude": [
+            "~DEFAULT_BRANCH"
+          ],
+          "updatedAt": "2026-12-16T04:29:25.390Z",
+          "bypassActorCount": 0,
+          "requiredChecks": [
+            {
+              "context": "build",
+              "integrationId": 15368
+            },
+            {
+              "context": "Test coverage",
+              "integrationId": 15368
+            },
+            {
+              "context": "webkit-smoke",
+              "integrationId": 15368
+            },
+            {
+              "context": "ios-safari-compat",
+              "integrationId": 15368
+            },
+            {
+              "context": "release-readiness",
+              "integrationId": 15368
+            },
+            {
+              "context": "validate-policy",
+              "integrationId": 15368
+            },
+            {
+              "context": "CodeQL",
+              "integrationId": 57789
+            }
+          ],
+          "strictRequiredStatusChecksPolicy": true,
+          "requiredApprovingReviewCount": 1,
+          "requiredReviewThreadResolution": true,
+          "dismissStaleReviewsOnPush": true,
+          "allowedMergeMethods": [
+            "squash"
+          ],
+          "mergeQueue": {
+            "groupingStrategy": "ALLGREEN",
+            "mergeMethod": "SQUASH",
+            "minEntriesToMerge": 1,
+            "maxEntriesToMerge": 5,
+            "maxEntriesToBuild": 5,
+            "minEntriesToMergeWaitMinutes": 5,
+            "checkResponseTimeoutMinutes": 60
+          },
+          "copilotCodeReview": {
+            "reviewDraftPullRequests": false,
+            "reviewOnPush": true
+          },
+          "ruleTypes": [
+            "deletion",
+            "non_fast_forward",
+            "required_linear_history",
+            "require_secret_scanning_alert_resolution",
+            "pull_request",
+            "required_status_checks",
+            "copilot_code_review",
+            "code_coverage",
+            "merge_queue"
+          ]
+        }
+      },
+      {
+        "id": "SOFTWAREFACTORY_CURRENT_MAIN_STATE",
+        "capturedAt": "2026-12-16T04:37:54.557Z",
+        "sourceUrl": "https://api.github.com/repos/Jamula/SoftwareFactory/commits/main",
+        "durableHeadUrl": "https://github.com/Jamula/SoftwareFactory/commit/e68492761f9ec745c8ac838f06c695c651997c5f"
+      }
+    ]
+  },
+  "observedFacts": {
+    "ownerEvidenceIssue": {
+      "repository": "Jamula/SoftwareFactory",
+      "number": 296,
+      "state": "OPEN",
+      "lane": "docs/evidence and issue receipts"
+    },
+    "caller": {
+      "repository": "Jamula/Spellbook",
+      "repositoryId": 1448979947,
+      "visibility": "public",
+      "defaultBranch": "main",
+      "archived": false,
+      "disabled": false,
+      "trackingIssue": {
+        "repository": "Jamula/SoftwareFactory",
+        "number": 11,
+        "milestone": "M03"
+      },
+      "pullRequest": {
+        "number": 159,
+        "state": "OPEN",
+        "headSha": "7b5eed37aeaa947386b58a99e654261a5f5c2d48",
+        "greenChecks": 15,
+        "mergeStateStatus": "BLOCKED",
+        "mergeQueueEntry": null,
+        "reviewDecision": null,
+        "reviewStatesObserved": [
+          "COMMENTED"
+        ],
+        "exactHeadFormalApprovedReview": false
+      },
+      "exactHeadConfiguration": {
+        "policy": {
+          "url": "https://github.com/Jamula/Spellbook/blob/7b5eed37aeaa947386b58a99e654261a5f5c2d48/.github/softwarefactory-policy.json",
+          "blobSha": "8a02ebcad235340ea188bf0966aabf580b951729",
+          "mode": "shadow",
+          "killSwitch": false,
+          "telemetryEnabled": true,
+          "creditLimit": 100,
+          "perRepoQuotaVerified": false,
+          "zeroOverageHardStopVerified": false,
+          "quotaEvidenceRef": null
+        },
+        "workflow": {
+          "url": "https://github.com/Jamula/Spellbook/blob/7b5eed37aeaa947386b58a99e654261a5f5c2d48/.github/workflows/softwarefactory-automode.yml",
+          "blobSha": "3e4d7ba75a14869f187da7723dfe90982457f464",
+          "factoryRef": "19b0e24f80fc2231bb6ee17b09e268c455a8d41d",
+          "reusableWorkflow": "reusable-automode-enqueue.yml",
+          "enabled": true,
+          "permissionsClassification": "read-only",
+          "workflowExecutionPosture": "read-only-shadow",
+          "issueRequiredDisabledAtRestState": false
+        }
+      }
+    },
+    "callerRuleset": {
+      "id": 26750893,
+      "enforcement": "active",
+      "target": "repository-default-branch",
+      "updatedAt": "2026-12-16T04:29:25.390Z",
+      "bypassActorCount": 0,
+      "requiredChecks": [
+        {
+          "context": "build",
+          "integrationId": 15368
+        },
+        {
+          "context": "Test coverage",
+          "integrationId": 15368
+        },
+        {
+          "context": "webkit-smoke",
+          "integrationId": 15368
+        },
+        {
+          "context": "ios-safari-compat",
+          "integrationId": 15368
+        },
+        {
+          "context": "release-readiness",
+          "integrationId": 15368
+        },
+        {
+          "context": "validate-policy",
+          "integrationId": 15368
+        },
+        {
+          "context": "CodeQL",
+          "integrationId": 57789
+        }
+      ],
+      "requiredApprovingReviewCount": 1,
+      "requiredReviewThreadResolution": true,
+      "dismissStaleReviewsOnPush": true,
+      "allowedMergeMethod": "squash",
+      "mergeQueue": {
+        "enabled": true,
+        "groupingStrategy": "ALLGREEN",
+        "mergeMethod": "SQUASH",
+        "minGroupSize": 1,
+        "maxGroupSize": 5,
+        "maxEntriesToBuild": 5,
+        "buildWaitMinutes": 5,
+        "timeoutMinutes": 60
+      }
+    },
+    "relatedLanes": {
+      "softwareFactoryMain": {
+        "headSha": "e68492761f9ec745c8ac838f06c695c651997c5f",
+        "commitUrl": "https://github.com/Jamula/SoftwareFactory/commit/e68492761f9ec745c8ac838f06c695c651997c5f",
+        "assertionScope": "explicit current-main metadata",
+        "includesIssue195": false
+      },
+      "issue285": {
+        "mergeCommitSha": "3684c3eeb95310847c52849a8f0a56588f3fecf4",
+        "independentApprovedReview": false
+      },
+      "issue193": {
+        "ownerPullRequest": 288,
+        "pullRequestState": "OPEN",
+        "headSha": "eb68617d260e86c975722b34a599841ce19e46be"
+      },
+      "issue195": {
+        "ownerPullRequest": 301,
+        "pullRequestState": "OPEN",
+        "headSha": "0506f134abaf45bb8c4234ccb94cd01b14252f04",
+        "precedingAuthoritativeHeadSha": "68944e4325493a80110b3e60d016c2ff2332c9cb",
+        "headChangedSinceAuthoritativeObservation": true,
+        "mergeStateStatus": "CLEAN",
+        "mergeQueueEntry": null,
+        "reviewDecision": null,
+        "allObservedStatusChecksSucceeded": true,
+        "observedReviewStates": [
+          "COMMENTED"
+        ],
+        "acceptedCurrentMainReceipt": false,
+        "headOnCurrentMain": false,
+        "currentMainPredatesPullRequest": true
+      },
+      "issue230": {
+        "implementationLaneSeparate": true,
+        "ownerPullRequestsMerged": true
+      }
+    },
+    "billingApiEvidence": {
+      "organizationActionsBilling": "UNAVAILABLE_HTTP_403_OR_404",
+      "repositoryActionsBilling": "UNAVAILABLE_HTTP_403_OR_404",
+      "organizationCopilotBilling": "UNAVAILABLE_HTTP_403_OR_404",
+      "durableHardStopReceiptAvailable": false,
+      "observations": [
+        {
+          "scope": "organization-actions",
+          "capturedAt": "2026-12-16T04:37:54.557Z",
+          "endpoint": "https://api.github.com/orgs/Jamula/settings/billing/actions",
+          "httpStatus": 403,
+          "normalizedResponseSha256": "4653171ec251b2e94d20f29a5033340e5f20801b24cc391bc38de01af8037e7a",
+          "normalizedResponse": {
+            "status": 403,
+            "message": "Resource not accessible by integration",
+            "documentation_url": "https://docs.github.com/rest/billing/billing#get-github-actions-billing-for-an-organization"
+          }
+        },
+        {
+          "scope": "repository-actions",
+          "capturedAt": "2026-12-16T04:37:54.557Z",
+          "endpoint": "https://api.github.com/repos/Jamula/Spellbook/settings/billing/actions",
+          "httpStatus": 404,
+          "normalizedResponseSha256": "e81c8fc9eeeead02e2169bd2e1a558effa87b3972585514e8ed642f8759abcca",
+          "normalizedResponse": {
+            "status": 404,
+            "message": "Not Found",
+            "documentation_url": "https://docs.github.com/rest"
+          }
+        },
+        {
+          "scope": "organization-copilot",
+          "capturedAt": "2026-12-16T04:37:54.557Z",
+          "endpoint": "https://api.github.com/orgs/Jamula/copilot/billing",
+          "httpStatus": 403,
+          "normalizedResponseSha256": "2fcc47773e665aede8fcf5171fcce8e390a7dde3e49d6ea779a26cd12113f524",
+          "normalizedResponse": {
+            "status": 403,
+            "message": "Resource not accessible by integration",
+            "documentation_url": "https://docs.github.com/rest/copilot/copilot-user-management#get-copilot-seat-information-and-settings-for-an-organization"
+          }
+        }
+      ]
+    }
+  },
+  "ownerAssertions": [
+    {
+      "id": "owner-zero-capacity-confirmation",
+      "assertion": "Owner confirmed $0 capacity and per-repository/per-meter overage hard stops.",
+      "durableReceiptAvailable": false,
+      "activationAuthority": false
+    },
+    {
+      "id": "owner-bounded-spellbook-stage-2-pilot-authorization",
+      "assertion": "Owner separately authorized a bounded Spellbook Stage 2 pilot.",
+      "durableReceiptAvailable": false,
+      "scopeAllowsUnboundedOrLiveActivation": false
+    }
+  ],
+  "unavailableEvidence": [
+    {
+      "id": "ACCEPTED_CURRENT_MAIN_RECEIPT_195",
+      "description": "#195 has no accepted current-main receipt; its owner PR #301 remains open."
+    },
+    {
+      "id": "DURABLE_PER_REPOSITORY_PER_METER_BILLING_HARD_STOPS",
+      "description": "No durable GitHub owner-visible receipt proves per-repository and per-meter billing hard stops; billing endpoints were unavailable."
+    },
+    {
+      "id": "FORMAL_EXACT_HEAD_APPROVAL_SPELLBOOK_PR_159",
+      "description": "Jamula/Spellbook PR #159 at 7b5eed37aeaa947386b58a99e654261a5f5c2d48 has COMMENTED reviews but no exact-head APPROVED review."
+    },
+    {
+      "id": "DISABLED_AT_REST_CALLER_RECEIPT",
+      "description": "The exact PR #159 caller head is read-only shadow with enabled true, mode shadow, and killSwitch false. It does not satisfy the required immutable mode disabled / killSwitch true state, and no exact-head disabled-at-rest policy/workflow receipt exists."
+    },
+    {
+      "id": "OWNER_ACCEPTANCE_RECEIPT",
+      "description": "No durable owner-acceptance receipt/link for the bounded pilot or exact caller head is present; chat confirmation is not promoted to a receipt."
+    }
+  ],
+  "syntheticOrDerivedEvidence": {
+    "syntheticInputsUsed": [],
+    "decision": {
+      "accepted": false,
+      "eligible": false,
+      "state": "BLOCKED",
+      "reason": "MISSING_REQUIRED_RECEIPTS",
+      "requiredMissingEvidenceIds": [
+        "ACCEPTED_CURRENT_MAIN_RECEIPT_195",
+        "DURABLE_PER_REPOSITORY_PER_METER_BILLING_HARD_STOPS",
+        "FORMAL_EXACT_HEAD_APPROVAL_SPELLBOOK_PR_159",
+        "DISABLED_AT_REST_CALLER_RECEIPT",
+        "OWNER_ACCEPTANCE_RECEIPT"
+      ]
+    },
+    "derivationBasis": "Fail closed unless every required receipt is durable, exact-head, repository-bound, and available. Read-only shadow execution is not equivalent to the issue-required disabled-at-rest state."
+  },
+  "scopeAndStateReconciliation": {
+    "match": false,
+    "blockingReason": "DISABLED_AT_REST_SCOPE_STATE_MISMATCH",
+    "actualExactHeadState": {
+      "mode": "shadow",
+      "killSwitch": false,
+      "workflowEnabled": true,
+      "workflowExecutionPosture": "read-only-shadow",
+      "telemetryEnabled": true,
+      "creditLimit": 100,
+      "billingHardStopsVerified": false
+    },
+    "requiredIssueState": {
+      "mode": "disabled",
+      "killSwitch": true,
+      "workflowEnabled": false,
+      "liveActivation": false
+    },
+    "overstatementGuard": "Do not describe the caller as disabled at rest or infer billing success, formal approval, accepted #195, queue eligibility, or owner acceptance from the observed metadata."
+  },
+  "onlyValidCallerState": {
+    "mode": "disabled",
+    "killSwitch": true,
+    "liveActivation": false,
+    "liveDispatch": false,
+    "deployment": false,
+    "credentialsCreated": false,
+    "productionUse": false,
+    "billingMutation": false,
+    "approvalGenerated": false,
+    "rulesetMutation": false,
+    "merge": false,
+    "paidService": false
+  },
+  "claimGuards": {
+    "disabledAtRestStateClaimed": false,
+    "liveConsumerActivationClaimed": false,
+    "issue195AcceptedClaimed": false,
+    "zeroSpendProvenClaimed": false,
+    "durableOwnerAcceptanceClaimed": false,
+    "formalApprovalClaimed": false
+  }
+}

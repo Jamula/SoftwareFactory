@@ -188,6 +188,27 @@ const COMMON_REUSABLE_WORKFLOW_PERMISSIONS = Object.freeze([
   'checks',
   'actions'
 ]);
+const SUPPORTED_WORKFLOW_PERMISSION_SCOPES = new Set([
+  'actions',
+  'artifact-metadata',
+  'attestations',
+  'checks',
+  'code-quality',
+  'contents',
+  'copilot-requests',
+  'deployments',
+  'discussions',
+  'id-token',
+  'issues',
+  'models',
+  'packages',
+  'pages',
+  'pull-requests',
+  'security-events',
+  'statuses',
+  'vulnerability-alerts'
+]);
+const WRITE_OR_NONE_PERMISSION_SCOPES = new Set(['copilot-requests', 'id-token']);
 const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
   Object.assign(Object.create(null), {
     'reusable-automode-enqueue': Object.freeze([...COMMON_REUSABLE_WORKFLOW_PERMISSIONS, 'statuses']),
@@ -202,6 +223,25 @@ const REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS = Object.freeze(
     ])
   })
 );
+const LEGACY_AUTOMODE_PERMISSION_PINS = Object.freeze([
+  'e4f970140a047d2231da93d0417f4841b87ea589',
+  'd30aa69e2d1df56b6ea56ac4489df0e75bad7e4f'
+]);
+
+export const requiredReusableWorkflowPermissions = (componentId, reviewedWorkflowSha) =>
+  Object.freeze(
+    (REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS[componentId] ?? []).filter(scope =>
+      !(
+        componentId === 'reusable-automode-enqueue' &&
+        scope === 'statuses' &&
+        LEGACY_AUTOMODE_PERMISSION_PINS.includes(reviewedWorkflowSha)
+      ) &&
+      !(
+        reviewedWorkflowSha === PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA &&
+        scope === 'actions'
+      )
+    )
+  );
 
 export const ONBOARDING_OPT_IN_COMPONENTS = Object.freeze([
   Object.freeze({
@@ -1115,12 +1155,12 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
     item => item.id === request.componentId && item.upstreamWorkflow !== null
   );
   const supportedComponents = VERIFIED_REUSABLE_WORKFLOW_PINS[request.reviewedWorkflowSha];
-  const requiredPermissions = REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS[request.componentId]
-    ?.filter(scope =>
-      request.reviewedWorkflowSha !== PREVIOUS_REUSABLE_WORKFLOW_PIN_SHA || scope !== 'actions'
-    );
+  const requiredPermissions = requiredReusableWorkflowPermissions(
+    request.componentId,
+    request.reviewedWorkflowSha
+  );
   if (!component ||
-      !Array.isArray(requiredPermissions) ||
+      !REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS[request.componentId] ||
       !Array.isArray(supportedComponents) ||
       !supportedComponents.includes(request.componentId)) {
     return deny('COMPONENT_CONTRACT_UNAVAILABLE');
@@ -1172,24 +1212,85 @@ export async function verifyReusableWorkflowCallerUpgrade(request) {
         `factory-ref-mismatch:${jobName}`
       );
     }
-    const permissions = Object.hasOwn(job, 'permissions')
-      ? job.permissions
-      : workflow.permissions;
-    if (permissions === null || typeof permissions !== 'object' ||
-        Array.isArray(permissions)) {
+    const hasWorkflowPermissions = Object.hasOwn(workflow, 'permissions');
+    const hasJobPermissions = Object.hasOwn(job, 'permissions');
+    const workflowPermissions = hasWorkflowPermissions ? workflow.permissions : undefined;
+    const jobPermissions = hasJobPermissions ? job.permissions : undefined;
+    const workflowPermissionMap = workflowPermissions !== null &&
+      typeof workflowPermissions === 'object' &&
+      !Array.isArray(workflowPermissions)
+      ? workflowPermissions
+      : null;
+    const jobPermissionMap = jobPermissions !== null &&
+      typeof jobPermissions === 'object' &&
+      !Array.isArray(jobPermissions)
+      ? jobPermissions
+      : null;
+    const readAllOverridden =
+      workflowPermissions === 'read-all' &&
+      jobPermissionMap !== null;
+    if (hasWorkflowPermissions &&
+        workflowPermissionMap === null &&
+        !readAllOverridden) {
+      return workflowPermissions === 'write-all'
+        ? deny(
+          'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+          `write-permission-forbidden:${jobName}`
+        )
+        : deny(
+          'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+          `permissions-required:${jobName}`
+        );
+    }
+    if (hasJobPermissions && jobPermissionMap === null) {
       return deny(
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
-        `permissions-required:${jobName}`
+        jobPermissions === 'write-all'
+          ? `write-permission-forbidden:${jobName}`
+          : `permissions-required:${jobName}`
       );
     }
-    if (Object.values(permissions).some(value => value === 'write')) {
+    const permissionMaps = [workflowPermissionMap, jobPermissionMap]
+      .filter(map => map !== null);
+    if (permissionMaps.some(map =>
+      Object.entries(map).some(([scope, value]) =>
+        !SUPPORTED_WORKFLOW_PERMISSION_SCOPES.has(scope) ||
+        !['read', 'write', 'none'].includes(value) ||
+        (WRITE_OR_NONE_PERMISSION_SCOPES.has(scope) && value === 'read')
+      )
+    )) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `permission-value-invalid:${jobName}`
+      );
+    }
+    if (permissionMaps.some(map =>
+      Object.values(map).some(value => value === 'write')
+    )) {
       return deny(
         'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
         `write-permission-forbidden:${jobName}`
       );
     }
+    const permittedJobPermissions = REUSABLE_WORKFLOW_REQUIRED_PERMISSIONS[request.componentId];
+    if (hasJobPermissions &&
+        Object.entries(jobPermissions).some(([scope, value]) =>
+          value === 'read' && !permittedJobPermissions.includes(scope)
+        )) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `job-permissions-broaden-scope:${jobName}`
+      );
+    }
+    const permissionMap = hasJobPermissions ? jobPermissionMap : workflowPermissionMap;
+    if (permissionMap === null) {
+      return deny(
+        'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
+        `permissions-required:${jobName}`
+      );
+    }
     for (const scope of requiredPermissions) {
-      if (permissions[scope] !== 'read') {
+      if (permissionMap[scope] !== 'read') {
         return deny(
           'REUSABLE_WORKFLOW_CALLER_INCOMPATIBLE',
           `${scope}-read-required:${jobName}`
@@ -1681,7 +1782,8 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     : (Object.hasOwn(discoveryInput, 'existingFilesTreeSha')
         ? discoveryInput.existingFilesTreeSha
         : null);
-  if (existingFilesTreeSha !== null && !sha40(existingFilesTreeSha)) {
+  if (existingFilesTreeSha !== null &&
+      (!sha40(existingFilesTreeSha) || existingFilesTreeSha === '0'.repeat(40))) {
     return denyDiscovery('EXISTING_FILES_INVALID');
   }
   const existingEntries = [];

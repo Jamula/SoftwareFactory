@@ -95,6 +95,18 @@ writes, dispatch and merge are off, and the repository allowlist is empty.
 There is deliberately no GitHub workflow, token minter, polling daemon, or live
 adapter. `liveAdapterIncluded: false` is an explicit capability limitation.
 
+The default-disabled `.devcontainer/synthetic-worker-control.mjs` models only
+offline decisions. It accepts caller-supplied synthetic identity, exact repository
+allowlist, state, time and lease snapshots; none are authenticated or durable.
+Each repository has its own stop state and monotonic lease generation. A stop
+blocks admission; an active synthetic unit transitions to stopped only when the
+repository, owner, work ID, generation and expiry match one unexpired lease.
+Repeated shutdown returns the same receipt while the lease is still unexpired;
+an expired retry is rejected without changing state. Missing, duplicate, malformed,
+stale, or cross-repository evidence is rejected. This model neither stops a real process
+nor supplies an external CAS lease, kill switch, identity, or live authorization.
+The eventual adapter must independently provide and verify those boundaries.
+
 An owner can bootstrap an OCI Always Free-style Linux amd64/arm64 VM and rootless
 container runtime, then use the same image as an on-demand development shell:
 
@@ -197,7 +209,9 @@ node tools/engineering-factory/run.mjs --smoke
 ```
 
 Configuration tests require no Docker, cloud account, credentials, inference or
-network. They do not prove container/extension compatibility or actual egress
+network. The sandbox test also enforces 98% line and 95% branch coverage on the
+synthetic control component independently of the factory coverage inventory.
+They do not prove container/extension compatibility or actual egress
 isolation. Test an image build and interactive inference separately on the chosen
 host before relying on it; never infer billing authorization from passing tests.
 
