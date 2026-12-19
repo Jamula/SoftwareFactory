@@ -612,7 +612,7 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
 }
 
 export function createChiefOfStaffRecoveryReceipt(input) {
-  const fail = reason => Object.freeze({
+  const fail = (reason, requests = []) => Object.freeze({
     shadow: true,
     accepted: false,
     syntheticReceiptValidated: false,
@@ -624,7 +624,7 @@ export function createChiefOfStaffRecoveryReceipt(input) {
     hostedPersistenceVerified: false,
     independentGitHubAttestationRequired: true,
     hostedBlockers: CHIEF_OF_STAFF_HOSTED_BLOCKERS,
-    ownerDecisionRequests: Object.freeze([])
+    ownerDecisionRequests: Object.freeze(requests)
   });
 
   if (!shape(input, [
@@ -636,7 +636,7 @@ export function createChiefOfStaffRecoveryReceipt(input) {
     return fail('INVALID_RECOVERY_RECEIPT_INPUT');
 
   const hosted = verifyChiefOfStaffHostedResumeEvidence(input.hostedResumeEvidence);
-  if (!hosted.accepted) return fail(hosted.reason);
+  if (!hosted.accepted) return fail(hosted.reason, hosted.ownerDecisionRequests);
   if (hosted.repositoryId !== input.repositoryId || hosted.repository !== input.repository)
     return fail('REPOSITORY_MISMATCH');
 
@@ -677,13 +677,18 @@ export function createChiefOfStaffRecoveryReceipt(input) {
   if (stopped.leaseAcquiredAtMs < proof.writeRun.startedAtMs ||
       stopped.transitionAtMs < stopped.leaseAcquiredAtMs ||
       stopped.transitionAtMs >= stopped.leaseExpiresAtMs ||
-      stopped.transitionAtMs > proof.writeRun.completedAtMs ||
+      !withinUpperTimeBound(stopped.transitionAtMs, proof.writeRun.completedAtMs) ||
+      stopped.transitionAtMs >= proof.resumeRun.startedAtMs ||
       stopped.leaseExpiresAtMs <= stopped.leaseAcquiredAtMs ||
       restarted.leaseAcquiredAtMs < proof.resumeRun.startedAtMs ||
       restarted.transitionAtMs < restarted.leaseAcquiredAtMs ||
       restarted.transitionAtMs < proof.resumeRun.fetchedAtMs ||
-      restarted.transitionAtMs > proof.resumeRun.completedAtMs ||
+      !withinUpperTimeBound(restarted.transitionAtMs, proof.resumeRun.completedAtMs) ||
+      restarted.transitionAtMs > proof.nowMs ||
       restarted.leaseExpiresAtMs <= restarted.leaseAcquiredAtMs)
+    return fail('STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  if (proof.record.committedAtMs < stopped.leaseAcquiredAtMs ||
+      !withinUpperTimeBound(proof.record.committedAtMs, stopped.transitionAtMs))
     return fail('STOP_RESTART_TRANSITION_OUT_OF_ORDER');
   if (stopped.leaseExpiresAtMs > restarted.leaseAcquiredAtMs)
     return fail('RECOVERY_LEASE_STILL_ACTIVE');

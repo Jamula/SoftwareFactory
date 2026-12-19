@@ -834,6 +834,21 @@ test('recovery receipt reuses hosted proof validation and rejects malformed reco
     ...base,
     runRecords: [{...base.runRecords[0], casUpdate: false}, base.runRecords[1]]
   }).reason, 'RECOVERY_CAS_UNVERIFIED');
+
+  const revokedProof = {
+    ...base.hostedResumeEvidence,
+    observations: [
+      {...base.hostedResumeEvidence.observations[0], state: 'revoked'},
+      ...base.hostedResumeEvidence.observations.slice(1)
+    ]
+  };
+  const hostedFailure = verifyChiefOfStaffHostedResumeEvidence(revokedProof);
+  const receiptFailure = createChiefOfStaffRecoveryReceipt({
+    ...base,
+    hostedResumeEvidence: revokedProof
+  });
+  assert.equal(receiptFailure.reason, 'EVIDENCE_REVOKED');
+  assert.deepEqual(receiptFailure.ownerDecisionRequests, hostedFailure.ownerDecisionRequests);
 });
 
 test('recovery receipt fences run identity, idempotency, duplicate workers, and generation reuse', () => {
@@ -911,6 +926,84 @@ test('recovery receipt rejects out-of-order, active, and stale lease evidence', 
     ...base,
     runRecords: [base.runRecords[0], {...base.runRecords[1], leaseExpiresAtMs: 1000}]
   }).reason, 'STALE_RECOVERY_LEASE');
+});
+
+test('recovery receipt accepts GitHub completion-second transitions with explicit time cutoffs', () => {
+  const base = recoveryReceiptFixture();
+  base.hostedResumeEvidence = {
+    ...base.hostedResumeEvidence,
+    nowMs: 4000,
+    maxAgeMs: 5000,
+    writeRun: {
+      ...base.hostedResumeEvidence.writeRun,
+      startedAtMs: 900,
+      completedAtMs: 1000
+    },
+    resumeRun: {
+      ...base.hostedResumeEvidence.resumeRun,
+      startedAtMs: 2000,
+      completedAtMs: 3000,
+      fetchedAtMs: 2050
+    },
+    record: {
+      ...base.hostedResumeEvidence.record,
+      committedAtMs: 950,
+      handoff: createChiefOfStaffHandoff({
+        ...handoffInput(),
+        createdAtMs: 900,
+        maxAgeMs: 5000
+      }).handoff
+    },
+    observations: makeReferences().map(item => ({
+      ...item, repositoryId: 7, observedAtMs: 2100, state: 'current'
+    }))
+  };
+  base.runRecords = [
+    {
+      ...base.runRecords[0],
+      leaseAcquiredAtMs: 920,
+      leaseExpiresAtMs: 1900,
+      transitionAtMs: 1500
+    },
+    {
+      ...base.runRecords[1],
+      leaseAcquiredAtMs: 2000,
+      leaseExpiresAtMs: 4500,
+      transitionAtMs: 3500
+    }
+  ];
+  assert.equal(createChiefOfStaffRecoveryReceipt(base).reason,
+    'SYNTHETIC_RECOVERY_RECEIPT_VALID');
+
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    hostedResumeEvidence: {
+      ...base.hostedResumeEvidence,
+      resumeRun: {...base.hostedResumeEvidence.resumeRun, startedAtMs: 1400}
+    }
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    hostedResumeEvidence: {...base.hostedResumeEvidence, nowMs: 3400}
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+});
+
+test('recovery receipt fences the handoff commit to the stopped worker ownership interval', () => {
+  const base = recoveryReceiptFixture();
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], leaseAcquiredAtMs: 953}, base.runRecords[1]]
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], transitionAtMs: 951}, base.runRecords[1]]
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{
+      ...base.runRecords[0], leaseAcquiredAtMs: 952, transitionAtMs: 952
+    }, base.runRecords[1]]
+  }).reason, 'SYNTHETIC_RECOVERY_RECEIPT_VALID');
 });
 
 test('coordinateChiefOfStaff plans bounded non-overlapping work with deduplicated deliveries', () => {
