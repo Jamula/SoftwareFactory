@@ -674,6 +674,13 @@ test('evaluateAntiRogueCircuitBreaker passes clean bounded runs and integrates w
   assert.equal(minimal.tripKillSwitch, false);
   assert.deepEqual(minimal.protectedTouchedPaths, ['SECURITY.md']);
 
+  const comprehensiveWithoutPolicy = buildValidCircuitBreakerInput();
+  comprehensiveWithoutPolicy.ownedPaths = ['package.json'];
+  comprehensiveWithoutPolicy.touchedPaths = ['package.json'];
+  const packageBlocked = evaluateAntiRogueCircuitBreaker(comprehensiveWithoutPolicy);
+  assert.equal(packageBlocked.primaryViolation, 'PROTECTED_CONTROL_PLANE_TOUCH');
+  assert.deepEqual(packageBlocked.protectedTouchedPaths, ['package.json']);
+
   const receipt = createExecutionReceipt({
     source: 'github-hosted',
     repositoryId: 1471342715,
@@ -1005,6 +1012,8 @@ test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fai
   assert.equal(isProtectedPathForPolicy('src/app.mjs', compactRes.policy), false);
   assert.equal(isProtectedPathForPolicy('../bad', compactRes.policy), false);
   assert.equal(isProtectedPathForPolicy('src/app.mjs', null), false);
+  assert.equal(isProtectedPathForPolicy('package.json', null), true);
+  assert.equal(isProtectedPathForPolicy('config/gate-policy.json', compactRes.policy), true);
   assert.equal(isProtectedPathForPolicy('src/app.mjs', {protectedPaths: ['../bad']}), false);
 
   // Disabled mode or killSwitch marks effectivelyDisabled: true
@@ -2584,7 +2593,11 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
     [{...baseReview, id: 303, sequence: 1},
       {...baseReview, id: 304, sequence: 1, reviewerLogin: 'reviewer-two'}],
     [{...baseReview, id: 305, sequence: 2, state: 'CHANGES_REQUESTED'},
-      {...baseReview, id: 306, sequence: 1, state: 'APPROVED', reviewerLogin: 'reviewer-two'}]
+      {...baseReview, id: 306, sequence: 1, state: 'APPROVED', reviewerLogin: 'reviewer-two'}],
+    [{...baseReview, id: 307, sequence: 1, reviewerLogin: 'reviewer-two',
+        reviewerIsBot: false, state: 'APPROVED'},
+      {...baseReview, id: 308, sequence: 2, reviewerLogin: 'reviewer-two',
+        reviewerIsBot: true, state: 'DISMISSED'}]
   ]) {
     const invalidSequence = evaluateShadowPullRequestsForPolicy({
       policy: sfPolicy,
@@ -2595,6 +2608,16 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
     assert.equal(invalidSequence.shadowEligibleCount, 0);
     assert.equal(invalidSequence.decisions[0].reason, 'REVIEWS_INCOMPLETE');
   }
+
+  const comprehensiveProtected = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr({files: ['package.json']})],
+    coverageByPr: makeCov()
+  });
+  assert.equal(comprehensiveProtected.decisions[0].reason,
+    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  assert.deepEqual(comprehensiveProtected.reviewEvidence[0].protectedPaths, ['package.json']);
 
   // Missing coverage evidence vs below-threshold coverage vs branchless justification
   const noCov = evaluateShadowPullRequestsForPolicy({

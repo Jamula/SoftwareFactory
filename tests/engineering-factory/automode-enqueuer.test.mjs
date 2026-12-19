@@ -181,6 +181,7 @@ test('exports frozen protected control-plane prefixes and enforces kill-switch, 
     'tests/engineering-factory/coverage-reporter.mjs',
     'tools/engineering-factory/review-batch.mjs',
     'tools/engineering-factory/automode-enqueuer.mjs',
+    'tools/engineering-factory/protected-paths.mjs',
     'tools/engineering-factory/main-health-audit.mjs'
   ]);
   assert.equal(MAX_ENQUEUE_PER_TICK, 5);
@@ -1124,6 +1125,16 @@ test('rejects mixed, duplicate, and decreasing review sequences before any PR de
     assert.equal(result.enqueue.length, 0);
     assert.equal(result.decisions[0].reason, 'REVIEWS_INCOMPLETE');
   }
+  const conflictingClassification = evaluateAutomodePullRequests(makeInput([makeEligiblePr({
+    reviews: [
+      {...base.reviews[0], id: 7207, sequence: 1, reviewerLogin: 'independent-human',
+        reviewerIsBot: false, state: 'APPROVED'},
+      {...base.reviews[0], id: 7208, sequence: 2, reviewerLogin: 'independent-human',
+        reviewerIsBot: true, state: 'DISMISSED'}
+    ]
+  })]));
+  assert.equal(conflictingClassification.enqueue.length, 0);
+  assert.equal(conflictingClassification.decisions[0].reason, 'REVIEWS_INCOMPLETE');
 });
 
 test('enforces exact-head required Actions checks, CodeQL checks, appId trust, and rollup status', () => {

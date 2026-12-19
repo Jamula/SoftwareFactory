@@ -1,8 +1,7 @@
 import {types} from 'node:util';
 import {evaluate, validPolicy} from './core.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
-import {isSafeRepoRelativePath} from './anti-rogue-audit.mjs';
-import {isProtectedAutomodePath} from './automode-enqueuer.mjs';
+import {isProtectedPathForPolicy, isSafeRepoRelativePath} from './protected-paths.mjs';
 import {
   buildCandidateReviewEvidence,
   normalizeReviewHistory,
@@ -101,9 +100,18 @@ function normalizeScope(rawScope, policy) {
   });
 }
 
+const copyOwnerReceipt = receipt => receipt === undefined ? undefined : ({
+  headSha: receipt.headSha,
+  protectedPaths: [...receipt.protectedPaths],
+  requiredOwners: receipt.requiredOwners.map(entry => ({
+    path: entry.path,
+    owners: [...entry.owners]
+  })),
+  reviewBindings: receipt.reviewBindings.map(binding => ({...binding}))
+});
 const blocked = (reason, ownerReceipt) => {
   const result = {shadow: true, liveMerge: false, dependentWorkAllowed: false, reason};
-  if (ownerReceipt !== undefined) result.ownerReceipt = ownerReceipt;
+  if (ownerReceipt !== undefined) result.ownerReceipt = copyOwnerReceipt(ownerReceipt);
   return result;
 };
 const scopeFields = ['repository', 'repositoryId', 'branch'];
@@ -204,7 +212,7 @@ export function guardedSquashEvidence(intent, evidence, scope = DEFAULT_FACTORY_
     return blocked('REVIEW_UNVERIFIED');
   const normalized = normalizeReviewHistory(intent.expectedHead, reviewHistory, activeScope.repository);
   if (!normalized.ok) return blocked('REVIEW_UNVERIFIED');
-  const protectedPaths = snapshot.paths.filter(path => isProtectedAutomodePath(path, policy));
+  const protectedPaths = snapshot.paths.filter(path => isProtectedPathForPolicy(path, policy));
   let ownerReceipt;
   if (protectedPaths.length > 0) {
     const ownerApproval = protectedPathOwnerApproval({
@@ -447,7 +455,7 @@ export function createShadowSquashController(transport, scope) {
         const decision = guardedSquashEvidence(target, await transport.readCandidate(target), activeScope);
         if (decision.reason !== 'SHADOW_SQUASH_ELIGIBLE') return decision;
         pending = target;
-        pendingOwnerReceipt = decision.ownerReceipt;
+        pendingOwnerReceipt = copyOwnerReceipt(decision.ownerReceipt);
         return await verify(target, await transport.simulateSquash(target), pendingOwnerReceipt);
       } catch {
         return blocked(pending ? 'RECOVERY_REQUIRED' : 'FRESH_EVIDENCE_UNAVAILABLE', pendingOwnerReceipt);

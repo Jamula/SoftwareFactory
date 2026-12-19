@@ -5,6 +5,18 @@ import {validPolicy} from './core.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
 import {hasConsistentReviewSequence, protectedPathOwnerApproval} from './review-history.mjs';
+import {
+  EXACT_PROTECTED_CONTROL_PLANE_PATHS,
+  isProtectedPathForPolicy,
+  isSafeRepoRelativePath
+} from './protected-paths.mjs';
+
+export {
+  EXACT_PROTECTED_CONTROL_PLANE_PATHS,
+  isProtectedControlPlanePath,
+  isProtectedPathForPolicy,
+  isSafeRepoRelativePath
+} from './protected-paths.mjs';
 
 export const SOFTWARE_FACTORY_REPOSITORY = 'Jamula/SoftwareFactory';
 export const SOFTWARE_FACTORY_REPOSITORY_ID = 1471342715;
@@ -52,23 +64,6 @@ export const CANONICAL_PROVENANCE_STAGES = Object.freeze([
 export const TRACEPARENT_PATTERN =
   /^00-(?!0{32})([0-9a-f]{32})-(?!0{16})([0-9a-f]{16})-([0-9a-f]{2})$/;
 
-export const EXACT_PROTECTED_CONTROL_PLANE_PATHS = Object.freeze([
-  'SECURITY.md',
-  'docs/policy.md',
-  'docs/engineering-standards.md',
-  'tools/engineering-factory/core.mjs',
-  'tools/engineering-factory/protected-squash.mjs',
-  'tools/engineering-factory/platform-merge-gates.mjs',
-  'tools/engineering-factory/coverage-evidence.mjs',
-  'tools/engineering-factory/budget.mjs',
-  'tools/engineering-factory/anti-rogue-audit.mjs',
-  'tools/engineering-factory/cloud-agent-admission.mjs',
-  'tools/engineering-factory/gh-aw-lock-verifier.mjs'
-]);
-
-const exactProtectedLowerSet = new Set(
-  EXACT_PROTECTED_CONTROL_PLANE_PATHS.map(entry => entry.toLowerCase())
-);
 const canonicalStageIndex = new Map(CANONICAL_PROVENANCE_STAGES.map((stage, idx) => [stage, idx]));
 
 const VIOLATION_REASON_MAP = new Map([
@@ -198,20 +193,6 @@ const uuid = s => typeof s === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s);
 const validCounts = (covered, total) =>
   nonnegInt(covered) && positiveInt(total) && covered <= total && total <= 100000000;
-
-export function isSafeRepoRelativePath(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 512) return false;
-  if (/[\u0000-\u001f\u007f\\]/.test(value) || value.startsWith('/') || value.endsWith('/')) return false;
-  return value.split('/').every(part => part.length > 0 && part !== '.' && part !== '..');
-}
-
-export function isProtectedControlPlanePath(path) {
-  if (!isSafeRepoRelativePath(path)) return false;
-  const lower = path.toLowerCase();
-  if (exactProtectedLowerSet.has(lower) || lower === '.github/softwarefactory-policy.json') return true;
-  if (lower.startsWith('.github/workflows/') || lower.endsWith('.lock.yml')) return true;
-  return /(^|\/)(rulesets?|kill-switch|kill_switch)(\/|\.|$)/i.test(path);
-}
 
 export function isWithinOwnedPaths(path, ownedPaths) {
   return ownedPaths.some(owned => path === owned || path.startsWith(`${owned}/`));
@@ -685,18 +666,6 @@ export function evaluatePolicyClaimEvidence(rawPolicy, evidenceByRef, options = 
     liveMutation: false,
     reason: billingClaimed ? 'BILLING_EVIDENCE_ACCEPTED' : 'BILLING_NOT_VERIFIED',
     policy: parsed.policy
-  });
-}
-
-export function isProtectedPathForPolicy(path, policy) {
-  if (!isSafeRepoRelativePath(path)) return false;
-  if (isProtectedControlPlanePath(path)) return true;
-  if (!isPlainObject(policy) || !denseDataArray(policy.protectedPaths, 128)) return false;
-  const lower = path.toLowerCase();
-  return policy.protectedPaths.some(entry => {
-    if (!isSafeRepoRelativePath(entry)) return false;
-    const entryLower = entry.toLowerCase();
-    return lower === entryLower || lower.startsWith(`${entryLower}/`);
   });
 }
 
@@ -1497,8 +1466,7 @@ export function evaluateAntiRogueCircuitBreaker(input) {
   }
 
   const protectedTouchedPaths = input.touchedPaths.filter(path =>
-    gatePolicy !== null ? isProtectedPathForPolicy(path, gatePolicy) : isProtectedControlPlanePath(path)
-  );
+    isProtectedPathForPolicy(path, gatePolicy));
   const outOfLanePaths = input.touchedPaths.filter(path => !isWithinOwnedPaths(path, input.ownedPaths));
   const violations = [];
 

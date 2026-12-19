@@ -28,8 +28,20 @@ export function hasConsistentReviewSequence(reviews) {
   if (!dense(reviews)) return false;
   let sequenceMode = null;
   let lastSequence = 0;
+  const reviewerClassifications = new Map();
   for (const review of reviews) {
     if (!plainReviewEvidence(review)) return false;
+    const loginDescriptor = Object.getOwnPropertyDescriptor(review, 'reviewerLogin') ??
+      Object.getOwnPropertyDescriptor(review, 'reviewer');
+    const botDescriptor = Object.getOwnPropertyDescriptor(review, 'reviewerIsBot');
+    if (!loginDescriptor || !Object.hasOwn(loginDescriptor, 'value') ||
+        typeof loginDescriptor.value !== 'string' ||
+        !botDescriptor || !Object.hasOwn(botDescriptor, 'value') ||
+        typeof botDescriptor.value !== 'boolean') return false;
+    const reviewer = loginDescriptor.value.toLowerCase();
+    const previousClassification = reviewerClassifications.get(reviewer);
+    if (previousClassification !== undefined && previousClassification !== botDescriptor.value) return false;
+    reviewerClassifications.set(reviewer, botDescriptor.value);
     const sequenceDescriptor = Object.getOwnPropertyDescriptor(review, 'sequence');
     const hasSequence = sequenceDescriptor !== undefined;
     if ((hasSequence && !Object.hasOwn(sequenceDescriptor, 'value')) ||

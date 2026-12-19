@@ -316,6 +316,37 @@ test('carries the sanitized owner receipt through guarded controller results', a
   assert.equal(result.ownerReceipt.reviewBindings[1].owner, 'synthetic-owner');
 });
 
+test('controller deep-copies retained owner receipts before exposing recovery results', async () => {
+  const protectedEvidence = evidence();
+  protectedEvidence.policy = {
+    ...protectedEvidence.policy,
+    reviewers: [reviewer, 'synthetic-owner'],
+    owners: [{prefix: 'package.json', owner: 'synthetic-owner'}]
+  };
+  protectedEvidence.snapshot.paths = ['package.json'];
+  protectedEvidence.reviewHistory = [
+    {...protectedEvidence.reviewHistory[0], id: 92, reviewerIsBot: true},
+    {id: 93, sequence: 2, reviewer: 'synthetic-owner', reviewerIsBot: false,
+      head, state: 'APPROVED'}
+  ];
+  const controller = createShadowSquashController(mock({
+    readCandidate: async () => protectedEvidence,
+    simulateSquash: async () => { throw Error('lost result'); }
+  }));
+  const recovery = await controller.run(intent);
+  assert.equal(recovery.reason, 'RECOVERY_REQUIRED');
+  assert.equal(recovery.ownerReceipt.reviewBindings[1].reviewer, 'synthetic-owner');
+  recovery.ownerReceipt.protectedPaths[0] = 'mutated/path';
+  recovery.ownerReceipt.reviewBindings[1].reviewer = 'mutated-reviewer';
+  recovery.ownerReceipt.requiredOwners[0].owners[0] = 'mutated-owner';
+
+  const reconciled = await controller.reconcile();
+  assert.equal(reconciled.reason, 'SHADOW_MAIN_VERIFIED');
+  assert.deepEqual(reconciled.ownerReceipt.protectedPaths, ['package.json']);
+  assert.equal(reconciled.ownerReceipt.reviewBindings[1].reviewer, 'synthetic-owner');
+  assert.deepEqual(reconciled.ownerReceipt.requiredOwners[0].owners, ['synthetic-owner']);
+});
+
 test('parameterizes consumer scopes while preserving consumer formal-approval and >=95/90+ coverage gates', async () => {
   assert.equal(DEFAULT_FACTORY_SCOPE.repositoryId, 1471342715);
   assert.equal(guardedSquashEvidence(intent, evidence(),

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildCandidateReviewEvidence,
+  hasConsistentReviewSequence,
   normalizeReviewHistory as normalize,
   protectedPathOwnerApproval
 } from '../../tools/engineering-factory/review-history.mjs';
@@ -164,6 +165,16 @@ test('protected owner approval requires consistent identities and complete path 
     {prefix: longPrefix, owner: 'core-owner'},
     owners[0]
   ]).ok, true);
+});
+
+test('shared review consistency rejects conflicting bot classifications outside protected paths', () => {
+  const reviews = [
+    {id: 1, reviewerLogin: 'reviewer', reviewerIsBot: false, state: 'APPROVED', commitOid: head},
+    {id: 2, reviewerLogin: 'Reviewer', reviewerIsBot: true, state: 'DISMISSED', commitOid: head}
+  ];
+  assert.equal(hasConsistentReviewSequence(reviews), false);
+  assert.equal(hasConsistentReviewSequence([reviews[0], {...reviews[1], reviewerIsBot: false}]), true);
+  assert.equal(hasConsistentReviewSequence([{...reviews[0], reviewerIsBot: undefined}]), false);
 });
 
 test('newer stale approval supersedes only previous approval, not objections',()=>{
