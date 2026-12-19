@@ -119,7 +119,24 @@ created outside the write run or after the commit's recorded second, untrusted
 writer bindings, and any recorded dispatch, merge, credential, telemetry-export,
 or nonzero-paid outcome.
 
-### 4. Bounded multi-item coordination (`coordinateChiefOfStaff`)
+### 4. Synthetic stop/recovery receipt (`createChiefOfStaffRecoveryReceipt`)
+
+Composes the hosted replay verifier (which in turn invokes
+`resumeChiefOfStaffSession`) with two exact, synthetic run records. The receipt
+requires a distinct write-run stop and fresh resume-run restart, matching work
+and idempotency keys, distinct workers, a single fenced generation advance, a
+fresh resumed lease, and non-force CAS on both records. It rejects malformed or
+cross-repository records, reused run identities or attempts, duplicate workers,
+idempotency conflicts, active or stale leases, invalid stop/restart ordering, and
+force or non-CAS claims. It also inherits all hosted ref-object provenance, OID,
+freshness, and repository checks from `verifyChiefOfStaffHostedResumeEvidence`.
+
+`accepted` and `hostedPersistenceVerified` remain `false` even for a valid
+synthetic receipt. `syntheticReceiptValidated: true` means only that the supplied
+metadata is internally consistent; independent GitHub attestation and the
+separate owner activation gate are still required.
+
+### 5. Bounded multi-item coordination (`coordinateChiefOfStaff`)
 
 Evaluates bounded shadow work selection for one authorized repository while
 enforcing:
@@ -155,7 +172,7 @@ enforcing:
   (`closed-unverified`) never satisfy dependencies and emit
   `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests.
 
-### 5. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
+### 6. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
 
 - Validates acyclic, cohesive value milestones without mutating repository
   milestones (`mutatesMilestones: false`).
@@ -187,6 +204,13 @@ hosted persistence or complete `#214` end-to-end. Every runtime output lists
    `refs/heads/work-queue`; because 404 cannot distinguish absence from
    inaccessible token scope, neither the ref nor its writer, protection,
    retention, or permissions are claimed as verified.
+   Independent read-only observation on 2026-12-19 found the ref still
+   unavailable. Hosted runs `50419511564` and `50450267200` completed from
+   `66d9fe4a7968254e2aaff24dc0077ea9a4bf570d`, but both emitted only one-day
+   handoff/CAS-staging artifacts with `expectedWorkQueueOid` and `expectedOid`
+   set to the all-zero OID and `staged: true`. They therefore demonstrate
+   hosted execution and deterministic staging, not durable CAS persistence or
+   a two-run read-after-write resume.
 3. `OWNER_LIVE_ACTIVATION_REQUIRED`: Separate explicit owner approval is
    required before enabling live workflows, credentials, permissions, dispatch,
    or merge operations.

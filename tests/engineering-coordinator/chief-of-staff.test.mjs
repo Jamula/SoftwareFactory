@@ -7,6 +7,7 @@ import {
   EXPLORATORY_FORECAST_MIN_SAMPLES,
   reconstructChiefOfStaff,
   createChiefOfStaffHandoff,
+  createChiefOfStaffRecoveryReceipt,
   resumeChiefOfStaffSession,
   verifyChiefOfStaffHostedResumeEvidence,
   coordinateChiefOfStaff,
@@ -131,6 +132,34 @@ const hostedResumeFixture = () => {
       telemetryExportOccurred: false,
       paidUsageMicros: 0
     }
+  };
+};
+
+const recoveryReceiptFixture = () => {
+  const hostedResumeEvidence = hostedResumeFixture();
+  return {
+    schemaVersion: 1,
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    hostedResumeEvidence,
+    runRecords: [
+      {
+        workflowRunId: 5001, runAttempt: 1, repositoryId: 7,
+        repository: 'example-org/sample-repo', workerId: 'worker-write', workId: 'issue-214',
+        idempotencyKey: 'chief-214-recovery', leaseGeneration: 2,
+        leaseAcquiredAtMs: 935, leaseExpiresAtMs: 960,
+        transition: 'stopped', transitionAtMs: 955, stopRequested: true,
+        casUpdate: true, forceUpdate: false
+      },
+      {
+        workflowRunId: 5002, runAttempt: 1, repositoryId: 7,
+        repository: 'example-org/sample-repo', workerId: 'worker-resume', workId: 'issue-214',
+        idempotencyKey: 'chief-214-recovery', leaseGeneration: 3,
+        leaseAcquiredAtMs: 970, leaseExpiresAtMs: 1200,
+        transition: 'restarted', transitionAtMs: 970, stopRequested: false,
+        casUpdate: true, forceUpdate: false
+      }
+    ]
   };
 };
 
@@ -759,6 +788,129 @@ test('hosted resume evidence rejects malformed, stale, conflicting, isolated, an
     ...base,
     observations: [base.observations[0], ...base.observations]
   }).reason, 'DUPLICATE_OBSERVATION');
+});
+
+test('creates a synthetic stop and restart recovery receipt without claiming hosted acceptance', () => {
+  const result = createChiefOfStaffRecoveryReceipt(recoveryReceiptFixture());
+  assert.equal(result.accepted, false);
+  assert.equal(result.syntheticReceiptValidated, true);
+  assert.equal(result.reason, 'SYNTHETIC_RECOVERY_RECEIPT_VALID');
+  assert.equal(result.hostedResumeEvidenceValidated, true);
+  assert.equal(result.hostedPersistenceVerified, false);
+  assert.equal(result.independentGitHubAttestationRequired, true);
+  assert.equal(result.evidenceAuthority, 'caller-supplied-synthetic-recovery-metadata');
+  assert.equal(result.workId, 'issue-214');
+  assert.equal(result.idempotencyKey, 'chief-214-recovery');
+  assert.equal(result.fencedLeaseGeneration, 2);
+  assert.equal(result.recoveredLeaseGeneration, 3);
+  assert.equal(result.ownerDecisionRequests[0].code, 'OWNER_LIVE_ACTIVATION_REQUIRED');
+  assert.ok(Object.isFrozen(result));
+});
+
+test('recovery receipt reuses hosted proof validation and rejects malformed records', () => {
+  const base = recoveryReceiptFixture();
+  assert.equal(createChiefOfStaffRecoveryReceipt(null).reason, 'INVALID_RECOVERY_RECEIPT_INPUT');
+  assert.equal(createChiefOfStaffRecoveryReceipt({...base, runRecords: []}).reason,
+    'INVALID_RECOVERY_RECEIPT_INPUT');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    hostedResumeEvidence: {...base.hostedResumeEvidence, record: null}
+  }).reason, 'HOSTED_RECORD_MISSING');
+  assert.equal(createChiefOfStaffRecoveryReceipt({...base, repository: 'other/repo'}).reason,
+    'REPOSITORY_MISMATCH');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [null, base.runRecords[1]]
+  }).reason, 'INVALID_RECOVERY_RUN');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], repositoryId: 8}, base.runRecords[1]]
+  }).reason, 'REPOSITORY_MISMATCH');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], forceUpdate: true}, base.runRecords[1]]
+  }).reason, 'FORCE_UPDATE_FORBIDDEN');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], casUpdate: false}, base.runRecords[1]]
+  }).reason, 'RECOVERY_CAS_UNVERIFIED');
+});
+
+test('recovery receipt fences run identity, idempotency, duplicate workers, and generation reuse', () => {
+  const base = recoveryReceiptFixture();
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], workflowRunId: 9999}, base.runRecords[1]]
+  }).reason, 'RECOVERY_RUN_IDENTITY_MISMATCH');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], runAttempt: 2}]
+  }).reason, 'RECOVERY_RUN_IDENTITY_MISMATCH');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], transition: 'stopped'}]
+  }).reason, 'STOP_RESTART_TRANSITION_INVALID');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], stopRequested: true}]
+  }).reason, 'STOP_RESTART_TRANSITION_INVALID');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], idempotencyKey: 'other'}]
+  }).reason, 'IDEMPOTENCY_CONFLICT');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], workerId: base.runRecords[0].workerId}]
+  }).reason, 'DUPLICATE_WORKER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [
+      {...base.runRecords[0], leaseGeneration: 1},
+      {...base.runRecords[1], leaseGeneration: 2}
+    ]
+  }).reason, 'HOSTED_GENERATION_MISMATCH');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], leaseGeneration: 2}]
+  }).reason, 'STALE_LEASE_GENERATION');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], workId: 'other'}]
+  }).reason, 'IDEMPOTENCY_CONFLICT');
+});
+
+test('recovery receipt rejects out-of-order, active, and stale lease evidence', () => {
+  const base = recoveryReceiptFixture();
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], leaseAcquiredAtMs: 929}, base.runRecords[1]]
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], transitionAtMs: 956}, base.runRecords[1]]
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{
+      ...base.runRecords[0], transitionAtMs: 950, leaseExpiresAtMs: 950
+    }, base.runRecords[1]]
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], leaseExpiresAtMs: 935}, base.runRecords[1]]
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [{...base.runRecords[0], leaseExpiresAtMs: 971}, base.runRecords[1]]
+  }).reason, 'RECOVERY_LEASE_STILL_ACTIVE');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], transitionAtMs: 969}]
+  }).reason, 'STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  assert.equal(createChiefOfStaffRecoveryReceipt({
+    ...base,
+    runRecords: [base.runRecords[0], {...base.runRecords[1], leaseExpiresAtMs: 1000}]
+  }).reason, 'STALE_RECOVERY_LEASE');
 });
 
 test('coordinateChiefOfStaff plans bounded non-overlapping work with deduplicated deliveries', () => {
