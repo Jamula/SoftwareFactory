@@ -1,7 +1,7 @@
 import {types} from 'node:util';
 import {evaluate, validPolicy} from './core.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
-import {isProtectedPathForPolicy} from './anti-rogue-audit.mjs';
+import {isProtectedPathForPolicy, isSafeRepoRelativePath} from './protected-paths.mjs';
 import {
   buildCandidateReviewEvidence,
   normalizeReviewHistory,
@@ -100,7 +100,20 @@ function normalizeScope(rawScope, policy) {
   });
 }
 
-const blocked = reason => ({shadow: true, liveMerge: false, dependentWorkAllowed: false, reason});
+const copyOwnerReceipt = receipt => receipt === undefined ? undefined : ({
+  headSha: receipt.headSha,
+  protectedPaths: [...receipt.protectedPaths],
+  requiredOwners: receipt.requiredOwners.map(entry => ({
+    path: entry.path,
+    owners: [...entry.owners]
+  })),
+  reviewBindings: receipt.reviewBindings.map(binding => ({...binding}))
+});
+const blocked = (reason, ownerReceipt) => {
+  const result = {shadow: true, liveMerge: false, dependentWorkAllowed: false, reason};
+  if (ownerReceipt !== undefined) result.ownerReceipt = copyOwnerReceipt(ownerReceipt);
+  return result;
+};
 const scopeFields = ['repository', 'repositoryId', 'branch'];
 const inScope = (data, activeScope) => object(data, scopeFields) &&
   data.repository === activeScope.repository &&
@@ -190,7 +203,8 @@ export function guardedSquashEvidence(intent, evidence, scope = DEFAULT_FACTORY_
       !passesProtection(evidence.protection, policy, intent.expectedBase, activeScope))
     return blocked('PROTECTIONS_UNVERIFIED');
   if (!plain(snapshot) || !object(snapshot, ['head', 'base', 'pr']) || snapshot.head !== intent.expectedHead ||
-      snapshot.base !== intent.expectedBase || snapshot.pr !== intent.number)
+      snapshot.base !== intent.expectedBase || snapshot.pr !== intent.number ||
+      !denseList(snapshot.paths, 500) || snapshot.paths.some(path => !isSafeRepoRelativePath(path)))
     return blocked('SCOPE_OR_HEAD_CHANGED');
   if (!sameHead(threads, intent.expectedHead, 'resolved') ||
       !sameHead(security, intent.expectedHead, 'clear')) return blocked('THREADS_OR_SECURITY_UNKNOWN');
@@ -199,6 +213,7 @@ export function guardedSquashEvidence(intent, evidence, scope = DEFAULT_FACTORY_
   const normalized = normalizeReviewHistory(intent.expectedHead, reviewHistory, activeScope.repository);
   if (!normalized.ok) return blocked('REVIEW_UNVERIFIED');
   const protectedPaths = snapshot.paths.filter(path => isProtectedPathForPolicy(path, policy));
+  let ownerReceipt;
   if (protectedPaths.length > 0) {
     const ownerApproval = protectedPathOwnerApproval({
       head: intent.expectedHead,
@@ -209,16 +224,18 @@ export function guardedSquashEvidence(intent, evidence, scope = DEFAULT_FACTORY_
       owners: policy.owners,
       reviewers: policy.reviewers
     });
-    if (!ownerApproval.ok) return blocked(ownerApproval.reason);
+    ownerReceipt = ownerApproval.receipt;
+    if (!ownerApproval.ok) return blocked(ownerApproval.reason, ownerReceipt);
   }
+  const ownerBlocked = reason => blocked(reason, ownerReceipt);
   const isFactory = isFactoryScope(activeScope);
   const coverage = verifiedCoverage(intent.expectedHead, evidence.expectedComponents,
     evidence.coverageReports, policy, isFactory);
-  if (!coverage) return blocked('COVERAGE_UNVERIFIED');
+  if (!coverage) return ownerBlocked('COVERAGE_UNVERIFIED');
   const decision = evaluate(policy, {...snapshot, reviews: normalized.reviews, threadsResolved: true,
     securityClear: true, coverage: {head: intent.expectedHead, complete: true,
       line: coverage.lines * 100 / coverage.lineTotal, branch: coverage.branches * 100 / coverage.branchTotal}});
-  if (decision.state !== 'eligible') return blocked(decision.reason);
+  if (decision.state !== 'eligible') return ownerBlocked(decision.reason);
   if (Object.hasOwn(evidence.protection, 'requiredApprovingReviewCount') &&
       evidence.protection.requiredApprovingReviewCount >= 1) {
     const allowlisted = new Set(policy.reviewers.map(r => r.toLowerCase()));
@@ -228,7 +245,7 @@ export function guardedSquashEvidence(intent, evidence, scope = DEFAULT_FACTORY_
         allowlisted.has(r.reviewer) && !excluded.has(r.reviewer))
       .map(r => r.reviewer)).size;
     if (distinctApprovals < evidence.protection.requiredApprovingReviewCount)
-      return blocked('REVIEW_MISSING');
+      return ownerBlocked('REVIEW_MISSING');
   }
   const platform = platformMergeGates(intent.expectedHead,
     {repositoryId: activeScope.repositoryId, trusted: true, required: evidence.protection.requiredChecks},
@@ -236,7 +253,7 @@ export function guardedSquashEvidence(intent, evidence, scope = DEFAULT_FACTORY_
       coverageVerified: true, securityClear: true, threadsResolved: true,
       baseHealthy: true, independentFavorable: true},
     activeScope);
-  return blocked(platform.eligible ? 'SHADOW_SQUASH_ELIGIBLE' : platform.reason);
+  return ownerBlocked(platform.eligible ? 'SHADOW_SQUASH_ELIGIBLE' : platform.reason);
 }
 
 /** Read-only GitHub API candidate-evidence aggregator feeding guardedSquashEvidence in shadow mode. */
@@ -395,25 +412,28 @@ export function createShadowSquashController(transport, scope) {
   if (!activeScope) throw new TypeError('INVALID_SHADOW_SQUASH_SCOPE');
   let busy = false;
   let pending;
+  let pendingOwnerReceipt;
   let verifiedMain;
 
-  function verifyReceipt(intent, receipt) {
+  function verifyReceipt(intent, receipt, ownerReceipt) {
     if (!binds(receipt, intent, activeScope) || !object(receipt, ['method', 'mergeCommit', 'merged']) ||
         receipt.merged !== true || receipt.method !== 'squash' || !sha(receipt.mergeCommit) ||
         [intent.expectedHead, intent.expectedBase].includes(receipt.mergeCommit))
-      return blocked('MERGE_RECEIPT_UNKNOWN');
-    return {...blocked('MAIN_VERIFICATION_REQUIRED'), mergeCommit: receipt.mergeCommit};
+        return blocked('MERGE_RECEIPT_UNKNOWN', ownerReceipt);
+    return {...blocked('MAIN_VERIFICATION_REQUIRED', ownerReceipt), mergeCommit: receipt.mergeCommit};
   }
 
-  async function verify(intent, receipt) {
-    const result = verifyReceipt(intent, receipt);
+  async function verify(intent, receipt, ownerReceipt) {
+    const result = verifyReceipt(intent, receipt, ownerReceipt);
     if (!result.mergeCommit) return result;
     const main = await transport.readMain();
     if (!inScope(main, activeScope) || !object(main, ['head', 'healthy', 'stop']) ||
         main.head !== result.mergeCommit || main.healthy !== true || main.stop !== false) return result;
     verifiedMain = result.mergeCommit;
     pending = undefined;
-    return {...blocked('SHADOW_MAIN_VERIFIED'), dependentWorkAllowed: true, mergeCommit: result.mergeCommit};
+    pendingOwnerReceipt = undefined;
+    return {...blocked('SHADOW_MAIN_VERIFIED', ownerReceipt),
+      dependentWorkAllowed: true, mergeCommit: result.mergeCommit};
   }
 
   return Object.freeze({
@@ -435,15 +455,18 @@ export function createShadowSquashController(transport, scope) {
         const decision = guardedSquashEvidence(target, await transport.readCandidate(target), activeScope);
         if (decision.reason !== 'SHADOW_SQUASH_ELIGIBLE') return decision;
         pending = target;
-        return await verify(target, await transport.simulateSquash(target));
-      } catch { return blocked(pending ? 'RECOVERY_REQUIRED' : 'FRESH_EVIDENCE_UNAVAILABLE'); }
+        pendingOwnerReceipt = copyOwnerReceipt(decision.ownerReceipt);
+        return await verify(target, await transport.simulateSquash(target), pendingOwnerReceipt);
+      } catch {
+        return blocked(pending ? 'RECOVERY_REQUIRED' : 'FRESH_EVIDENCE_UNAVAILABLE', pendingOwnerReceipt);
+      }
       finally { busy = false; }
     },
     async reconcile() {
       if (busy || !pending) return blocked('NO_RECOVERABLE_INTENT');
       busy = true;
-      try { return await verify(pending, await transport.readMergeReceipt(pending)); }
-      catch { return blocked('RECOVERY_REQUIRED'); }
+      try { return await verify(pending, await transport.readMergeReceipt(pending), pendingOwnerReceipt); }
+      catch { return blocked('RECOVERY_REQUIRED', pendingOwnerReceipt); }
       finally { busy = false; }
     }
   });

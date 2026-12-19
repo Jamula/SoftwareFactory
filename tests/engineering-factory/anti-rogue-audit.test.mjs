@@ -674,6 +674,13 @@ test('evaluateAntiRogueCircuitBreaker passes clean bounded runs and integrates w
   assert.equal(minimal.tripKillSwitch, false);
   assert.deepEqual(minimal.protectedTouchedPaths, ['SECURITY.md']);
 
+  const comprehensiveWithoutPolicy = buildValidCircuitBreakerInput();
+  comprehensiveWithoutPolicy.ownedPaths = ['package.json'];
+  comprehensiveWithoutPolicy.touchedPaths = ['package.json'];
+  const packageBlocked = evaluateAntiRogueCircuitBreaker(comprehensiveWithoutPolicy);
+  assert.equal(packageBlocked.primaryViolation, 'PROTECTED_CONTROL_PLANE_TOUCH');
+  assert.deepEqual(packageBlocked.protectedTouchedPaths, ['package.json']);
+
   const receipt = createExecutionReceipt({
     source: 'github-hosted',
     repositoryId: 1471342715,
@@ -1005,6 +1012,8 @@ test('validateRepositoryGatePolicy and parseRepositoryGatePolicyJson enforce fai
   assert.equal(isProtectedPathForPolicy('src/app.mjs', compactRes.policy), false);
   assert.equal(isProtectedPathForPolicy('../bad', compactRes.policy), false);
   assert.equal(isProtectedPathForPolicy('src/app.mjs', null), false);
+  assert.equal(isProtectedPathForPolicy('package.json', null), true);
+  assert.equal(isProtectedPathForPolicy('config/gate-policy.json', compactRes.policy), true);
   assert.equal(isProtectedPathForPolicy('src/app.mjs', {protectedPaths: ['../bad']}), false);
 
   // Disabled mode or killSwitch marks effectivelyDisabled: true
@@ -2063,6 +2072,8 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
   assert.match(automodeWf, /schemaVersion: '1\.1\.0'/);
   assert.match(automodeWf, /reviewEvidence: verdict\.reviewEvidence/);
   assert.match(automodeWf, /INVALID_AUTOMODE_REVIEW_RECEIPT/);
+  assert.match(automodeWf, /item\.headSha === null/);
+  assert.match(automodeWf, /decision\?\.reason === 'INVALID_PR_IDENTITY'/);
   assert.match(automodeWf, /binding\.reviewedHeadSha/);
   assert.match(automodeWf, /item\.protectedPaths/);
   assert.match(automodeWf, /JOB_WORKFLOW_REF: \$\{\{ job\.workflow_ref \}\}/);
@@ -2459,6 +2470,14 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
     });
     assert.equal(res.decisions[0].reason, expectedReason, expectedReason);
   }
+  const invalidIdentityReceipt = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr({headRefOid: 'bad', files: ['.github/workflows/ci.yml']})],
+    coverageByPr: makeCov()
+  });
+  assert.equal(invalidIdentityReceipt.decisions[0].reason, 'INVALID_PR_IDENTITY');
+  assert.equal(invalidIdentityReceipt.reviewEvidence[0].headSha, null);
 
   // Protected rename passes when the listed path owner ('cyrusjamula') approves exact head
   const ownerApprovedRename = evaluateShadowPullRequestsForPolicy({
@@ -2566,6 +2585,39 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
     coverageByPr: makeCov()
   });
   assert.equal(duplicateReview.reason, 'DUPLICATE_REVIEW_EVIDENCE');
+
+  const baseReview = makePr().reviews[0];
+  for (const reviews of [
+    [{...baseReview, id: 301, sequence: 1},
+      {...baseReview, id: 302, reviewerLogin: 'reviewer-two'}],
+    [{...baseReview, id: 303, sequence: 1},
+      {...baseReview, id: 304, sequence: 1, reviewerLogin: 'reviewer-two'}],
+    [{...baseReview, id: 305, sequence: 2, state: 'CHANGES_REQUESTED'},
+      {...baseReview, id: 306, sequence: 1, state: 'APPROVED', reviewerLogin: 'reviewer-two'}],
+    [{...baseReview, id: 307, sequence: 1, reviewerLogin: 'reviewer-two',
+        reviewerIsBot: false, state: 'APPROVED'},
+      {...baseReview, id: 308, sequence: 2, reviewerLogin: 'reviewer-two',
+        reviewerIsBot: true, state: 'DISMISSED'}]
+  ]) {
+    const invalidSequence = evaluateShadowPullRequestsForPolicy({
+      policy: sfPolicy,
+      mainHealth: makeMainHealth(),
+      pullRequests: [makePr({reviews})],
+      coverageByPr: makeCov()
+    });
+    assert.equal(invalidSequence.shadowEligibleCount, 0);
+    assert.equal(invalidSequence.decisions[0].reason, 'REVIEWS_INCOMPLETE');
+  }
+
+  const comprehensiveProtected = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr({files: ['package.json']})],
+    coverageByPr: makeCov()
+  });
+  assert.equal(comprehensiveProtected.decisions[0].reason,
+    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  assert.deepEqual(comprehensiveProtected.reviewEvidence[0].protectedPaths, ['package.json']);
 
   // Missing coverage evidence vs below-threshold coverage vs branchless justification
   const noCov = evaluateShadowPullRequestsForPolicy({

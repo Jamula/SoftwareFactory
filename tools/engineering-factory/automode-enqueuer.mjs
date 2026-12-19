@@ -3,54 +3,23 @@ import {types} from 'node:util';
 import {
   DEFAULT_FACTORY_MAIN_REQUIRED_CHECKS,
   DEFAULT_FACTORY_REQUIRED_CHECKS,
-  EXACT_PROTECTED_CONTROL_PLANE_PATHS,
   GITHUB_ACTIONS_APP_ID,
   GITHUB_CODE_SCANNING_APP_ID,
   SOFTWARE_FACTORY_REPOSITORY,
   SOFTWARE_FACTORY_REPOSITORY_ID,
-  isProtectedControlPlanePath,
-  isProtectedPathForPolicy,
   parseRepositoryGatePolicyJson,
   validateRepositoryGatePolicy
 } from './anti-rogue-audit.mjs';
+import {isProtectedAutomodePath} from './protected-paths.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
-import {protectedPathOwnerApproval} from './review-history.mjs';
+import {hasConsistentReviewSequence, protectedPathOwnerApproval} from './review-history.mjs';
 
 export const SOFTWARE_FACTORY_REPO = SOFTWARE_FACTORY_REPOSITORY;
 export const SOFTWARE_FACTORY_REPO_ID = SOFTWARE_FACTORY_REPOSITORY_ID;
 export {GITHUB_ACTIONS_APP_ID, GITHUB_CODE_SCANNING_APP_ID};
+export {PROTECTED_CONTROL_PLANE_PREFIXES, isProtectedAutomodePath} from './protected-paths.mjs';
 export const MAX_ENQUEUE_PER_TICK = 5;
-
-export const PROTECTED_CONTROL_PLANE_PREFIXES = Object.freeze([
-  ...new Set([
-    '.github/workflows/',
-    'config/',
-    ...EXACT_PROTECTED_CONTROL_PLANE_PATHS,
-    '.github/softwarefactory-policy.json',
-    '.github/github-app.yml',
-    'CODEOWNERS',
-    '.github/CODEOWNERS',
-    'docs/CODEOWNERS',
-    'package.json',
-    'package-lock.json',
-    'global.json',
-    'apphost.cs',
-    'tools/engineering-factory/review-history.mjs',
-    'tools/engineering-factory/pull-signals.mjs',
-    'tools/engineering-factory/no-python-guard.mjs',
-    'tests/engineering-factory/coverage-reporter.mjs',
-    'tools/engineering-factory/review-batch.mjs',
-    'tools/engineering-factory/automode-enqueuer.mjs',
-    'tools/engineering-factory/main-health-audit.mjs',
-    'tools/engineering-factory/gh-aw-lock-verifier.mjs',
-    'tools/engineering-factory/protected-squash.mjs'
-  ])
-]);
-const PROTECTED_ENTRIES = PROTECTED_CONTROL_PLANE_PREFIXES.map(p => ({
-  lower: p.toLowerCase(),
-  isPrefix: p.endsWith('/')
-}));
 
 const DEFAULT_SOFTWARE_FACTORY_POLICY = Object.freeze({
   version: 1,
@@ -132,7 +101,6 @@ const normalizeActorLogin = (login, isBot) => {
   return `user:${lower}`;
 };
 const isSummaryClear = rev => classifyReviewSummary(rev.id, rev.body).summaryDisposition === 'clear';
-const DOTNET_PROTECTED_RE = /(?:^|\/)(?:packages\.lock\.json|nuget\.config)$|\.(?:csproj|props|targets)$/;
 const isPlainObject = v =>
   v !== null && typeof v === 'object' && !types.isProxy(v) && Object.getPrototypeOf(v) === Object.prototype;
 
@@ -159,15 +127,6 @@ function isDenseArray(v, maxLen) {
   if (v.length > maxLen || Reflect.ownKeys(v).length !== v.length + 1) return false;
   for (let i = 0; i < v.length; i++) if (!hasOwnData(v, i)) return false;
   return true;
-}
-
-export function isProtectedAutomodePath(filePath, policy = null) {
-  if (!isSafePath(filePath)) return false;
-  const lower = filePath.toLowerCase();
-  return isProtectedControlPlanePath(filePath) || isProtectedControlPlanePath(lower) ||
-    DOTNET_PROTECTED_RE.test(lower) ||
-    PROTECTED_ENTRIES.some(e => (e.isPrefix ? lower.startsWith(e.lower) : lower === e.lower)) ||
-    (policy !== null && isProtectedPathForPolicy(filePath, policy));
 }
 
 function matchingOwnersForPath(filePath, owners) {
@@ -284,6 +243,9 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
   if (pr.mergeable !== 'MERGEABLE' || pr.mergeStateStatus === 'UNKNOWN') return {kind: 'SKIP', reason: 'MERGE_STATE_UNKNOWN'};
   if (!pr.changedFilesComplete || pr.files.length === 0 || !pr.files.every(isSafePath)) {
     return {kind: 'SKIP', reason: 'CHANGED_FILES_INCOMPLETE'};
+  }
+  if (!hasConsistentReviewSequence(pr.reviews)) {
+    return {kind: 'SKIP', reason: 'REVIEWS_INCOMPLETE'};
   }
 
   const authorIsBot = pr.authorIsBot || BOT_LOGIN_RE.test(pr.authorLogin);

@@ -697,10 +697,15 @@ jobs:
             decisions: verdict.decisions
           };
           const validSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
-          if (!Array.isArray(receipt.reviewEvidence) ||
+          if (!Array.isArray(receipt.decisions) || !Array.isArray(receipt.reviewEvidence) ||
               receipt.reviewEvidence.some(item =>
                 !Number.isSafeInteger(item?.number) || item.number <= 0 ||
-                !validSha(item.headSha) ||
+                (!validSha(item.headSha) &&
+                  !(item.headSha === null &&
+                    receipt.decisions.filter(decision =>
+                      decision?.number === item.number &&
+                      decision?.action === 'SKIP' &&
+                      decision?.reason === 'INVALID_PR_IDENTITY').length === 1)) ||
                 !Array.isArray(item.protectedPaths) ||
                 item.protectedPaths.some(path => typeof path !== 'string' || !path) ||
                 !Array.isArray(item.requiredOwners) ||

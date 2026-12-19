@@ -83,6 +83,9 @@ test('checks fresh coverage, threads, security, review history, required produce
     assert.equal(evaluated({...e, ...patch}), 'THREADS_OR_SECURITY_UNKNOWN');
   for (const reviewHistory of [null, new Array(1), [null], [{...e.reviewHistory[0], sequence: 0}]])
     assert.equal(evaluated({...e, reviewHistory}), 'REVIEW_UNVERIFIED');
+  for (const paths of [undefined, null, new Array(1), ['src/component.mjs', undefined], ['../outside']]) {
+    assert.equal(evaluated({...e, snapshot: {...e.snapshot, paths}}), 'SCOPE_OR_HEAD_CHANGED');
+  }
   for (const change of [{head: base}, {state: 'DISMISSED'}, {summaryDisposition: 'uncertain'},
     {summaryDisposition: 'actionable'}]) {
     assert.equal(evaluated({...e, reviewHistory: [{...e.reviewHistory[0], ...change}]}), 'REVIEW_MISSING');
@@ -100,6 +103,21 @@ test('checks fresh coverage, threads, security, review history, required produce
     'REVIEW_INCOMPLETE');
   assert.equal(evaluated({...e, protection: {...e.protection, requiredChecks: checks.slice(0, 3)}}),
     'PLATFORM_POLICY_INCOMPLETE');
+});
+
+test('uses the comprehensive Automode protected-path classifier for guard evidence', () => {
+  const protectedPaths = [
+    'tools/engineering-factory/review-history.mjs',
+    'package.json',
+    'config/gate-policy.json'
+  ];
+  for (const path of protectedPaths) {
+    const e = evidence();
+    e.snapshot.paths = [path];
+    e.reviewHistory[0].id = 80;
+    e.reviewHistory[0].reviewerIsBot = true;
+    assert.equal(evaluated(e), 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL', path);
+  }
 });
 
 test('guarded squash requires fresh protected-path owner approval after a head change', () => {
@@ -161,9 +179,14 @@ test('guarded squash requires fresh protected-path owner approval after a head c
   const runAtHead = (candidateHead, reviewHistory) =>
     guardedSquashEvidence({...intent, expectedHead: candidateHead}, atHead(candidateHead, reviewHistory)).reason;
 
-  assert.equal(runAtHead(head, [clear(1, head), owner(2, head)]), 'SHADOW_SQUASH_ELIGIBLE');
-  assert.equal(runAtHead(headB, [clear(1, headB), owner(2, head)]),
-    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  const approved = guardedSquashEvidence(intent, atHead(head, [clear(1, head), owner(2, head)]));
+  assert.equal(approved.reason, 'SHADOW_SQUASH_ELIGIBLE');
+  assert.equal(approved.ownerReceipt.reviewBindings[1].reviewId, 2);
+  assert.equal(approved.ownerReceipt.reviewBindings[1].owner, 'synthetic-owner');
+  const stale = guardedSquashEvidence({...intent, expectedHead: headB},
+    atHead(headB, [clear(1, headB), owner(2, head)]));
+  assert.equal(stale.reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  assert.equal(stale.ownerReceipt.reviewBindings[1].reviewedHeadSha, head);
   assert.equal(runAtHead(headB, [clear(1, headB), owner(3, headB, 'human-reviewer')]),
     'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
   assert.equal(runAtHead(headB, [clear(1, headB), owner(2, head), owner(3, headB)]),
@@ -270,6 +293,58 @@ test('never retries simulation after an uncertain receipt or unhealthy main', as
   const ambiguous = createShadowSquashController(mock({simulateSquash: async () => ({...receipt, head: base})}));
   assert.equal((await ambiguous.run(intent)).reason, 'MERGE_RECEIPT_UNKNOWN');
   assert.equal((await ambiguous.run(intent)).reason, 'SERIALIZED_OR_RECOVERY_REQUIRED');
+});
+
+test('carries the sanitized owner receipt through guarded controller results', async () => {
+  const protectedEvidence = evidence();
+  protectedEvidence.policy = {
+    ...protectedEvidence.policy,
+    reviewers: [reviewer, 'synthetic-owner'],
+    owners: [{prefix: 'package.json', owner: 'synthetic-owner'}]
+  };
+  protectedEvidence.snapshot.paths = ['package.json'];
+  protectedEvidence.reviewHistory = [
+    {...protectedEvidence.reviewHistory[0], id: 90, reviewerIsBot: true},
+    {id: 91, sequence: 2, reviewer: 'synthetic-owner', reviewerIsBot: false,
+      head, state: 'APPROVED'}
+  ];
+  const controller = createShadowSquashController(mock({readCandidate: async () => protectedEvidence}));
+  const result = await controller.run(intent);
+  assert.equal(result.reason, 'SHADOW_MAIN_VERIFIED');
+  assert.equal(result.ownerReceipt.headSha, head);
+  assert.equal(result.ownerReceipt.reviewBindings[1].reviewId, 91);
+  assert.equal(result.ownerReceipt.reviewBindings[1].owner, 'synthetic-owner');
+});
+
+test('controller deep-copies retained owner receipts before exposing recovery results', async () => {
+  const protectedEvidence = evidence();
+  protectedEvidence.policy = {
+    ...protectedEvidence.policy,
+    reviewers: [reviewer, 'synthetic-owner'],
+    owners: [{prefix: 'package.json', owner: 'synthetic-owner'}]
+  };
+  protectedEvidence.snapshot.paths = ['package.json'];
+  protectedEvidence.reviewHistory = [
+    {...protectedEvidence.reviewHistory[0], id: 92, reviewerIsBot: true},
+    {id: 93, sequence: 2, reviewer: 'synthetic-owner', reviewerIsBot: false,
+      head, state: 'APPROVED'}
+  ];
+  const controller = createShadowSquashController(mock({
+    readCandidate: async () => protectedEvidence,
+    simulateSquash: async () => { throw Error('lost result'); }
+  }));
+  const recovery = await controller.run(intent);
+  assert.equal(recovery.reason, 'RECOVERY_REQUIRED');
+  assert.equal(recovery.ownerReceipt.reviewBindings[1].reviewer, 'synthetic-owner');
+  recovery.ownerReceipt.protectedPaths[0] = 'mutated/path';
+  recovery.ownerReceipt.reviewBindings[1].reviewer = 'mutated-reviewer';
+  recovery.ownerReceipt.requiredOwners[0].owners[0] = 'mutated-owner';
+
+  const reconciled = await controller.reconcile();
+  assert.equal(reconciled.reason, 'SHADOW_MAIN_VERIFIED');
+  assert.deepEqual(reconciled.ownerReceipt.protectedPaths, ['package.json']);
+  assert.equal(reconciled.ownerReceipt.reviewBindings[1].reviewer, 'synthetic-owner');
+  assert.deepEqual(reconciled.ownerReceipt.requiredOwners[0].owners, ['synthetic-owner']);
 });
 
 test('parameterizes consumer scopes while preserving consumer formal-approval and >=95/90+ coverage gates', async () => {
@@ -579,7 +654,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
       if (url.includes('/reviews?')) {
         return response(state.reviews ?? [{
           id: 500,
-          user: {login: reviewer, id: 175728472},
+          user: {login: reviewer, id: 175728472, type: 'Bot'},
           state: 'COMMENTED',
           commit_id: head,
           submitted_at: '2026-11-26T20:01:00Z',
@@ -640,7 +715,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
   // 2. Stale head blocks (both stale Copilot review SHA and moved PR head on GitHub)
   const staleReviewController = createShadowSquashController(createGitHubShadowTransport(baseTransportOptions({
     reviews: [{
-      id: 501, user: {login: reviewer, id: 175728472}, state: 'COMMENTED',
+      id: 501, user: {login: reviewer, id: 175728472, type: 'Bot'}, state: 'COMMENTED',
       commit_id: staleHead, submitted_at: '2026-11-26T20:01:00Z', body: clearOverview
     }]
   })));
@@ -656,8 +731,8 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
   // 3. Dismissed review blocks
   const dismissedController = createShadowSquashController(createGitHubShadowTransport(baseTransportOptions({
     reviews: [
-      {id: 510, user: {login: 'human-reviewer', id: 77}, state: 'APPROVED', commit_id: head, submitted_at: '2026-11-26T20:01:00Z'},
-      {id: 511, user: {login: 'human-reviewer', id: 77}, state: 'DISMISSED', commit_id: head, submitted_at: '2026-11-26T20:02:00Z'}
+      {id: 510, user: {login: 'human-reviewer', id: 77, type: 'User'}, state: 'APPROVED', commit_id: head, submitted_at: '2026-11-26T20:01:00Z'},
+      {id: 511, user: {login: 'human-reviewer', id: 77, type: 'User'}, state: 'DISMISSED', commit_id: head, submitted_at: '2026-11-26T20:02:00Z'}
     ]
   })));
   assert.equal((await dismissedController.run(intent)).reason, 'REVIEW_MISSING');
@@ -665,7 +740,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
   // 4. Summary-only unresolved finding blocks even when required_approving_review_count: 0 and inline threads are resolved
   const summaryFindingState = {
     reviews: [{
-      id: 520, user: {login: reviewer, id: 175728472}, state: 'COMMENTED',
+      id: 520, user: {login: reviewer, id: 175728472, type: 'Bot'}, state: 'COMMENTED',
       commit_id: head, submitted_at: '2026-11-26T20:01:00Z', body: summaryFindingOverview
     }]
   };
@@ -680,7 +755,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
   // Also blocks when human APPROVED exists alongside an unresolved summary/inline finding in platformReview
   const inlineWithApproval = createShadowSquashController(createGitHubShadowTransport({
     ...baseTransportOptions({
-      reviews: [{id: 521, user: {login: 'human-reviewer', id: 77}, state: 'APPROVED',
+      reviews: [{id: 521, user: {login: 'human-reviewer', id: 77, type: 'User'}, state: 'APPROVED',
         commit_id: head, submitted_at: '2026-11-26T20:01:00Z'}]
     }),
     inlineFindings: [{id: 'inline-thread-1', state: 'actionable', source: 'inline'}]
@@ -691,7 +766,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
   for (const selfActor of ['pr-author', 'coding-agent']) {
     const selfController = createShadowSquashController(createGitHubShadowTransport(baseTransportOptions({
       reviews: [{
-        id: 530, user: {login: selfActor, id: 55}, state: 'APPROVED',
+        id: 530, user: {login: selfActor, id: 55, type: 'User'}, state: 'APPROVED',
         commit_id: head, submitted_at: '2026-11-26T20:01:00Z'
       }]
     })));
@@ -699,7 +774,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
   }
   const botAgentController = createShadowSquashController(createGitHubShadowTransport(baseTransportOptions({
     reviews: [{
-      id: 531, user: {login: 'copilot-swe-agent[bot]', id: 99}, state: 'APPROVED',
+      id: 531, user: {login: 'copilot-swe-agent[bot]', id: 99, type: 'Bot'}, state: 'APPROVED',
       commit_id: head, submitted_at: '2026-11-26T20:01:00Z'
     }]
   })));
@@ -762,7 +837,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
       }
     },
     reviews: [
-      {id: 540, user: {login: 'human-reviewer', id: 77}, state: 'APPROVED',
+      {id: 540, user: {login: 'human-reviewer', id: 77, type: 'User'}, state: 'APPROVED',
         commit_id: head, submitted_at: '2026-11-26T20:01:00Z'}
     ]
   });
@@ -772,7 +847,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
 
   const bothApprovedState = twoApprovalState();
   bothApprovedState.reviews.push({
-    id: 541, user: {login: 'second-reviewer', id: 78}, state: 'APPROVED',
+    id: 541, user: {login: 'second-reviewer', id: 78, type: 'User'}, state: 'APPROVED',
     commit_id: head, submitted_at: '2026-11-26T20:02:00Z'
   });
   const twoOfTwoController = createShadowSquashController(
@@ -812,7 +887,7 @@ test('aggregates read-only GitHub API metadata for required_approving_review_cou
         if (url.endsWith('/branches/main')) return response({name: 'main', protected: true, commit: {sha: mainAt}});
         if (url.includes('/files?')) return response([{filename: 'src/component.mjs'}]);
         if (url.includes('/reviews?')) {
-          return response([{id: 550, user: {login: reviewer, id: 175728472}, state: 'COMMENTED',
+          return response([{id: 550, user: {login: reviewer, id: 175728472, type: 'Bot'}, state: 'COMMENTED',
             commit_id: head, submitted_at: '2026-11-26T20:01:00Z', body: clearOverview}]);
         }
         const shaForChecks = url.includes(head) ? head : url.includes(mergeCommit) ? mergeCommit : base;
