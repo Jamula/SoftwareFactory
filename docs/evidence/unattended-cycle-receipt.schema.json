@@ -142,8 +142,137 @@
         },
         "sha256": {
           "$ref": "#/$defs/sha256"
+        },
+        "reviewId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "reviewerIdentity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\s]+$"
+        },
+        "reviewerIsBot": {
+          "type": "boolean"
+        },
+        "reviewedHeadSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "reviewState": {
+          "enum": [
+            "APPROVED",
+            "COMMENTED"
+          ]
+        },
+        "occurredAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summaryDisposition": {
+          "enum": [
+            "clear",
+            "actionable",
+            "uncertain",
+            "not_applicable"
+          ]
+        },
+        "unresolvedSummaryFindings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blockingReviewCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "headSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "checkRuns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "checkRunId",
+              "headSha",
+              "status",
+              "conclusion",
+              "completedAt"
+            ],
+            "properties": {
+              "checkRunId": {
+                "$ref": "#/$defs/positiveInteger"
+              },
+              "headSha": {
+                "$ref": "#/$defs/commitSha"
+              },
+              "status": {
+                "const": "completed"
+              },
+              "conclusion": {
+                "const": "success"
+              },
+              "completedAt": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "review"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "reviewId",
+              "reviewerIdentity",
+              "reviewerIsBot",
+              "reviewedHeadSha",
+              "reviewState",
+              "occurredAt",
+              "summary",
+              "summaryDisposition",
+              "unresolvedSummaryFindings",
+              "blockingReviewCount"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "checks"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "headSha",
+              "checkRuns"
+            ]
+          }
+        }
+      ]
     },
     "issueAdmissionProof": {
       "type": "object",
@@ -388,6 +517,7 @@
         "reviewClearBeforeAdmission",
         "checksSucceededBeforeAdmission",
         "independentReviewReceiptId",
+        "requiredCheckRunIds",
         "requiredCheckReceiptIds",
         "sourceReferenceReceiptId"
       ],
@@ -433,6 +563,15 @@
         },
         "independentReviewReceiptId": {
           "$ref": "#/$defs/receiptId"
+        },
+        "requiredCheckRunIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/positiveInteger"
+          }
         },
         "requiredCheckReceiptIds": {
           "type": "array",

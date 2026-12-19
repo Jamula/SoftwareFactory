@@ -16,11 +16,12 @@ const queueHead = '3'.repeat(40);
 const digest = '4'.repeat(64);
 const zeroDigest = '0'.repeat(64);
 
-const sourceReference = (kind, immutableId, suffix) => ({
+const sourceReference = (kind, immutableId, suffix, evidence = {}) => ({
   kind,
   immutableUrl: `https://api.github.com/repos/Jamula/SoftwareFactory/${suffix}`,
   immutableId,
-  sha256: digest
+  sha256: digest,
+  ...evidence
 });
 
 function schemaErrors(value, constraint, rootSchema = schema) {
@@ -263,6 +264,7 @@ function validCycle() {
       reviewClearBeforeAdmission: true,
       checksSucceededBeforeAdmission: true,
       independentReviewReceiptId: 'review-receipt-501',
+      requiredCheckRunIds: [401],
       requiredCheckReceiptIds: ['checks-receipt-1'],
       sourceReferenceReceiptId: 'queue-admission-1'
     }],
@@ -298,10 +300,30 @@ function validCycle() {
     sourceReferences: [
       sourceReference('issue', 'issue-101', 'issues/101'),
       sourceReference('pull-request', 'pr-201', 'pulls/201'),
-      sourceReference('review', 'review-receipt-501', 'pulls/201/reviews/501'),
+      sourceReference('review', 'review-receipt-501', 'pulls/201/reviews/501', {
+        reviewId: 501,
+        reviewerIdentity: 'copilot-pull-request-reviewer[bot]',
+        reviewerIsBot: true,
+        reviewedHeadSha: head,
+        reviewState: 'COMMENTED',
+        occurredAt: 200,
+        summary,
+        summaryDisposition: 'clear',
+        unresolvedSummaryFindings: 0,
+        blockingReviewCount: 0
+      }),
       sourceReference('review-history', 'review-history-1', 'pulls/201/reviews'),
       sourceReference('review-dismissal-history', 'review-dismissals-1', 'issues/201/timeline'),
-      sourceReference('checks', 'checks-receipt-1', 'commits/' + head + '/check-runs'),
+      sourceReference('checks', 'checks-receipt-1', 'commits/' + head + '/check-runs', {
+        headSha: head,
+        checkRuns: [{
+          checkRunId: 401,
+          headSha: head,
+          status: 'completed',
+          conclusion: 'success',
+          completedAt: 250
+        }]
+      }),
       sourceReference('laptop-offline-receipt', 'offline-receipt-1', 'actions/runs/301'),
       sourceReference('queue-admission', 'queue-admission-1', 'issues/201/timeline')
     ],
@@ -314,48 +336,121 @@ function validCycle() {
   };
 }
 
+function validReentryCycle() {
+  const receipt = validCycle();
+  receipt.independentReviewHistory.push({
+    ...receipt.independentReviewHistory.at(-1),
+    sequence: 4,
+    reviewId: 502,
+    occurredAt: 325,
+    summary: 'Fresh clear review for re-entry'
+  });
+  receipt.independentReviewId = 502;
+  receipt.independentReviewReceiptId = 'review-receipt-502';
+  receipt.independentReviewSummary = 'Fresh clear review for re-entry';
+  receipt.requiredCheckRunIds = [402];
+  receipt.requiredCheckReceiptIds = ['checks-receipt-2'];
+  receipt.queueAdmissions.push({
+    ...receipt.queueAdmissions[0],
+    admissionOrdinal: 2,
+    admissionKind: 'REENTRY',
+    mergeQueueEntryId: 'queue-entry-2',
+    admittedAt: 400,
+    independentReviewId: 502,
+    independentReviewSequence: 4,
+    reviewClearAt: 325,
+    requiredChecksSucceededAt: 350,
+    independentReviewReceiptId: 'review-receipt-502',
+    requiredCheckRunIds: [402],
+    requiredCheckReceiptIds: ['checks-receipt-2'],
+    sourceReferenceReceiptId: 'queue-admission-2'
+  });
+  receipt.mergeQueueEntryId = 'queue-entry-2';
+  receipt.sourceReferences.push(
+    sourceReference('review', 'review-receipt-502', 'pulls/201/reviews/502', {
+      reviewId: 502,
+      reviewerIdentity: 'copilot-pull-request-reviewer[bot]',
+      reviewerIsBot: true,
+      reviewedHeadSha: head,
+      reviewState: 'COMMENTED',
+      occurredAt: 325,
+      summary: 'Fresh clear review for re-entry',
+      summaryDisposition: 'clear',
+      unresolvedSummaryFindings: 0,
+      blockingReviewCount: 0
+    }),
+    sourceReference('checks', 'checks-receipt-2', 'commits/' + head + '/check-runs/2', {
+      headSha: head,
+      checkRuns: [{
+        checkRunId: 402,
+        headSha: head,
+        status: 'completed',
+        conclusion: 'success',
+        completedAt: 350
+      }]
+    }),
+    sourceReference('queue-admission', 'queue-admission-2', 'issues/201/timeline/2')
+  );
+  return receipt;
+}
+
 function schemaValid(valueSchema, value) {
   return schemaErrors(value, valueSchema, valueSchema === schema ? schema : valueSchema).length === 0;
 }
 
 function receiptInvariantErrors(receipt) {
   const errors = [];
-  const sources = new Map(receipt.sourceReferences.map(reference => [reference.immutableId, reference]));
-  const matchesSource = (receiptId, kind) =>
-    sources.get(receiptId)?.kind === kind;
+  const sourcesById = new Map();
+  for (const source of receipt.sourceReferences) {
+    const matches = sourcesById.get(source.immutableId) ?? [];
+    matches.push(source);
+    sourcesById.set(source.immutableId, matches);
+  }
   const reviewBySequence = new Map(receipt.independentReviewHistory.map(entry => [entry.sequence, entry]));
   const addOnce = error => {
     if (!errors.includes(error)) errors.push(error);
   };
+  const resolveSource = (receiptId, kind) => {
+    const matches = sourcesById.get(receiptId) ?? [];
+    if (matches.length !== 1) return null;
+    return matches[0].kind === kind ? matches[0] : null;
+  };
   const isCopilot = identity =>
     ['copilot-pull-request-reviewer', 'copilot-pull-request-reviewer[bot]']
       .includes(identity.toLowerCase());
-  const latestByReviewerAt = cutoff => {
+  const effectiveReviewAt = (headSha, cutoff) => {
     const decisions = new Map();
     const summaries = new Map();
     for (const entry of receipt.independentReviewHistory) {
       if (entry.occurredAt > cutoff) continue;
       const reviewer = entry.reviewerIdentity.toLowerCase();
-      if (entry.state === 'COMMENTED') {
+      if (entry.state === 'DISMISSED') {
+        if (decisions.get(reviewer)?.reviewId === entry.reviewId) decisions.delete(reviewer);
+        if (summaries.get(reviewer)?.reviewId === entry.reviewId) summaries.delete(reviewer);
+      } else if (entry.state === 'APPROVED') {
+        summaries.set(reviewer, entry);
+        if (entry.reviewedHeadSha === headSha) decisions.set(reviewer, entry);
+      } else if (entry.state === 'COMMENTED') {
         if (isCopilot(reviewer)) summaries.set(reviewer, entry);
-        continue;
+      } else {
+        decisions.set(reviewer, entry);
       }
-      decisions.set(reviewer, entry);
     }
     return {decisions, summaries};
   };
-  const reviewClearAt = (admission, cited) => {
-    const {decisions, summaries} = latestByReviewerAt(admission.admittedAt);
+  const reviewClearAt = (headSha, cutoff, cited) => {
+    const {decisions, summaries} = effectiveReviewAt(headSha, cutoff);
     for (const decision of decisions.values()) {
       if (['CHANGES_REQUESTED', 'PENDING'].includes(decision.state)) return false;
     }
     for (const summary of summaries.values()) {
-      if (summary.reviewedHeadSha !== admission.headSha ||
+      if (summary.reviewedHeadSha !== headSha ||
           summary.summaryDisposition !== 'clear' ||
           summary.unresolvedSummaryFindings !== 0 ||
           summary.blockingReviewCount !== 0) return false;
     }
-    if (cited.reviewedHeadSha !== admission.headSha ||
+    if (cited.reviewedHeadSha !== headSha ||
+        cited.summaryDisposition !== 'clear' ||
         cited.unresolvedSummaryFindings !== 0 ||
         cited.blockingReviewCount !== 0) return false;
     if (cited.state === 'APPROVED') {
@@ -370,6 +465,40 @@ function receiptInvariantErrors(receipt) {
     }
     return true;
   };
+  const reviewSourceMatches = (receiptId, cited) => {
+    const source = resolveSource(receiptId, 'review');
+    return source !== null &&
+      source.reviewId === cited.reviewId &&
+      source.reviewerIdentity === cited.reviewerIdentity &&
+      source.reviewerIsBot === cited.reviewerIsBot &&
+      source.reviewedHeadSha === cited.reviewedHeadSha &&
+      source.reviewState === cited.state &&
+      source.occurredAt === cited.occurredAt &&
+      source.summary === cited.summary &&
+      source.summaryDisposition === cited.summaryDisposition &&
+      source.unresolvedSummaryFindings === cited.unresolvedSummaryFindings &&
+      source.blockingReviewCount === cited.blockingReviewCount;
+  };
+  const checkReceiptsMatch = admission => {
+    const expectedRunIds = [...admission.requiredCheckRunIds].sort((left, right) => left - right);
+    const actualRuns = [];
+    for (const receiptId of admission.requiredCheckReceiptIds) {
+      const source = resolveSource(receiptId, 'checks');
+      if (source === null || source.headSha !== admission.headSha) return false;
+      for (const run of source.checkRuns) {
+        if (run.headSha !== admission.headSha ||
+            run.status !== 'completed' ||
+            run.conclusion !== 'success') return false;
+        actualRuns.push(run);
+      }
+    }
+    const actualRunIds = actualRuns.map(run => run.checkRunId).sort((left, right) => left - right);
+    return JSON.stringify(actualRunIds) === JSON.stringify(expectedRunIds) &&
+      Math.max(...actualRuns.map(run => run.completedAt)) === admission.requiredChecksSucceededAt;
+  };
+  const sameSet = (left, right) =>
+    left.length === right.length &&
+    [...left].sort().every((value, index) => value === [...right].sort()[index]);
 
   let previousSequence = 0;
   let previousOccurredAt = 0;
@@ -384,7 +513,7 @@ function receiptInvariantErrors(receipt) {
     previousOccurredAt = entry.occurredAt;
   }
 
-  if (!matchesSource(receipt.laptopOfflineReceiptId, 'laptop-offline-receipt')) {
+  if (resolveSource(receipt.laptopOfflineReceiptId, 'laptop-offline-receipt') === null) {
     errors.push('laptop offline receipt source reference mismatch');
   }
   if (receipt.laptopOfflineInterval.receiptId !== receipt.laptopOfflineReceiptId ||
@@ -394,12 +523,13 @@ function receiptInvariantErrors(receipt) {
   receipt.laptopOfflineInterval.producerRunId !== receipt.cloudAgentRunId ||
   receipt.laptopOfflineInterval.producerJobId !== receipt.cloudAgentJobId ||
       receipt.laptopOfflineInterval.offlineStartedAt > receipt.startedAt ||
+  receipt.startedAt >= receipt.mergedAt ||
   receipt.laptopOfflineInterval.offlineEndedAt < receipt.mainHealthVerifiedAt ||
   receipt.mainHealthVerifiedAt < receipt.mergedAt) {
     addOnce('laptop offline hosted provenance does not cover the complete cycle');
   }
-  if (!matchesSource(receipt.independentReviewHistoryReceiptId, 'review-history') ||
-      !matchesSource(receipt.independentReviewDismissalHistoryReceiptId, 'review-dismissal-history')) {
+  if (resolveSource(receipt.independentReviewHistoryReceiptId, 'review-history') === null ||
+  resolveSource(receipt.independentReviewDismissalHistoryReceiptId, 'review-dismissal-history') === null) {
     errors.push('review history source reference mismatch');
   }
 
@@ -419,23 +549,28 @@ function receiptInvariantErrors(receipt) {
     }
   }
 
+  const queueEntryIds = new Set();
+  let previousAdmittedAt = -1;
   receipt.queueAdmissions.forEach((admission, index) => {
     const cited = reviewBySequence.get(admission.independentReviewSequence);
     if (admission.admissionOrdinal !== index + 1 ||
         admission.admissionKind !== (index === 0 ? 'INITIAL' : 'REENTRY') ||
-        admission.headSha !== receipt.headSha ||
+        admission.admittedAt < previousAdmittedAt ||
+        queueEntryIds.has(admission.mergeQueueEntryId) ||
         admission.reviewClearAt >= admission.admittedAt ||
         admission.requiredChecksSucceededAt >= admission.admittedAt ||
         admission.admittedAt > receipt.mergedAt ||
         cited === undefined ||
         cited.reviewId !== admission.independentReviewId ||
         admission.reviewClearAt < cited.occurredAt ||
-        !reviewClearAt(admission, cited) ||
-        !matchesSource(admission.independentReviewReceiptId, 'review') ||
-        admission.requiredCheckReceiptIds.some(receiptId => !matchesSource(receiptId, 'checks')) ||
-        !matchesSource(admission.sourceReferenceReceiptId, 'queue-admission')) {
+        !reviewClearAt(admission.headSha, admission.admittedAt, cited) ||
+        !reviewSourceMatches(admission.independentReviewReceiptId, cited) ||
+        !checkReceiptsMatch(admission) ||
+        resolveSource(admission.sourceReferenceReceiptId, 'queue-admission') === null) {
       addOnce('queue admission lacks preceding clear exact-head evidence');
     }
+    previousAdmittedAt = admission.admittedAt;
+    queueEntryIds.add(admission.mergeQueueEntryId);
   });
   if (receipt.queueAdmissions.at(-1)?.mergeQueueEntryId !== receipt.mergeQueueEntryId) {
     errors.push('final merge queue entry mismatch');
@@ -443,10 +578,12 @@ function receiptInvariantErrors(receipt) {
   const finalAdmission = receipt.queueAdmissions.at(-1);
   const finalReview = reviewBySequence.get(finalAdmission?.independentReviewSequence);
   if (finalAdmission === undefined || finalReview === undefined ||
+      finalAdmission.headSha !== receipt.headSha ||
       finalAdmission.independentReviewId !== receipt.independentReviewId ||
       finalAdmission.independentReviewReceiptId !== receipt.independentReviewReceiptId ||
-      finalAdmission.independentReviewSequence !== receipt.independentReviewHistory
-        .find(entry => entry.reviewId === receipt.independentReviewId)?.sequence ||
+      finalReview.reviewId !== receipt.independentReviewId ||
+      !sameSet(finalAdmission.requiredCheckReceiptIds, receipt.requiredCheckReceiptIds) ||
+      !sameSet(finalAdmission.requiredCheckRunIds, receipt.requiredCheckRunIds) ||
       finalReview.reviewerIdentity !== receipt.independentReviewerIdentity ||
       finalReview.reviewerIsBot !== receipt.independentReviewerIsBot ||
       finalReview.reviewedHeadSha !== receipt.reviewedHeadSha ||
@@ -454,7 +591,8 @@ function receiptInvariantErrors(receipt) {
       finalReview.summary !== receipt.independentReviewSummary ||
       finalReview.summaryDisposition !== receipt.independentReviewSummaryDisposition ||
       finalReview.unresolvedSummaryFindings !== receipt.independentReviewUnresolvedSummaryFindings ||
-      finalReview.blockingReviewCount !== receipt.independentReviewBlockingReviewCount) {
+      finalReview.blockingReviewCount !== receipt.independentReviewBlockingReviewCount ||
+      !reviewClearAt(receipt.headSha, receipt.mergedAt, finalReview)) {
     errors.push('cited review is not the effective current-head review');
   }
   return errors;
@@ -497,6 +635,14 @@ test('receipt schema and semantic invariants accept verified Copilot COMMENTED a
   }];
   approved.independentReviewDismissalHistory = [];
   approved.queueAdmissions[0].independentReviewSequence = 1;
+  approved.sourceReferences.find(reference => reference.immutableId === approved.independentReviewReceiptId)
+    .reviewerIdentity = approved.independentReviewerIdentity;
+  approved.sourceReferences.find(reference => reference.immutableId === approved.independentReviewReceiptId)
+    .reviewerIsBot = false;
+  approved.sourceReferences.find(reference => reference.immutableId === approved.independentReviewReceiptId)
+    .reviewState = 'APPROVED';
+  approved.sourceReferences.find(reference => reference.immutableId === approved.independentReviewReceiptId)
+    .summary = approved.independentReviewSummary;
   assert.equal(schemaValid(cycleSchema, approved), true);
   assertReceiptInvariants(approved);
 });
@@ -529,6 +675,12 @@ test('offline proof requires a matching immutable reference and an actual cycle-
   assert.equal(schemaValid(cycleSchema, incompleteInterval), true);
   assert.match(receiptInvariantErrors(incompleteInterval).join('\n'), /complete cycle/);
 
+  const startsAfterMerge = validCycle();
+  startsAfterMerge.startedAt = 700;
+  startsAfterMerge.laptopOfflineInterval.offlineStartedAt = 700;
+  assert.equal(schemaValid(cycleSchema, startsAfterMerge), true);
+  assert.match(receiptInvariantErrors(startsAfterMerge).join('\n'), /complete cycle/);
+
   const endedAfterMergeOnly = validCycle();
   endedAfterMergeOnly.laptopOfflineInterval.offlineEndedAt =
     endedAfterMergeOnly.mainHealthVerifiedAt - 1;
@@ -546,38 +698,7 @@ test('offline proof requires a matching immutable reference and an actual cycle-
 });
 
 test('every initial admission and re-entry requires preceding clear review and successful checks', () => {
-  const reentry = validCycle();
-  reentry.independentReviewHistory.push({
-    ...reentry.independentReviewHistory.at(-1),
-    sequence: 4,
-    reviewId: 502,
-    occurredAt: 325,
-    summary: 'Fresh clear review for re-entry'
-  });
-  reentry.independentReviewId = 502;
-  reentry.independentReviewReceiptId = 'review-receipt-502';
-  reentry.independentReviewSummary = 'Fresh clear review for re-entry';
-  reentry.requiredCheckReceiptIds = ['checks-receipt-2'];
-  reentry.queueAdmissions.push({
-    ...reentry.queueAdmissions[0],
-    admissionOrdinal: 2,
-    admissionKind: 'REENTRY',
-    mergeQueueEntryId: 'queue-entry-2',
-    admittedAt: 400,
-    independentReviewId: 502,
-    independentReviewSequence: 4,
-    reviewClearAt: 325,
-    requiredChecksSucceededAt: 350,
-    independentReviewReceiptId: 'review-receipt-502',
-    requiredCheckReceiptIds: ['checks-receipt-2'],
-    sourceReferenceReceiptId: 'queue-admission-2'
-  });
-  reentry.mergeQueueEntryId = 'queue-entry-2';
-  reentry.sourceReferences.push(
-    sourceReference('review', 'review-receipt-502', 'pulls/201/reviews/502'),
-    sourceReference('checks', 'checks-receipt-2', 'commits/' + head + '/check-runs/2'),
-    sourceReference('queue-admission', 'queue-admission-2', 'issues/201/timeline/2')
-  );
+  const reentry = validReentryCycle();
   assert.equal(schemaValid(cycleSchema, reentry), true);
   assertReceiptInvariants(reentry);
 
@@ -649,6 +770,92 @@ test('each admission recomputes effective review state at its own timestamp', ()
     /preceding clear exact-head evidence/);
 });
 
+test('summary state follows supported approvals and exact-ID dismissals', () => {
+  const dismissedClearComment = validCycle();
+  dismissedClearComment.independentReviewHistory.push({
+    sequence: 4,
+    reviewId: 501,
+    reviewerIdentity: 'copilot-pull-request-reviewer[bot]',
+    reviewerIsBot: true,
+    reviewedHeadSha: head,
+    state: 'DISMISSED',
+    occurredAt: 250,
+    summary: 'Dismissed clear comment',
+    summaryDisposition: 'not_applicable',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 1
+  });
+  dismissedClearComment.independentReviewDismissalHistory.push({
+    reviewId: 501,
+    dismissedAt: 250,
+    dismissedByIdentity: 'maintainer',
+    reason: 'Clear comment dismissed before admission'
+  });
+  assert.match(receiptInvariantErrors(dismissedClearComment).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const uncertainApproval = validCycle();
+  uncertainApproval.independentReviewHistory.push({
+    sequence: 4,
+    reviewId: 503,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: head,
+    state: 'APPROVED',
+    occurredAt: 250,
+    summary: 'Uncertain approval summary',
+    summaryDisposition: 'uncertain',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 0
+  });
+  assert.match(receiptInvariantErrors(uncertainApproval).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const clearApprovalReplacesSummary = validCycle();
+  clearApprovalReplacesSummary.independentReviewHistory.push({
+    ...clearApprovalReplacesSummary.independentReviewHistory.at(-1),
+    sequence: 4,
+    reviewId: 502,
+    state: 'COMMENTED',
+    occurredAt: 225,
+    summary: 'Temporarily actionable summary',
+    summaryDisposition: 'actionable',
+    unresolvedSummaryFindings: 1
+  }, {
+    ...clearApprovalReplacesSummary.independentReviewHistory.at(-1),
+    sequence: 5,
+    reviewId: 503,
+    state: 'APPROVED',
+    occurredAt: 250,
+    summary: 'Fresh clear approval summary',
+    summaryDisposition: 'clear'
+  });
+  clearApprovalReplacesSummary.independentReviewId = 503;
+  clearApprovalReplacesSummary.independentReviewDisposition = 'APPROVED';
+  clearApprovalReplacesSummary.independentReviewSummary = 'Fresh clear approval summary';
+  clearApprovalReplacesSummary.independentReviewReceiptId = 'review-receipt-503';
+  clearApprovalReplacesSummary.queueAdmissions[0].independentReviewId = 503;
+  clearApprovalReplacesSummary.queueAdmissions[0].independentReviewSequence = 5;
+  clearApprovalReplacesSummary.queueAdmissions[0].reviewClearAt = 250;
+  clearApprovalReplacesSummary.queueAdmissions[0].independentReviewReceiptId =
+    'review-receipt-503';
+  clearApprovalReplacesSummary.sourceReferences.push(
+    sourceReference('review', 'review-receipt-503', 'pulls/201/reviews/503', {
+      reviewId: 503,
+      reviewerIdentity: 'copilot-pull-request-reviewer[bot]',
+      reviewerIsBot: true,
+      reviewedHeadSha: head,
+      reviewState: 'APPROVED',
+      occurredAt: 250,
+      summary: 'Fresh clear approval summary',
+      summaryDisposition: 'clear',
+      unresolvedSummaryFindings: 0,
+      blockingReviewCount: 0
+    })
+  );
+  assertReceiptInvariants(clearApprovalReplacesSummary);
+});
+
 test('comments and head changes cannot clear outstanding change requests', () => {
   for (const reviewedHeadSha of [head, '5'.repeat(40)]) {
     const outstanding = validCycle();
@@ -680,6 +887,280 @@ test('comments and head changes cannot clear outstanding change requests', () =>
     assert.match(receiptInvariantErrors(outstanding).join('\n'),
       /preceding clear exact-head evidence/);
   }
+
+  const unrelatedDismissal = validCycle();
+  unrelatedDismissal.independentReviewHistory.push({
+    sequence: 4,
+    reviewId: 504,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: head,
+    state: 'CHANGES_REQUESTED',
+    occurredAt: 225,
+    summary: 'Outstanding request',
+    summaryDisposition: 'not_applicable',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 1
+  }, {
+    sequence: 5,
+    reviewId: 505,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: head,
+    state: 'DISMISSED',
+    occurredAt: 250,
+    summary: 'Different review dismissed',
+    summaryDisposition: 'not_applicable',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 0
+  });
+  unrelatedDismissal.independentReviewDismissalHistory.push({
+    reviewId: 505,
+    dismissedAt: 250,
+    dismissedByIdentity: 'owner',
+    reason: 'Different immutable review ID'
+  });
+  assert.match(receiptInvariantErrors(unrelatedDismissal).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const staleApproval = validCycle();
+  staleApproval.independentReviewHistory.push({
+    sequence: 4,
+    reviewId: 504,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: head,
+    state: 'CHANGES_REQUESTED',
+    occurredAt: 225,
+    summary: 'Outstanding request',
+    summaryDisposition: 'not_applicable',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 1
+  }, {
+    sequence: 5,
+    reviewId: 505,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: '5'.repeat(40),
+    state: 'APPROVED',
+    occurredAt: 250,
+    summary: 'Stale-head approval',
+    summaryDisposition: 'clear',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 0
+  });
+  assert.match(receiptInvariantErrors(staleApproval).join('\n'),
+    /preceding clear exact-head evidence/);
+});
+
+test('earlier admissions require clear cited summaries and final reviews resolve by effective ID', () => {
+  const unclearEarlierApproval = validReentryCycle();
+  const reentryReview = unclearEarlierApproval.independentReviewHistory.pop();
+  const initialApproval = {
+    ...reentryReview,
+    sequence: 4,
+    reviewId: 503,
+    state: 'APPROVED',
+    occurredAt: 225,
+    summary: 'Unclear initial approval',
+    summaryDisposition: 'uncertain'
+  };
+  reentryReview.sequence = 5;
+  unclearEarlierApproval.independentReviewHistory.push(initialApproval);
+  unclearEarlierApproval.independentReviewHistory.push(reentryReview);
+  unclearEarlierApproval.queueAdmissions[0].independentReviewId = 503;
+  unclearEarlierApproval.queueAdmissions[0].independentReviewSequence = 4;
+  unclearEarlierApproval.queueAdmissions[0].independentReviewReceiptId = 'review-receipt-503';
+  unclearEarlierApproval.queueAdmissions[0].reviewClearAt = 225;
+  unclearEarlierApproval.queueAdmissions[1].independentReviewSequence = 5;
+  unclearEarlierApproval.sourceReferences.push(
+    sourceReference('review', 'review-receipt-503', 'pulls/201/reviews/503', {
+      reviewId: 503,
+      reviewerIdentity: 'copilot-pull-request-reviewer[bot]',
+      reviewerIsBot: true,
+      reviewedHeadSha: head,
+      reviewState: 'APPROVED',
+      occurredAt: 225,
+      summary: 'Unclear initial approval',
+      summaryDisposition: 'uncertain',
+      unresolvedSummaryFindings: 0,
+      blockingReviewCount: 0
+    })
+  );
+  assert.match(receiptInvariantErrors(unclearEarlierApproval).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const sameIdTransition = validCycle();
+  sameIdTransition.independentReviewerIdentity = 'maintainer';
+  sameIdTransition.independentReviewerIsBot = false;
+  sameIdTransition.independentReviewDisposition = 'APPROVED';
+  sameIdTransition.independentReviewHistory = [{
+    sequence: 1,
+    reviewId: sameIdTransition.independentReviewId,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: head,
+    state: 'PENDING',
+    occurredAt: 150,
+    summary: '',
+    summaryDisposition: 'not_applicable',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 1
+  }, {
+    sequence: 2,
+    reviewId: sameIdTransition.independentReviewId,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: head,
+    state: 'APPROVED',
+    occurredAt: 200,
+    summary: sameIdTransition.independentReviewSummary,
+    summaryDisposition: 'clear',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 0
+  }];
+  sameIdTransition.independentReviewDismissalHistory = [];
+  sameIdTransition.queueAdmissions[0].independentReviewSequence = 2;
+  const reviewSource = sameIdTransition.sourceReferences.find(
+    reference => reference.immutableId === sameIdTransition.independentReviewReceiptId
+  );
+  Object.assign(reviewSource, {
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewState: 'APPROVED'
+  });
+  assertReceiptInvariants(sameIdTransition);
+});
+
+test('admission history preserves chronology, unique queue entries, and resolved evidence facts', () => {
+  const backwardsAdmission = validReentryCycle();
+  backwardsAdmission.independentReviewHistory.at(-1).occurredAt = 250;
+  backwardsAdmission.independentReviewHistory.at(-1).summary = 'Earlier clear review for re-entry';
+  backwardsAdmission.queueAdmissions[1].admittedAt = 275;
+  backwardsAdmission.queueAdmissions[1].reviewClearAt = 250;
+  backwardsAdmission.queueAdmissions[1].requiredChecksSucceededAt = 260;
+  const backwardsReview = backwardsAdmission.sourceReferences.find(
+    reference => reference.immutableId === 'review-receipt-502'
+  );
+  backwardsReview.occurredAt = 250;
+  backwardsReview.summary = 'Earlier clear review for re-entry';
+  backwardsAdmission.sourceReferences.find(
+    reference => reference.immutableId === 'checks-receipt-2'
+  ).checkRuns[0].completedAt = 260;
+  assert.equal(schemaValid(cycleSchema, backwardsAdmission), true);
+  assert.match(receiptInvariantErrors(backwardsAdmission).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const duplicateQueueEntry = validReentryCycle();
+  duplicateQueueEntry.queueAdmissions[1].mergeQueueEntryId =
+    duplicateQueueEntry.queueAdmissions[0].mergeQueueEntryId;
+  assert.match(receiptInvariantErrors(duplicateQueueEntry).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const unresolvedReview = validCycle();
+  unresolvedReview.queueAdmissions[0].independentReviewReceiptId = 'missing-review-receipt';
+  assert.match(receiptInvariantErrors(unresolvedReview).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const unresolvedChecks = validCycle();
+  unresolvedChecks.queueAdmissions[0].requiredCheckReceiptIds = ['missing-check-receipt'];
+  assert.match(receiptInvariantErrors(unresolvedChecks).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const mismatchedReview = validReentryCycle();
+  mismatchedReview.sourceReferences.find(
+    reference => reference.immutableId === 'review-receipt-502'
+  ).reviewId = 501;
+  assert.match(receiptInvariantErrors(mismatchedReview).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const mismatchedChecks = validReentryCycle();
+  const secondCheck = mismatchedChecks.sourceReferences.find(
+    reference => reference.immutableId === 'checks-receipt-2'
+  );
+  secondCheck.headSha = '6'.repeat(40);
+  assert.match(receiptInvariantErrors(mismatchedChecks).join('\n'),
+    /preceding clear exact-head evidence/);
+
+  const mismatchedCheckRun = validReentryCycle();
+  mismatchedCheckRun.sourceReferences.find(
+    reference => reference.immutableId === 'checks-receipt-2'
+  ).checkRuns[0].checkRunId = 499;
+  assert.match(receiptInvariantErrors(mismatchedCheckRun).join('\n'),
+    /preceding clear exact-head evidence/);
+});
+
+test('admissions support repair heads while final admissions reconcile to the cycle', () => {
+  const historicalHeads = validReentryCycle();
+  const oldHead = '6'.repeat(40);
+  historicalHeads.independentReviewHistory[2].reviewedHeadSha = oldHead;
+  historicalHeads.queueAdmissions[0].headSha = oldHead;
+  const firstReview = historicalHeads.sourceReferences.find(
+    reference => reference.immutableId === 'review-receipt-501'
+  );
+  firstReview.reviewedHeadSha = oldHead;
+  const firstChecks = historicalHeads.sourceReferences.find(
+    reference => reference.immutableId === 'checks-receipt-1'
+  );
+  firstChecks.headSha = oldHead;
+  firstChecks.checkRuns[0].headSha = oldHead;
+  assert.equal(schemaValid(cycleSchema, historicalHeads), true);
+  assertReceiptInvariants(historicalHeads);
+
+  const finalCheckMismatch = validReentryCycle();
+  finalCheckMismatch.requiredCheckRunIds = [401];
+  finalCheckMismatch.requiredCheckReceiptIds = ['checks-receipt-1'];
+  assert.match(receiptInvariantErrors(finalCheckMismatch).join('\n'),
+    /effective current-head review/);
+
+  const finalHeadMismatch = validReentryCycle();
+  finalHeadMismatch.queueAdmissions[1].headSha = oldHead;
+  assert.match(receiptInvariantErrors(finalHeadMismatch).join('\n'),
+    /preceding clear exact-head evidence|effective current-head review/);
+});
+
+test('final effective review state remains clear through merge', () => {
+  const changeRequestedWhileQueued = validCycle();
+  changeRequestedWhileQueued.independentReviewHistory.push({
+    sequence: 4,
+    reviewId: 504,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: head,
+    state: 'CHANGES_REQUESTED',
+    occurredAt: 400,
+    summary: 'Request arrived while queued',
+    summaryDisposition: 'not_applicable',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 1
+  });
+  assert.match(receiptInvariantErrors(changeRequestedWhileQueued).join('\n'),
+    /effective current-head review/);
+
+  const actionableWhileQueued = validCycle();
+  actionableWhileQueued.independentReviewHistory.push({
+    ...actionableWhileQueued.independentReviewHistory.at(-1),
+    sequence: 4,
+    reviewId: 505,
+    occurredAt: 400,
+    summary: 'Actionable summary arrived while queued',
+    summaryDisposition: 'actionable',
+    unresolvedSummaryFindings: 1
+  });
+  assert.match(receiptInvariantErrors(actionableWhileQueued).join('\n'),
+    /effective current-head review/);
+
+  const invalidatedAfterMerge = validCycle();
+  invalidatedAfterMerge.independentReviewHistory.push({
+    ...invalidatedAfterMerge.independentReviewHistory.at(-1),
+    sequence: 4,
+    reviewId: 506,
+    occurredAt: 550,
+    summary: 'Actionable summary after merge',
+    summaryDisposition: 'actionable',
+    unresolvedSummaryFindings: 1
+  });
+  assertReceiptInvariants(invalidatedAfterMerge);
 });
 
 test('review timestamps, dismissal history, and clear-event timestamps stay causally consistent', () => {
