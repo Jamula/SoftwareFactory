@@ -91,6 +91,11 @@ const hostedOutcomeKeys = [
   'liveDispatchOccurred', 'liveMergeOccurred', 'credentialsProvisioned',
   'telemetryExportOccurred', 'paidUsageMicros'
 ];
+const recoveryRunKeys = [
+  'workflowRunId', 'runAttempt', 'repositoryId', 'repository', 'workerId', 'workId',
+  'idempotencyKey', 'leaseGeneration', 'leaseAcquiredAtMs', 'leaseExpiresAtMs',
+  'transition', 'transitionAtMs', 'stopRequested', 'casUpdate', 'forceUpdate'
+];
 
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const time = value => Number.isSafeInteger(value) && value >= 0;
@@ -602,6 +607,116 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
     ownerDecisionRequests: Object.freeze([
       decisionRequest('OWNER_LIVE_ACTIVATION_REQUIRED', input.repositoryId, 0, input.headSha,
         'Independent GitHub attestation and separate owner approval remain required before live activation')
+    ])
+  });
+}
+
+export function createChiefOfStaffRecoveryReceipt(input) {
+  const fail = reason => Object.freeze({
+    shadow: true,
+    accepted: false,
+    syntheticReceiptValidated: false,
+    reason,
+    liveDispatch: false,
+    liveMerge: false,
+    credentialsProvisioned: false,
+    externalCallsMade: false,
+    hostedPersistenceVerified: false,
+    independentGitHubAttestationRequired: true,
+    hostedBlockers: CHIEF_OF_STAFF_HOSTED_BLOCKERS,
+    ownerDecisionRequests: Object.freeze([])
+  });
+
+  if (!shape(input, [
+    'schemaVersion', 'repositoryId', 'repository', 'hostedResumeEvidence', 'runRecords'
+  ]) ||
+      input.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION ||
+      !positive(input.repositoryId) || !repoName(input.repository) ||
+      !dense(input.runRecords, 2) || input.runRecords.length !== 2)
+    return fail('INVALID_RECOVERY_RECEIPT_INPUT');
+
+  const hosted = verifyChiefOfStaffHostedResumeEvidence(input.hostedResumeEvidence);
+  if (!hosted.accepted) return fail(hosted.reason);
+  if (hosted.repositoryId !== input.repositoryId || hosted.repository !== input.repository)
+    return fail('REPOSITORY_MISMATCH');
+
+  const [stopped, restarted] = input.runRecords;
+  for (const run of input.runRecords) {
+    if (!shape(run, recoveryRunKeys) || !positive(run.workflowRunId) ||
+        !positive(run.runAttempt) || !positive(run.repositoryId) ||
+        !repoName(run.repository) || !token(run.workerId) || !token(run.workId, 160) ||
+        !token(run.idempotencyKey, 160) || !positive(run.leaseGeneration) ||
+        !time(run.leaseAcquiredAtMs) || !time(run.leaseExpiresAtMs) ||
+        !['stopped', 'restarted'].includes(run.transition) || !time(run.transitionAtMs) ||
+        typeof run.stopRequested !== 'boolean' || typeof run.casUpdate !== 'boolean' ||
+        typeof run.forceUpdate !== 'boolean')
+      return fail('INVALID_RECOVERY_RUN');
+    if (run.repositoryId !== input.repositoryId || run.repository !== input.repository)
+      return fail('REPOSITORY_MISMATCH');
+    if (run.forceUpdate) return fail('FORCE_UPDATE_FORBIDDEN');
+    if (!run.casUpdate) return fail('RECOVERY_CAS_UNVERIFIED');
+  }
+
+  const proof = input.hostedResumeEvidence;
+  if (stopped.workflowRunId !== proof.writeRun.workflowRunId ||
+      stopped.runAttempt !== proof.writeRun.runAttempt ||
+      restarted.workflowRunId !== proof.resumeRun.workflowRunId ||
+      restarted.runAttempt !== proof.resumeRun.runAttempt)
+    return fail('RECOVERY_RUN_IDENTITY_MISMATCH');
+  if (stopped.transition !== 'stopped' || restarted.transition !== 'restarted' ||
+      stopped.stopRequested !== true || restarted.stopRequested !== false)
+    return fail('STOP_RESTART_TRANSITION_INVALID');
+  if (stopped.workId !== restarted.workId || stopped.idempotencyKey !== restarted.idempotencyKey)
+    return fail('IDEMPOTENCY_CONFLICT');
+  if (stopped.workerId === restarted.workerId)
+    return fail('DUPLICATE_WORKER');
+  if (stopped.leaseGeneration !== hosted.generation)
+    return fail('HOSTED_GENERATION_MISMATCH');
+  if (restarted.leaseGeneration !== stopped.leaseGeneration + 1)
+    return fail('STALE_LEASE_GENERATION');
+  if (stopped.leaseAcquiredAtMs < proof.writeRun.startedAtMs ||
+      stopped.transitionAtMs < stopped.leaseAcquiredAtMs ||
+      stopped.transitionAtMs >= stopped.leaseExpiresAtMs ||
+      stopped.transitionAtMs > proof.writeRun.completedAtMs ||
+      stopped.leaseExpiresAtMs <= stopped.leaseAcquiredAtMs ||
+      restarted.leaseAcquiredAtMs < proof.resumeRun.startedAtMs ||
+      restarted.transitionAtMs < restarted.leaseAcquiredAtMs ||
+      restarted.transitionAtMs < proof.resumeRun.fetchedAtMs ||
+      restarted.transitionAtMs > proof.resumeRun.completedAtMs ||
+      restarted.leaseExpiresAtMs <= restarted.leaseAcquiredAtMs)
+    return fail('STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  if (stopped.leaseExpiresAtMs > restarted.leaseAcquiredAtMs)
+    return fail('RECOVERY_LEASE_STILL_ACTIVE');
+  if (restarted.leaseExpiresAtMs <= proof.nowMs)
+    return fail('STALE_RECOVERY_LEASE');
+
+  return Object.freeze({
+    shadow: true,
+    accepted: false,
+    syntheticReceiptValidated: true,
+    reason: 'SYNTHETIC_RECOVERY_RECEIPT_VALID',
+    liveDispatch: false,
+    liveMerge: false,
+    credentialsProvisioned: false,
+    externalCallsMade: false,
+    hostedResumeEvidenceValidated: true,
+    hostedPersistenceVerified: false,
+    independentGitHubAttestationRequired: true,
+    evidenceAuthority: 'caller-supplied-synthetic-recovery-metadata',
+    repositoryId: input.repositoryId,
+    repository: input.repository,
+    ref: proof.store.ref,
+    recordObjectId: proof.record.objectId,
+    workId: stopped.workId,
+    idempotencyKey: stopped.idempotencyKey,
+    stoppedWorkerId: stopped.workerId,
+    recoveredWorkerId: restarted.workerId,
+    fencedLeaseGeneration: stopped.leaseGeneration,
+    recoveredLeaseGeneration: restarted.leaseGeneration,
+    hostedBlockers: CHIEF_OF_STAFF_HOSTED_BLOCKERS,
+    ownerDecisionRequests: Object.freeze([
+      decisionRequest('OWNER_LIVE_ACTIVATION_REQUIRED', input.repositoryId, 0, proof.headSha,
+        'Synthetic recovery evidence cannot authorize or attest live hosted activation')
     ])
   });
 }
