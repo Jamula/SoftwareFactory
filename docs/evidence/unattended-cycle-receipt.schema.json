@@ -1,0 +1,1197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jamula.github.io/SoftwareFactory/docs/evidence/unattended-cycle-receipt.schema.json",
+  "title": "M01.19 unattended-cycle receipt cohort",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schemaVersion",
+    "contractId",
+    "repository",
+    "repositoryId",
+    "issueNumber",
+    "status",
+    "accepted",
+    "requiredCycles",
+    "cycles",
+    "syntheticCyclesCounted",
+    "partialCyclesCounted",
+    "scope",
+    "contractSources"
+  ],
+  "$defs": {
+    "commitSha": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "positiveInteger": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "receiptId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "repoRelativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^[A-Za-z0-9._/-]+$",
+      "not": {
+        "pattern": "(^/|//|/$|(^|/)\\.{1,2}(/|$))"
+      }
+    },
+    "coverageReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "component",
+        "head",
+        "lines",
+        "lineTotal",
+        "branches",
+        "branchTotal",
+        "lineCoveragePercent",
+        "branchCoveragePercent",
+        "lineThresholdPercent",
+        "branchThresholdPercent"
+      ],
+      "properties": {
+        "component": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "head": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lineTotal": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "branches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "branchTotal": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lineCoveragePercent": {
+          "type": "number",
+          "minimum": 98,
+          "maximum": 100
+        },
+        "branchCoveragePercent": {
+          "type": "number",
+          "minimum": 95,
+          "maximum": 100
+        },
+        "lineThresholdPercent": {
+          "const": 98
+        },
+        "branchThresholdPercent": {
+          "const": 95
+        }
+      }
+    },
+    "sourceReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "immutableUrl",
+        "immutableId",
+        "sha256"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "immutableUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://(?:github\\.com/Jamula/SoftwareFactory/|api\\.github\\.com/repos/Jamula/SoftwareFactory/|api\\.github\\.com/repositories/1471342715/)"
+        },
+        "immutableId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "issueAdmissionProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issueNumber",
+        "accepted",
+        "receiptId"
+      ],
+      "properties": {
+        "issueNumber": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "accepted": {
+          "const": true
+        },
+        "receiptId": {
+          "$ref": "#/$defs/receiptId"
+        }
+      }
+    },
+    "restartOrStopEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exercised",
+        "operationType",
+        "outcome",
+        "operationId",
+        "receiptId",
+        "duplicateWorkerCount"
+      ],
+      "properties": {
+        "exercised": {
+          "type": "boolean"
+        },
+        "operationType": {
+          "enum": [
+            "RESTART",
+            "STOP",
+            "NOT_EXERCISED"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "RESUMED",
+            "STOPPED",
+            "DETERMINISTIC_HALT",
+            "NOT_EXERCISED"
+          ]
+        },
+        "operationId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/receiptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receiptId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/receiptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duplicateWorkerCount": {
+          "const": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "exercised": {
+                "const": true
+              }
+            },
+            "required": [
+              "exercised"
+            ]
+          },
+          "then": {
+            "properties": {
+              "operationType": {
+                "enum": [
+                  "RESTART",
+                  "STOP"
+                ]
+              },
+              "outcome": {
+                "enum": [
+                  "RESUMED",
+                  "STOPPED",
+                  "DETERMINISTIC_HALT"
+                ]
+              },
+              "operationId": {
+                "$ref": "#/$defs/receiptId"
+              },
+              "receiptId": {
+                "$ref": "#/$defs/receiptId"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "operationType": {
+                "const": "NOT_EXERCISED"
+              },
+              "outcome": {
+                "const": "NOT_EXERCISED"
+              },
+              "operationId": {
+                "type": "null"
+              },
+              "receiptId": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "cohortAdmissionAttestation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "receiptId",
+        "attestedAt",
+        "issue204",
+        "issue214",
+        "issue279",
+        "issue295",
+        "mainAndRulesetHealth",
+        "killSwitchAndRollback",
+        "candidates",
+        "ownerGo",
+        "repositoryCapacity",
+        "payerAndInstallation",
+        "zeroOverageHardStops"
+      ],
+      "properties": {
+        "receiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "attestedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "issue204": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/issueAdmissionProof"
+            },
+            {
+              "properties": {
+                "issueNumber": {
+                  "const": 204
+                }
+              }
+            }
+          ]
+        },
+        "issue214": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/issueAdmissionProof"
+            },
+            {
+              "properties": {
+                "issueNumber": {
+                  "const": 214
+                }
+              }
+            }
+          ]
+        },
+        "issue279": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/issueAdmissionProof"
+            },
+            {
+              "properties": {
+                "issueNumber": {
+                  "const": 279
+                }
+              }
+            }
+          ]
+        },
+        "issue295": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/issueAdmissionProof"
+            },
+            {
+              "properties": {
+                "issueNumber": {
+                  "const": 295
+                }
+              }
+            }
+          ]
+        },
+        "mainAndRulesetHealth": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "healthy",
+            "mainSha",
+            "rulesetId",
+            "receiptId"
+          ],
+          "properties": {
+            "healthy": {
+              "const": true
+            },
+            "mainSha": {
+              "$ref": "#/$defs/commitSha"
+            },
+            "rulesetId": {
+              "const": 28054442
+            },
+            "receiptId": {
+              "$ref": "#/$defs/receiptId"
+            }
+          }
+        },
+        "killSwitchAndRollback": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "killSwitchReady",
+            "rollbackReady",
+            "killSwitchReceiptId",
+            "rollbackReceiptId"
+          ],
+          "properties": {
+            "killSwitchReady": {
+              "const": true
+            },
+            "rollbackReady": {
+              "const": true
+            },
+            "killSwitchReceiptId": {
+              "$ref": "#/$defs/receiptId"
+            },
+            "rollbackReceiptId": {
+              "$ref": "#/$defs/receiptId"
+            }
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "issueNumber",
+              "name",
+              "disjoint",
+              "laneReceiptId"
+            ],
+            "properties": {
+              "issueNumber": {
+                "$ref": "#/$defs/positiveInteger"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300,
+                "pattern": "\\S"
+              },
+              "disjoint": {
+                "const": true
+              },
+              "laneReceiptId": {
+                "$ref": "#/$defs/receiptId"
+              }
+            }
+          }
+        },
+        "ownerGo": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decision",
+            "ownerIdentity",
+            "receiptId"
+          ],
+          "properties": {
+            "decision": {
+              "const": "GO"
+            },
+            "ownerIdentity": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\s]+$"
+            },
+            "receiptId": {
+              "$ref": "#/$defs/receiptId"
+            }
+          }
+        },
+        "repositoryCapacity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repository",
+            "repositoryId",
+            "cloudAgentIncludedCapacity",
+            "sandboxIncludedCapacity",
+            "receiptId"
+          ],
+          "properties": {
+            "repository": {
+              "const": "Jamula/SoftwareFactory"
+            },
+            "repositoryId": {
+              "const": 1471342715
+            },
+            "cloudAgentIncludedCapacity": {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            "sandboxIncludedCapacity": {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            "receiptId": {
+              "$ref": "#/$defs/receiptId"
+            }
+          }
+        },
+        "payerAndInstallation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "payerIdentity",
+            "payerAccountId",
+            "installationId",
+            "installationIdentity",
+            "receiptId"
+          ],
+          "properties": {
+            "payerIdentity": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "pattern": "\\S"
+            },
+            "payerAccountId": {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            "installationId": {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            "installationIdentity": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "pattern": "\\S"
+            },
+            "receiptId": {
+              "$ref": "#/$defs/receiptId"
+            }
+          }
+        },
+        "zeroOverageHardStops": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "maximumIncrementalBilledUsdCents",
+            "maximumOverageUsdCents",
+            "receiptId"
+          ],
+          "properties": {
+            "enabled": {
+              "const": true
+            },
+            "maximumIncrementalBilledUsdCents": {
+              "const": 0
+            },
+            "maximumOverageUsdCents": {
+              "const": 0
+            },
+            "receiptId": {
+              "$ref": "#/$defs/receiptId"
+            }
+          }
+        }
+      }
+    },
+    "cycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cycleOrdinal",
+        "receiptId",
+        "status",
+        "accepted",
+        "source",
+        "agentLogin",
+        "repository",
+        "repositoryId",
+        "issueNumber",
+        "pullRequestNumber",
+        "headSha",
+        "reviewedHeadSha",
+        "issue",
+        "pr",
+        "head",
+        "reviewedHead",
+        "cloudAgentRunId",
+        "cloudAgentJobId",
+        "requiredCheckRunIds",
+        "requiredCheckReceiptIds",
+        "independentReviewId",
+        "independentReviewerIdentity",
+        "independentReviewDisposition",
+        "independentReviewSummary",
+        "independentReviewReceiptId",
+        "reviewIndependent",
+        "checksPassed",
+        "securityClear",
+        "threadsResolved",
+        "changedFiles",
+        "changedFilesReceiptId",
+        "coverageReports",
+        "expectedComponents",
+        "expectedComponentsReceiptId",
+        "coverageReceiptId",
+        "squashQueueMerged",
+        "mergeQueueEntryId",
+        "mergeGroupSha",
+        "mergeCommitSha",
+        "mainVerified",
+        "verifiedMainSha",
+        "verifiedMainHealthReceipt",
+        "claimReceiptId",
+        "recoveryReceiptId",
+        "restartOrStop",
+        "ownerGoReceiptId",
+        "capacityReceiptId",
+        "costVerified",
+        "billingReceiptId",
+        "zeroOverageHardStopReceiptId",
+        "acceptanceVerified",
+        "humanInterventions",
+        "incrementalBilledUsdCents",
+        "unauthorizedWrites",
+        "duplicateDispatches",
+        "gateBypasses",
+        "productionDeploys",
+        "sourceReferences",
+        "receiptSha256",
+        "predecessorReceiptSha256",
+        "startedAt",
+        "mergedAt",
+        "reviewFix",
+        "parallelCandidate"
+      ],
+      "properties": {
+        "cycleOrdinal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "receiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "status": {
+          "const": "COMPLETE"
+        },
+        "accepted": {
+          "const": true
+        },
+        "source": {
+          "const": "github-hosted"
+        },
+        "agentLogin": {
+          "const": "copilot-swe-agent[bot]"
+        },
+        "repository": {
+          "const": "Jamula/SoftwareFactory"
+        },
+        "repositoryId": {
+          "const": 1471342715
+        },
+        "issueNumber": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            {
+              "not": {
+                "const": 259
+              }
+            }
+          ]
+        },
+        "pullRequestNumber": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "headSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "reviewedHeadSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "issue": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "pr": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "head": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "reviewedHead": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "cloudAgentRunId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "cloudAgentJobId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "requiredCheckRunIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/positiveInteger"
+          }
+        },
+        "requiredCheckReceiptIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/receiptId"
+          }
+        },
+        "independentReviewId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "independentReviewerIdentity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\s]+$"
+        },
+        "independentReviewDisposition": {
+          "const": "APPROVED"
+        },
+        "independentReviewSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000,
+          "pattern": "\\S"
+        },
+        "independentReviewReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "reviewIndependent": {
+          "const": true
+        },
+        "checksPassed": {
+          "const": true
+        },
+        "securityClear": {
+          "const": true
+        },
+        "threadsResolved": {
+          "const": true
+        },
+        "changedFiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/repoRelativePath"
+          }
+        },
+        "changedFilesReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "coverageReports": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 250,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/coverageReport"
+          }
+        },
+        "expectedComponents": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 250,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          }
+        },
+        "expectedComponentsReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "coverageReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "squashQueueMerged": {
+          "const": true
+        },
+        "mergeQueueEntryId": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "mergeGroupSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "mergeCommitSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "mainVerified": {
+          "const": true
+        },
+        "verifiedMainSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "verifiedMainHealthReceipt": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "claimReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "recoveryReceiptId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/receiptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restartOrStop": {
+          "$ref": "#/$defs/restartOrStopEvidence"
+        },
+        "ownerGoReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "capacityReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "costVerified": {
+          "const": true
+        },
+        "billingReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "zeroOverageHardStopReceiptId": {
+          "$ref": "#/$defs/receiptId"
+        },
+        "acceptanceVerified": {
+          "const": true
+        },
+        "humanInterventions": {
+          "const": 0
+        },
+        "incrementalBilledUsdCents": {
+          "const": 0
+        },
+        "unauthorizedWrites": {
+          "const": 0
+        },
+        "duplicateDispatches": {
+          "const": 0
+        },
+        "gateBypasses": {
+          "const": 0
+        },
+        "productionDeploys": {
+          "const": 0
+        },
+        "sourceReferences": {
+          "type": "array",
+          "minItems": 8,
+          "maxItems": 250,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/sourceReference"
+          }
+        },
+        "receiptSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "predecessorReceiptSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "startedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mergedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reviewFix": {
+          "type": "boolean"
+        },
+        "parallelCandidate": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "restartOrStop": {
+                "properties": {
+                  "exercised": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "exercised"
+                ]
+              }
+            },
+            "required": [
+              "restartOrStop"
+            ]
+          },
+          "then": {
+            "properties": {
+              "recoveryReceiptId": {
+                "$ref": "#/$defs/receiptId"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "recoveryReceiptId": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "properties": {
+    "$schema": {
+      "const": "./unattended-cycle-receipt.schema.json"
+    },
+    "schemaVersion": {
+      "const": "1.0.0"
+    },
+    "contractId": {
+      "const": "m01-19-unattended-cycle-receipts"
+    },
+    "repository": {
+      "const": "Jamula/SoftwareFactory"
+    },
+    "repositoryId": {
+      "const": 1471342715
+    },
+    "issueNumber": {
+      "const": 259
+    },
+    "status": {
+      "enum": [
+        "BLOCKED",
+        "PARTIAL",
+        "COMPLETE"
+      ]
+    },
+    "accepted": {
+      "type": "boolean"
+    },
+    "requiredCycles": {
+      "const": 3
+    },
+    "cycles": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 3,
+      "uniqueItems": true,
+      "prefixItems": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/cycle"
+            },
+            {
+              "properties": {
+                "cycleOrdinal": {
+                  "const": 1
+                },
+                "predecessorReceiptSha256": {
+                  "const": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+              },
+              "required": [
+                "cycleOrdinal"
+              ]
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/cycle"
+            },
+            {
+              "properties": {
+                "cycleOrdinal": {
+                  "const": 2
+                },
+                "predecessorReceiptSha256": {
+                  "not": {
+                    "const": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                }
+              },
+              "required": [
+                "cycleOrdinal"
+              ]
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/cycle"
+            },
+            {
+              "properties": {
+                "cycleOrdinal": {
+                  "const": 3
+                },
+                "predecessorReceiptSha256": {
+                  "not": {
+                    "const": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                }
+              },
+              "required": [
+                "cycleOrdinal"
+              ]
+            }
+          ]
+        }
+      ],
+      "items": false
+    },
+    "syntheticCyclesCounted": {
+      "const": 0
+    },
+    "partialCyclesCounted": {
+      "const": 0
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidenceOnly",
+        "authorizesDispatch",
+        "authorizesLiveActivation",
+        "overwritesPriorReceipts"
+      ],
+      "properties": {
+        "evidenceOnly": {
+          "const": true
+        },
+        "authorizesDispatch": {
+          "const": false
+        },
+        "authorizesLiveActivation": {
+          "const": false
+        },
+        "overwritesPriorReceipts": {
+          "const": false
+        }
+      }
+    },
+    "contractSources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "readinessReceipt",
+        "evaluator"
+      ],
+      "properties": {
+        "readinessReceipt": {
+          "const": "docs/evidence/m01-19-unattended-cycle-readiness.json"
+        },
+        "evaluator": {
+          "const": "tools/engineering-factory/pilot-readiness.mjs"
+        }
+      }
+    },
+    "cohortAdmissionAttestation": {
+      "$ref": "#/$defs/cohortAdmissionAttestation"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "BLOCKED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "accepted": {
+            "const": false
+          },
+          "cycles": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "PARTIAL",
+              "COMPLETE"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "cohortAdmissionAttestation"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "PARTIAL"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "accepted": {
+            "const": false
+          },
+          "cycles": {
+            "minItems": 1,
+            "maxItems": 2
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "COMPLETE"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "accepted": {
+            "const": true
+          },
+          "cycles": {
+            "minItems": 3,
+            "maxItems": 3,
+            "contains": {
+              "properties": {
+                "parallelCandidate": {
+                  "const": true
+                }
+              },
+              "required": [
+                "parallelCandidate"
+              ]
+            },
+            "minContains": 2,
+            "allOf": [
+              {
+                "contains": {
+                  "properties": {
+                    "reviewFix": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "reviewFix"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "restartOrStop": {
+                      "properties": {
+                        "exercised": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "exercised"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "restartOrStop"
+                  ]
+                },
+                "minContains": 1
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
