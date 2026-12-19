@@ -1,0 +1,24 @@
+{
+  "$schema": "./unattended-cycle-receipt.schema.json",
+  "schemaVersion": "1.0.0",
+  "contractId": "m01-19-unattended-cycle-receipts",
+  "repository": "Jamula/SoftwareFactory",
+  "repositoryId": 1471342715,
+  "issueNumber": 259,
+  "status": "BLOCKED",
+  "accepted": false,
+  "requiredCycles": 3,
+  "cycles": [],
+  "syntheticCyclesCounted": 0,
+  "partialCyclesCounted": 0,
+  "scope": {
+    "evidenceOnly": true,
+    "authorizesDispatch": false,
+    "authorizesLiveActivation": false,
+    "overwritesPriorReceipts": false
+  },
+  "contractSources": {
+    "readinessReceipt": "docs/evidence/m01-19-unattended-cycle-readiness.json",
+    "evaluator": "tools/engineering-factory/pilot-readiness.mjs"
+  }
+}
