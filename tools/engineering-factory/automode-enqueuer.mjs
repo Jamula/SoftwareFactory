@@ -15,7 +15,7 @@ import {
 } from './anti-rogue-audit.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
-import {protectedPathOwnerApproval} from './review-history.mjs';
+import {hasConsistentReviewSequence, protectedPathOwnerApproval} from './review-history.mjs';
 
 export const SOFTWARE_FACTORY_REPO = SOFTWARE_FACTORY_REPOSITORY;
 export const SOFTWARE_FACTORY_REPO_ID = SOFTWARE_FACTORY_REPOSITORY_ID;
@@ -284,6 +284,9 @@ function evaluateSinglePr(pr, branchUpdateSupported, effectivePolicy, requiredCh
   if (pr.mergeable !== 'MERGEABLE' || pr.mergeStateStatus === 'UNKNOWN') return {kind: 'SKIP', reason: 'MERGE_STATE_UNKNOWN'};
   if (!pr.changedFilesComplete || pr.files.length === 0 || !pr.files.every(isSafePath)) {
     return {kind: 'SKIP', reason: 'CHANGED_FILES_INCOMPLETE'};
+  }
+  if (!hasConsistentReviewSequence(pr.reviews)) {
+    return {kind: 'SKIP', reason: 'REVIEWS_INCOMPLETE'};
   }
 
   const authorIsBot = pr.authorIsBot || BOT_LOGIN_RE.test(pr.authorLogin);

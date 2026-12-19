@@ -4,7 +4,7 @@ import {types} from 'node:util';
 import {validPolicy} from './core.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
-import {protectedPathOwnerApproval} from './review-history.mjs';
+import {hasConsistentReviewSequence, protectedPathOwnerApproval} from './review-history.mjs';
 
 export const SOFTWARE_FACTORY_REPOSITORY = 'Jamula/SoftwareFactory';
 export const SOFTWARE_FACTORY_REPOSITORY_ID = 1471342715;
@@ -805,6 +805,7 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
   }
   if (!pr.reviewThreadsComplete || pr.unresolvedThreadCount > 0) return 'UNRESOLVED_REVIEW_THREADS';
   if (!pr.reviewsComplete) return 'REVIEWS_INCOMPLETE';
+  if (!hasConsistentReviewSequence(pr.reviews)) return 'REVIEWS_INCOMPLETE';
   if (pr.checkRuns.some(c => COPILOT_REVIEW_CHECK_SET.has(c.name.toLowerCase()) && c.status.toLowerCase() !== 'completed')) {
     return 'COPILOT_REVIEW_IN_PROGRESS';
   }

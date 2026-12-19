@@ -1108,6 +1108,24 @@ test('protected workflow A to B requires a fresh exact-head owner approval in an
   assert.equal(freshOwnerOnB.reviewEvidence[0].reviewBindings[1].owner, 'cyrusjamula');
 });
 
+test('rejects mixed, duplicate, and decreasing review sequences before any PR decision', () => {
+  const base = makeEligiblePr();
+  const clear = base.reviews[0];
+  const invalidHistories = [
+    [{...clear, id: 7201, sequence: 1},
+      {...clear, id: 7202, state: 'APPROVED', reviewerLogin: 'reviewer-two'}],
+    [{...clear, id: 7203, sequence: 1},
+      {...clear, id: 7204, sequence: 1, state: 'APPROVED', reviewerLogin: 'reviewer-two'}],
+    [{...clear, id: 7205, sequence: 2, state: 'CHANGES_REQUESTED'},
+      {...clear, id: 7206, sequence: 1, state: 'APPROVED', reviewerLogin: 'reviewer-two'}]
+  ];
+  for (const reviews of invalidHistories) {
+    const result = evaluateAutomodePullRequests(makeInput([makeEligiblePr({reviews})]));
+    assert.equal(result.enqueue.length, 0);
+    assert.equal(result.decisions[0].reason, 'REVIEWS_INCOMPLETE');
+  }
+});
+
 test('enforces exact-head required Actions checks, CodeQL checks, appId trust, and rollup status', () => {
   assert.equal(
     evaluateAutomodePullRequests(makeInput([makeEligiblePr({checkRunsComplete: false})])).decisions[0].reason,

@@ -2063,6 +2063,8 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
   assert.match(automodeWf, /schemaVersion: '1\.1\.0'/);
   assert.match(automodeWf, /reviewEvidence: verdict\.reviewEvidence/);
   assert.match(automodeWf, /INVALID_AUTOMODE_REVIEW_RECEIPT/);
+  assert.match(automodeWf, /item\.headSha === null/);
+  assert.match(automodeWf, /decision\?\.reason === 'INVALID_PR_IDENTITY'/);
   assert.match(automodeWf, /binding\.reviewedHeadSha/);
   assert.match(automodeWf, /item\.protectedPaths/);
   assert.match(automodeWf, /JOB_WORKFLOW_REF: \$\{\{ job\.workflow_ref \}\}/);
@@ -2459,6 +2461,14 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
     });
     assert.equal(res.decisions[0].reason, expectedReason, expectedReason);
   }
+  const invalidIdentityReceipt = evaluateShadowPullRequestsForPolicy({
+    policy: sfPolicy,
+    mainHealth: makeMainHealth(),
+    pullRequests: [makePr({headRefOid: 'bad', files: ['.github/workflows/ci.yml']})],
+    coverageByPr: makeCov()
+  });
+  assert.equal(invalidIdentityReceipt.decisions[0].reason, 'INVALID_PR_IDENTITY');
+  assert.equal(invalidIdentityReceipt.reviewEvidence[0].headSha, null);
 
   // Protected rename passes when the listed path owner ('cyrusjamula') approves exact head
   const ownerApprovedRename = evaluateShadowPullRequestsForPolicy({
@@ -2566,6 +2576,25 @@ test('rejects nested accessors/proxies in core envelopes and enforces reviewers,
     coverageByPr: makeCov()
   });
   assert.equal(duplicateReview.reason, 'DUPLICATE_REVIEW_EVIDENCE');
+
+  const baseReview = makePr().reviews[0];
+  for (const reviews of [
+    [{...baseReview, id: 301, sequence: 1},
+      {...baseReview, id: 302, reviewerLogin: 'reviewer-two'}],
+    [{...baseReview, id: 303, sequence: 1},
+      {...baseReview, id: 304, sequence: 1, reviewerLogin: 'reviewer-two'}],
+    [{...baseReview, id: 305, sequence: 2, state: 'CHANGES_REQUESTED'},
+      {...baseReview, id: 306, sequence: 1, state: 'APPROVED', reviewerLogin: 'reviewer-two'}]
+  ]) {
+    const invalidSequence = evaluateShadowPullRequestsForPolicy({
+      policy: sfPolicy,
+      mainHealth: makeMainHealth(),
+      pullRequests: [makePr({reviews})],
+      coverageByPr: makeCov()
+    });
+    assert.equal(invalidSequence.shadowEligibleCount, 0);
+    assert.equal(invalidSequence.decisions[0].reason, 'REVIEWS_INCOMPLETE');
+  }
 
   // Missing coverage evidence vs below-threshold coverage vs branchless justification
   const noCov = evaluateShadowPullRequestsForPolicy({

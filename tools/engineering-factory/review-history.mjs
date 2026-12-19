@@ -24,6 +24,24 @@ const actorKey = (reviewer, isBot = false) => {
   return `${isBot || knownBot(reviewer) ? 'bot' : 'user'}:${lower}`;
 };
 
+export function hasConsistentReviewSequence(reviews) {
+  if (!dense(reviews)) return false;
+  let sequenceMode = null;
+  let lastSequence = 0;
+  for (const review of reviews) {
+    if (!plainReviewEvidence(review)) return false;
+    const sequenceDescriptor = Object.getOwnPropertyDescriptor(review, 'sequence');
+    const hasSequence = sequenceDescriptor !== undefined;
+    if ((hasSequence && !Object.hasOwn(sequenceDescriptor, 'value')) ||
+        (sequenceMode !== null && sequenceMode !== hasSequence) ||
+        (hasSequence && (!Number.isSafeInteger(sequenceDescriptor.value) ||
+          sequenceDescriptor.value <= lastSequence))) return false;
+    sequenceMode = hasSequence;
+    if (hasSequence) lastSequence = sequenceDescriptor.value;
+  }
+  return true;
+}
+
 /**
  * Verify that every protected path has exact-head, independent human approval
  * from its configured owner. The returned receipt contains only sanitized
@@ -55,20 +73,18 @@ export function protectedPathOwnerApproval(input) {
   const latest = new Map();
   const exactComments = [];
   const reviewIds = new Set();
-  let sequenceMode = null;
-  let lastSequence = 0;
+  const reviewerClassifications = new Map();
+  if (!hasConsistentReviewSequence(reviews)) {
+    return closed('AMBIGUOUS_REVIEW_HISTORY', {head, protectedPaths});
+  }
   for (const review of reviews) {
     if (!plainReviewEvidence(review)) return closed('AMBIGUOUS_REVIEW_HISTORY', {head, protectedPaths});
     const reviewId = review.id;
     const reviewerLogin = review.reviewerLogin ?? review.reviewer;
-    const reviewerIsBot = review.reviewerIsBot ?? false;
+    const reviewerIsBot = review.reviewerIsBot;
     const commitOid = review.commitOid !== undefined ? review.commitOid : review.head;
-    const sequence = review.sequence;
-    const hasSequence = sequence !== undefined;
     if (
         !Number.isSafeInteger(reviewId) || reviewId <= 0 || reviewIds.has(reviewId) ||
-        (sequenceMode !== null && sequenceMode !== hasSequence) ||
-        (hasSequence && (!Number.isSafeInteger(sequence) || sequence <= lastSequence)) ||
         typeof reviewerLogin !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,79}$/.test(reviewerLogin) ||
         typeof reviewerIsBot !== 'boolean' ||
         !['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED', 'PENDING'].includes(review.state) ||
@@ -76,8 +92,12 @@ export function protectedPathOwnerApproval(input) {
       return closed('AMBIGUOUS_REVIEW_HISTORY', {head, protectedPaths});
     }
     reviewIds.add(reviewId);
-    sequenceMode = hasSequence;
-    if (hasSequence) lastSequence = sequence;
+    const reviewerKey = reviewerLogin.toLowerCase();
+    const previousClassification = reviewerClassifications.get(reviewerKey);
+    if (previousClassification !== undefined && previousClassification !== reviewerIsBot) {
+      return closed('AMBIGUOUS_REVIEW_HISTORY', {head, protectedPaths});
+    }
+    reviewerClassifications.set(reviewerKey, reviewerIsBot);
     if (review.state === 'COMMENTED') {
       if (commitOid === head) exactComments.push({id: reviewId, reviewerLogin, reviewerIsBot, state: review.state, commitOid});
       continue;
@@ -106,6 +126,7 @@ export function protectedPathOwnerApproval(input) {
     !binding.reviewerIsBot &&
     binding.allowlisted);
   const requiredOwners = [];
+  let allOwnersApproved = true;
   for (const path of protectedPaths) {
     const matches = owners === null
       ? []
@@ -118,21 +139,19 @@ export function protectedPathOwnerApproval(input) {
     const ownerBindings = eligible.filter(binding =>
       owners === null || ownerNames.includes(binding.reviewer.toLowerCase()));
     if (ownerBindings.length === 0) {
-      for (const binding of eligible) {
-        if (matches.some(match => match.owner.toLowerCase() === binding.reviewer.toLowerCase())) {
-          binding.owner = matches.find(match =>
-            match.owner.toLowerCase() === binding.reviewer.toLowerCase()).owner;
-        }
-      }
-      return {
-        ok: false,
-        reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL',
-        receipt: {headSha: head, protectedPaths: [...protectedPaths], requiredOwners, reviewBindings}
-      };
+      allOwnersApproved = false;
+      continue;
     }
     for (const binding of ownerBindings) {
       binding.owner = binding.reviewer;
     }
+  }
+  if (!allOwnersApproved) {
+    return {
+      ok: false,
+      reason: 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL',
+      receipt: {headSha: head, protectedPaths: [...protectedPaths], requiredOwners, reviewBindings}
+    };
   }
   return {
     ok: true,
@@ -175,7 +194,7 @@ function isPlainProtectedInput(input) {
   if (input.owners !== undefined && input.owners !== null &&
       (!dense(input.owners) || input.owners.some(owner =>
         !plainContainer(owner) || !plainOwnData(owner, ['prefix', 'owner']) ||
-        !text(owner.prefix) || !text(owner.owner)))) return false;
+        !text(owner.prefix, 512) || !text(owner.owner)))) return false;
   return true;
 }
 

@@ -9,7 +9,7 @@ import {
 const repo={id:1471342715,full_name:'Jamula/SoftwareFactory'};
 const head='a'.repeat(40), base='b'.repeat(40);
 const pull={number:42,base:{repo,ref:'main',sha:base},head:{repo,sha:head},state:'open',draft:false};
-const review={id:100,user:{login:'copilot-pull-request-reviewer[bot]',id:946600},state:'COMMENTED',
+const review={id:100,user:{login:'copilot-pull-request-reviewer[bot]',id:946600,type:'Bot'},state:'COMMENTED',
  commit_id:head,submitted_at:'2026-11-26T19:00:00Z',body:'untrusted text must not escape'};
 const check={id:200,name:'build-test',head_sha:head,status:'completed',conclusion:'success',
  completed_at:'2026-11-26T19:00:00Z',app:{id:15368,slug:'github-actions'},output:{title:'ignored'}};
@@ -92,7 +92,7 @@ test('rejects malformed, duplicate, cross-head and incomplete review inventories
  const result=async reviews=>readPullSignals(42,head,async url=>url.endsWith('/pulls/42')?response(pull):
   url.includes('/reviews?')?response(reviews):response({total_count:1,check_runs:[check]}));
  for(const row of [{...review,state:'UNKNOWN'},{...review,commit_id:'c'.repeat(40)},
-  {...review,user:null},{...review,id:0},{...review,submitted_at:'bad'},{...review,user:{login:'bad login'}},{...review,user:{login:123}},{...review,user:{login:['valid']}},{...review,user:{login:'valid',id:0}}])
+  {...review,user:null},{...review,id:0},{...review,submitted_at:'bad'},{...review,user:{login:'bad login'}},{...review,user:{login:123}},{...review,user:{login:['valid']}},    {...review,user:{login:'valid',id:0}}])
   assert.notEqual((await result([row])).reason,'PULL_SIGNALS_METADATA_ONLY');
  assert.equal((await result([review,review])).reason,'REVIEW_METADATA_UNKNOWN');
 });
@@ -131,7 +131,7 @@ test('accepts complete empty inventories and in-progress metadata with unknown u
  assert.equal(noRecords.reviewSnapshotComplete,true);
  assert.deepEqual(noRecords.reviews,[]);
  assert.deepEqual(noRecords.checks,[]);
- const pendingReview={...review,state:'PENDING',submitted_at:null,user:{login:'review-bot',id:null}};
+ const pendingReview={...review,state:'PENDING',submitted_at:null,user:{login:'review-bot',id:null,type:'Bot'}};
  const pendingCheck={...check,status:'in_progress',conclusion:null,completed_at:null};
  const pending=await readPullSignals(42,head,async url=>url.endsWith('/pulls/42')?response(pull):
   url.includes('/reviews?')?response([pendingReview]):response({total_count:1,check_runs:[pendingCheck]}));
@@ -230,9 +230,9 @@ test('reads complete exact-head candidate metadata, normalizes rulesets and mult
  ];
  const copilotClear='<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\n**No open issues** 🎉';
  const reviews=[
-  {id:102,user:{login:'copilot-pull-request-reviewer[bot]',id:175728472},state:'COMMENTED',commit_id:head,submitted_at:'2026-11-26T19:05:00Z',body:copilotClear},
-  {id:100,user:{login:'reviewer-one',id:11},state:'APPROVED',commit_id:stale,submitted_at:'2026-11-26T19:01:00Z',body:'old'},
-  {id:101,user:{login:'pr-author',id:50},state:'COMMENTED',commit_id:head,submitted_at:'2026-11-26T19:01:00Z'}
+  {id:102,user:{login:'copilot-pull-request-reviewer[bot]',id:175728472,type:'Bot'},state:'COMMENTED',commit_id:head,submitted_at:'2026-11-26T19:05:00Z',body:copilotClear},
+  {id:100,user:{login:'reviewer-one',id:11,type:'User'},state:'APPROVED',commit_id:stale,submitted_at:'2026-11-26T19:01:00Z',body:'old'},
+  {id:101,user:{login:'pr-author',id:50,type:'User'},state:'COMMENTED',commit_id:head,submitted_at:'2026-11-26T19:01:00Z'}
  ];
  const candidateFetch=overrides=>async(url,options)=>{
   assert.equal(options.method,'GET');
@@ -264,6 +264,7 @@ test('reads complete exact-head candidate metadata, normalizes rulesets and mult
  assert.equal(meta.protection.hostedReviewGate,true);
  assert.equal(meta.reviewRecords.length,3);
  assert.deepEqual(meta.reviewRecords.map(r=>r.sequence),[1,2,3]);
+  assert.deepEqual(meta.reviewRecords.map(r=>r.reviewerIsBot),[false,false,true]);
  assert.equal(meta.reviewRecords[2].summaryDisposition,'clear');
  assert.equal(JSON.stringify(meta).includes('Approval recommended'),false);
 
@@ -297,7 +298,7 @@ test('reads complete exact-head candidate metadata, normalizes rulesets and mult
  const changedReviewsMidRead=await readCandidatePullMetadata(intent,{
   request:candidateFetch({'https://api.github.com/repos/Jamula/SoftwareFactory/pulls/42/reviews?per_page=100&page=1':()=>response(
    ++reviewReads===1?reviews:[...reviews,{
-    id:103,user:{login:'copilot-pull-request-reviewer[bot]',id:175728472},state:'COMMENTED',
+    id:103,user:{login:'copilot-pull-request-reviewer[bot]',id:175728472,type:'Bot'},state:'COMMENTED',
     commit_id:head,submitted_at:'2026-11-26T19:06:00Z',
     body:'<!-- ccr-overview-v2 -->\n\n### 🟡 Changes recommended\n\n<summary><strong>1 open issue</strong></summary>'
    }]
@@ -547,6 +548,13 @@ test('reads complete exact-head candidate metadata, normalizes rulesets and mult
  for(const badRev of [[null],[{...reviews[0],state:'UNKNOWN'}]]){
   assert.equal((await readCandidatePullMetadata(intent,{
    request:candidateFetch({'https://api.github.com/repos/Jamula/SoftwareFactory/pulls/42/reviews?per_page=100&page=1':()=>response(badRev)}),
+   policyChecks
+  })).reason,'REVIEW_METADATA_UNKNOWN');
+ }
+ for(const userType of [undefined,null,'Organization']){
+  const badReviews=[{...reviews[0],user:{...reviews[0].user,type:userType}}];
+  assert.equal((await readCandidatePullMetadata(intent,{
+   request:candidateFetch({'https://api.github.com/repos/Jamula/SoftwareFactory/pulls/42/reviews?per_page=100&page=1':()=>response(badReviews)}),
    policyChecks
   })).reason,'REVIEW_METADATA_UNKNOWN');
  }

@@ -113,6 +113,7 @@ test('protected owner approval rejects duplicate, malformed, self, stale, and no
     null,
     {...review(1, 'owner'), id: 0},
     {...review(1, 'owner'), reviewerLogin: 'bad name'},
+    {...review(1, 'owner'), reviewerIsBot: undefined},
     {...review(1, 'owner'), reviewerIsBot: 'false'},
     {...review(1, 'owner'), state: 'UNKNOWN'},
     {...review(1, 'owner'), commitOid: 'bad'},
@@ -126,6 +127,42 @@ test('protected owner approval rejects duplicate, malformed, self, stale, and no
   assert.equal(evaluate([
     {id: 7, reviewerLogin: 'owner', reviewerIsBot: true, state: 'COMMENTED', commitOid: stale},
     review(8, 'owner')
+  ]).reason, 'AMBIGUOUS_REVIEW_HISTORY');
+});
+
+test('protected owner approval requires consistent identities and complete path bindings', () => {
+  const evaluate = (reviews, protectedPaths, owners) => protectedPathOwnerApproval({
+    head,
+    protectedPaths,
+    reviews,
+    author: 'author',
+    reviewers: ['workflow-owner', 'core-owner'],
+    owners
+  });
+  const workflow = {id: 1, reviewerLogin: 'workflow-owner', reviewerIsBot: false,
+    state: 'APPROVED', commitOid: head};
+  const paths = ['.github/workflows/example.yml', 'tools/engineering-factory/core.mjs'];
+  const owners = [
+    {prefix: '.github/workflows', owner: 'workflow-owner'},
+    {prefix: 'tools/engineering-factory/core.mjs', owner: 'core-owner'}
+  ];
+  const incomplete = evaluate([workflow], paths, owners);
+  assert.equal(incomplete.ok, false);
+  assert.deepEqual(incomplete.receipt.requiredOwners, [
+    {path: paths[0], owners: ['workflow-owner']},
+    {path: paths[1], owners: ['core-owner']}
+  ]);
+  assert.equal(incomplete.receipt.reviewBindings[0].owner, 'workflow-owner');
+  assert.equal(evaluate([
+    workflow,
+    {id: 2, reviewerLogin: 'workflow-owner', reviewerIsBot: true,
+      state: 'COMMENTED', commitOid: head}
+  ], [paths[0]], owners).reason, 'AMBIGUOUS_REVIEW_HISTORY');
+
+  const longPrefix = 'x'.repeat(512);
+  assert.equal(evaluate([workflow], [paths[0]], [
+    {prefix: longPrefix, owner: 'core-owner'},
+    owners[0]
   ]).ok, true);
 });
 

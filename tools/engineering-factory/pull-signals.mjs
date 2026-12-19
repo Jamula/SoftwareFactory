@@ -119,7 +119,8 @@ function normalizeReviewHistoryRows(value, hasNext, expectedHead) {
   if (hasNext || !Array.isArray(value) || value.length > 100) return {ok:false,reason:'PAGE_LIMIT'};
   const seen = new Set(), rows = [];
   for (const row of value) {
-    if (!row || !positive(row.id) || seen.has(row.id) || !row.user || !validLogin(row.user.login))
+    if (!row || !positive(row.id) || seen.has(row.id) || !row.user || !validLogin(row.user.login) ||
+        !['User', 'Bot'].includes(row.user.type))
       return {ok:false,reason:'REVIEW_METADATA_UNKNOWN'};
     if (row.state === 'PENDING') return {ok:false,reason:'REVIEW_PENDING'};
     if (!['APPROVED','CHANGES_REQUESTED','COMMENTED','DISMISSED'].includes(row.state) ||
@@ -129,7 +130,7 @@ function normalizeReviewHistoryRows(value, hasNext, expectedHead) {
     rows.push({
       id: row.id,
       reviewer: row.user.login,
-      reviewerIsBot: row.user.type === 'Bot' || /\[bot\]$/i.test(row.user.login),
+      reviewerIsBot: row.user.type === 'Bot' || (row.user.type === 'User' && /\[bot\]$/i.test(row.user.login)),
       head: row.commit_id,
       state: row.state,
       submittedMs: Date.parse(row.submitted_at),
