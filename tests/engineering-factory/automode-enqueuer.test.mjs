@@ -1025,6 +1025,89 @@ test('enforces review threads, blocking/in-progress reviews, Copilot summary cla
   );
 });
 
+test('protected workflow A to B requires a fresh exact-head owner approval in an evolving receipt', () => {
+  const policy = JSON.parse(readFileSync(checkedInPolicyPath, 'utf8'));
+  const copilotReview = head => ({
+    id: head === HEAD_A ? 7101 : 7102,
+    reviewerLogin: 'copilot-pull-request-reviewer[bot]',
+    reviewerIsBot: true,
+    state: 'COMMENTED',
+    commitOid: head,
+    body: CLEAR_COPILOT_BODY
+  });
+  const ownerReview = (id, head, reviewer = 'cyrusjamula') => ({
+    id,
+    reviewerLogin: reviewer,
+    reviewerIsBot: false,
+    state: 'APPROVED',
+    commitOid: head,
+    body: 'Exact-head protected workflow owner approval'
+  });
+  const protectedPr = (head, reviews) => makeEligiblePr({
+    headRefOid: head,
+    files: ['.github/workflows/factory-automode-enqueue.yml'],
+    reviews,
+    checkRuns: makePassingChecks(head)
+  });
+  const evaluate = pr => evaluateAutomodePullRequests(makeInput([pr], {policy}));
+
+  const approvedA = evaluate(protectedPr(HEAD_A, [copilotReview(HEAD_A), ownerReview(7103, HEAD_A)]));
+  assert.equal(approvedA.decisions[0].reason, 'ELIGIBLE');
+  assert.deepEqual(approvedA.reviewEvidence[0], {
+    number: 180,
+    headSha: HEAD_A,
+    protectedPaths: ['.github/workflows/factory-automode-enqueue.yml'],
+    requiredOwners: [{path: '.github/workflows/factory-automode-enqueue.yml', owners: ['cyrusjamula']}],
+    reviewBindings: [
+      {
+        reviewId: 7101,
+        reviewer: 'copilot-pull-request-reviewer[bot]',
+        reviewerIsBot: true,
+        state: 'COMMENTED',
+        reviewedHeadSha: HEAD_A,
+        independent: true,
+        owner: null,
+        allowlisted: true
+      },
+      {
+        reviewId: 7103,
+        reviewer: 'cyrusjamula',
+        reviewerIsBot: false,
+        state: 'APPROVED',
+        reviewedHeadSha: HEAD_A,
+        independent: true,
+        owner: 'cyrusjamula',
+        allowlisted: true
+      }
+    ]
+  });
+
+  const staleAOnB = evaluate(protectedPr(HEAD_B, [
+    copilotReview(HEAD_B),
+    ownerReview(7103, HEAD_A)
+  ]));
+  assert.equal(staleAOnB.enqueue.length, 0);
+  assert.equal(staleAOnB.decisions[0].reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  assert.equal(staleAOnB.reviewEvidence[0].reviewBindings[1].reviewedHeadSha, HEAD_A);
+
+  const nonOwnerOnB = evaluate(protectedPr(HEAD_B, [
+    copilotReview(HEAD_B),
+    ownerReview(7104, HEAD_B, 'independent-maintainer')
+  ]));
+  assert.equal(nonOwnerOnB.enqueue.length, 0);
+  assert.equal(nonOwnerOnB.decisions[0].reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+
+  const freshOwnerOnB = evaluate(protectedPr(HEAD_B, [
+    copilotReview(HEAD_B),
+    ownerReview(7103, HEAD_A),
+    ownerReview(7104, HEAD_B)
+  ]));
+  assert.equal(freshOwnerOnB.decisions[0].reason, 'ELIGIBLE');
+  assert.equal(freshOwnerOnB.reviewEvidence[0].headSha, HEAD_B);
+  assert.equal(freshOwnerOnB.reviewEvidence[0].reviewBindings[1].reviewId, 7104);
+  assert.equal(freshOwnerOnB.reviewEvidence[0].reviewBindings[1].owner, 'cyrusjamula');
+});
+
 test('enforces exact-head required Actions checks, CodeQL checks, appId trust, and rollup status', () => {
   assert.equal(
     evaluateAutomodePullRequests(makeInput([makeEligiblePr({checkRunsComplete: false})])).decisions[0].reason,
@@ -1438,14 +1521,14 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       MOCK_GH_LOG_FILE: logFile
     };
 
-    function runApplyReplay(candidateOverrides, files) {
+    function runApplyReplay(candidateOverrides, files, expectedHead = HEAD_A) {
       writeFileSync(logFile, '', 'utf8');
       writeFileSync(
         stateFile,
         JSON.stringify({
           mainOid,
           mainChecks: buildChecks(mainCheckNames, mainOid),
-          prChecks: buildChecks(prCheckNames, HEAD_A),
+          prChecks: buildChecks(prCheckNames, expectedHead),
           candidatePr: buildPrNode(candidateOverrides),
           files
         }),
@@ -1462,7 +1545,7 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
               {
                 number: 180,
                 pullRequestId: 'PR_kwDOV7Loe88AAAA000180',
-                expectedHeadOid: HEAD_A
+                expectedHeadOid: expectedHead
               }
             ],
             updateBranch: []
@@ -1740,6 +1823,63 @@ test('replays factory-automode-enqueue.yml evaluate and apply-queue-actions scri
       ['.github/workflows/factory-automode-enqueue.yml']
     );
     assert.equal(approvedProtectedReplay.enqueueCalls.length, 1);
+
+    // 4a. The apply job independently enforces the same protected A -> B owner-reapproval sequence.
+    const protectedEvolution = head => ({
+      headRefOid: head,
+      commits: {nodes: [{commit: {oid: head, statusCheckRollup: {state: 'SUCCESS'}}}]}
+    });
+    const replayClear = head => ({
+      databaseId: head === HEAD_A ? 8101 : 8102,
+      state: 'COMMENTED',
+      body: CLEAR_COPILOT_BODY,
+      commit: {oid: head},
+      author: {__typename: 'Bot', login: 'copilot-pull-request-reviewer[bot]'}
+    });
+    const replayOwner = (id, head, login = 'cyrusjamula') => ({
+      databaseId: id,
+      state: 'APPROVED',
+      body: 'Protected owner approval',
+      commit: {oid: head},
+      author: {__typename: 'User', login}
+    });
+    const replayA = runApplyReplay({
+      ...protectedEvolution(HEAD_A),
+      author: {__typename: 'Bot', login: 'copilot-swe-agent'},
+      reviews: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: [
+        replayClear(HEAD_A), replayOwner(8103, HEAD_A)
+      ]}
+    }, ['.github/workflows/factory-automode-enqueue.yml']);
+    assert.equal(replayA.enqueueCalls.length, 1);
+
+    const staleAOnB = runApplyReplay({
+      ...protectedEvolution(HEAD_B),
+      author: {__typename: 'Bot', login: 'copilot-swe-agent'},
+      reviews: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: [
+        replayClear(HEAD_B), replayOwner(8103, HEAD_A)
+      ]}
+    }, ['.github/workflows/factory-automode-enqueue.yml'], HEAD_B);
+    assert.equal(staleAOnB.enqueueCalls.length, 0);
+    assert.equal(JSON.parse(staleAOnB.stdout).reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+
+    const nonOwnerOnB = runApplyReplay({
+      ...protectedEvolution(HEAD_B),
+      author: {__typename: 'Bot', login: 'copilot-swe-agent'},
+      reviews: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: [
+        replayClear(HEAD_B), replayOwner(8104, HEAD_B, 'independent-maintainer')
+      ]}
+    }, ['.github/workflows/factory-automode-enqueue.yml'], HEAD_B);
+    assert.equal(nonOwnerOnB.enqueueCalls.length, 0);
+    assert.equal(JSON.parse(nonOwnerOnB.stdout).reason, 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+
+    const freshB = runApplyReplay({
+      ...protectedEvolution(HEAD_B),
+      author: {__typename: 'Bot', login: 'copilot-swe-agent'},
+      reviews: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: [
+        replayClear(HEAD_B), replayOwner(8103, HEAD_A), replayOwner(8104, HEAD_B)
+      ]}
+    }, ['.github/workflows/factory-automode-enqueue.yml'], HEAD_B);
+    assert.equal(freshB.enqueueCalls.length, 1);
 
     // 4b. Write job fails closed on missing/malformed isDraft or omitted mergeQueueEntry (never normalizes to eligible)
     const missingDraftPr = buildPrNode();

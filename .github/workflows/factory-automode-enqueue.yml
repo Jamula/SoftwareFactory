@@ -412,6 +412,7 @@ jobs:
               }
               reviews.push({
                 id: dbId,
+                sequence: reviews.length + 1,
                 reviewerLogin: login,
                 reviewerIsBot: rv?.author?.__typename !== 'User',
                 state,
@@ -551,7 +552,8 @@ jobs:
             branchUpdateSupported,
             enqueueCount: safeEnqueue.length,
             updateBranchCount: safeUpdateBranch.length,
-            decisions: verdict.decisions
+            decisions: verdict.decisions,
+            reviewEvidence: verdict.reviewEvidence ?? []
           }));
 
           const actionsPayload = JSON.stringify({
@@ -981,6 +983,7 @@ jobs:
                 }
                 reviews.push({
                   id: dbId,
+                  sequence: reviews.length + 1,
                   reviewerLogin: login,
                   reviewerIsBot: rv?.author?.__typename !== 'User',
                   state,

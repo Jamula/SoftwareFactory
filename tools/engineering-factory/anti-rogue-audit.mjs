@@ -4,6 +4,7 @@ import {types} from 'node:util';
 import {validPolicy} from './core.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
+import {protectedPathOwnerApproval} from './review-history.mjs';
 
 export const SOFTWARE_FACTORY_REPOSITORY = 'Jamula/SoftwareFactory';
 export const SOFTWARE_FACTORY_REPOSITORY_ID = 1471342715;
@@ -859,11 +860,19 @@ function evaluateSingleShadowPr(pr, policy, coverageMap) {
 
   const protectedFiles = pr.files.filter(f => isProtectedPathForPolicy(f, policy));
   if (protectedFiles.length > 0) {
-    const ownersApproved = approvedHumans.size > 0 && (
-      policy.owners === null ||
-      protectedFiles.every(pf => matchingOwnersForPath(pf, policy.owners).some(o => approvedHumans.has(o.owner.toLowerCase())))
-    );
-    if (!ownersApproved) return 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL';
+    const ownerApproval = protectedPathOwnerApproval({
+      head: pr.headRefOid,
+      protectedPaths: protectedFiles,
+      reviews: pr.reviews,
+      author: pr.authorLogin,
+      owners: policy.owners,
+      reviewers: policy.reviewers
+    });
+    if (!ownerApproval.ok) {
+      return ownerApproval.reason === 'AMBIGUOUS_REVIEW_HISTORY'
+        ? 'REVIEWS_INCOMPLETE'
+        : 'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL';
+    }
   }
 
   const exactHeadCopilotAllowed = latestCopilotExact !== null &&
@@ -960,14 +969,19 @@ export function evaluateShadowPullRequestsForPolicy(input) {
         !pr.files.every(f => typeof f === 'string') ||
         typeof pr.reviewThreadsComplete !== 'boolean' || !nonnegInt(pr.unresolvedThreadCount) ||
         typeof pr.reviewsComplete !== 'boolean' || !denseDataArray(pr.reviews, 200) ||
-        !pr.reviews.every(rv => exactRecord(rv, ['id', 'reviewerLogin', 'reviewerIsBot', 'state', 'commitOid', 'body']) &&
+        !pr.reviews.every(rv => exactRecord(rv,
+          ['id', 'reviewerLogin', 'reviewerIsBot', 'state', 'commitOid', 'body'], ['sequence']) &&
           positiveInt(rv.id) && identityToken(rv.reviewerLogin) && typeof rv.reviewerIsBot === 'boolean' &&
           SHADOW_REVIEW_STATES.has(rv.state) && (rv.commitOid === null || hex40(rv.commitOid)) &&
-          typeof rv.body === 'string') ||
+          typeof rv.body === 'string' &&
+          (rv.sequence === undefined || positiveInt(rv.sequence))) ||
         (pr.statusCheckRollupState !== null && typeof pr.statusCheckRollupState !== 'string') ||
         typeof pr.checkRunsComplete !== 'boolean' || !denseDataArray(pr.checkRuns, 300) ||
         !pr.checkRuns.every(validShadowCheckRun)) {
       return shadowClosedResult('INVALID_INPUT', 'INVALID_SHADOW_EVALUATION_INPUT');
+    }
+    if (new Set(pr.reviews.map(review => review.id)).size !== pr.reviews.length) {
+      return shadowClosedResult('INVALID_INPUT', 'DUPLICATE_REVIEW_EVIDENCE');
     }
     seenPrs.add(pr.number);
   }
@@ -1024,10 +1038,23 @@ export function evaluateShadowPullRequestsForPolicy(input) {
   }
 
   let shadowEligibleCount = 0;
+  const reviewEvidence = [];
   const decisions = [...input.pullRequests]
     .sort((a, b) => a.number - b.number)
     .map(pr => {
       const outcome = evaluateSingleShadowPr(pr, policy, coverageMap);
+      const protectedPaths = pr.files.filter(file => isProtectedPathForPolicy(file, policy));
+      if (protectedPaths.length > 0) {
+        const evidence = protectedPathOwnerApproval({
+          head: pr.headRefOid,
+          protectedPaths,
+          reviews: pr.reviews,
+          author: pr.authorLogin,
+          owners: policy.owners,
+          reviewers: policy.reviewers
+        });
+        reviewEvidence.push(Object.freeze({number: pr.number, ...evidence.receipt}));
+      }
       if (outcome === 'ELIGIBLE') {
         shadowEligibleCount += 1;
         return Object.freeze({number: pr.number, action: 'SHADOW_ELIGIBLE', reason: 'EXACT_HEAD_GATES_SATISFIED'});
@@ -1047,7 +1074,8 @@ export function evaluateShadowPullRequestsForPolicy(input) {
     shadowEligibleCount,
     enqueue: Object.freeze([]),
     updateBranch: Object.freeze([]),
-    decisions: Object.freeze(decisions)
+    decisions: Object.freeze(decisions),
+    reviewEvidence: Object.freeze(reviewEvidence)
   });
 }
 

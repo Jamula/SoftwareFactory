@@ -252,7 +252,7 @@ jobs:
 
           if (!callerEnabled || killSwitchEnv || policy.effectivelyDisabled) {
             const disabledReceipt = {
-              schemaVersion: '1.0.0',
+              schemaVersion: '1.1.0',
               shadow: true,
               readOnly: true,
               liveMutation: false,
@@ -264,6 +264,7 @@ jobs:
               policyCommitSha: defaultBranchOid,
               billingAttribution: policy.billingAttribution,
               shadowEligibleCount: 0,
+              reviewEvidence: [],
               decisions: []
             };
             writeFileSync(receiptPath, `${JSON.stringify(disabledReceipt, null, 2)}\n`, 'utf8');
@@ -582,6 +583,7 @@ jobs:
               }
               reviews.push({
                 id: dbId,
+                sequence: reviews.length + 1,
                 reviewerLogin: login,
                 reviewerIsBot: rv?.author?.__typename !== 'User',
                 state: String(rv.state ?? 'COMMENTED'),
@@ -674,7 +676,7 @@ jobs:
           }
 
           const receipt = {
-            schemaVersion: '1.0.0',
+            schemaVersion: '1.1.0',
             shadow: true,
             readOnly: true,
             liveMutation: false,
@@ -691,8 +693,33 @@ jobs:
             shadowEligibleCount: verdict.shadowEligibleCount,
             enqueue: [],
             updateBranch: [],
+            reviewEvidence: verdict.reviewEvidence ?? [],
             decisions: verdict.decisions
           };
+          const validSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+          if (!Array.isArray(receipt.reviewEvidence) ||
+              receipt.reviewEvidence.some(item =>
+                !Number.isSafeInteger(item?.number) || item.number <= 0 ||
+                !validSha(item.headSha) ||
+                !Array.isArray(item.protectedPaths) ||
+                item.protectedPaths.some(path => typeof path !== 'string' || !path) ||
+                !Array.isArray(item.requiredOwners) ||
+                item.requiredOwners.some(entry =>
+                  typeof entry?.path !== 'string' || !entry.path ||
+                  !Array.isArray(entry.owners) ||
+                  entry.owners.some(owner => typeof owner !== 'string' || !owner)) ||
+                !Array.isArray(item.reviewBindings) ||
+                item.reviewBindings.some(binding =>
+                  !Number.isSafeInteger(binding?.reviewId) || binding.reviewId <= 0 ||
+                  typeof binding.reviewer !== 'string' || !binding.reviewer ||
+                  typeof binding.reviewerIsBot !== 'boolean' ||
+                  !['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(binding.state) ||
+                  (binding.reviewedHeadSha !== null && !validSha(binding.reviewedHeadSha)) ||
+                  typeof binding.independent !== 'boolean' ||
+                  typeof binding.allowlisted !== 'boolean' ||
+                  (binding.owner !== null && typeof binding.owner !== 'string')))) {
+            throw new Error('INVALID_AUTOMODE_REVIEW_RECEIPT');
+          }
           writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
           appendFileSync(
             process.env.GITHUB_OUTPUT,

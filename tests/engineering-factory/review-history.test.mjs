@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildCandidateReviewEvidence, normalizeReviewHistory as normalize} from '../../tools/engineering-factory/review-history.mjs';
+import {
+  buildCandidateReviewEvidence,
+  normalizeReviewHistory as normalize,
+  protectedPathOwnerApproval
+} from '../../tools/engineering-factory/review-history.mjs';
 const head='a'.repeat(40), stale='b'.repeat(40);
 const r=(sequence,state,commit=head,reviewer='Reviewer')=>({sequence,state,head:commit,reviewer});
 test('current approval normalizes identity',()=>assert.deepEqual(normalize(head,[r(1,'APPROVED')]).reviews,[{reviewer:'reviewer',head,state:'APPROVED'}]));
@@ -18,6 +22,111 @@ test('reject malformed or ambiguous evidence',()=>{
 test('empty history grants no approval and distinct reviewers remain distinct',()=>{
   assert.deepEqual(normalize(head,[]).reviews,[]);
   assert.equal(normalize(head,[r(1,'APPROVED'),r(2,'CHANGES_REQUESTED',head,'other')]).reviews.length,2);
+});
+
+test('protected owner approval rejects duplicate, malformed, self, stale, and non-owner evidence', () => {
+  const path = '.github/workflows/example.yml';
+  const review = (id, reviewer, commit = head, reviewerIsBot = false) => ({
+    id,
+    reviewerLogin: reviewer,
+    reviewerIsBot,
+    state: 'APPROVED',
+    commitOid: commit
+  });
+  const evaluate = reviews => protectedPathOwnerApproval({
+    head,
+    protectedPaths: [path],
+    reviews,
+    author: 'author',
+    reviewers: ['owner', 'other'],
+    owners: [{prefix: '.github/workflows/', owner: 'owner'}]
+  });
+  assert.equal(evaluate([review(1, 'owner')]).ok, true);
+  assert.equal(evaluate([review(1, 'owner', stale)]).reason,
+    'PROTECTED_CONTROL_PLANE_REQUIRES_HUMAN_APPROVAL');
+  assert.equal(evaluate([review(1, 'other')]).ok, false);
+  assert.equal(evaluate([review(1, 'author')]).ok, false);
+  assert.equal(evaluate([review(1, 'owner'), review(1, 'owner')]).reason,
+    'AMBIGUOUS_REVIEW_HISTORY');
+  assert.equal(evaluate([
+    {...review(2, 'owner'), sequence: 2, state: 'DISMISSED'},
+    {...review(1, 'owner'), sequence: 1}
+  ]).reason, 'AMBIGUOUS_REVIEW_HISTORY');
+  assert.equal(evaluate([
+    {...review(200, 'owner'), sequence: 1, state: 'DISMISSED'},
+    {...review(100, 'owner'), sequence: 2}
+  ]).ok, true);
+  assert.equal(evaluate([{
+    ...review(1, 'owner'),
+    reviewer: 'other',
+    head: stale
+  }]).reason, 'AMBIGUOUS_REVIEW_HISTORY');
+  const getter = review(1, 'owner');
+  Object.defineProperty(getter, 'commitOid', {get() { throw Error('getter'); }});
+  assert.equal(evaluate([getter]).reason, 'AMBIGUOUS_REVIEW_HISTORY');
+
+  const noProtected = protectedPathOwnerApproval({
+    head,
+    protectedPaths: [],
+    reviews: [],
+    author: 'author'
+  });
+  assert.equal(noProtected.reason, 'NO_PROTECTED_PATHS');
+  assert.deepEqual(noProtected.receipt.protectedPaths, []);
+
+  const noOwnerMap = protectedPathOwnerApproval({
+    head,
+    protectedPaths: [path],
+    reviews: [review(2, 'owner')],
+    author: 'author'
+  });
+  assert.equal(noOwnerMap.ok, true);
+  assert.deepEqual(noOwnerMap.receipt.requiredOwners, [{path, owners: []}]);
+
+  const normalized = protectedPathOwnerApproval({
+    head,
+    protectedPaths: [path],
+    reviews: [
+      {id: 3, reviewer: 'owner', reviewerIsBot: false, head, state: 'COMMENTED'},
+      {id: 4, reviewer: 'owner', reviewerIsBot: false, head, state: 'APPROVED'}
+    ],
+    author: 'author',
+    agent: 'implementation-agent',
+    reviewers: null,
+    owners: [{prefix: '.github/workflows/', owner: 'owner'}]
+  });
+  assert.equal(normalized.ok, true);
+  assert.equal(normalized.receipt.reviewBindings[0].reviewer, 'owner');
+
+  const agentSelf = protectedPathOwnerApproval({
+    head,
+    protectedPaths: [path],
+    reviews: [review(5, 'implementation-agent')],
+    author: 'author',
+    agent: 'implementation-agent',
+    reviewers: ['implementation-agent'],
+    owners: [{prefix: '.github/workflows', owner: 'implementation-agent'}]
+  });
+  assert.equal(agentSelf.ok, false);
+
+  for (const badReview of [
+    null,
+    {...review(1, 'owner'), id: 0},
+    {...review(1, 'owner'), reviewerLogin: 'bad name'},
+    {...review(1, 'owner'), reviewerIsBot: 'false'},
+    {...review(1, 'owner'), state: 'UNKNOWN'},
+    {...review(1, 'owner'), commitOid: 'bad'},
+    {...review(1, 'owner'), extra: Symbol('symbol')}
+  ]) {
+    assert.equal(evaluate([badReview]).reason, 'AMBIGUOUS_REVIEW_HISTORY');
+  }
+  for (const state of ['PENDING', 'CHANGES_REQUESTED', 'DISMISSED']) {
+    assert.equal(evaluate([{...review(6, 'owner'), state, commitOid: state === 'PENDING' ? null : head}]).ok, false);
+  }
+  assert.equal(evaluate([
+    {id: 7, reviewerLogin: 'owner', reviewerIsBot: true, state: 'COMMENTED', commitOid: stale},
+    review(8, 'owner')
+  ]).ok, true);
 });
 
 test('newer stale approval supersedes only previous approval, not objections',()=>{
@@ -166,6 +275,23 @@ test('builds candidate review evidence enforcing independence, pending blocks an
   {...baseOpts,repository:longRepo});
  assert.equal(maxRepoApproved.ok,true);
  assert.equal(maxRepoApproved.independentFavorable,true);
+
+ const identityAware=buildCandidateReviewEvidence(head,[
+  {...r(1,'APPROVED',head,'reviewer'),id:701,reviewerIsBot:false}
+ ],baseOpts);
+ assert.equal(identityAware.ok,true);
+ assert.equal(identityAware.reviewHistory[0].id,701);
+ assert.equal(identityAware.reviewHistory[0].reviewerIsBot,false);
+ assert.equal(buildCandidateReviewEvidence(head,[
+  {...r(1,'APPROVED',head,'reviewer'),id:702},
+  {...r(2,'CHANGES_REQUESTED',head,'other'),id:702}
+ ],baseOpts).ok,false);
+ assert.equal(buildCandidateReviewEvidence(head,[
+  {...r(1,'APPROVED',head,'reviewer'),id:0}
+ ],baseOpts).ok,false);
+ assert.equal(buildCandidateReviewEvidence(head,[
+  {...r(1,'APPROVED',head,'reviewer'),reviewerIsBot:'false'}
+ ],baseOpts).ok,false);
 
  const tamperedInline=[{id:'inline-tampered',state:'actionable',source:'inline'}];
  Object.defineProperty(tamperedInline,'map',{value:()=>[]});

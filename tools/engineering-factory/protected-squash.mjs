@@ -1,7 +1,12 @@
 import {types} from 'node:util';
 import {evaluate, validPolicy} from './core.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
-import {buildCandidateReviewEvidence, normalizeReviewHistory} from './review-history.mjs';
+import {isProtectedPathForPolicy} from './anti-rogue-audit.mjs';
+import {
+  buildCandidateReviewEvidence,
+  normalizeReviewHistory,
+  protectedPathOwnerApproval
+} from './review-history.mjs';
 import {platformMergeGates} from './platform-merge-gates.mjs';
 import {readBranchHealth, readCandidatePullMetadata} from './pull-signals.mjs';
 
@@ -193,6 +198,19 @@ export function guardedSquashEvidence(intent, evidence, scope = DEFAULT_FACTORY_
     return blocked('REVIEW_UNVERIFIED');
   const normalized = normalizeReviewHistory(intent.expectedHead, reviewHistory, activeScope.repository);
   if (!normalized.ok) return blocked('REVIEW_UNVERIFIED');
+  const protectedPaths = snapshot.paths.filter(path => isProtectedPathForPolicy(path, policy));
+  if (protectedPaths.length > 0) {
+    const ownerApproval = protectedPathOwnerApproval({
+      head: intent.expectedHead,
+      protectedPaths,
+      reviews: reviewHistory,
+      author: snapshot.author,
+      agent: snapshot.agent,
+      owners: policy.owners,
+      reviewers: policy.reviewers
+    });
+    if (!ownerApproval.ok) return blocked(ownerApproval.reason);
+  }
   const isFactory = isFactoryScope(activeScope);
   const coverage = verifiedCoverage(intent.expectedHead, evidence.expectedComponents,
     evidence.coverageReports, policy, isFactory);
