@@ -91,6 +91,11 @@ const hostedOutcomeKeys = [
   'liveDispatchOccurred', 'liveMergeOccurred', 'credentialsProvisioned',
   'telemetryExportOccurred', 'paidUsageMicros'
 ];
+const hostedProofKeys = [
+  'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
+  'defaultBranchRef', 'headSha', 'nowMs', 'maxAgeMs', 'minSequence', 'minGeneration',
+  'writeRun', 'resumeRun', 'store', 'record', 'observations', 'nonAuthoritativeHints', 'outcomes'
+];
 const recoveryRunKeys = [
   'workflowRunId', 'runAttempt', 'repositoryId', 'repository', 'workerId', 'workId',
   'idempotencyKey', 'leaseGeneration', 'leaseAcquiredAtMs', 'leaseExpiresAtMs',
@@ -457,12 +462,7 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
     ownerDecisionRequests: Object.freeze(requests)
   });
 
-  if (!shape(input, [
-    'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
-    'defaultBranchRef', 'headSha',
-    'nowMs', 'maxAgeMs', 'minSequence', 'minGeneration', 'writeRun', 'resumeRun',
-    'store', 'record', 'observations', 'nonAuthoritativeHints', 'outcomes'
-  ]) ||
+  if (!shape(input, hostedProofKeys) ||
       input.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION ||
       !positive(input.repositoryId) || !repoName(input.repository) ||
       !gitRef(input.defaultBranchRef) || !objectId(input.headSha) ||
@@ -612,7 +612,8 @@ export function verifyChiefOfStaffHostedResumeEvidence(input) {
 }
 
 export function createChiefOfStaffRecoveryReceipt(input) {
-  const fail = reason => Object.freeze({
+  let inheritedRequests = [];
+  const fail = (reason, requests = inheritedRequests) => Object.freeze({
     shadow: true,
     accepted: false,
     syntheticReceiptValidated: false,
@@ -624,7 +625,7 @@ export function createChiefOfStaffRecoveryReceipt(input) {
     hostedPersistenceVerified: false,
     independentGitHubAttestationRequired: true,
     hostedBlockers: CHIEF_OF_STAFF_HOSTED_BLOCKERS,
-    ownerDecisionRequests: Object.freeze([])
+    ownerDecisionRequests: Object.freeze(requests)
   });
 
   if (!shape(input, [
@@ -635,10 +636,18 @@ export function createChiefOfStaffRecoveryReceipt(input) {
       !dense(input.runRecords, 2) || input.runRecords.length !== 2)
     return fail('INVALID_RECOVERY_RECEIPT_INPUT');
 
+  const proofShapeValid = shape(input.hostedResumeEvidence, hostedProofKeys);
+  if (proofShapeValid &&
+      (input.hostedResumeEvidence.repositoryId !== input.repositoryId ||
+        input.hostedResumeEvidence.repository !== input.repository))
+    return fail('REPOSITORY_MISMATCH');
   const hosted = verifyChiefOfStaffHostedResumeEvidence(input.hostedResumeEvidence);
-  if (!hosted.accepted) return fail(hosted.reason);
+  if (!hosted.accepted) {
+    return fail(hosted.reason, proofShapeValid ? hosted.ownerDecisionRequests : []);
+  }
   if (hosted.repositoryId !== input.repositoryId || hosted.repository !== input.repository)
     return fail('REPOSITORY_MISMATCH');
+  inheritedRequests = hosted.ownerDecisionRequests;
 
   const [stopped, restarted] = input.runRecords;
   for (const run of input.runRecords) {
@@ -677,13 +686,20 @@ export function createChiefOfStaffRecoveryReceipt(input) {
   if (stopped.leaseAcquiredAtMs < proof.writeRun.startedAtMs ||
       stopped.transitionAtMs < stopped.leaseAcquiredAtMs ||
       stopped.transitionAtMs >= stopped.leaseExpiresAtMs ||
-      stopped.transitionAtMs > proof.writeRun.completedAtMs ||
+      !withinUpperTimeBound(stopped.transitionAtMs, proof.writeRun.completedAtMs) ||
+      stopped.transitionAtMs >= proof.resumeRun.startedAtMs ||
       stopped.leaseExpiresAtMs <= stopped.leaseAcquiredAtMs ||
       restarted.leaseAcquiredAtMs < proof.resumeRun.startedAtMs ||
       restarted.transitionAtMs < restarted.leaseAcquiredAtMs ||
       restarted.transitionAtMs < proof.resumeRun.fetchedAtMs ||
-      restarted.transitionAtMs > proof.resumeRun.completedAtMs ||
+      !withinUpperTimeBound(restarted.transitionAtMs, proof.resumeRun.completedAtMs) ||
+      restarted.transitionAtMs > proof.nowMs ||
       restarted.leaseExpiresAtMs <= restarted.leaseAcquiredAtMs)
+    return fail('STOP_RESTART_TRANSITION_OUT_OF_ORDER');
+  if (!withinUpperTimeBound(stopped.leaseAcquiredAtMs, proof.record.committedAtMs) ||
+      proof.record.committedAtMs > stopped.transitionAtMs ||
+      proof.record.handoff.createdAtMs < stopped.leaseAcquiredAtMs ||
+      proof.record.handoff.createdAtMs > stopped.transitionAtMs)
     return fail('STOP_RESTART_TRANSITION_OUT_OF_ORDER');
   if (stopped.leaseExpiresAtMs > restarted.leaseAcquiredAtMs)
     return fail('RECOVERY_LEASE_STILL_ACTIVE');

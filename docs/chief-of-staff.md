@@ -125,11 +125,20 @@ Composes the hosted replay verifier (which in turn invokes
 `resumeChiefOfStaffSession`) with two exact, synthetic run records. The receipt
 requires a distinct write-run stop and fresh resume-run restart, matching work
 and idempotency keys, distinct workers, a single fenced generation advance, a
-fresh resumed lease, and non-force CAS on both records. It rejects malformed or
-cross-repository records, reused run identities or attempts, duplicate workers,
-idempotency conflicts, active or stale leases, invalid stop/restart ordering, and
-force or non-CAS claims. It also inherits all hosted ref-object provenance, OID,
-freshness, and repository checks from `verifyChiefOfStaffHostedResumeEvidence`.
+fresh resumed lease, and non-force CAS on both records. The handoff commit and
+its precise creation time must fall within the stopped worker's ownership
+interval, from lease acquisition through its stop transition. The second-only
+commit timestamp may equal the start of the acquisition second, but the precise
+handoff creation time and stop cutoffs remain exact. Stop and restart
+transitions may fall within GitHub's recorded completion second, while explicit
+restart-boundary and `nowMs` cutoffs still reject transitions that cross into a
+later run or the future. It rejects malformed or cross-repository records,
+reused run identities or attempts, duplicate workers, idempotency conflicts,
+active or stale leases, invalid stop/restart ordering, and force or non-CAS
+claims. It also inherits all hosted ref-object provenance, OID, freshness,
+repository checks, and matching-repository `ownerDecisionRequests` from
+`verifyChiefOfStaffHostedResumeEvidence`, including on receipt-specific
+failures.
 
 `accepted` and `hostedPersistenceVerified` remain `false` even for a valid
 synthetic receipt. `syntheticReceiptValidated: true` means only that the supplied
