@@ -39,6 +39,15 @@
       "maxLength": 200,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
     },
+    "opaqueId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "\\S",
+      "not": {
+        "pattern": "[\\u0000-\\u001f\\u007f]"
+      }
+    },
     "repoRelativePath": {
       "type": "string",
       "minLength": 1,
@@ -566,8 +575,13 @@
         "independentReviewerIdentity",
         "independentReviewDisposition",
         "independentReviewSummary",
+        "independentReviewSummaryDisposition",
+        "independentReviewUnresolvedSummaryFindings",
+        "independentReviewBlockingReviewCount",
         "independentReviewReceiptId",
         "reviewIndependent",
+        "laptopOfflineVerified",
+        "laptopOfflineReceiptId",
         "checksPassed",
         "securityClear",
         "threadsResolved",
@@ -701,7 +715,10 @@
           "pattern": "^[^\\s]+$"
         },
         "independentReviewDisposition": {
-          "const": "APPROVED"
+          "enum": [
+            "APPROVED",
+            "COMMENTED"
+          ]
         },
         "independentReviewSummary": {
           "type": "string",
@@ -709,11 +726,26 @@
           "maxLength": 20000,
           "pattern": "\\S"
         },
+        "independentReviewSummaryDisposition": {
+          "const": "clear"
+        },
+        "independentReviewUnresolvedSummaryFindings": {
+          "const": 0
+        },
+        "independentReviewBlockingReviewCount": {
+          "const": 0
+        },
         "independentReviewReceiptId": {
           "$ref": "#/$defs/receiptId"
         },
         "reviewIndependent": {
           "const": true
+        },
+        "laptopOfflineVerified": {
+          "const": true
+        },
+        "laptopOfflineReceiptId": {
+          "$ref": "#/$defs/receiptId"
         },
         "checksPassed": {
           "const": true
@@ -767,7 +799,7 @@
           "const": true
         },
         "mergeQueueEntryId": {
-          "$ref": "#/$defs/positiveInteger"
+          "$ref": "#/$defs/opaqueId"
         },
         "mergeGroupSha": {
           "$ref": "#/$defs/commitSha"
@@ -867,6 +899,28 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "independentReviewDisposition": {
+                "const": "COMMENTED"
+              }
+            },
+            "required": [
+              "independentReviewDisposition"
+            ]
+          },
+          "then": {
+            "properties": {
+              "independentReviewerIdentity": {
+                "enum": [
+                  "copilot-pull-request-reviewer",
+                  "copilot-pull-request-reviewer[bot]"
+                ]
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
