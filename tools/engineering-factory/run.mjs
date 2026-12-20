@@ -9,6 +9,7 @@ import {DEFAULT_FACTORY_SCOPE,guardedSquashEvidence} from './protected-squash.mj
 import {evaluateCloudAgentAdmission} from './cloud-agent-admission.mjs';
 import {verifyM01AutonomousExit} from './pilot-readiness.mjs';
 import {telemetrySummary,createExecutionReceipt} from './telemetry.mjs';
+import {evaluateChiefOfStaffHostedPersistenceGate} from '../engineering-coordinator/chief-of-staff.mjs';
 
 export {telemetrySummary};
 export const DEFAULT_REPOSITORY='Jamula/SoftwareFactory';
@@ -31,10 +32,11 @@ const commandSpecs=new Map([
   ['--plan-lanes',{stage:'evaluate',tag:'plan-lanes',syntheticOnly:false}],
   ['--evaluate-squash',{stage:'merge-shadow',tag:'evaluate-squash',syntheticOnly:false}],
   ['--verify-admission',{stage:'dispatch',tag:'verify-admission',syntheticOnly:false}],
-  ['--verify-m01-readiness',{stage:'acceptance',tag:'verify-m01-readiness',syntheticOnly:false}]
+  ['--verify-m01-readiness',{stage:'acceptance',tag:'verify-m01-readiness',syntheticOnly:false}],
+  ['--verify-hosted-persistence',{stage:'acceptance',tag:'verify-hosted-persistence',syntheticOnly:false}]
 ]);
 
-const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness] [--receipt]';
+const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness|--verify-hosted-persistence] [--receipt]';
 
 const SCOPE_KEYS=new Set(['repository','repositoryId','branch','workflowPath']);
 const RECONCILE_EVENT_INPUT_KEYS=new Set([
@@ -42,7 +44,10 @@ const RECONCILE_EVENT_INPUT_KEYS=new Set([
 ]);
 const PLAN_INPUT_KEYS=new Set(['config','tasks','active','policy']);
 const SQUASH_INPUT_KEYS=new Set(['intent','evidence','scope']);
-const OPTION_GUARDED_KEYS=['repositoryId','repository','branch','workflowPath','scope','input','request'];
+const OPTION_GUARDED_KEYS=[
+  'repositoryId','repository','branch','workflowPath','scope','input','request',
+  'verifyHostedPersistence'
+];
 
 const EVENT_TELEMETRY_REASON_MAP=new Map([
   ['CLAIM_PENDING','LEASE_HELD'],
@@ -458,6 +463,11 @@ function telemetryResultFor(command,result) {
       };
     }
   }
+  if(command==='--verify-hosted-persistence'&&plainJsonObject(result)) {
+    return result.ready===true
+      ?{shadow:true,state:'shadow-reviewed'}
+      :{shadow:true,state:'blocked',reason:'PERMISSION_BOUNDARY_BLOCKED'};
+  }
   return result;
 }
 
@@ -532,6 +542,7 @@ export async function run(args,options={}) {
     evaluateSquash=guardedSquashEvidence,
     verifyAdmission=evaluateCloudAgentAdmission,
     verifyM01Readiness=verifyM01AutonomousExit,
+    verifyHostedPersistence=evaluateChiefOfStaffHostedPersistenceGate,
     env=process.env,
     observe=(_stage,work)=>work(),
     clock=Date.now,
@@ -692,6 +703,18 @@ export async function run(args,options={}) {
           return {shadow:true,ready:false,liveActivation:false,accepted:false,reason:'IDENTITY_OR_PIN'};
         }
         return verifyM01Readiness(parsedInput);
+      },
+      '--verify-hosted-persistence':async()=>{
+        if(plainJsonObject(parsedInput)&&(
+           hasMismatchedRepoId(parsedInput,effectiveRepositoryId)||
+           hasMismatchedRepoId(parsedInput.controlPlane,effectiveRepositoryId)||
+           hasMismatchedRepoId(parsedInput.ownerApproval,effectiveRepositoryId))) {
+          return {
+            shadow:true,accepted:false,ready:false,liveActivation:false,liveDispatch:false,
+            liveMerge:false,reason:'HOSTED_REPOSITORY_MISMATCH',ownerDecisionRequests:[]
+          };
+        }
+        return verifyHostedPersistence(parsedInput);
       }
     };
     const result=await observedResult(observe,spec.stage,parsed.command,handlers[parsed.command]);

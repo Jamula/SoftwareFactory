@@ -5,9 +5,11 @@ import {
   CHIEF_OF_STAFF_CONTRACT_VERSION,
   CHIEF_OF_STAFF_HOSTED_BLOCKERS,
   EXPLORATORY_FORECAST_MIN_SAMPLES,
+  HOSTED_PERSISTENCE_PROOF_SCOPE,
   reconstructChiefOfStaff,
   createChiefOfStaffHandoff,
   createChiefOfStaffRecoveryReceipt,
+  evaluateChiefOfStaffHostedPersistenceGate,
   resumeChiefOfStaffSession,
   verifyChiefOfStaffHostedResumeEvidence,
   coordinateChiefOfStaff,
@@ -162,6 +164,53 @@ const recoveryReceiptFixture = () => {
     ]
   };
 };
+
+const hostedPersistenceGateFixture = () => ({
+  schemaVersion: 1,
+  repositoryId: 7,
+  repository: 'example-org/sample-repo',
+  authorizedRepositoryIds: [7],
+  defaultBranchRef: 'refs/heads/main',
+  headSha: head,
+  nowMs: 2000,
+  maxAgeMs: 1000,
+  controlPlane: {
+    evidenceSource: 'github-read-only-control-plane',
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    defaultBranchRef: 'refs/heads/main',
+    headSha: head,
+    observedAtMs: 1900,
+    ref: 'refs/heads/work-queue',
+    refPresent: true,
+    refOid: '8'.repeat(40),
+    rulesetId: 42,
+    protected: true,
+    nonForceCasVerified: true,
+    retentionDays: 30,
+    writerSource: 'owner-approved-broker',
+    leastPrivilegeVerified: true,
+    githubHostedExecutionVerified: true,
+    persistEnabled: true,
+    brokerConfigured: true,
+    stopVerified: true,
+    rollbackVerified: true
+  },
+  ownerApproval: {
+    evidenceSource: 'github-owner-decision',
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    approvalId: 9,
+    scope: HOSTED_PERSISTENCE_PROOF_SCOPE,
+    headSha: head,
+    approved: true,
+    revoked: false,
+    approver: 'repo-owner',
+    actorType: 'human',
+    approvedAtMs: 1800
+  },
+  budget: {...validBudget(), observedAtMs: 1900}
+});
 
 const validBudget = () => ({
   includedOnly: true,
@@ -388,6 +437,113 @@ test('creates provenance-bound handoff and resumes cleanly across synthetic cold
   assert.equal(resumed.nonAuthoritativeHintsIgnored.length, 2);
   assert.ok(resumed.nonAuthoritativeHintsIgnored.every(h => h.authoritative === false));
   assert.deepEqual(resumed.ownerDecisionRequests, []);
+});
+
+test('hosted persistence gate binds exact repository, head, owner approval, and $0 capacity without activating', () => {
+  const base = hostedPersistenceGateFixture();
+  const result = evaluateChiefOfStaffHostedPersistenceGate(base);
+  assert.equal(result.reason, 'HOSTED_PERSISTENCE_GATE_SATISFIED');
+  assert.equal(result.ready, true);
+  assert.equal(result.accepted, false);
+  assert.equal(result.evidenceValidated, true);
+  assert.equal(result.hostedPersistenceVerified, false);
+  assert.equal(result.independentGitHubAttestationRequired, true);
+  assert.equal(result.liveActivation, false);
+  assert.equal(result.liveDispatch, false);
+  assert.equal(result.liveMerge, false);
+  assert.equal(result.credentialsProvisioned, false);
+  assert.equal(result.externalCallsMade, false);
+  assert.equal(result.requiredHostedRuns, 2);
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(result.ownerDecisionRequests, []);
+});
+
+test('hosted persistence gate reports every current owner action instead of claiming readiness', () => {
+  const base = hostedPersistenceGateFixture();
+  base.controlPlane = {
+    ...base.controlPlane,
+    refPresent: false,
+    refOid: null,
+    rulesetId: 0,
+    protected: false,
+    nonForceCasVerified: false,
+    retentionDays: 0,
+    writerSource: 'unconfigured',
+    leastPrivilegeVerified: false,
+    githubHostedExecutionVerified: false,
+    persistEnabled: false,
+    brokerConfigured: false,
+    stopVerified: false,
+    rollbackVerified: false
+  };
+  base.ownerApproval = {
+    ...base.ownerApproval,
+    approvalId: 0,
+    approved: false,
+    approver: null,
+    actorType: null,
+    approvedAtMs: 0
+  };
+  base.budget = {...base.budget, remaining: 1, reserved: 0, unitsPerRun: 1};
+
+  const result = evaluateChiefOfStaffHostedPersistenceGate(base);
+  assert.equal(result.reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
+  assert.equal(result.ready, false);
+  assert.deepEqual(result.blockers, [
+    'SUPPORTED_HOSTED_EXECUTION_UNVERIFIED',
+    'PROTECTED_WORK_QUEUE_REF_MISSING',
+    'WORK_QUEUE_REF_PROTECTION_UNVERIFIED',
+    'WORK_QUEUE_NON_FORCE_CAS_UNVERIFIED',
+    'WORK_QUEUE_RETENTION_UNVERIFIED',
+    'DURABLE_CAS_WRITER_UNVERIFIED',
+    'PERSISTENCE_ACTIVATION_UNVERIFIED',
+    'HOSTED_STOP_ROLLBACK_UNVERIFIED',
+    'INSUFFICIENT_INCLUDED_CAPACITY',
+    'OWNER_LIVE_ACTIVATION_REQUIRED'
+  ]);
+  assert.equal(result.ownerDecisionRequests.length, result.blockers.length);
+  assert.ok(result.ownerDecisionRequests.every(request =>
+    request.repositoryId === base.repositoryId && request.headSha === base.headSha &&
+    typeof request.actionRequired === 'string' && request.actionRequired.length > 0));
+});
+
+test('hosted persistence gate fails closed on malformed, stale, conflicting, or unsafe evidence', () => {
+  const base = hostedPersistenceGateFixture();
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate(null).reason,
+    'INVALID_HOSTED_PERSISTENCE_GATE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, authorizedRepositoryIds: [8]
+  }).reason, 'UNAUTHORIZED_REPOSITORY');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, repositoryId: 8}
+  }).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, headSha: altHead}
+  }).reason, 'HOSTED_CONTROL_PLANE_HEAD_MISMATCH');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, nowMs: 3000
+  }).reason, 'STALE_HOSTED_CONTROL_PLANE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, ref: 'refs/heads/main'}
+  }).reason, 'INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, refPresent: false}
+  }).reason, 'INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, approvedAtMs: 2001}
+  }).reason, 'FUTURE_HOSTED_OWNER_APPROVAL');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, approvedAtMs: 999}
+  }).reason, 'STALE_HOSTED_OWNER_APPROVAL');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, scope: 'live-production-activation'}
+  }).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, hardStopEnforced: false}
+  }).blockers.includes('HOSTED_ZERO_COST_GATE_UNVERIFIED'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, revoked: true}
+  }).blockers.includes('OWNER_LIVE_ACTIVATION_REQUIRED'), true);
 });
 
 test('createChiefOfStaffHandoff fails closed on malformed inputs, untrusted writers, and bad references', () => {

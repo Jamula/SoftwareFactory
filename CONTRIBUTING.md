@@ -50,11 +50,15 @@ rm -rf .local coverage-evidence.json cobertura-coverage.xml
 ```sh
 node tools/engineering-factory/run.mjs \
   [--smoke | --inventory | --reconcile-pull | --reconcile-issue | --reconcile-event | \
-   --plan-lanes | --evaluate-squash | --verify-admission | --verify-m01-readiness] \
+   --plan-lanes | --evaluate-squash | --verify-admission | --verify-m01-readiness | \
+   --verify-hosted-persistence] \
   [--receipt]
 ```
 
 Every CLI mode bounds input payloads (`<= 262,144` UTF-8 bytes), rejects proxies/getters/non-plain prototypes, verifies repository identity (`1471342715` for `Jamula/SoftwareFactory`), and emits a sanitized execution receipt when `--receipt` is supplied without mutating GitHub.
+`--verify-hosted-persistence` additionally validates owner-gate metadata for a
+two-run hosted coordinator proof. It never provisions or activates the ref,
+writer, variables, billing controls, or workflow.
 
 ## Chronicle retrospective rules (non-negotiable)
 

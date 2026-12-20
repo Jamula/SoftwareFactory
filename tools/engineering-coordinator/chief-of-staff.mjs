@@ -4,6 +4,7 @@ import {PROTECTED_CONTROL_PLANE_PREFIXES} from '../engineering-factory/automode-
 
 export const CHIEF_OF_STAFF_CONTRACT_VERSION = 1;
 export const EXPLORATORY_FORECAST_MIN_SAMPLES = 5;
+export const HOSTED_PERSISTENCE_PROOF_SCOPE = 'synthetic-two-run-reconstruction-recovery';
 export const CHIEF_OF_STAFF_HOSTED_BLOCKERS = Object.freeze([
   'SUPPORTED_HOSTED_EXECUTION_UNVERIFIED',
   'DURABLE_CAS_WRITER_UNVERIFIED',
@@ -90,6 +91,22 @@ const hostedRecordKeys = [
 const hostedOutcomeKeys = [
   'liveDispatchOccurred', 'liveMergeOccurred', 'credentialsProvisioned',
   'telemetryExportOccurred', 'paidUsageMicros'
+];
+const hostedControlPlaneKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'defaultBranchRef', 'headSha',
+  'observedAtMs', 'ref', 'refPresent', 'refOid', 'rulesetId', 'protected',
+  'nonForceCasVerified', 'retentionDays', 'writerSource', 'leastPrivilegeVerified',
+  'githubHostedExecutionVerified', 'persistEnabled', 'brokerConfigured',
+  'stopVerified', 'rollbackVerified'
+];
+const hostedOwnerApprovalKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'approvalId', 'scope',
+  'headSha', 'approved', 'revoked', 'approver', 'actorType', 'approvedAtMs'
+];
+const hostedPersistenceGateKeys = [
+  'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
+  'defaultBranchRef', 'headSha', 'nowMs', 'maxAgeMs', 'controlPlane',
+  'ownerApproval', 'budget'
 ];
 const hostedProofKeys = [
   'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
@@ -445,6 +462,148 @@ function validateHostedRun(run, resume, nowMs, maxAgeMs) {
         run.fetchedAtMs < run.startedAtMs || run.fetchedAtMs > run.completedAtMs)))
     return 'STALE_HOSTED_RUN';
   return null;
+}
+
+export function evaluateChiefOfStaffHostedPersistenceGate(input) {
+  const fail = reason => Object.freeze({
+    shadow: true,
+    accepted: false,
+    ready: false,
+    reason,
+    liveActivation: false,
+    liveDispatch: false,
+    liveMerge: false,
+    credentialsProvisioned: false,
+    externalCallsMade: false,
+    hostedPersistenceVerified: false,
+    independentGitHubAttestationRequired: true,
+    ownerDecisionRequests: Object.freeze([])
+  });
+
+  if (!shape(input, hostedPersistenceGateKeys) ||
+      input.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION ||
+      !positive(input.repositoryId) || !repoName(input.repository) ||
+      !gitRef(input.defaultBranchRef) || !objectId(input.headSha) ||
+      !time(input.nowMs) || !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS)
+    return fail('INVALID_HOSTED_PERSISTENCE_GATE');
+
+  const authError = validateRepositoryAuth(input.repositoryId, input.authorizedRepositoryIds);
+  if (authError) return fail(authError);
+
+  const control = input.controlPlane;
+  if (!shape(control, hostedControlPlaneKeys) ||
+      control.evidenceSource !== 'github-read-only-control-plane' ||
+      !positive(control.repositoryId) || !repoName(control.repository) ||
+      !gitRef(control.defaultBranchRef) || !objectId(control.headSha) ||
+      !time(control.observedAtMs) || control.ref !== 'refs/heads/work-queue' ||
+      typeof control.refPresent !== 'boolean' ||
+      (control.refPresent ? !objectId(control.refOid) : control.refOid !== null) ||
+      !time(control.rulesetId) || !time(control.retentionDays) ||
+      control.retentionDays > 3650 ||
+      typeof control.protected !== 'boolean' ||
+      typeof control.nonForceCasVerified !== 'boolean' ||
+      !['owner-approved-broker', 'unconfigured'].includes(control.writerSource) ||
+      typeof control.leastPrivilegeVerified !== 'boolean' ||
+      typeof control.githubHostedExecutionVerified !== 'boolean' ||
+      typeof control.persistEnabled !== 'boolean' ||
+      typeof control.brokerConfigured !== 'boolean' ||
+      typeof control.stopVerified !== 'boolean' ||
+      typeof control.rollbackVerified !== 'boolean')
+    return fail('INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
+  if (control.repositoryId !== input.repositoryId || control.repository !== input.repository)
+    return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (control.defaultBranchRef !== input.defaultBranchRef || control.headSha !== input.headSha)
+    return fail('HOSTED_CONTROL_PLANE_HEAD_MISMATCH');
+  if (!fresh(control.observedAtMs, input.nowMs, input.maxAgeMs))
+    return fail('STALE_HOSTED_CONTROL_PLANE');
+
+  const approval = input.ownerApproval;
+  if (!shape(approval, hostedOwnerApprovalKeys) ||
+      approval.evidenceSource !== 'github-owner-decision' ||
+      !time(approval.approvalId) || !positive(approval.repositoryId) ||
+      !repoName(approval.repository) || approval.scope !== HOSTED_PERSISTENCE_PROOF_SCOPE ||
+      !objectId(approval.headSha) || typeof approval.approved !== 'boolean' ||
+      typeof approval.revoked !== 'boolean' ||
+      (approval.approver !== null && !login(approval.approver)) ||
+      (approval.actorType !== null && approval.actorType !== 'human') ||
+      !time(approval.approvedAtMs))
+    return fail('INVALID_HOSTED_OWNER_APPROVAL');
+  if (approval.repositoryId !== input.repositoryId || approval.repository !== input.repository ||
+      approval.headSha !== input.headSha)
+    return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (approval.approvedAtMs > input.nowMs)
+    return fail('FUTURE_HOSTED_OWNER_APPROVAL');
+  if (approval.approved &&
+      (!positive(approval.approvedAtMs) ||
+       !fresh(approval.approvedAtMs, input.nowMs, input.maxAgeMs)))
+    return fail('STALE_HOSTED_OWNER_APPROVAL');
+
+  const blockers = [];
+  const block = (code, actionRequired) => blockers.push(
+    decisionRequest(code, input.repositoryId, 0, input.headSha, actionRequired)
+  );
+  if (!control.githubHostedExecutionVerified)
+    block('SUPPORTED_HOSTED_EXECUTION_UNVERIFIED',
+      'Verify a supported fresh GitHub-hosted execution from trusted default-branch code');
+  if (!control.refPresent)
+    block('PROTECTED_WORK_QUEUE_REF_MISSING',
+      'Owner must provision refs/heads/work-queue for this repository');
+  if (control.protected !== true || control.rulesetId === 0)
+    block('WORK_QUEUE_REF_PROTECTION_UNVERIFIED',
+      'Owner must provide an active ruleset protecting refs/heads/work-queue');
+  if (!control.nonForceCasVerified)
+    block('WORK_QUEUE_NON_FORCE_CAS_UNVERIFIED',
+      'Owner must verify the work-queue writer enforces expected-OID non-force CAS');
+  if (control.retentionDays === 0)
+    block('WORK_QUEUE_RETENTION_UNVERIFIED',
+      'Owner must approve and evidence bounded retention for the work-queue ref');
+  if (control.writerSource !== 'owner-approved-broker' || !control.leastPrivilegeVerified)
+    block('DURABLE_CAS_WRITER_UNVERIFIED',
+      'Owner must provision a separately approved least-privilege ref-scoped writer');
+  if (!control.persistEnabled || !control.brokerConfigured)
+    block('PERSISTENCE_ACTIVATION_UNVERIFIED',
+      'Owner must activate the bounded proof and configure the approved broker path');
+  if (!control.stopVerified || !control.rollbackVerified)
+    block('HOSTED_STOP_ROLLBACK_UNVERIFIED',
+      'Owner must verify visible stop and rollback controls for the bounded proof');
+
+  const budget = evaluateBudget(input.budget, input.nowMs, input.maxAgeMs);
+  if (budget.reason)
+    block('HOSTED_ZERO_COST_GATE_UNVERIFIED',
+      'Owner must evidence included-only capacity and an enforced provider-level $0 overage hard-stop');
+  else if (budget.available < 2)
+    block('INSUFFICIENT_INCLUDED_CAPACITY',
+      'Owner must reserve verified included capacity for both distinct hosted runs');
+
+  if (!approval.approved || approval.revoked || approval.approvalId === 0 ||
+      approval.approver === null || approval.actorType !== 'human') {
+    block('OWNER_LIVE_ACTIVATION_REQUIRED',
+      'Owner must approve this exact repository, head, scope, writer, and two-run synthetic proof');
+  }
+
+  const ready = blockers.length === 0;
+  return Object.freeze({
+    shadow: true,
+    accepted: false,
+    ready,
+    reason: ready ? 'HOSTED_PERSISTENCE_GATE_SATISFIED' : 'HOSTED_PERSISTENCE_GATE_BLOCKED',
+    liveActivation: false,
+    liveDispatch: false,
+    liveMerge: false,
+    credentialsProvisioned: false,
+    externalCallsMade: false,
+    hostedPersistenceVerified: false,
+    independentGitHubAttestationRequired: true,
+    evidenceValidated: true,
+    proofScope: HOSTED_PERSISTENCE_PROOF_SCOPE,
+    repositoryId: input.repositoryId,
+    repository: input.repository,
+    headSha: input.headSha,
+    ref: control.ref,
+    requiredHostedRuns: 2,
+    blockers: Object.freeze(blockers.map(item => item.code)),
+    ownerDecisionRequests: Object.freeze(blockers)
+  });
 }
 
 export function verifyChiefOfStaffHostedResumeEvidence(input) {

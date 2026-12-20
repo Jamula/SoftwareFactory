@@ -101,6 +101,89 @@ test('runner rejects unsupported commands without invoking telemetry',async()=>{
  assert.match(failures[0],/^Usage:/);
 });
 
+test('runner prepares hosted-persistence evidence receipts without activating live operations',async()=>{
+ const head='a'.repeat(40);
+ const input={
+  schemaVersion:1,
+  repositoryId:1471342715,
+  repository:'Jamula/SoftwareFactory',
+  authorizedRepositoryIds:[1471342715],
+  defaultBranchRef:'refs/heads/main',
+  headSha:head,
+  nowMs:2000,
+  maxAgeMs:1000,
+  controlPlane:{
+   evidenceSource:'github-read-only-control-plane',
+   repositoryId:1471342715,
+   repository:'Jamula/SoftwareFactory',
+   defaultBranchRef:'refs/heads/main',
+   headSha:head,
+   observedAtMs:1900,
+   ref:'refs/heads/work-queue',
+   refPresent:true,
+   refOid:'b'.repeat(40),
+   rulesetId:42,
+   protected:true,
+   nonForceCasVerified:true,
+   retentionDays:30,
+   writerSource:'owner-approved-broker',
+   leastPrivilegeVerified:true,
+   githubHostedExecutionVerified:true,
+   persistEnabled:true,
+   brokerConfigured:true,
+   stopVerified:true,
+   rollbackVerified:true
+  },
+  ownerApproval:{
+   evidenceSource:'github-owner-decision',
+   repositoryId:1471342715,
+   repository:'Jamula/SoftwareFactory',
+   approvalId:9,
+   scope:'synthetic-two-run-reconstruction-recovery',
+   headSha:head,
+   approved:true,
+   revoked:false,
+   approver:'repo-owner',
+   actorType:'human',
+   approvedAtMs:1800
+  },
+  budget:{
+   includedOnly:true,overageDisabled:true,authorityVerified:true,hardStopEnforced:true,
+   paidUsageMicros:0,remaining:20,reserved:2,active:1,maxActive:4,unitsPerRun:3,observedAtMs:1900
+  }
+ };
+ const rawOut=[],receiptOut=[],blockedOut=[],mismatchOut=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{
+  input,write:v=>rawOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(rawOut[0].reason,'HOSTED_PERSISTENCE_GATE_SATISFIED');
+ assert.equal(rawOut[0].ready,true);
+ assert.equal(rawOut[0].accepted,false);
+ assert.equal(rawOut[0].liveActivation,false);
+ assert.equal(rawOut[0].requiredHostedRuns,2);
+
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
+  input,clock:()=>2001,env:{},write:v=>receiptOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(receiptOut[0].stage,'acceptance');
+ assert.equal(receiptOut[0].outcome,'eligible');
+ assert.equal(receiptOut[0].reason,'NONE');
+
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
+  input:{...input,controlPlane:{...input.controlPlane,refPresent:false,refOid:null}},
+  clock:()=>2001,env:{},write:v=>blockedOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(blockedOut[0].outcome,'blocked');
+ assert.equal(blockedOut[0].reason,'SECURITY');
+
+ assert.equal(await run(['--verify-hosted-persistence'],{
+  input:{...input,controlPlane:{...input.controlPlane,repositoryId:8}},
+  verifyHostedPersistence:()=>assert.fail('must not evaluate cross-repository evidence'),
+  write:v=>mismatchOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(mismatchOut[0].reason,'HOSTED_REPOSITORY_MISMATCH');
+});
+
 test('runner sanitizes command failures through its fixed error channel',async()=>{
  const writes=[],failures=[];
  assert.equal(await run(['--inventory'],{inventory:async()=>{throw Error('private detail');},

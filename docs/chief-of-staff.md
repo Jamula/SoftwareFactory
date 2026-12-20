@@ -93,7 +93,36 @@ inputs fail closed.
   non-authoritative hint isolation, and structured `ownerDecisionRequests` on
   failure.
 
-### 3. GitHub-hosted replay evidence (`verifyChiefOfStaffHostedResumeEvidence`)
+### 3. Hosted persistence owner-gate preflight (`evaluateChiefOfStaffHostedPersistenceGate`)
+
+`evaluateChiefOfStaffHostedPersistenceGate` validates caller-supplied, bounded
+read-only evidence for the prerequisites of one `synthetic-two-run-
+reconstruction-recovery` proof. It binds the repository numeric ID and name,
+trusted default-branch ref and exact head, fresh control-plane observation,
+work-queue object/ref/ruleset identity, bounded retention, least-privilege
+broker claim, GitHub-hosted execution, bounded activation, visible stop and
+rollback controls, exact-scope human owner approval, and included-only `$0`
+capacity for both distinct runs.
+
+The output reports every current owner action in one deterministic receipt. It
+never turns a satisfied gate into live authorization: `accepted` remains
+`false`, `liveActivation` remains `false`, and
+`hostedPersistenceVerified` remains `false`. A `ready: true` result means only
+that supplied preflight metadata is internally complete; it does not perform or
+independently attest the two-run proof. Run the bounded JSON-evidence check with:
+
+```sh
+FACTORY_INPUT_JSON='<sanitized metadata-only evidence JSON>' \
+  node tools/engineering-factory/run.mjs --verify-hosted-persistence --receipt
+```
+
+The command performs no network or GitHub mutation. It reports missing ref
+provisioning, protection, retention, writer, activation, stop/rollback,
+owner-scope approval, supported-host verification, and included-capacity
+evidence as explicit `ownerDecisionRequests`. `--receipt` emits a sanitized
+local receipt unless the command runs from a verified GitHub-hosted runner.
+
+### 4. GitHub-hosted replay evidence (`verifyChiefOfStaffHostedResumeEvidence`)
 
 Verifies a caller-supplied, post-execution evidence chain for two distinct fresh
 GitHub-hosted runs. The first run must commit a handoff to a protected
@@ -119,7 +148,7 @@ created outside the write run or after the commit's recorded second, untrusted
 writer bindings, and any recorded dispatch, merge, credential, telemetry-export,
 or nonzero-paid outcome.
 
-### 4. Synthetic stop/recovery receipt (`createChiefOfStaffRecoveryReceipt`)
+### 5. Synthetic stop/recovery receipt (`createChiefOfStaffRecoveryReceipt`)
 
 Composes the hosted replay verifier (which in turn invokes
 `resumeChiefOfStaffSession`) with two exact, synthetic run records. The receipt
@@ -145,7 +174,7 @@ synthetic receipt. `syntheticReceiptValidated: true` means only that the supplie
 metadata is internally consistent; independent GitHub attestation and the
 separate owner activation gate are still required.
 
-### 5. Bounded multi-item coordination (`coordinateChiefOfStaff`)
+### 6. Bounded multi-item coordination (`coordinateChiefOfStaff`)
 
 Evaluates bounded shadow work selection for one authorized repository while
 enforcing:
@@ -181,7 +210,7 @@ enforcing:
   (`closed-unverified`) never satisfy dependencies and emit
   `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests.
 
-### 6. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
+### 7. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
 
 - Validates acyclic, cohesive value milestones without mutating repository
   milestones (`mutatesMilestones: false`).
@@ -270,6 +299,16 @@ hosted persistence remains unproven and
 `DURABLE_CAS_WRITER_UNVERIFIED` remain exact blockers. Do not enable workflows,
 grant credentials, dispatch agents, merge, export telemetry, deploy, or incur
 paid usage to make this proof pass.
+
+Read-only repository observation on 2026-12-19 at `main`
+`41b62acdeb51e9ba7ab7e477b98ec4b3486d9f67` still returns HTTP 404 for
+`refs/heads/work-queue`; active ruleset `28054442` includes only
+`~DEFAULT_BRANCH`; and Actions variables include
+`FACTORY_AUTOMODE_ENABLED=true` and `FACTORY_GHAW_ENABLED=true`, but do not
+include `FACTORY_GHAW_PERSIST_ENABLED` or a broker configuration. The existing
+policy still records an unverified isolated billed account, per-repository
+quota, and `$0` hard-stop. Those observations are evidence for the blocked
+state, not authority to create, protect, enable, provision, or fund anything.
 
 ## Historical readiness inventory
 
