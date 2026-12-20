@@ -2293,6 +2293,15 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   assert.match(discoveryJob, /autonomous-onboarding-collector\.mjs/);
   assert.match(discoveryJob,
     /name: autonomous-onboarding-review[\s\S]+retention-days: (?:1|\$\{\{ vars\.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS \|\| '1' \}\})(?:\r?\n|$)/);
+  const artifactUploadStep = parseDocument(lockYaml)
+    .toJS().jobs['stage-0-discovery'].steps
+    .find(step => step.name === 'Upload review-only onboarding results');
+  assert.equal(
+    artifactUploadStep.if,
+    "${{ always() && " +
+      "(vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '' || " +
+      "vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '1') }}"
+  );
   assert.match(evaluationJob, /planned-files\.json/);
   assert.match(detectionJob,
     /needs:\n      - activation\n      - agent\n    if: always\(\) && needs\.agent\.result != 'skipped'/);
@@ -2532,6 +2541,12 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
         "          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}",
       "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
         "          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '90' }}",
+      'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
+    ['artifact retention guard',
+      "vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '1') }}\n" +
+        '        uses: actions/upload-artifact',
+      "vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS != '1') }}\n" +
+        '        uses: actions/upload-artifact',
       'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
     ['agent budget', 'GH_AW_MAX_AI_CREDITS="100"',
       'GH_AW_MAX_AI_CREDITS="101"', 'ONBOARDING_RUNTIME_BUDGET_INVALID'],

@@ -1566,9 +1566,18 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
       !/planned-files\.json/.test(jobs['stage-0-evaluate'])) {
     return deny('ONBOARDING_EVALUATOR_DAG_INVALID');
   }
-  if (!/name: autonomous-onboarding-review[\s\S]+?retention-days: (?:1|\$\{\{ vars\.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS \|\| '1' \}\})\n/.test(
-    jobs['stage-0-discovery']
-  )) {
+  const onboardingArtifactStep = lockDoc.jobs['stage-0-discovery'].steps.find(step =>
+    isMapObject(step) && step.name === 'Upload review-only onboarding results');
+  const expectedRetentionCondition =
+    "${{ always() && " +
+      "(vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '' || " +
+      "vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '1') }}";
+  if (!isMapObject(onboardingArtifactStep) ||
+      normalizeCompiledCondition(onboardingArtifactStep.if) !==
+        normalizeCompiledCondition(expectedRetentionCondition) ||
+      !/name: autonomous-onboarding-review[\s\S]+?retention-days: (?:1|\$\{\{ vars\.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS \|\| '1' \}\})\n/.test(
+        jobs['stage-0-discovery']
+      )) {
     return deny('ONBOARDING_ARTIFACT_RETENTION_INVALID');
   }
   const creditCounts = [...lock.matchAll(/GH_AW_MAX_AI_CREDITS="(\d+)"/g)]

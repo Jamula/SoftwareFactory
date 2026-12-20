@@ -261,9 +261,12 @@ bounded pagination and response size, exact-head re-read, and fail-closed
 with owner-supplied reviewers, ownership, coverage, budget, and privacy
 evidence from `FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE`, then invokes both
 Stage 0 and Stage 1 evaluators. The job uploads a sanitized report and exact
-`plannedFiles` JSON for one day. Raw issue and milestone bodies are retained
-only in memory for deterministic auditing and are never written to the
-artifact. Private consumers remain unsupported here and must use a separate
+`plannedFiles` JSON for one day. The upload step accepts only an empty/default
+or literal `1` retention setting and is skipped for every override; the
+downstream evaluation then fails when the required artifact is absent. Raw
+issue and milestone bodies are retained only in memory for deterministic
+auditing and are never written to the artifact. Private consumers remain
+unsupported here and must use a separate
 consumer-scoped private execution boundary. Classic target-branch protection
 and ruleset-bypass metadata that requires Administration read access also must
 come from that owner-approved target-scoped boundary; an absent or unauthorized
