@@ -625,6 +625,10 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
     });
   };
   assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100})]}).reason, 'ACTIVE_WORK_QUEUE_ENTRY');
+  const active = check({entries: [queueEntry({leaseExpiresAtMs: 2100})]});
+  assert.equal(active.evidenceValidated, true);
+  assert.equal(active.ownerDecisionRequests[0].code, 'ACTIVE_WORK_QUEUE_ENTRY');
+  assert.equal(active.ownerDecisionRequests[0].repositoryId, base.repositoryId);
   assert.equal(check({entries: [queueEntry()]}).reason, 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY');
   for (const status of ['completed', 'cancelled', 'exhausted'])
     assert.equal(check({entries: [queueEntry({status})]}).reason, 'TERMINAL_WORK_QUEUE_ENTRY');
@@ -724,6 +728,7 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({sequence: 0, nextGeneration: 2, entries: [queueEntry()]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 0, nextGeneration: 2}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 1, nextGeneration: 1}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 1, nextGeneration: 3, entries: [
     queueEntry({generation: 1}), queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2})
   ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
