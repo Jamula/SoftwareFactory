@@ -581,6 +581,8 @@ function hostedQueueState(input, control, queue) {
   const previousGenerations = new Set();
   const receiptRuns = new Set();
   const receiptsByWork = new Map();
+  const archivedWork = new Set((state.archivedTerminal ?? []).filter(item =>
+    shape(item, ['workId', 'status'])).map(item => item.workId));
   let blocked = null;
   for (const entry of state.entries) {
     if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration)
@@ -645,6 +647,8 @@ function hostedQueueState(input, control, queue) {
     receiptsByWork.get(receipt.workId).push(receipt);
     if (receipt.reclaimedAtMs > input.nowMs || receipt.reclaimedAtMs > queue.observedAtMs)
       return 'HOSTED_QUEUE_CLOCK_SKEW';
+    if (receipt.outcome === 'requeued' && !seen.has(receipt.workId) && !archivedWork.has(receipt.workId))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (terminalClaimStatuses.has(receipt.outcome)) blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
   }
   for (const receipts of receiptsByWork.values()) {

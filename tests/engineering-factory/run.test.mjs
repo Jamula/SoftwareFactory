@@ -367,14 +367,20 @@ test('runner prepares hosted-persistence evidence receipts without activating li
     leaseExpiresAtMs:now-100,executionDeadlineMs:now+800}))}},
   ownerApproval:{...large.ownerApproval,approvedAtMs:now-100},
   budget:{...large.budget,observedAtMs:now-100}};
+ const childEnv=Object.fromEntries(Object.entries(process.env).filter(([key])=>
+  !key.startsWith('FACTORY_')&&!key.startsWith('GITHUB_')));
  const subprocess=spawnSync(process.execPath,['tools/engineering-factory/run.mjs','--verify-hosted-persistence',
   '--input-stdin','--receipt'],{input:JSON.stringify(executableInput),encoding:'utf8',
-  env:{...process.env,GITHUB_ACTIONS:'false',FACTORY_INPUT_JSON:undefined},maxBuffer:1024*1024});
+  env:{...childEnv,GITHUB_ACTIONS:'false'},maxBuffer:1024*1024});
  assert.equal(subprocess.status,0,subprocess.stderr);
  const subprocessReceipt=JSON.parse(subprocess.stdout);
  assert.equal(subprocessReceipt.valid,true);
  assert.equal(subprocessReceipt.stage,'evaluate');
  assert.equal(subprocessReceipt.outcome,'eligible',JSON.stringify(subprocessReceipt));
+ let inheritedCalls=0;
+ const inherited=Object.create({get input(){inheritedCalls++;throw Error('getter');}});
+ assert.equal(await run(['--verify-hosted-persistence'],inherited),1);
+ assert.equal(inheritedCalls,0);
 });
 
 test('runner sanitizes command failures through its fixed error channel',async()=>{

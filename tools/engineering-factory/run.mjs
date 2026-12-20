@@ -644,13 +644,17 @@ function emitCompletedRun({parsed,wantsReceipt,env,spec,repositoryId,startedAt,c
 
 // The injected I/O and inventory functions permit deterministic offline CLI tests.
 export async function run(args,options={}) {
-  if(options===null||typeof options!=='object'||types.isProxy(options)||Array.isArray(options)) {
+  if(options===null||typeof options!=='object'||types.isProxy(options)||Array.isArray(options)||
+     (Object.getPrototypeOf(options)!==Object.prototype&&Object.getPrototypeOf(options)!==null)) {
     console.error('FACTORY_RUN_FAILED');
     return 1;
   }
   const hasBadOptionGetter=OPTION_GUARDED_KEYS.some(k=>{
-    const d=Object.getOwnPropertyDescriptor(options,k);
-    return d!==undefined&&!Object.hasOwn(d,'value');
+    for(let current=options;current!==null&&!types.isProxy(current);current=Object.getPrototypeOf(current)) {
+      const d=Object.getOwnPropertyDescriptor(current,k);
+      if(d!==undefined) return !Object.hasOwn(d,'value');
+    }
+    return false;
   });
   const {
     write=console.log,
