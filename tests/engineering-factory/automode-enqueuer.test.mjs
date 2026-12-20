@@ -2273,6 +2273,7 @@ test('supports caller repository policy parameterization from .github/softwarefa
     'package.json'
   ];
   const intentionallyUnmappedRootFiles = [
+    '.gitattributes',
     '.gitignore',
     'AGENTS.md',
     'CONTRIBUTING.md',

@@ -171,6 +171,23 @@ test('verifies tracked .github/workflows/factory-orchestrator.md and .lock.yml p
   assert.equal(verdict.workQueueProtocol, 'v3');
   assert.deepEqual(verdict.pinnedRelease, PINNED_GHAW_RELEASE);
   assert.equal(Object.isFrozen(verdict), true);
+  const compilerOnlyInput = lockYamlSource.replaceAll('\r\n', '\n').replace(
+    '    inputs:\n      issue_number:',
+    '    inputs:\n' +
+      '      aw_context:\n' +
+      '        type: string\n' +
+      '        description: Agent caller context (Reserved for Agentic Workflows).\n' +
+      '        default: ""\n' +
+      '        required: false\n' +
+      '      issue_number:'
+  );
+  assert.notEqual(compilerOnlyInput, lockYamlSource);
+  const legacyContextVerdict = verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: compilerOnlyInput
+  });
+  assert.equal(legacyContextVerdict.valid, false);
+  assert.equal(legacyContextVerdict.reason, 'TRIGGER_PARITY_MISMATCH');
 
   // Exact byte-for-byte parity with github/gh-aw@399a445fe2d8926c616b54b1b82a16b5b2be4445
   // pkg/cli/workflows/example-blocked-domains.md -> example-blocked-domains.lock.yml
@@ -1761,7 +1778,10 @@ test('allows only the pinned policy-scan install before the canonical scan', () 
 });
 
 test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery schedule, and zero untrusted PR-text interpolation', () => {
-  const shadowReconcileYaml = readFileSync(resolve(repoRoot, '.github/workflows/shadow-reconcile.yml'), 'utf8');
+  const shadowReconcileYaml = readFileSync(
+    resolve(repoRoot, '.github/workflows/shadow-reconcile.yml'),
+    'utf8'
+  ).replaceAll('\r\n', '\n');
   const shadowVerdict = verifyEventTriggerMatrix(shadowReconcileYaml, {
     requireRecoverySchedule: false,
     allowPartialTriggers: true

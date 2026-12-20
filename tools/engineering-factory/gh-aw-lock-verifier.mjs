@@ -1,5 +1,6 @@
 // Frontmatter canonical JSON hash and # gh-aw-metadata schema match github/gh-aw
-// v1.2.2 (399a445fe2d8926c616b54b1b82a16b5b2be4445, MIT License, Copyright GitHub, Inc.).
+// v1.2.2 (399a445fe2d8926c616b54b1b82a16b5b2be4445) and v1.4.8
+// (8320375318b28229673a6b518c5208d774f7f30c), MIT License, Copyright GitHub, Inc.
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 import {parseDocument} from 'yaml';
@@ -8,6 +9,13 @@ export const PINNED_GHAW_RELEASE = Object.freeze({
   repository: 'github/gh-aw',
   version: 'v1.2.2',
   commit: '399a445fe2d8926c616b54b1b82a16b5b2be4445',
+  verified: true
+});
+
+export const PINNED_GHAW_ONBOARDING_RELEASE = Object.freeze({
+  repository: 'github/gh-aw',
+  version: 'v1.4.8',
+  commit: '8320375318b28229673a6b518c5208d774f7f30c',
   verified: true
 });
 
@@ -202,9 +210,9 @@ function compareSemver(left, right) {
   return 0;
 }
 
-function resolvePinnedRelease(pinnedRelease) {
+function resolvePinnedRelease(pinnedRelease, defaultRelease = PINNED_GHAW_RELEASE) {
   if (pinnedRelease === undefined) {
-    return {ok: true, release: PINNED_GHAW_RELEASE, isNewerVerified: false};
+    return {ok: true, release: defaultRelease, isNewerVerified: false};
   }
   if (!isPlainRecord(pinnedRelease, ['version', 'commit'], ['repository', 'verified'])) {
     return {ok: false, reason: 'PINNED_RELEASE_INVALID'};
@@ -215,13 +223,19 @@ function resolvePinnedRelease(pinnedRelease) {
     return {ok: false, reason: 'PINNED_RELEASE_INVALID'};
   }
   const parsedVersion = [Number(semverMatch[1]), Number(semverMatch[2]), Number(semverMatch[3])];
-  const cmp = compareSemver(parsedVersion, [1, 2, 2]);
+  const baselineMatch = SEMVER_RE.exec(defaultRelease.version);
+  const baselineVersion = [
+    Number(baselineMatch[1]),
+    Number(baselineMatch[2]),
+    Number(baselineMatch[3])
+  ];
+  const cmp = compareSemver(parsedVersion, baselineVersion);
   if (cmp < 0) return {ok: false, reason: 'PINNED_RELEASE_INVALID'};
   if (cmp === 0) {
     if (pinnedRelease.verified !== undefined && pinnedRelease.verified !== true) {
       return {ok: false, reason: 'PINNED_RELEASE_INVALID'};
     }
-    if (pinnedRelease.commit !== PINNED_GHAW_RELEASE.commit) {
+    if (pinnedRelease.commit !== defaultRelease.commit) {
       return {ok: false, reason: 'PINNED_RELEASE_MISMATCH'};
     }
     return {
@@ -233,7 +247,7 @@ function resolvePinnedRelease(pinnedRelease) {
   if (pinnedRelease.verified !== true) {
     return {ok: false, reason: 'PINNED_RELEASE_INVALID'};
   }
-  if (pinnedRelease.commit === PINNED_GHAW_RELEASE.commit) {
+  if (pinnedRelease.commit === defaultRelease.commit) {
     return {ok: false, reason: 'PINNED_RELEASE_MISMATCH'};
   }
   return {
@@ -1420,6 +1434,61 @@ function compiledJobCondition(jobText) {
   return parts.join(' ');
 }
 
+function lockTriggersMatchFrontmatter(
+  frontmatterTriggers,
+  lockTriggers,
+  allowCompilerContextInput = false
+) {
+  if (marshalCanonicalJson(frontmatterTriggers) === marshalCanonicalJson(lockTriggers)) {
+    return true;
+  }
+  if (!allowCompilerContextInput) return false;
+  const frontmatterDispatch = frontmatterTriggers?.workflow_dispatch;
+  const lockDispatch = lockTriggers?.workflow_dispatch;
+  if ((frontmatterDispatch !== null && !isMapObject(frontmatterDispatch)) ||
+      !isMapObject(lockDispatch)) {
+    return false;
+  }
+  const normalizedFrontmatterDispatch = frontmatterDispatch === null
+    ? {}
+    : {...frontmatterDispatch};
+  const expectedInputs = normalizedFrontmatterDispatch.inputs ?? {};
+  const lockInputs = lockDispatch.inputs;
+  const reservedInput = lockInputs?.aw_context;
+  const compilerInput = {
+    type: 'string',
+    description: 'Agent caller context (Reserved for Agentic Workflows).',
+    default: '',
+    required: false
+  };
+  if (!isMapObject(expectedInputs) || !isMapObject(lockInputs) ||
+      Object.hasOwn(expectedInputs, 'aw_context') ||
+      marshalCanonicalJson(reservedInput) !== marshalCanonicalJson(compilerInput)) {
+    return false;
+  }
+  const normalizedInputs = Object.fromEntries(
+    Object.entries(lockInputs).filter(([key]) => key !== 'aw_context'));
+  if (Object.keys(normalizedInputs).length === 0) {
+    if (Object.keys(expectedInputs).length !== 0) return false;
+    delete normalizedFrontmatterDispatch.inputs;
+    const normalizedDispatch = {...lockDispatch};
+    delete normalizedDispatch.inputs;
+    const normalizedLock = {...lockTriggers, workflow_dispatch: normalizedDispatch};
+    const normalizedFrontmatter = {
+      ...frontmatterTriggers,
+      workflow_dispatch: normalizedFrontmatterDispatch
+    };
+    return marshalCanonicalJson(normalizedFrontmatter) === marshalCanonicalJson(normalizedLock);
+  }
+  const normalizedDispatch = {...lockDispatch, inputs: normalizedInputs};
+  const normalizedLock = {...lockTriggers, workflow_dispatch: normalizedDispatch};
+  return marshalCanonicalJson(frontmatterTriggers) === marshalCanonicalJson(normalizedLock);
+}
+
+function normalizeCompiledCondition(condition) {
+  return typeof condition === 'string' ? condition.trim().replace(/\s+/g, ' ') : null;
+}
+
 function parseOnboardingLock(lock) {
   try {
     const document = parseDocument(lock, {
@@ -1435,7 +1504,7 @@ function parseOnboardingLock(lock) {
   }
 }
 
-function verifyAutonomousOnboardingLock(frontmatter, lock) {
+function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
   if (!lock.includes('name: "Autonomous zero-copy onboarding"') ||
       frontmatter.jobs?.agent?.if !== 'false' ||
       frontmatter.checkout?.['pull-request'] !== false ||
@@ -1452,8 +1521,12 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
   const lockDoc = parseOnboardingLock(lock);
   if (lockDoc === null || !isMapObject(lockDoc.on) ||
       Object.keys(lockDoc.on).length !== 1 ||
-      !Object.hasOwn(lockDoc.on, 'workflow_dispatch')) {
+      !Object.hasOwn(lockDoc.on, 'workflow_dispatch') ||
+      !lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on, true)) {
     return deny('TRIGGER_PARITY_MISMATCH');
+  }
+  if (!isMapObject(lockDoc.jobs)) {
+    return deny('INVALID_LOCK_YAML');
   }
   const jobIds = [
     'activation', 'agent', 'pre-inference-admission',
@@ -1488,10 +1561,14 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
       /issues: write/.test(jobs.activation)) {
     return deny('ONBOARDING_ACTIVATION_GUARD_INVALID');
   }
-  if (compiledJobCondition(jobs.agent) !==
-        "(needs.activation.outputs.daily_ai_credits_exceeded != 'true') && (false)" ||
-      !/^    if: .*\(false\)$/m.test(jobs.agent) ||
-      !/      - activation\n      - pre-inference-admission/.test(jobs.agent) ||
+  if (normalizeCompiledCondition(lockDoc.jobs.agent?.if) !==
+        "(needs.activation.outputs.daily_ai_credits_exceeded != 'true' && " +
+          "needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked') && (false)" ||
+      marshalCanonicalJson(normalizeNeeds(lockDoc.jobs.agent?.needs)) !==
+        marshalCanonicalJson([
+          'activation', 'pre-inference-admission', 'stage-0-discovery',
+          'stage-0-evaluate'
+        ]) ||
       /--allow-all-tools|--allow-all-paths|--allow-tool ['"]?(?:write|edit|execute)/i
         .test(jobs.agent) ||
       !/ref: "\$\{\{ github\.workflow_sha \}\}"/.test(jobs.agent) ||
@@ -1512,6 +1589,29 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
       !/autonomous-onboarding-collector\.mjs/.test(jobs['stage-0-discovery']) ||
       !/planned-files\.json/.test(jobs['stage-0-evaluate'])) {
     return deny('ONBOARDING_EVALUATOR_DAG_INVALID');
+  }
+  const onboardingDiscoverySteps = lockDoc.jobs['stage-0-discovery']?.steps;
+  if (!Array.isArray(onboardingDiscoverySteps) ||
+      onboardingDiscoverySteps.some(step => !isMapObject(step))) {
+    return deny('INVALID_LOCK_YAML');
+  }
+  const onboardingArtifactSteps = onboardingDiscoverySteps.filter(step =>
+    typeof step.uses === 'string' &&
+    step.uses.toLowerCase().startsWith('actions/upload-artifact@'));
+  const onboardingArtifactStep = onboardingArtifactSteps[0];
+  const expectedRetentionCondition =
+    "${{ always() && " +
+      "(vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '' || " +
+      "vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '1') }}";
+  if (onboardingArtifactSteps.length !== 1 ||
+      onboardingArtifactStep.name !== 'Upload review-only onboarding results' ||
+      normalizeCompiledCondition(onboardingArtifactStep.if) !==
+        normalizeCompiledCondition(expectedRetentionCondition) ||
+      !isMapObject(onboardingArtifactStep.with) ||
+      onboardingArtifactStep.with.name !== 'autonomous-onboarding-review' ||
+      onboardingArtifactStep.with['retention-days'] !== 1 ||
+      /^\s*#\s*retention-days:/m.test(jobs['stage-0-discovery'])) {
+    return deny('ONBOARDING_ARTIFACT_RETENTION_INVALID');
   }
   const creditCounts = [...lock.matchAll(/GH_AW_MAX_AI_CREDITS="(\d+)"/g)]
     .map(match => Number(match[1]));
@@ -1561,12 +1661,15 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
   if (!/needs\.agent\.result != 'skipped'/.test(lock)) {
     return deny('ONBOARDING_SKIPPED_AGENT_GATE_INVALID');
   }
-  if (!isMapObject(lockDoc.jobs) ||
-      !isMapObject(lockDoc.permissions) || Object.keys(lockDoc.permissions).length !== 0) {
+  if (!isMapObject(lockDoc.permissions) || Object.keys(lockDoc.permissions).length !== 0) {
     return deny('INVALID_LOCK_YAML');
   }
   for (const job of Object.values(lockDoc.jobs)) {
-    const envValues = [lockDoc.env, job.env, ...(job.steps ?? []).map(step => step.env)];
+    if (!isMapObject(job) || !Array.isArray(job.steps) ||
+        job.steps.some(step => !isMapObject(step))) {
+      return deny('INVALID_LOCK_YAML');
+    }
+    const envValues = [lockDoc.env, job.env, ...job.steps.map(step => step.env)];
     if (envValues.some(env => isMapObject(env) && Object.values(env).some(value =>
       typeof value === 'string' &&
       /\$\{\{[^}]*target_repository(?:_id)?[^}]*\}\}/i.test(value)))) {
@@ -1582,10 +1685,10 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
     return deny('ONBOARDING_REQUIRED_JOB_MISSING');
   }
   const expectedPermissions = {
-    activation: {actions: 'read', contents: 'read'},
+    activation: {actions: 'read', contents: 'read', 'id-token': 'none'},
     agent: {actions: 'read', checks: 'read', contents: 'read', 'copilot-requests': 'write',
-      issues: 'read', 'pull-requests': 'read'},
-    conclusion: {actions: 'read', issues: 'write'},
+      'id-token': 'none', issues: 'read', 'pull-requests': 'read'},
+    conclusion: {actions: 'read', 'id-token': 'none', issues: 'write'},
     detection: {contents: 'read', 'copilot-requests': 'write'},
     'pre-inference-admission': {contents: 'read'},
     safe_outputs: {},
@@ -1621,7 +1724,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock) {
       if (step.uses === undefined) continue;
       if (!isPinnedUses(step.uses)) return deny('UNPINNED_ACTION_REFERENCE');
       if (step.uses.toLowerCase().startsWith('github/gh-aw/') &&
-          step.uses.slice(step.uses.indexOf('@') + 1) !== PINNED_GHAW_RELEASE.commit) {
+          step.uses.slice(step.uses.indexOf('@') + 1) !== pinnedRelease.commit) {
         return deny('PINNED_RELEASE_MISMATCH');
       }
       if (!step.uses.toLowerCase().startsWith('actions/checkout@')) continue;
@@ -1798,12 +1901,20 @@ export function verifyGhAwWorkflowLock(input) {
     return deny('INVALID_LOCK_INPUT');
   }
 
-  const releaseCheck = resolvePinnedRelease(input.pinnedRelease);
-  if (!releaseCheck.ok) return deny(releaseCheck.reason);
-
   const extracted = extractFrontmatterParts(input.markdownSource);
   if (extracted === null || extracted.parsedFrontmatter === null) return deny('INVALID_FRONTMATTER');
   const frontmatter = extracted.parsedFrontmatter;
+  const isAutonomousOnboarding =
+    frontmatter.name === 'Autonomous zero-copy onboarding' ||
+    (isMapObject(frontmatter.jobs) &&
+      Object.hasOwn(frontmatter.jobs, 'pre-inference-admission') &&
+      Object.hasOwn(frontmatter.jobs, 'stage-0-discovery') &&
+      Object.hasOwn(frontmatter.jobs, 'stage-0-evaluate'));
+  const releaseCheck = resolvePinnedRelease(
+    input.pinnedRelease,
+    isAutonomousOnboarding ? PINNED_GHAW_ONBOARDING_RELEASE : PINNED_GHAW_RELEASE
+  );
+  if (!releaseCheck.ok) return deny(releaseCheck.reason);
 
   const computedSha256 = createHash('sha256').update(extracted.canonicalJson, 'utf8').digest('hex');
   const computedBodySha256 = createHash('sha256').update(extracted.normalizedBody, 'utf8').digest('hex');
@@ -1842,14 +1953,9 @@ export function verifyGhAwWorkflowLock(input) {
   const policyCheck = inspectFrontmatterPolicy(frontmatter, releaseCheck.isNewerVerified, customHeaders, input);
   if (!policyCheck.ok) return deny(policyCheck.reason);
 
-  const isAutonomousOnboarding =
-    frontmatter.name === 'Autonomous zero-copy onboarding' ||
-    (isMapObject(frontmatter.jobs) &&
-      Object.hasOwn(frontmatter.jobs, 'pre-inference-admission') &&
-      Object.hasOwn(frontmatter.jobs, 'stage-0-discovery') &&
-      Object.hasOwn(frontmatter.jobs, 'stage-0-evaluate'));
   if (isAutonomousOnboarding) {
-    const onboardingCheck = verifyAutonomousOnboardingLock(frontmatter, normalizedLock);
+    const onboardingCheck =
+      verifyAutonomousOnboardingLock(frontmatter, normalizedLock, releaseCheck.release);
     if (!onboardingCheck.ok) return deny(onboardingCheck.reason);
     return Object.freeze({
       shadow: true,
@@ -1879,7 +1985,7 @@ export function verifyGhAwWorkflowLock(input) {
   const lockTriggersCheck = validateLockTriggerMap(lockDoc.on);
   if (!lockTriggersCheck.ok) return deny(lockTriggersCheck.reason);
   if (frontmatter.on !== undefined &&
-      marshalCanonicalJson(frontmatter.on) !== marshalCanonicalJson(lockDoc.on)) {
+      !lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on)) {
     return deny('TRIGGER_PARITY_MISMATCH');
   }
   const hasPrRefExposureTrigger = Object.hasOwn(lockDoc.on, 'pull_request_target');

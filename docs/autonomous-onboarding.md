@@ -217,11 +217,13 @@ the still-unimplemented live transition.
 `.lock.yml` implement this workflow as a manual dispatch behind both
 `FACTORY_GHAW_ENABLED` and `FACTORY_GHAW_ONBOARDING_ENABLED`, plus a literal
 `owner_authorized == true` activation condition. Recompile only against the
-pinned `github/gh-aw` `v1.2.2` commit:
+pinned `github/gh-aw` `v1.4.8` commit. This is a scoped onboarding compiler
+upgrade; the separate `factory-orchestrator` work-queue workflow remains on its
+verified Protocol v3 `v1.2.2` contract.
 
 ```sh
 gh aw compile autonomous-onboarding --staged --no-check-update \
-  --gh-aw-ref 399a445fe2d8926c616b54b1b82a16b5b2be4445
+  --gh-aw-ref 8320375318b28229673a6b518c5208d774f7f30c
 ```
 
 The dispatch accepts exactly the target repository, immutable numeric ID,
@@ -237,8 +239,10 @@ shell. The compiled model job remains explicitly non-executing
 (`jobs.agent.if: false`); the deterministic
 custom jobs own collection and evaluation. The disabled model job has no bash
 or edit tool, exposes only an allowlisted metadata subset of local GitHub
-tools, and has read-only repository, issue, pull-request, check, and Actions
-scopes.
+tools, has read-only repository, issue, pull-request, check, and Actions
+scopes, and explicitly denies `id-token`. The activation and conclusion helper
+jobs also explicitly deny `id-token`; the verifier rejects `write` on those
+compiler-managed helper jobs as well as on the model and custom evaluation jobs.
 GitHub-managed
 `copilot-requests: write` is the inference identity; no personal Copilot PAT is
 referenced. The compiled `conclusion` safe-output job also has
@@ -257,9 +261,12 @@ bounded pagination and response size, exact-head re-read, and fail-closed
 with owner-supplied reviewers, ownership, coverage, budget, and privacy
 evidence from `FACTORY_GHAW_ONBOARDING_EVALUATION_EVIDENCE`, then invokes both
 Stage 0 and Stage 1 evaluators. The job uploads a sanitized report and exact
-`plannedFiles` JSON for one day. Raw issue and milestone bodies are retained
-only in memory for deterministic auditing and are never written to the
-artifact. Private consumers remain unsupported here and must use a separate
+`plannedFiles` JSON for one day. The upload step accepts only an empty/default
+or literal `1` retention setting and is skipped for every override; the
+downstream evaluation then fails when the required artifact is absent. Raw
+issue and milestone bodies are retained only in memory for deterministic
+auditing and are never written to the artifact. Private consumers remain
+unsupported here and must use a separate
 consumer-scoped private execution boundary. Classic target-branch protection
 and ruleset-bypass metadata that requires Administration read access also must
 come from that owner-approved target-scoped boundary; an absent or unauthorized

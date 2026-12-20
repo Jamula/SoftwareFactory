@@ -191,7 +191,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
           node tools/engineering-coordinator/autonomous-onboarding-collector.mjs
       - name: Upload review-only onboarding results
-        if: always()
+        if: ${{ always() && (vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '' || vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: autonomous-onboarding-review
@@ -233,6 +233,7 @@ permissions:
   checks: read
   actions: read
   copilot-requests: write
+  id-token: none
 tools:
   edit: false
   bash: []
