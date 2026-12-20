@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import {Readable} from 'node:stream';
 import {run,runCliIfDirect,MAX_INPUT_UTF8_BYTES,MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES} from '../../tools/engineering-factory/run.mjs';
 import {createSignals,receiptStageRows} from '../../tools/engineering-factory/telemetry.mjs';
 import {aggregateStage} from '../../tools/engineering-factory/stage-aggregate.mjs';
@@ -327,6 +329,44 @@ test('runner prepares hosted-persistence evidence receipts without activating li
  assert.equal(await run(['--verify-hosted-persistence'],{input:oversized,env:{},clock:()=>2001,
   write:v=>largeOut.push(JSON.parse(v))}),1);
  assert.equal(largeOut[2].reason,'RESPONSE_LIMIT');
+ const stdinOut=[];
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  stdin:Readable.from([JSON.stringify(large)]),env:{},clock:()=>2001,
+  write:v=>stdinOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(stdinOut[0].ready,true);
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  stdin:Readable.from([Buffer.alloc(MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES+1)]),env:{},clock:()=>2001,
+  write:v=>stdinOut.push(JSON.parse(v))
+ }),1);
+ assert.equal(stdinOut[1].reason,'RESPONSE_LIMIT');
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  stdin:Readable.from([Buffer.from([255])]),env:{},clock:()=>2001,
+  write:v=>stdinOut.push(JSON.parse(v))
+ }),1);
+ assert.equal(stdinOut[2].reason,'EVIDENCE_UNKNOWN');
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  input,stdin:Readable.from([JSON.stringify(input)]),env:{},clock:()=>2001,
+  write:v=>stdinOut.push(JSON.parse(v))
+ }),1);
+ assert.equal(stdinOut[3].reason,'EVIDENCE_UNKNOWN');
+ assert.equal(await run(['--inventory','--input-stdin'],{env:{},write:()=>{},fail:()=>{}}),2);
+ const now=Date.now();
+ const executableInput={...large,nowMs:now,
+  controlPlane:{...large.controlPlane,observedAtMs:now-100},
+  queueState:{...large.queueState,observedAtMs:now-100,state:{...large.queueState.state,
+   entries:large.queueState.state.entries.map(entry=>({...entry,claimedAtMs:now-200,
+    leaseExpiresAtMs:now-100,executionDeadlineMs:now+800}))}},
+  ownerApproval:{...large.ownerApproval,approvedAtMs:now-100},
+  budget:{...large.budget,observedAtMs:now-100}};
+ const subprocess=spawnSync(process.execPath,['tools/engineering-factory/run.mjs','--verify-hosted-persistence',
+  '--input-stdin','--receipt'],{input:JSON.stringify(executableInput),encoding:'utf8',
+  env:{...process.env,GITHUB_ACTIONS:'false',FACTORY_INPUT_JSON:undefined},maxBuffer:1024*1024});
+ assert.equal(subprocess.status,0,subprocess.stderr);
+ const subprocessReceipt=JSON.parse(subprocess.stdout);
+ assert.equal(subprocessReceipt.valid,true);
+ assert.equal(subprocessReceipt.stage,'evaluate');
+ assert.equal(subprocessReceipt.outcome,'eligible',JSON.stringify(subprocessReceipt));
 });
 
 test('runner sanitizes command failures through its fixed error channel',async()=>{

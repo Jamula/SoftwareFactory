@@ -61,7 +61,8 @@ two-run hosted coordinator proof, including exact writer approval and a fresh
 complete work-queue snapshot. It uses the runner's validated clock and emits
 an `evaluate` receipt, not acceptance. It never provisions or activates the
 ref, writer, variables, billing controls, or workflow; persistence may remain
-disabled.
+disabled. Use `--input-stdin` for large snapshots instead of setting
+`FACTORY_INPUT_JSON`, which can exceed the operating-system environment limit.
 
 ## Chronicle retrospective rules (non-negotiable)
 

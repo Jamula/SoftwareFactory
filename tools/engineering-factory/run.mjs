@@ -37,7 +37,7 @@ const commandSpecs=new Map([
   ['--verify-hosted-persistence',{stage:'evaluate',tag:'verify-hosted-persistence',syntheticOnly:false}]
 ]);
 
-const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness|--verify-hosted-persistence] [--receipt]';
+const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness|--verify-hosted-persistence] [--receipt] [--input-stdin (hosted persistence only)]';
 
 const SCOPE_KEYS=new Set(['repository','repositoryId','branch','workflowPath']);
 const RECONCILE_EVENT_INPUT_KEYS=new Set([
@@ -47,7 +47,7 @@ const PLAN_INPUT_KEYS=new Set(['config','tasks','active','policy']);
 const SQUASH_INPUT_KEYS=new Set(['intent','evidence','scope']);
 const OPTION_GUARDED_KEYS=[
   'repositoryId','repository','branch','workflowPath','scope','input','request',
-  'verifyHostedPersistence'
+  'verifyHostedPersistence','stdin'
 ];
 
 const EVENT_TELEMETRY_REASON_MAP=new Map([
@@ -307,13 +307,37 @@ function parseBoundedInput(injectedInput,env,maxBytes=MAX_INPUT_UTF8_BYTES) {
   return {present:true,ok:true,reason:null,value:rawSource};
 }
 
+async function readBoundedStdin(stream,maxBytes) {
+  if(stream===null||typeof stream!=='object'||types.isProxy(stream)||
+     typeof stream[Symbol.asyncIterator]!=='function')
+    return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+  const chunks=[];
+  let size=0;
+  try {
+    for await(const chunk of stream) {
+      if(typeof chunk!=='string'&&!Buffer.isBuffer(chunk))
+        return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+      const bytes=typeof chunk==='string'?Buffer.from(chunk,'utf8'):chunk;
+      size+=bytes.length;
+      if(size>maxBytes) return {ok:false,reason:'RESPONSE_LIMIT',value:undefined};
+      chunks.push(bytes);
+    }
+    return {ok:true,reason:null,value:new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))};
+  } catch {
+    return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+  }
+}
+
 function parseArgs(args) {
   if(types.isProxy(args)||!Array.isArray(args)) return null;
-  let command=null,emitReceipt=false;
+  let command=null,emitReceipt=false,inputStdin=false;
   for(const arg of args) {
     if(arg==='--receipt') {
       if(emitReceipt) return null;
       emitReceipt=true;
+    } else if(arg==='--input-stdin') {
+      if(inputStdin) return null;
+      inputStdin=true;
     } else if(commandSpecs.has(arg)) {
       if(command!==null) return null;
       command=arg;
@@ -321,7 +345,8 @@ function parseArgs(args) {
       return null;
     }
   }
-  return {command:command??'--smoke',emitReceipt};
+  if(inputStdin&&command!=='--verify-hosted-persistence') return null;
+  return {command:command??'--smoke',emitReceipt,inputStdin};
 }
 
 function safeClock(clock) {
@@ -674,8 +699,20 @@ export async function run(args,options={}) {
       });
     }
     effectiveRepositoryId=repoBinding.repositoryId;
-    const inputCheck=parseBoundedInput(options.input,env,parsed.command==='--verify-hosted-persistence'
-      ?MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES:MAX_INPUT_UTF8_BYTES);
+    const maxBytes=parsed.command==='--verify-hosted-persistence'
+      ?MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES:MAX_INPUT_UTF8_BYTES;
+    let inputCheck;
+    if(parsed.inputStdin) {
+      const envInput=readEnvValue(env,'FACTORY_INPUT_JSON');
+      if(!envInput.ok||envInput.value!==undefined||options.input!==undefined) {
+        inputCheck={ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+      } else {
+        const stdin=await readBoundedStdin(options.stdin===undefined?process.stdin:options.stdin,maxBytes);
+        inputCheck=stdin.ok?parseBoundedInput(stdin.value,env,maxBytes):stdin;
+      }
+    } else {
+      inputCheck=parseBoundedInput(options.input,env,maxBytes);
+    }
     if(!inputCheck.ok) {
       const blocked=genericBlocked(inputCheck.reason);
       await observedResult(observe,spec.stage,parsed.command,async()=>blocked);

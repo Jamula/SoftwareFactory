@@ -149,6 +149,15 @@ FACTORY_INPUT_JSON='<sanitized metadata-only evidence JSON>' \
   node tools/engineering-factory/run.mjs --verify-hosted-persistence --receipt
 ```
 
+For complete supported snapshots, pipe the same JSON through the bounded stdin
+path instead of an environment variable (Linux can reject large environment
+entries before Node starts):
+
+```sh
+cat '<sanitized metadata-only evidence JSON file>' | \
+  node tools/engineering-factory/run.mjs --verify-hosted-persistence --input-stdin --receipt
+```
+
 The command performs no network or GitHub mutation. It reports missing ref
 provisioning, protection, retention, writer, broker readiness, stop/rollback,
 owner-scope approval, supported-host verification, and included-capacity
