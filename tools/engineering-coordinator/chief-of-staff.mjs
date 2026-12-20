@@ -718,11 +718,12 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
   const top = Object.hasOwn(queue, 'renewalEvidence');
   const nested = queue.state !== null && Object.hasOwn(queue.state, 'renewalEvidence');
   if (top && nested) return null;
-  if (!top && !nested) return hostedQueueRenewalEvidence(entries);
+  if (!top && !nested) return {count: hostedQueueRenewalEvidence(entries), ambiguous: false};
   const evidence = top ? queue.renewalEvidence : queue.state.renewalEvidence;
   if (!dense(evidence, 250)) return null;
   const sequences = new Set();
   const counts = new Map();
+  let ambiguous = false;
   const claimGeneration = entry => {
     const matching = receipts.find(receipt => receipt.workId === entry.workId &&
       receipt.reclaimedGeneration === entry.generation);
@@ -767,16 +768,17 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
         item.renewedAtMs >= entry.executionDeadlineMs ||
         item.sequence <= entry.attempts + priorRecoveries ||
         item.sequence < globalLower ||
-        (item.sequence > globalLower && entries.some(value => value.claimedAtMs > item.renewedAtMs)) ||
         item.renewedAtMs > entry.leaseExpiresAtMs ||
         (entry.status === 'leased' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
         (entry.status !== 'leased' && item.sequence >= queue.state.sequence) ||
         (matching && item.renewedAtMs > matching.reclaimedAtMs)) return null;
+    if (item.sequence > globalLower && entries.some(value => value.claimedAtMs > item.renewedAtMs))
+      ambiguous = true;
     sequences.add(item.sequence);
     counts.set(item.workId, (counts.get(item.workId) ?? 0) + 1);
   }
-  return entries.reduce((total, entry) => total + Math.max(counts.get(entry.workId) ?? 0,
-    entry.leaseExpiresAtMs > entry.claimedAtMs + entry.leaseTtlMs ? 1 : 0), 0);
+  return {count: entries.reduce((total, entry) => total + Math.max(counts.get(entry.workId) ?? 0,
+    entry.leaseExpiresAtMs > entry.claimedAtMs + entry.leaseTtlMs ? 1 : 0), 0), ambiguous};
 }
 
 function hostedQueueState(input, control, queue) {
@@ -962,6 +964,7 @@ function hostedQueueState(input, control, queue) {
   const knownGenerations = new Set(generations.keys());
   const renewals = hostedQueueRenewals(queue, state.entries, state.recoveryReceipts, input.nowMs);
   if (renewals === null) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (renewals.ambiguous) queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
   const explicitRenewals = Object.hasOwn(queue, 'renewalEvidence') || Object.hasOwn(state, 'renewalEvidence');
   let minimum;
   let inferred = false;
@@ -1016,7 +1019,7 @@ function hostedQueueState(input, control, queue) {
     const gap = generation - previous - 1;
     if (gap > 0 && external.some(value => value > previous && value <= generation) &&
         (state.archivedTerminal?.length ?? 0) === 0 &&
-        state.sequence > getMinimum() + renewals)
+        state.sequence > getMinimum() + renewals.count)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (gap > 0 && !external.some(value => value > previous && value <= generation) &&
         (state.archivedTerminal?.length ?? 0) === 0) {
@@ -1044,7 +1047,7 @@ function hostedQueueState(input, control, queue) {
     seen.add(archived.workId);
     queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
-  const renewalLowerBound = explicitRenewals ? renewals : hostedQueueRenewalEvidence(
+  const renewalLowerBound = explicitRenewals ? renewals.count : hostedQueueRenewalEvidence(
     state.entries.filter(entry => entry.status !== 'leased'));
   if (state.sequence < getMinimum() + renewalLowerBound) {
     if (state.sequence >= getMinimum() || !hostedQueueEvictionUncertain(state.entries, state.recoveryReceipts))

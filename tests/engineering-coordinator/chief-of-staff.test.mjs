@@ -1017,6 +1017,12 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(recoveryOrder(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(recoveryOrder(4).blockers.includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
   assert.equal(recoveryOrder(3, 1800).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const ambiguousOrder = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    observedAtMs: 2000, state: {...base.queueState.state, sequence: 5, nextGeneration: 3, entries: [
+      work(0, {generation: 1, claimedAtMs: 1700, leaseExpiresAtMs: 2100, executionDeadlineMs: 2700}),
+      work(1, {generation: 2, claimedAtMs: 1900, leaseExpiresAtMs: 2100, executionDeadlineMs: 2900})
+    ]}, renewalEvidence: [{workId: '7:issue:214', generation: 1, sequence: 4, renewedAtMs: 1800}]}});
+  assert.equal(ambiguousOrder.blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
   const fenceQueue = {...base.queueState,
     observedAtMs: 1400, state: {...base.queueState.state, sequence: 6, nextGeneration: 6, entries: [
       work(0, {status: 'requeued', generation: 2, claimedAtMs: 1000, leaseExpiresAtMs: 1100, executionDeadlineMs: 2000}),
