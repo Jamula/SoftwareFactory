@@ -705,6 +705,10 @@ function hostedQueueEvictionUncertain(entries, receipts) {
   return missing.some((entry, index) => entry.generation !== boundary - index - 1);
 }
 
+function hostedQueueRenewalEvidence(entries) {
+  return entries.filter(entry => entry.leaseExpiresAtMs > entry.claimedAtMs + entry.leaseTtlMs).length;
+}
+
 function hostedQueueState(input, control, queue) {
   if (!shape(queue, hostedQueueKeys) || queue.evidenceSource !== 'github-work-queue-state' ||
       !positive(queue.repositoryId) || !repoName(queue.repository) || queue.ref !== control.ref ||
@@ -764,7 +768,8 @@ function hostedQueueState(input, control, queue) {
         receipt.workId === entry.workId && receipt.reclaimedGeneration === entry.generation);
       const claimGeneration = matching?.previousGeneration ?? entry.generation;
       if (predecessor.reclaimedBotClaim === true &&
-          (predecessor.agentLogin !== 'copilot-swe-agent[bot]' || predecessor.generation + 1 !== claimGeneration))
+          (predecessor.agentLogin !== 'copilot-swe-agent[bot]' ||
+            (entry.attempts === 1 && predecessor.generation + 1 !== claimGeneration)))
         return 'INVALID_HOSTED_QUEUE_EVIDENCE';
       if (predecessors.has(predecessor.generation) && predecessors.get(predecessor.generation) !== entry.workId)
         return 'HOSTED_QUEUE_GENERATION_CONFLICT';
@@ -927,7 +932,8 @@ function hostedQueueState(input, control, queue) {
   for (const generation of orderedKnown) {
     const gap = generation - previous - 1;
     if (gap > 0 && previous === 0 && external.length > 0 &&
-        state.sequence > hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? []))
+        state.sequence > hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? []) +
+          hostedQueueRenewalEvidence(state.entries))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (gap > 0 && !external.some(value => value > previous && value <= generation) &&
         (state.archivedTerminal?.length ?? 0) === 0) {

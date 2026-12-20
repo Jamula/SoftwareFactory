@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {
-  claimWorkQueueLease, createInMemoryWorkQueueRefStore, reconcileWorkQueueRunStates
+  claimWorkQueueLease, createInMemoryWorkQueueRefStore, reconcileWorkQueueRunStates, renewWorkQueueLease
 } from '../../tools/engineering-coordinator/work-queue-cas.mjs';
 import {
   CHIEF_OF_STAFF_CONTRACT_VERSION,
@@ -994,6 +994,16 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
       {harness: 'copilot-cloud-agent', agentLogin: 'human-owner', reclaimedBotClaim: false})};
   assert.equal(check(3, [human], [receipt(1, 42, 43, {previousRunId: 53, attempts: 2,
     runState: 'launch_failed'})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const retryBot = work(0, {status: 'requeued', generation: 5, attempts: 2, runId: 53, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]', priorRuns: [{runId: 52, runAttempt: 1}],
+    predecessorOwnership: predecessor(1, {...bot, expiresAtMs: 1800})});
+  const intervening = work(1, {status: 'requeued', generation: 3, claimedAtMs: 1800,
+    leaseExpiresAtMs: 1800, executionDeadlineMs: 2800});
+  assert.equal(check(5, [retryBot, intervening], [
+    receipt(1, 2, 3, {runState: 'launch_failed'}),
+    receipt(0, 4, 5, {previousRunId: 53, attempts: 2, runState: 'launch_failed'})
+  ]).ready, true);
   assert.equal(check(3, [work(0, {status: 'requeued', generation: 2,
     predecessorOwnership: predecessor(1)})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(5, [work(0, {status: 'requeued', generation: 2}),
@@ -1256,6 +1266,20 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(refStore.readRef().state.sequence, 5);
   assert.equal(gate().ready, true);
   assert.equal(gate(4).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  const renewed = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
+      labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {repositoryId: base.repositoryId, issueNumber: 215, generation: 40,
+      harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', expiresAtMs: 1100}});
+  assert.equal(renewed.ok, true);
+  assert.equal((await renewWorkQueueLease({refStore, workId: renewed.lease.workId, workerId: renewed.lease.workerId,
+    generation: renewed.lease.generation, leaseTtlMs: 50, nowMs: 1150})).ok, true);
+  assert.equal((await recover(renewed.lease, 1250)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 3);
+  assert.equal(gate().ready, true);
 });
 
 test('hosted queue accounts for a retained receipt boundary after producer recovery eviction', async () => {
