@@ -93,7 +93,117 @@ inputs fail closed.
   non-authoritative hint isolation, and structured `ownerDecisionRequests` on
   failure.
 
-### 3. GitHub-hosted replay evidence (`verifyChiefOfStaffHostedResumeEvidence`)
+### 3. Hosted persistence owner-gate preflight (`evaluateChiefOfStaffHostedPersistenceGate`)
+
+`evaluateChiefOfStaffHostedPersistenceGate` validates caller-supplied, bounded
+read-only evidence for the prerequisites of one
+`synthetic-two-run-reconstruction-recovery` proof. It binds the repository numeric ID and name,
+trusted default-branch ref and exact head, fresh control-plane observation,
+work-queue object/ref/ruleset identity, bounded retention, least-privilege
+broker identity and capabilities, GitHub-hosted execution, broker readiness
+without enabling persistence, visible stop and rollback controls, exact-scope
+independent human owner approval, and included-only `$0` capacity for both
+distinct runs. The work-queue ref must be distinct from the default branch.
+
+The control-plane and owner approval each carry `writerId`, `writerRef` and
+`writerCapabilities`. A configured writer must identify the exact
+`refs/heads/work-queue` ref and have precisely `read` and `write-non-force`;
+the approval must match the same identity, ref and capabilities (ordering does
+not matter). The owner approval also carries `requester` and
+`authorizedApprovers` (which may instead be supplied at the top level); the
+approver must be an authorized, non-bot human distinct from the requester.
+Null writer fields and an empty capability list are valid only for an
+unconfigured writer; an unapproved decision can have null identities and an
+empty approver list, but cannot satisfy the gate.
+
+Supply `queueState` at the top level (or, exclusively, in `controlPlane`) as
+`{evidenceSource: "github-work-queue-state", repositoryId, repository, ref,
+refOid, observedAtMs, state}`. It must bind to the same repository, ref and
+OID as the control plane and carry a fresh observation. `state` is the complete
+persisted queue record: `schemaVersion`, `protocol` (`v3` or `v4`),
+`sequence`, `nextGeneration`, `entries` (up to 250), `recoveryReceipts`
+(up to 250), and optional `archivedTerminal` (up to 2000). An absent ref
+requires `refOid: null`, empty collections, `sequence: 0`, and
+`nextGeneration: 1` (or explicit `state: null` for absence); a present ref
+requires its non-null OID and a complete state. Entries use the
+existing work-queue CAS contract: malformed, duplicate, cross-repository,
+future-dated, leased/active, expired-unrecovered, and terminal entries fail
+closed; a `requeued` record must have an expiry no later than the snapshot and
+attempts below its maximum. Recovery receipts and archived work IDs must stay
+in the same repository; generation fences must be valid. Matching recovery
+receipts must agree with the entry status and clamp expiry to their reclaim
+time. Generation identities are unique across work, and retry attempts above
+one require complete distinct prior-run history. Queue sequence must cover all
+validated claims and non-leased transitions; receipt-free entries require
+separate transitions. Same-time consecutive recovery receipts are ambiguous,
+not proof of one batched update; without explicit transition evidence they
+return `HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED`. Claim-time expiry fencing
+is separately supported when the claimant and receipt evidence are verifiable.
+Historical
+claim generations remain evidence across recovery and retry, but cannot share
+a batch later than their own recovery; receipt-free retries can retain an
+unoccupied prior claim generation across other work, including in a full
+receipt window, and validated external predecessor jumps retain their fencing
+provenance; ordinary predecessor claims can only share adjacent generations.
+A full receipt window with an older non-cancelled entry missing its recovery
+receipt returns `HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED`; adjacency at
+the retention boundary does not prove a shared update. Missing receipts
+otherwise cannot establish batching. This blocker cannot be cleared by
+`renewalEvidence` alone; it requires a separately reviewed producer/evaluator
+transition contract.
+Persisted retry predecessors must be nonterminal and expired at the retry;
+their generations cannot belong to other work, and retained requeued retry
+ceilings cannot increase. A predecessor must agree with the latest retained
+same-work recovery, including its attempt and expiry. Terminal archived work
+also blocks entry. The snapshot is
+caller-supplied read-only metadata, not an independent GitHub attestation.
+When sequence includes generation-preserving renewals, supply optional
+`renewalEvidence` on `queueState` (or exclusively on `state`): each record
+contains `workId`, `generation`, `sequence` and `renewedAtMs`. It must bind to
+the retained claim, use unique sequence values, and precede any matching
+recovery. Observable expiry extensions remain evidence for one renewal when
+explicit transition records are absent.
+The budget must provide valid numeric limits and a fresh observation; two
+sequential runs require funding for both, but only one available execution slot.
+
+The output reports every current owner action in one deterministic receipt. It
+never turns a satisfied gate into live authorization: `accepted` remains
+`false`, `liveActivation` remains `false`, and
+`hostedPersistenceVerified` remains `false`. A `ready: true` result means only
+that supplied preflight metadata is internally complete; it does not perform or
+independently attest the two-run proof. The default command emits the full
+JSON result, including `ownerDecisionRequests`; `--receipt` emits only a
+sanitized telemetry summary (stage, outcome and reason), not that action list.
+Run the bounded JSON-evidence check with:
+
+```sh
+FACTORY_INPUT_JSON='<sanitized metadata-only evidence JSON>' \
+  node tools/engineering-factory/run.mjs --verify-hosted-persistence --receipt
+```
+
+For complete supported snapshots, pipe the same JSON through the bounded stdin
+path instead of an environment variable (Linux can reject large environment
+entries before Node starts):
+
+```sh
+cat '<sanitized metadata-only evidence JSON file>' | \
+  node tools/engineering-factory/run.mjs --verify-hosted-persistence --input-stdin --receipt
+```
+
+The command performs no network or GitHub mutation. It reports missing ref
+provisioning, protection, retention, writer, broker readiness, stop/rollback,
+owner-scope approval, supported-host verification, and included-capacity
+evidence as explicit `ownerDecisionRequests`. `--receipt` emits a sanitized
+local `evaluate` receipt (not acceptance) unless the command runs from a
+verified GitHub-hosted runner. The CLI evaluates freshness using its own
+validated clock, not the input's `nowMs`, so replayed evidence cannot become
+fresh by advancing that payload field.
+The hosted-persistence CLI accepts up to `4,194,304` UTF-8 bytes for complete
+supported snapshots; other commands retain their `262,144`-byte bound.
+The `persistEnabled` flag is informational only: `false` is valid for the
+preflight, and a separate owner authorization remains necessary for activation.
+
+### 4. GitHub-hosted replay evidence (`verifyChiefOfStaffHostedResumeEvidence`)
 
 Verifies a caller-supplied, post-execution evidence chain for two distinct fresh
 GitHub-hosted runs. The first run must commit a handoff to a protected
@@ -119,7 +229,7 @@ created outside the write run or after the commit's recorded second, untrusted
 writer bindings, and any recorded dispatch, merge, credential, telemetry-export,
 or nonzero-paid outcome.
 
-### 4. Synthetic stop/recovery receipt (`createChiefOfStaffRecoveryReceipt`)
+### 5. Synthetic stop/recovery receipt (`createChiefOfStaffRecoveryReceipt`)
 
 Composes the hosted replay verifier (which in turn invokes
 `resumeChiefOfStaffSession`) with two exact, synthetic run records. The receipt
@@ -145,7 +255,7 @@ synthetic receipt. `syntheticReceiptValidated: true` means only that the supplie
 metadata is internally consistent; independent GitHub attestation and the
 separate owner activation gate are still required.
 
-### 5. Bounded multi-item coordination (`coordinateChiefOfStaff`)
+### 6. Bounded multi-item coordination (`coordinateChiefOfStaff`)
 
 Evaluates bounded shadow work selection for one authorized repository while
 enforcing:
@@ -181,7 +291,7 @@ enforcing:
   (`closed-unverified`) never satisfy dependencies and emit
   `CLOSED_NOT_VERIFIED_ACCEPTED` decision requests.
 
-### 6. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
+### 7. Value milestones, `#211` forecast handoff, and `#205` consent (`evaluateChiefOfStaffMilestones`)
 
 - Validates acyclic, cohesive value milestones without mutating repository
   milestones (`mutatesMilestones: false`).
@@ -270,6 +380,16 @@ hosted persistence remains unproven and
 `DURABLE_CAS_WRITER_UNVERIFIED` remain exact blockers. Do not enable workflows,
 grant credentials, dispatch agents, merge, export telemetry, deploy, or incur
 paid usage to make this proof pass.
+
+Read-only repository observation on 2026-12-19 at `main`
+`41b62acdeb51e9ba7ab7e477b98ec4b3486d9f67` still returns HTTP 404 for
+`refs/heads/work-queue`; active ruleset `28054442` includes only
+`~DEFAULT_BRANCH`; and Actions variables include
+`FACTORY_AUTOMODE_ENABLED=true` and `FACTORY_GHAW_ENABLED=true`, but do not
+include `FACTORY_GHAW_PERSIST_ENABLED` or a broker configuration. The existing
+policy still records an unverified isolated billed account, per-repository
+quota, and `$0` hard-stop. Those observations are evidence for the blocked
+state, not authority to create, protect, enable, provision, or fund anything.
 
 ## Historical readiness inventory
 

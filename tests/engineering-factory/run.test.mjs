@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {run,runCliIfDirect} from '../../tools/engineering-factory/run.mjs';
+import {spawnSync} from 'node:child_process';
+import {Readable} from 'node:stream';
+import {run,runCliIfDirect,MAX_INPUT_UTF8_BYTES,MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES} from '../../tools/engineering-factory/run.mjs';
 import {createSignals,receiptStageRows} from '../../tools/engineering-factory/telemetry.mjs';
 import {aggregateStage} from '../../tools/engineering-factory/stage-aggregate.mjs';
 import {plan} from '../../tools/engineering-factory/shadow-runtime.mjs';
@@ -99,6 +101,307 @@ test('runner rejects unsupported commands without invoking telemetry',async()=>{
   write:value=>writes.push(value),fail:value=>failures.push(value)}),2);
  assert.deepEqual(writes,[]);
  assert.match(failures[0],/^Usage:/);
+});
+
+test('runner prepares hosted-persistence evidence receipts without activating live operations',async()=>{
+ const head='a'.repeat(40);
+ const input={
+  schemaVersion:1,
+  repositoryId:1471342715,
+  repository:'Jamula/SoftwareFactory',
+  authorizedRepositoryIds:[1471342715],
+  defaultBranchRef:'refs/heads/main',
+  headSha:head,
+  nowMs:2000,
+  maxAgeMs:1000,
+  controlPlane:{
+   evidenceSource:'github-read-only-control-plane',
+   repositoryId:1471342715,
+   repository:'Jamula/SoftwareFactory',
+   defaultBranchRef:'refs/heads/main',
+   headSha:head,
+   observedAtMs:1900,
+   ref:'refs/heads/work-queue',
+   refPresent:true,
+   refOid:'b'.repeat(40),
+   rulesetId:42,
+   protected:true,
+   nonForceCasVerified:true,
+   retentionDays:30,
+   writerSource:'owner-approved-broker',
+   writerId:'broker-214',
+   writerRef:'refs/heads/work-queue',
+   writerCapabilities:['read','write-non-force'],
+   leastPrivilegeVerified:true,
+   githubHostedExecutionVerified:true,
+   persistEnabled:false,
+   brokerConfigured:true,
+   stopVerified:true,
+   rollbackVerified:true
+  },
+  queueState:{evidenceSource:'github-work-queue-state',repositoryId:1471342715,repository:'Jamula/SoftwareFactory',
+   ref:'refs/heads/work-queue',refOid:'b'.repeat(40),observedAtMs:1900,
+   state:{schemaVersion:1,protocol:'v3',sequence:0,nextGeneration:1,entries:[],recoveryReceipts:[]}},
+  ownerApproval:{
+   evidenceSource:'github-owner-decision',
+   repositoryId:1471342715,
+   repository:'Jamula/SoftwareFactory',
+   approvalId:9,
+   scope:'synthetic-two-run-reconstruction-recovery',
+   headSha:head,
+   approved:true,
+   revoked:false,
+   approver:'repo-owner',
+   actorType:'human',
+   approvedAtMs:1800,
+   requester:'proof-requester',
+   writerId:'broker-214',
+   writerRef:'refs/heads/work-queue',
+   writerCapabilities:['write-non-force','read'],
+   authorizedApprovers:['repo-owner']
+  },
+  budget:{
+   includedOnly:true,overageDisabled:true,authorityVerified:true,hardStopEnforced:true,
+   paidUsageMicros:0,remaining:20,reserved:2,active:1,maxActive:4,unitsPerRun:3,observedAtMs:1900
+  }
+ };
+ const rawOut=[],receiptOut=[],blockedOut=[],mismatchOut=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{
+  input,clock:()=>2001,write:v=>rawOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(rawOut[0].reason,'HOSTED_PERSISTENCE_GATE_SATISFIED');
+ assert.equal(rawOut[0].ready,true);
+ assert.equal(rawOut[0].accepted,false);
+ assert.equal(rawOut[0].liveActivation,false);
+ assert.equal(rawOut[0].requiredHostedRuns,2);
+
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
+  input,clock:()=>2001,env:{},write:v=>receiptOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(receiptOut[0].stage,'evaluate');
+ assert.equal(receiptOut[0].outcome,'eligible');
+ assert.equal(receiptOut[0].reason,'NONE');
+
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
+  input:{...input,controlPlane:{...input.controlPlane,refPresent:false,refOid:null},
+   queueState:{...input.queueState,refOid:null}},
+  clock:()=>2001,env:{},write:v=>blockedOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(blockedOut[0].outcome,'blocked');
+ assert.equal(blockedOut[0].reason,'SECURITY');
+
+ assert.equal(await run(['--verify-hosted-persistence'],{
+  input:{...input,controlPlane:{...input.controlPlane,repositoryId:8}},
+  verifyHostedPersistence:()=>assert.fail('must not evaluate cross-repository evidence'),clock:()=>2001,
+  write:v=>mismatchOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(mismatchOut[0].reason,'HOSTED_REPOSITORY_MISMATCH');
+ const expectedFlags={shadow:true,accepted:false,ready:false,liveActivation:false,liveDispatch:false,
+  liveMerge:false,credentialsProvisioned:false,externalCallsMade:false,hostedPersistenceVerified:false,
+  independentGitHubAttestationRequired:true};
+ for(const value of [mismatchOut[0]]) {
+  for(const [key,flag] of Object.entries(expectedFlags)) assert.equal(value[key],flag);
+ }
+ for(const change of [
+  {repository:'Other/Repo'}, {defaultBranchRef:'refs/heads/release'},
+  {controlPlane:{...input.controlPlane,repository:'Other/Repo'}},
+  {controlPlane:{...input.controlPlane,defaultBranchRef:'refs/heads/release'}},
+  {ownerApproval:{...input.ownerApproval,repository:'Other/Repo'}},
+  {queueState:{...input.queueState,repository:'Other/Repo'}}
+ ]) {
+  const output=[];
+  assert.equal(await run(['--verify-hosted-persistence'],{input:{...input,...change},
+  verifyHostedPersistence:()=>assert.fail('must not evaluate mismatched binding'),clock:()=>2001,
+   write:v=>output.push(JSON.parse(v))}),0);
+  assert.equal(output[0].reason,'HOSTED_REPOSITORY_MISMATCH');
+  for(const [key,flag] of Object.entries(expectedFlags)) assert.equal(output[0][key],flag);
+ }
+ const generic=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
+  env:{FACTORY_INPUT_JSON:'{'},clock:()=>2001,write:v=>generic.push(JSON.parse(v))
+ }),1);
+ assert.equal(generic[0].reason,'INVALID_EVIDENCE');
+ const invalid=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
+  input,verifyHostedPersistence:()=>({ready:true,reason:'HOSTED_PERSISTENCE_GATE_SATISFIED'}),
+  env:{},clock:()=>2001,write:v=>invalid.push(JSON.parse(v))
+ }),0);
+ assert.equal(invalid[0].reason,'INVALID_EVIDENCE');
+ assert.equal(invalid[0].outcome,'blocked');
+ for(const [reason,expected] of [
+  ['STALE_HOSTED_CONTROL_PLANE','STALE'],['INVALID_HOSTED_QUEUE_EVIDENCE','INVALID_EVIDENCE'],
+  ['STALE_BUDGET','STALE'],['INVALID_BUDGET','INVALID_EVIDENCE'],
+  ['HOSTED_REPOSITORY_MISMATCH','SECURITY'],['SELF_APPROVAL_FORBIDDEN','REVIEW'],
+  ['HOSTED_OWNER_APPROVAL_HEAD_MISMATCH','STALE'],['ACTIVE_WORK_QUEUE_ENTRY','LEASE'],
+  ['READ_FAILED','RUNTIME'],['CLOCK_UNAVAILABLE','RUNTIME']
+ ]) {
+  const out=[];
+  assert.equal(await run(['--verify-hosted-persistence','--receipt'],{input,
+   verifyHostedPersistence:()=>({ready:false,reason}),env:{},clock:()=>2001,write:v=>out.push(JSON.parse(v))}),0);
+  assert.equal(out[0].reason,expected);
+  assert.equal(out[0].outcome,['READ_FAILED','CLOCK_UNAVAILABLE'].includes(reason)?'failed':'blocked');
+ }
+ const queueReceipt=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{input,
+  verifyHostedPersistence:()=>({ready:false,reason:'HOSTED_PERSISTENCE_GATE_BLOCKED',
+   blockers:['ACTIVE_WORK_QUEUE_ENTRY','OWNER_LIVE_ACTIVATION_REQUIRED']}),
+  env:{},clock:()=>2001,write:v=>queueReceipt.push(JSON.parse(v))}),0);
+ assert.equal(queueReceipt[0].reason,'LEASE');
+ const provenance=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{input,
+  verifyHostedPersistence:()=>({ready:false,reason:'HOSTED_PERSISTENCE_GATE_BLOCKED',
+   blockers:['HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED']}),
+  env:{},clock:()=>2001,write:v=>provenance.push(JSON.parse(v))}),0);
+ assert.equal(provenance[0].reason,'INVALID_EVIDENCE');
+ const nonplain=[],failures=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:()=>null,
+  env:{},clock:()=>2001,write:v=>nonplain.push(JSON.parse(v))}),0);
+ assert.equal(nonplain[0].reason,'EVIDENCE_UNKNOWN');
+ const unknown=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:()=>({ready:false,reason:'UNRECOGNIZED'}),
+  env:{},clock:()=>2001,write:v=>unknown.push(JSON.parse(v))}),0);
+ assert.equal(unknown[0].reason,'UNRECOGNIZED');
+ const genericHook=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,
+  verifyHostedPersistence:()=>({ready:false,reason:'READ_FAILED',liveActivation:true,ownerDecisionRequests:[{code:'test'}]}),
+  env:{},clock:()=>2001,write:v=>genericHook.push(JSON.parse(v))}),0);
+ for(const [key,flag] of Object.entries(expectedFlags)) assert.equal(genericHook[0][key],flag);
+ assert.deepEqual(genericHook[0].ownerDecisionRequests,[{code:'test'}]);
+ assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:()=>{throw Error('private');},
+  env:{},clock:()=>2001,write:v=>nonplain.push(JSON.parse(v)),fail:v=>failures.push(v)}),1);
+ assert.deepEqual(failures,['FACTORY_RUN_FAILED']);
+ assert.equal(nonplain[1].reason,'READ_FAILED');
+ for(const [key,flag] of Object.entries(expectedFlags)) assert.equal(nonplain[1][key],flag);
+ const thrownReceipt=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{input,
+  verifyHostedPersistence:()=>{throw Error('private');},env:{},clock:()=>2001,
+  write:v=>thrownReceipt.push(JSON.parse(v)),fail:()=>{}}),1);
+ assert.equal(thrownReceipt[0].outcome,'failed');
+ assert.equal(thrownReceipt[0].reason,'RUNTIME');
+ const side=[],sideReceipt=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:()=>{throw Error('private');},
+  env:{},clock:()=>2001,write:v=>side.push(JSON.parse(v)),writeReceipt:v=>sideReceipt.push(v),fail:()=>{}}),1);
+ assert.equal(side[0].reason,'READ_FAILED');
+ assert.equal(sideReceipt[0].stage,'evaluate');
+ assert.equal(sideReceipt[0].reason,'RUNTIME');
+ const clockInput=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:value=>{
+  clockInput.push(value); return {ready:false,reason:'CLOCK_CHECK'};},env:{},clock:()=>3000,write:()=>{}}),0);
+ assert.equal(clockInput[0].nowMs,3000);
+ assert.equal(input.nowMs,2000);
+ const stale=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,env:{},clock:()=>4000,
+  write:v=>stale.push(JSON.parse(v))}),0);
+ assert.equal(stale[0].reason,'STALE_HOSTED_CONTROL_PLANE');
+ const unavailable=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,env:{},clock:()=>NaN,
+  write:v=>unavailable.push(JSON.parse(v))}),0);
+ assert.equal(unavailable[0].reason,'CLOCK_UNAVAILABLE');
+ assert.equal(await run(['--verify-hosted-persistence'],{input:{...input,nowMs:'invalid'},env:{},clock:()=>2001,
+  write:v=>unavailable.push(JSON.parse(v))}),0);
+ assert.equal(unavailable[1].reason,'INVALID_HOSTED_PERSISTENCE_GATE');
+ const consumer=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{
+  repositoryId:8,repository:'Other/Repo',input:{...input,repositoryId:8},env:{},clock:()=>2001,
+  verifyHostedPersistence:()=>assert.fail('consumer branch must be trusted'),
+  write:v=>consumer.push(JSON.parse(v))
+ }),0);
+ assert.equal(consumer[0].reason,'HOSTED_REPOSITORY_MISMATCH');
+ const trustedConsumer=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{
+  repositoryId:8,repository:'Other/Repo',branch:'release',env:{},clock:()=>2001,
+  input:{repositoryId:8,repository:'Other/Repo',defaultBranchRef:'refs/heads/release'},
+  verifyHostedPersistence:()=>({ready:false,reason:'HOSTED_PERSISTENCE_GATE_BLOCKED',blockers:[]}),
+  write:v=>trustedConsumer.push(JSON.parse(v))
+ }),0);
+ assert.equal(trustedConsumer[0].reason,'HOSTED_PERSISTENCE_GATE_BLOCKED');
+ let getterCalls=0;
+ const options={input,env:{},clock:()=>2001,write:()=>{},verifyHostedPersistence:undefined};
+ Object.defineProperty(options,'verifyHostedPersistence',{enumerable:true,get(){getterCalls++;throw Error('getter');}});
+ assert.equal(await run(['--verify-hosted-persistence'],options),1);
+ assert.equal(getterCalls,0);
+ const entries=Array.from({length:250},(_,index)=>{
+  const issueNumber=214+index;
+  return {workId:`1471342715:issue:${issueNumber}`,targetType:'issue',repository:'Jamula/SoftwareFactory',
+   repositoryId:1471342715,issueNumber,pullNumber:null,headSha:null,lane:`lane-${index}`,
+   ownedPaths:Array.from({length:8},(_,path)=>`src/${index}-${path}-${'a'.repeat(145)}.mjs`),status:'requeued',
+   generation:index+1,attempts:1,maxAttempts:3,workerId:'worker-1',runId:51,runAttempt:1,
+   claimedAtMs:1800,leaseTtlMs:100,leaseExpiresAtMs:1900,maxExecutionMs:1000,executionDeadlineMs:2800};
+ });
+ const large={...input,queueState:{...input.queueState,state:{...input.queueState.state,entries,sequence:500,nextGeneration:251}}};
+ assert.ok(Buffer.byteLength(JSON.stringify(large),'utf8')>MAX_INPUT_UTF8_BYTES);
+ const largeOut=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input:{...large,queueState:{...large.queueState,
+  state:{...large.queueState.state,sequence:251}}},env:{},clock:()=>2001,
+  write:v=>largeOut.push(JSON.parse(v))}),0);
+ assert.equal(largeOut[0].reason,'INVALID_HOSTED_QUEUE_EVIDENCE');
+ assert.equal(await run(['--verify-hosted-persistence'],{input:large,env:{},clock:()=>2001,
+  write:v=>largeOut.push(JSON.parse(v))}),0);
+ assert.equal(largeOut[1].ready,true);
+ assert.equal(await run(['--verify-hosted-persistence'],{input:JSON.stringify(large),env:{},clock:()=>2001,
+  write:v=>largeOut.push(JSON.parse(v))}),0);
+ assert.equal(largeOut[2].ready,true);
+ const oversized=' '.repeat(MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES+1);
+ assert.equal(await run(['--verify-hosted-persistence'],{input:oversized,env:{},clock:()=>2001,
+  write:v=>largeOut.push(JSON.parse(v))}),1);
+ assert.equal(largeOut[3].reason,'RESPONSE_LIMIT');
+ const stdinOut=[];
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  stdin:Readable.from([JSON.stringify(large)]),env:{},clock:()=>2001,
+  write:v=>stdinOut.push(JSON.parse(v))
+ }),0);
+ assert.equal(stdinOut[0].ready,true);
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  stdin:Readable.from([Buffer.alloc(MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES+1)]),env:{},clock:()=>2001,
+  write:v=>stdinOut.push(JSON.parse(v))
+ }),1);
+ assert.equal(stdinOut[1].reason,'RESPONSE_LIMIT');
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  stdin:Readable.from([Buffer.from([255])]),env:{},clock:()=>2001,
+  write:v=>stdinOut.push(JSON.parse(v))
+ }),1);
+ assert.equal(stdinOut[2].reason,'EVIDENCE_UNKNOWN');
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  input,stdin:Readable.from([JSON.stringify(input)]),env:{},clock:()=>2001,
+  write:v=>stdinOut.push(JSON.parse(v))
+ }),1);
+ assert.equal(stdinOut[3].reason,'EVIDENCE_UNKNOWN');
+ let stdinGetterCalls=0;
+ const badStream={};
+ Object.defineProperty(badStream,Symbol.asyncIterator,{get(){stdinGetterCalls++;throw Error('getter');}});
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  stdin:badStream,env:{},clock:()=>2001,write:v=>stdinOut.push(JSON.parse(v))
+ }),1);
+ assert.equal(stdinOut[4].reason,'EVIDENCE_UNKNOWN');
+ assert.equal(stdinGetterCalls,0);
+ assert.equal(await run(['--inventory','--input-stdin'],{env:{},write:()=>{},fail:()=>{}}),2);
+ const now=Date.now();
+ const executableInput={...large,nowMs:now,maxAgeMs:60000,
+  controlPlane:{...large.controlPlane,observedAtMs:now-100},
+  queueState:{...large.queueState,observedAtMs:now-100,state:{...large.queueState.state,
+   entries:large.queueState.state.entries.map(entry=>({...entry,claimedAtMs:now-200,
+    leaseExpiresAtMs:now-100,executionDeadlineMs:now+800}))}},
+  ownerApproval:{...large.ownerApproval,approvedAtMs:now-100},
+  budget:{...large.budget,observedAtMs:now-100}};
+ const childEnv=Object.fromEntries(Object.entries(process.env).filter(([key])=>
+  !key.startsWith('FACTORY_')&&!key.startsWith('GITHUB_')));
+ const subprocess=spawnSync(process.execPath,['tools/engineering-factory/run.mjs','--verify-hosted-persistence',
+  '--input-stdin','--receipt'],{input:JSON.stringify(executableInput),encoding:'utf8',
+  env:{...childEnv,GITHUB_ACTIONS:'false'},maxBuffer:1024*1024,timeout:15000});
+ assert.equal(subprocess.status,0,subprocess.stderr||subprocess.error?.message);
+ const subprocessReceipt=JSON.parse(subprocess.stdout);
+ assert.equal(subprocessReceipt.valid,true);
+ assert.equal(subprocessReceipt.stage,'evaluate');
+ assert.equal(subprocessReceipt.outcome,'eligible',JSON.stringify(subprocessReceipt));
+ let inheritedCalls=0;
+ const inherited=Object.create({get input(){inheritedCalls++;throw Error('getter');}});
+ assert.equal(await run(['--verify-hosted-persistence'],inherited),1);
+ assert.equal(inheritedCalls,0);
+ let clockGetterCalls=0;
+ const badClock={env:{},write:()=>{}};
+ Object.defineProperty(badClock,'clock',{get(){clockGetterCalls++;throw Error('clock getter');}});
+ assert.equal(await run(['--verify-hosted-persistence'],badClock),1);
+ assert.equal(clockGetterCalls,0);
 });
 
 test('runner sanitizes command failures through its fixed error channel',async()=>{

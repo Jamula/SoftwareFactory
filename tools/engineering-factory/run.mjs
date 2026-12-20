@@ -9,6 +9,7 @@ import {DEFAULT_FACTORY_SCOPE,guardedSquashEvidence} from './protected-squash.mj
 import {evaluateCloudAgentAdmission} from './cloud-agent-admission.mjs';
 import {verifyM01AutonomousExit} from './pilot-readiness.mjs';
 import {telemetrySummary,createExecutionReceipt} from './telemetry.mjs';
+import {evaluateChiefOfStaffHostedPersistenceGate,hostedPersistenceDenied} from '../engineering-coordinator/chief-of-staff.mjs';
 
 export {telemetrySummary};
 export const DEFAULT_REPOSITORY='Jamula/SoftwareFactory';
@@ -16,6 +17,7 @@ export const DEFAULT_REPOSITORY_ID=1471342715;
 export const DEFAULT_BRANCH='main';
 export const DEFAULT_WORKFLOW_PATH='.github/workflows/shadow-reconcile.yml';
 export const MAX_INPUT_UTF8_BYTES=262_144;
+export const MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES=4_194_304;
 
 let localReceiptSequence=0;
 const nextLocalSequence=()=>{
@@ -31,10 +33,11 @@ const commandSpecs=new Map([
   ['--plan-lanes',{stage:'evaluate',tag:'plan-lanes',syntheticOnly:false}],
   ['--evaluate-squash',{stage:'merge-shadow',tag:'evaluate-squash',syntheticOnly:false}],
   ['--verify-admission',{stage:'dispatch',tag:'verify-admission',syntheticOnly:false}],
-  ['--verify-m01-readiness',{stage:'acceptance',tag:'verify-m01-readiness',syntheticOnly:false}]
+  ['--verify-m01-readiness',{stage:'acceptance',tag:'verify-m01-readiness',syntheticOnly:false}],
+  ['--verify-hosted-persistence',{stage:'evaluate',tag:'verify-hosted-persistence',syntheticOnly:false}]
 ]);
 
-const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness] [--receipt]';
+const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness|--verify-hosted-persistence] [--receipt] [--input-stdin (hosted persistence only)]';
 
 const SCOPE_KEYS=new Set(['repository','repositoryId','branch','workflowPath']);
 const RECONCILE_EVENT_INPUT_KEYS=new Set([
@@ -42,7 +45,10 @@ const RECONCILE_EVENT_INPUT_KEYS=new Set([
 ]);
 const PLAN_INPUT_KEYS=new Set(['config','tasks','active','policy']);
 const SQUASH_INPUT_KEYS=new Set(['intent','evidence','scope']);
-const OPTION_GUARDED_KEYS=['repositoryId','repository','branch','workflowPath','scope','input','request'];
+const OPTION_GUARDED_KEYS=[
+  'repositoryId','repository','branch','workflowPath','scope','input','request',
+  'verifyHostedPersistence','stdin','clock'
+];
 
 const EVENT_TELEMETRY_REASON_MAP=new Map([
   ['CLAIM_PENDING','LEASE_HELD'],
@@ -63,6 +69,54 @@ const M01_TELEMETRY_REASON_MAP=new Map([
   ['SAFETY_OR_COST_UNKNOWN','BUDGET_UNKNOWN'],
   ['TIMING_OR_SCENARIO_UNKNOWN','EVIDENCE_UNKNOWN'],
   ['SCENARIO_MISSING','ACCEPTANCE_INCOMPLETE']
+]);
+const HOSTED_TELEMETRY_REASON_MAP=new Map([
+  ['INVALID_HOSTED_PERSISTENCE_GATE','EVIDENCE_UNKNOWN'],
+  ['INVALID_HOSTED_CONTROL_PLANE_EVIDENCE','EVIDENCE_UNKNOWN'],
+  ['INVALID_HOSTED_OWNER_APPROVAL','EVIDENCE_UNKNOWN'],
+  ['INVALID_HOSTED_QUEUE_EVIDENCE','EVIDENCE_UNKNOWN'],
+  ['INVALID_AUTHORIZATION_SCOPE','EVIDENCE_UNKNOWN'],
+  ['INVALID_BUDGET','INVALID_EVIDENCE'],
+  ['STALE_HOSTED_CONTROL_PLANE','STALE_EVIDENCE'],
+  ['STALE_HOSTED_OWNER_APPROVAL','STALE_EVIDENCE'],
+  ['STALE_HOSTED_QUEUE_EVIDENCE','STALE_EVIDENCE'],
+  ['STALE_BUDGET','STALE_EVIDENCE'],
+  ['FUTURE_HOSTED_OWNER_APPROVAL','EVIDENCE_UNKNOWN'],
+  ['HOSTED_QUEUE_CLOCK_SKEW','CLOCK_SKEW_REJECTED'],
+  ['HOSTED_QUEUE_GENERATION_CONFLICT','LEASE_CONFLICT'],
+  ['HOSTED_REPOSITORY_MISMATCH','PROVENANCE_MISMATCH'],
+  ['HOSTED_CONTROL_PLANE_HEAD_MISMATCH','HEAD_OR_BASE_MISMATCH'],
+  ['HOSTED_OWNER_APPROVAL_HEAD_MISMATCH','HEAD_OR_BASE_MISMATCH'],
+  ['HOSTED_QUEUE_REF_MISMATCH','PROVENANCE_MISMATCH'],
+  ['HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH','PROTECTIONS_UNVERIFIED'],
+  ['HOSTED_WRITER_MISMATCH','PROVENANCE_MISMATCH'],
+  ['UNAUTHORIZED_REPOSITORY','UNAUTHORIZED_REPOSITORY'],
+  ['UNAUTHORIZED_APPROVER','UNAUTHORIZED_REVIEWER'],
+  ['BOT_APPROVER_FORBIDDEN','UNAUTHORIZED_REVIEWER'],
+  ['SELF_APPROVAL_FORBIDDEN','SELF_APPROVAL_FORBIDDEN'],
+  ['ACTIVE_WORK_QUEUE_ENTRY','LEASE_HELD'],
+  ['EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY','LEASE_EXPIRED'],
+  ['TERMINAL_WORK_QUEUE_ENTRY','WORK_ALREADY_COMPLETED'],
+  ['HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED','EVIDENCE_UNKNOWN'],
+  ['HOSTED_PERSISTENCE_GATE_BLOCKED','PERMISSION_BOUNDARY_BLOCKED']
+]);
+const HOSTED_BLOCKER_TELEMETRY_REASON_MAP=new Map([
+  ['ACTIVE_WORK_QUEUE_ENTRY','LEASE_HELD'],
+  ['EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY','LEASE_EXPIRED'],
+  ['TERMINAL_WORK_QUEUE_ENTRY','WORK_ALREADY_COMPLETED'],
+  ['HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED','EVIDENCE_UNKNOWN'],
+  ['INSUFFICIENT_INCLUDED_CAPACITY','CAPACITY_EXHAUSTED'],
+  ['HOSTED_EXECUTION_CAPACITY_UNAVAILABLE','CAPACITY_EXHAUSTED'],
+  ['HOSTED_ZERO_COST_GATE_UNVERIFIED','BUDGET_UNKNOWN'],
+  ['SUPPORTED_HOSTED_EXECUTION_UNVERIFIED','ENVIRONMENT_UNVERIFIED'],
+  ['PROTECTED_WORK_QUEUE_REF_MISSING','PROTECTIONS_UNVERIFIED'],
+  ['WORK_QUEUE_REF_PROTECTION_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['WORK_QUEUE_NON_FORCE_CAS_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['WORK_QUEUE_RETENTION_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['DURABLE_CAS_WRITER_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['PERSISTENCE_ACTIVATION_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['HOSTED_STOP_ROLLBACK_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['OWNER_LIVE_ACTIVATION_REQUIRED','SEPARATE_AUTHORIZATION_REQUIRED']
 ]);
 
 const positiveInt=n=>Number.isSafeInteger(n)&&n>0;
@@ -232,13 +286,13 @@ function resolveReconcileScope(repoBinding,inputObj) {
   };
 }
 
-function parseBoundedInput(injectedInput,env) {
+function parseBoundedInput(injectedInput,env,maxBytes=MAX_INPUT_UTF8_BYTES) {
   const envJson=readEnvValue(env,'FACTORY_INPUT_JSON');
   if(!envJson.ok) return {present:true,ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
   const rawSource=injectedInput!==undefined?injectedInput:envJson.value;
   if(rawSource===undefined) return {present:false,ok:true,reason:null,value:undefined};
   if(typeof rawSource==='string') {
-    if(Buffer.byteLength(rawSource,'utf8')>MAX_INPUT_UTF8_BYTES) {
+    if(Buffer.byteLength(rawSource,'utf8')>maxBytes) {
       return {present:true,ok:false,reason:'RESPONSE_LIMIT',value:undefined};
     }
     try {
@@ -253,19 +307,52 @@ function parseBoundedInput(injectedInput,env) {
   if(!plainJsonObject(rawSource)) {
     return {present:true,ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
   }
-  if(Buffer.byteLength(JSON.stringify(rawSource),'utf8')>MAX_INPUT_UTF8_BYTES) {
+  if(Buffer.byteLength(JSON.stringify(rawSource),'utf8')>maxBytes) {
     return {present:true,ok:false,reason:'RESPONSE_LIMIT',value:undefined};
   }
   return {present:true,ok:true,reason:null,value:rawSource};
 }
 
+async function readBoundedStdin(stream,maxBytes) {
+  if(stream===null||typeof stream!=='object'||types.isProxy(stream))
+    return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+  const chunks=[];
+  let size=0;
+  try {
+    let current=stream,iterator;
+    while(current!==null&&!types.isProxy(current)) {
+      const descriptor=Object.getOwnPropertyDescriptor(current,Symbol.asyncIterator);
+      if(descriptor) {
+        iterator=Object.hasOwn(descriptor,'value')?descriptor.value:null;
+        break;
+      }
+      current=Object.getPrototypeOf(current);
+    }
+    if(typeof iterator!=='function') return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+    for await(const chunk of stream) {
+      if(typeof chunk!=='string'&&!Buffer.isBuffer(chunk))
+        return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+      const bytes=typeof chunk==='string'?Buffer.from(chunk,'utf8'):chunk;
+      size+=bytes.length;
+      if(size>maxBytes) return {ok:false,reason:'RESPONSE_LIMIT',value:undefined};
+      chunks.push(bytes);
+    }
+    return {ok:true,reason:null,value:new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))};
+  } catch {
+    return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+  }
+}
+
 function parseArgs(args) {
   if(types.isProxy(args)||!Array.isArray(args)) return null;
-  let command=null,emitReceipt=false;
+  let command=null,emitReceipt=false,inputStdin=false;
   for(const arg of args) {
     if(arg==='--receipt') {
       if(emitReceipt) return null;
       emitReceipt=true;
+    } else if(arg==='--input-stdin') {
+      if(inputStdin) return null;
+      inputStdin=true;
     } else if(commandSpecs.has(arg)) {
       if(command!==null) return null;
       command=arg;
@@ -273,7 +360,8 @@ function parseArgs(args) {
       return null;
     }
   }
-  return {command:command??'--smoke',emitReceipt};
+  if(inputStdin&&command!=='--verify-hosted-persistence') return null;
+  return {command:command??'--smoke',emitReceipt,inputStdin};
 }
 
 function safeClock(clock) {
@@ -339,6 +427,40 @@ function hasMismatchedRepoId(value,repositoryId) {
 
 function hasMismatchedStringField(value,key,expected) {
   return expected!==null&&plainJsonObject(value)&&Object.hasOwn(value,key)&&value[key]!==expected;
+}
+
+function hostedBindingMismatch(input,binding) {
+  const consumer=binding.repositoryId!==DEFAULT_REPOSITORY_ID;
+  if((consumer&&(binding.repository===null||binding.branch===null))||
+     !resolveTrustedScope({
+       repositoryId:binding.repositoryId,repository:binding.repository??DEFAULT_REPOSITORY,
+       branch:binding.branch??(consumer?null:DEFAULT_BRANCH),workflowPath:DEFAULT_WORKFLOW_PATH
+     })) return true;
+  const expectedRepository=binding.repository??DEFAULT_REPOSITORY;
+  const expectedRef=`refs/heads/${binding.branch??DEFAULT_BRANCH}`;
+  const queue=plainJsonObject(input.queueState)?input.queueState:
+    (plainJsonObject(input.controlPlane)&&plainJsonObject(input.controlPlane.queueState)?input.controlPlane.queueState:null);
+  return [input,input.controlPlane,input.ownerApproval,queue].some(value=>
+    hasMismatchedRepoId(value,binding.repositoryId)||
+    hasMismatchedStringField(value,'repository',expectedRepository))||
+    [input,input.controlPlane].some(value=>hasMismatchedStringField(value,'defaultBranchRef',expectedRef));
+}
+
+function hostedSuccess(result) {
+  return result.ready===true&&result.reason==='HOSTED_PERSISTENCE_GATE_SATISFIED'&&
+    result.shadow===true&&result.accepted===false&&result.liveActivation===false&&
+    result.liveDispatch===false&&result.liveMerge===false&&result.credentialsProvisioned===false&&
+    result.externalCallsMade===false&&result.hostedPersistenceVerified===false&&
+    result.independentGitHubAttestationRequired===true;
+}
+
+function normalizeHostedDenial(result) {
+  const reason=typeof result.reason==='string'&&result.reason.length>0?result.reason:'EVIDENCE_UNKNOWN';
+  const {ownerDecisionRequests,...flags}=hostedPersistenceDenied(reason);
+  return {
+    ...flags,...result,...flags,
+    ownerDecisionRequests:Array.isArray(result.ownerDecisionRequests)?result.ownerDecisionRequests:ownerDecisionRequests
+  };
 }
 
 export function evaluateProtectedSquash(input,bindingOrRepoId=DEFAULT_REPOSITORY_ID,evaluator=guardedSquashEvidence) {
@@ -458,6 +580,22 @@ function telemetryResultFor(command,result) {
       };
     }
   }
+  if(command==='--verify-hosted-persistence'&&plainJsonObject(result)) {
+    if(result.ready===true) return hostedSuccess(result)
+      ?{shadow:true,state:'shadow-reviewed'}
+      :{shadow:true,state:'blocked',reason:'EVIDENCE_UNKNOWN'};
+    if(['EVIDENCE_UNKNOWN','PROVENANCE_MISMATCH','RESPONSE_LIMIT','READ_FAILED','CLOCK_UNAVAILABLE'].includes(result.reason))
+      return result;
+    if(result.ready===false&&typeof result.reason==='string') {
+      const mapped=HOSTED_TELEMETRY_REASON_MAP.get(result.reason);
+      if(result.reason==='HOSTED_PERSISTENCE_GATE_BLOCKED') {
+        const blockers=Array.isArray(result.blockers)?result.blockers:[];
+        const blocker=blockers.find(code=>HOSTED_BLOCKER_TELEMETRY_REASON_MAP.has(code));
+        return {shadow:true,state:'blocked',reason:HOSTED_BLOCKER_TELEMETRY_REASON_MAP.get(blocker)??mapped??'EVIDENCE_UNKNOWN'};
+      }
+      return {shadow:true,state:'blocked',reason:mapped??'EVIDENCE_UNKNOWN'};
+    }
+  }
   return result;
 }
 
@@ -512,13 +650,17 @@ function emitCompletedRun({parsed,wantsReceipt,env,spec,repositoryId,startedAt,c
 
 // The injected I/O and inventory functions permit deterministic offline CLI tests.
 export async function run(args,options={}) {
-  if(options===null||typeof options!=='object'||types.isProxy(options)||Array.isArray(options)) {
+  if(options===null||typeof options!=='object'||types.isProxy(options)||Array.isArray(options)||
+     (Object.getPrototypeOf(options)!==Object.prototype&&Object.getPrototypeOf(options)!==null)) {
     console.error('FACTORY_RUN_FAILED');
     return 1;
   }
   const hasBadOptionGetter=OPTION_GUARDED_KEYS.some(k=>{
-    const d=Object.getOwnPropertyDescriptor(options,k);
-    return d!==undefined&&!Object.hasOwn(d,'value');
+    for(let current=options;current!==null&&!types.isProxy(current);current=Object.getPrototypeOf(current)) {
+      const d=Object.getOwnPropertyDescriptor(current,k);
+      if(d!==undefined) return !Object.hasOwn(d,'value');
+    }
+    return false;
   });
   const {
     write=console.log,
@@ -534,7 +676,6 @@ export async function run(args,options={}) {
     verifyM01Readiness=verifyM01AutonomousExit,
     env=process.env,
     observe=(_stage,work)=>work(),
-    clock=Date.now,
     writeReceipt,
     receiptId,
     quota=null,
@@ -542,6 +683,12 @@ export async function run(args,options={}) {
     humanTouches=null,
     correlation=null
   }=options;
+  const clockDescriptor=Object.getOwnPropertyDescriptor(options,'clock');
+  const clock=clockDescriptor&&Object.hasOwn(clockDescriptor,'value')&&clockDescriptor.value!==undefined
+    ?clockDescriptor.value:Date.now;
+  const hostedHook=Object.getOwnPropertyDescriptor(options,'verifyHostedPersistence');
+  const verifyHostedPersistence=hostedHook&&Object.hasOwn(hostedHook,'value')&&hostedHook.value!==undefined
+    ?hostedHook.value:evaluateChiefOfStaffHostedPersistenceGate;
   const parsed=parseArgs(args);
   if(!parsed) {
     fail(USAGE_TEXT);
@@ -551,9 +698,12 @@ export async function run(args,options={}) {
   const wantsReceipt=parsed.emitReceipt||typeof writeReceipt==='function';
   const startedAt=wantsReceipt?safeClock(clock):null;
   let effectiveRepositoryId=DEFAULT_REPOSITORY_ID;
+  const genericBlocked=reason=>parsed.command==='--verify-hosted-persistence'
+    ?{...hostedPersistenceDenied(reason),state:'blocked'}
+    :{shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason};
   try {
     if(hasBadOptionGetter||(options.request!==undefined&&typeof options.request!=='function')) {
-      const blocked={shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason:'EVIDENCE_UNKNOWN'};
+      const blocked=genericBlocked('EVIDENCE_UNKNOWN');
       await observedResult(observe,spec.stage,parsed.command,async()=>blocked);
       return emitCompletedRun({
         parsed,wantsReceipt,env,spec,repositoryId:null,startedAt,clock,
@@ -562,7 +712,7 @@ export async function run(args,options={}) {
     }
     const repoBinding=resolveRepositoryBinding(options,env,spec);
     if(!repoBinding.ok) {
-      const blocked={shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason:'PROVENANCE_MISMATCH'};
+      const blocked=genericBlocked('PROVENANCE_MISMATCH');
       await observedResult(observe,spec.stage,parsed.command,async()=>blocked);
       return emitCompletedRun({
         parsed,wantsReceipt,env,spec,repositoryId:null,startedAt,clock,
@@ -570,9 +720,22 @@ export async function run(args,options={}) {
       });
     }
     effectiveRepositoryId=repoBinding.repositoryId;
-    const inputCheck=parseBoundedInput(options.input,env);
+    const maxBytes=parsed.command==='--verify-hosted-persistence'
+      ?MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES:MAX_INPUT_UTF8_BYTES;
+    let inputCheck;
+    if(parsed.inputStdin) {
+      const envInput=readEnvValue(env,'FACTORY_INPUT_JSON');
+      if(!envInput.ok||envInput.value!==undefined||options.input!==undefined) {
+        inputCheck={ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
+      } else {
+        const stdin=await readBoundedStdin(options.stdin===undefined?process.stdin:options.stdin,maxBytes);
+        inputCheck=stdin.ok?parseBoundedInput(stdin.value,env,maxBytes):stdin;
+      }
+    } else {
+      inputCheck=parseBoundedInput(options.input,env,maxBytes);
+    }
     if(!inputCheck.ok) {
-      const blocked={shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason:inputCheck.reason};
+      const blocked=genericBlocked(inputCheck.reason);
       await observedResult(observe,spec.stage,parsed.command,async()=>blocked);
       return emitCompletedRun({
         parsed,wantsReceipt,env,spec,repositoryId:effectiveRepositoryId,startedAt,clock,
@@ -692,6 +855,27 @@ export async function run(args,options={}) {
           return {shadow:true,ready:false,liveActivation:false,accepted:false,reason:'IDENTITY_OR_PIN'};
         }
         return verifyM01Readiness(parsedInput);
+      },
+      '--verify-hosted-persistence':async()=>{
+        if((repoBinding.repositoryId!==DEFAULT_REPOSITORY_ID&&
+            (repoBinding.repository===null||repoBinding.branch===null))||
+           (plainJsonObject(parsedInput)&&hostedBindingMismatch(parsedInput,repoBinding)))
+          return hostedPersistenceDenied('HOSTED_REPOSITORY_MISMATCH');
+        const nowMs=safeClock(clock);
+        if(nowMs===null) return hostedPersistenceDenied('CLOCK_UNAVAILABLE');
+        if(plainJsonObject(parsedInput)&&Object.hasOwn(parsedInput,'nowMs')&&
+           (!Number.isSafeInteger(parsedInput.nowMs)||parsedInput.nowMs<0))
+          return hostedPersistenceDenied('INVALID_HOSTED_PERSISTENCE_GATE');
+        const evaluationInput=plainJsonObject(parsedInput)&&Object.hasOwn(parsedInput,'nowMs')
+          ?{...parsedInput,nowMs}:parsedInput;
+        const result=await verifyHostedPersistence(evaluationInput);
+        if(!plainJsonObject(result)) return hostedPersistenceDenied('EVIDENCE_UNKNOWN');
+        if(result.ready===true&&!hostedSuccess(result))
+          return hostedPersistenceDenied('INVALID_HOSTED_PERSISTENCE_GATE');
+        if(result.ready===false||result.state==='blocked'||result.reconciled===false)
+          return normalizeHostedDenial(result);
+        if(result.ready!==true) return hostedPersistenceDenied('EVIDENCE_UNKNOWN');
+        return result;
       }
     };
     const result=await observedResult(observe,spec.stage,parsed.command,handlers[parsed.command]);
@@ -706,6 +890,9 @@ export async function run(args,options={}) {
       result,payload,exitCode,write,writeReceipt,receiptId,quota,cost,humanTouches,correlation
     });
   } catch {
+    if(parsed.command==='--verify-hosted-persistence'&&!parsed.emitReceipt) {
+      try {write(JSON.stringify(hostedPersistenceDenied('READ_FAILED')));} catch {}
+    }
     if(wantsReceipt) {
       const finishedAt=safeClock(clock);
       const receipt=buildStageReceipt({

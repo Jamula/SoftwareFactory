@@ -1,9 +1,11 @@
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 import {PROTECTED_CONTROL_PLANE_PREFIXES} from '../engineering-factory/automode-enqueuer.mjs';
+import {isValidWorkQueueLeaseEntry} from './work-queue-cas.mjs';
 
 export const CHIEF_OF_STAFF_CONTRACT_VERSION = 1;
 export const EXPLORATORY_FORECAST_MIN_SAMPLES = 5;
+export const HOSTED_PERSISTENCE_PROOF_SCOPE = 'synthetic-two-run-reconstruction-recovery';
 export const CHIEF_OF_STAFF_HOSTED_BLOCKERS = Object.freeze([
   'SUPPORTED_HOSTED_EXECUTION_UNVERIFIED',
   'DURABLE_CAS_WRITER_UNVERIFIED',
@@ -91,6 +93,42 @@ const hostedOutcomeKeys = [
   'liveDispatchOccurred', 'liveMergeOccurred', 'credentialsProvisioned',
   'telemetryExportOccurred', 'paidUsageMicros'
 ];
+const hostedControlPlaneKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'defaultBranchRef', 'headSha',
+  'observedAtMs', 'ref', 'refPresent', 'refOid', 'rulesetId', 'protected',
+  'nonForceCasVerified', 'retentionDays', 'writerSource', 'writerId', 'writerRef',
+  'writerCapabilities', 'leastPrivilegeVerified',
+  'githubHostedExecutionVerified', 'persistEnabled', 'brokerConfigured',
+  'stopVerified', 'rollbackVerified'
+];
+const hostedOwnerApprovalKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'approvalId', 'scope',
+  'headSha', 'approved', 'revoked', 'approver', 'actorType', 'approvedAtMs',
+  'requester', 'writerId', 'writerRef', 'writerCapabilities'
+];
+const hostedPersistenceGateKeys = [
+  'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
+  'defaultBranchRef', 'headSha', 'nowMs', 'maxAgeMs', 'controlPlane',
+  'ownerApproval', 'budget'
+];
+const hostedQueueKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'ref', 'refOid', 'observedAtMs', 'state'
+];
+const hostedQueueStateKeys = ['schemaVersion', 'protocol', 'sequence', 'nextGeneration', 'entries', 'recoveryReceipts'];
+const hostedQueueReceiptKeys = [
+  'workId', 'repositoryId', 'targetType', 'runState', 'conclusion', 'previousRunId', 'previousRunAttempt',
+  'previousGeneration', 'reclaimedGeneration', 'attempts', 'maxAttempts', 'outcome', 'reclaimedAtMs'
+];
+const hostedQueueRunStates = new Set(['launch_failed', 'worker_terminated', 'run_terminal', 'run_missing', 'lease_expired']);
+const hostedQueueConclusions = new Set([
+  'success', 'failure', 'neutral', 'cancelled', 'skipped', 'timed_out', 'action_required', 'stale', 'startup_failure'
+]);
+const hostedQueueDecisions = new Map([
+  ['ACTIVE_WORK_QUEUE_ENTRY', 'Owner must stop or settle the active work-queue lease before hosted proof entry'],
+  ['EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY', 'Owner must reconcile the expired work-queue lease before hosted proof entry'],
+  ['TERMINAL_WORK_QUEUE_ENTRY', 'Owner must resolve terminal work-queue evidence before hosted proof entry'],
+  ['HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED', 'Owner must obtain a separately reviewed producer/evaluator transition contract before hosted proof entry']
+]);
 const hostedProofKeys = [
   'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
   'defaultBranchRef', 'headSha', 'nowMs', 'maxAgeMs', 'minSequence', 'minGeneration',
@@ -112,6 +150,8 @@ const token = (value, max = 80) => typeof value === 'string' && value.length > 0
   value.length <= max && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value);
 const login = value => typeof value === 'string' && !value.includes('..') &&
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(?:\[bot\])?$/.test(value);
+const botLogin = value => /\[bot\]$|^(?:github-actions|copilot-swe-agent|copilot-pull-request-reviewer|anthropic-code-agent|openai-code-agent|chatgpt-codex-connector)$/i.test(value);
+const writerId = value => token(value) || login(value);
 const laneId = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value);
 const repoName = value => typeof value === 'string' && value.length <= 200 &&
   !value.includes('..') && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value);
@@ -154,6 +194,19 @@ const shape = (value, keys) => {
     return descriptor && descriptor.enumerable && Object.hasOwn(descriptor, 'value');
   });
 };
+const optionalShape = (value, keys, optional = []) => {
+  if (value === null || typeof value !== 'object' || types.isProxy(value) ||
+      Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  return Reflect.ownKeys(value).every(key => typeof key === 'string' &&
+    (keys.includes(key) || optional.includes(key))) && keys.every(key => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return descriptor && descriptor.enumerable && Object.hasOwn(descriptor, 'value');
+    }) && optional.every(key => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return !descriptor || (descriptor.enumerable && Object.hasOwn(descriptor, 'value'));
+    });
+};
+const optionalValue = (value, key) => Object.getOwnPropertyDescriptor(value, key)?.value;
 const dense = (value, max = 128) => {
   if (types.isProxy(value) || !Array.isArray(value) ||
       Object.getPrototypeOf(value) !== Array.prototype || value.length > max ||
@@ -445,6 +498,766 @@ function validateHostedRun(run, resume, nowMs, maxAgeMs) {
         run.fetchedAtMs < run.startedAtMs || run.fetchedAtMs > run.completedAtMs)))
     return 'STALE_HOSTED_RUN';
   return null;
+}
+
+export function hostedPersistenceDenied(reason) {
+  return Object.freeze({
+    shadow: true,
+    accepted: false,
+    ready: false,
+    reason,
+    liveActivation: false,
+    liveDispatch: false,
+    liveMerge: false,
+    credentialsProvisioned: false,
+    externalCallsMade: false,
+    hostedPersistenceVerified: false,
+    independentGitHubAttestationRequired: true,
+    ownerDecisionRequests: Object.freeze([])
+  });
+}
+
+function hostedWriterShape(writer) {
+  return (writer.writerId === null || writerId(writer.writerId)) &&
+    (writer.writerRef === null || gitRef(writer.writerRef)) &&
+    dense(writer.writerCapabilities, 2) &&
+    writer.writerCapabilities.every(cap => cap === 'read' || cap === 'write-non-force') &&
+    new Set(writer.writerCapabilities).size === writer.writerCapabilities.length;
+}
+
+function hostedWriterMatches(control, approval) {
+  return control.writerId === approval.writerId && control.writerRef === approval.writerRef &&
+    control.writerCapabilities.length === approval.writerCapabilities.length &&
+    control.writerCapabilities.every(cap => approval.writerCapabilities.includes(cap));
+}
+
+function hostedQueueWorkId(workId, repositoryId) {
+  const parts = workId.split(':');
+  if (!/^[1-9][0-9]*$/.test(parts[0]) || !positive(Number(parts[0])) ||
+      (repositoryId !== undefined && parts[0] !== String(repositoryId)) || !positive(Number(parts[2])) ||
+      !/^[1-9][0-9]*$/.test(parts[2])) return null;
+  if (parts[1] === 'issue' && parts.length === 3) return 'issue';
+  if (parts[1] === 'pr' && parts.length === 4 && sha(parts[3], 40)) return 'pull_request';
+  return null;
+}
+
+function hostedQueueReceipt(receipt) {
+  return shape(receipt, hostedQueueReceiptKeys) && token(receipt.workId, 160) &&
+    positive(receipt.repositoryId) && ['issue', 'pull_request'].includes(receipt.targetType) &&
+    hostedQueueWorkId(receipt.workId) === receipt.targetType &&
+    hostedQueueRunStates.has(receipt.runState) &&
+    (receipt.runState === 'run_terminal'
+      ? hostedQueueConclusions.has(receipt.conclusion) : receipt.conclusion === null) &&
+    positive(receipt.previousRunId) && positive(receipt.previousRunAttempt) &&
+    positive(receipt.previousGeneration) && positive(receipt.reclaimedGeneration) &&
+    receipt.reclaimedGeneration > receipt.previousGeneration && positive(receipt.attempts) &&
+    receipt.previousGeneration >= receipt.attempts && receipt.reclaimedGeneration >= receipt.attempts + 1 &&
+    positive(receipt.maxAttempts) && receipt.maxAttempts <= 5 &&
+    ['requeued', 'exhausted', 'completed'].includes(receipt.outcome) &&
+    ((receipt.outcome === 'completed') ===
+      (receipt.runState === 'run_terminal' && receipt.conclusion === 'success')) &&
+    (receipt.outcome !== 'requeued' || receipt.attempts < receipt.maxAttempts) &&
+    (receipt.outcome !== 'exhausted' || receipt.attempts >= receipt.maxAttempts) && time(receipt.reclaimedAtMs);
+}
+
+const authorizedBotPredecessor = value => value !== undefined && value.harness !== null &&
+  typeof value.harness === 'string' && value.agentLogin === 'copilot-swe-agent[bot]';
+
+function hostedQueueSequenceMinimum(entries, receipts, archived) {
+  let claims = 0;
+  let unreceipted = 0;
+  const knownWork = new Set();
+  const receiptWork = new Map();
+  const claimCandidates = [];
+  const missingEntries = [];
+  const generations = new Set();
+  const priorClaims = new Map();
+  for (const receipt of receipts) {
+    receiptWork.set(receipt.workId, Math.max(receiptWork.get(receipt.workId) ?? 0, receipt.attempts));
+    const current = entries.find(entry => entry.workId === receipt.workId &&
+      entry.generation === receipt.reclaimedGeneration);
+    const botWork = entries.some(entry => entry.workId === receipt.workId && entry.attempts > 1 &&
+      (entry.agentLogin === 'copilot-swe-agent[bot]' || authorizedBotPredecessor(entry.predecessorOwnership)));
+    claimCandidates.push({workId: receipt.workId, generation: receipt.previousGeneration,
+      claimedAtMs: current?.claimedAtMs, recoveredAtMs: receipt.reclaimedAtMs,
+      predecessor: current?.predecessorOwnership, attempts: current?.attempts ?? receipt.attempts,
+      externalGap: botWork && receipt.attempts === 1});
+    generations.add(receipt.previousGeneration);
+    generations.add(receipt.reclaimedGeneration);
+  }
+  for (const entry of entries) {
+    claims += entry.attempts;
+    knownWork.add(entry.workId);
+    generations.add(entry.generation);
+    const matching = receipts.find(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation && receipt.outcome === entry.status);
+    const currentClaim = matching?.previousGeneration ?? entry.generation;
+    const prior = new Set(receipts.filter(receipt => receipt.workId === entry.workId &&
+      receipt.previousGeneration < currentClaim).map(receipt => receipt.previousGeneration));
+    if (entry.attempts > 1 && entry.predecessorOwnership?.generation < currentClaim) {
+      const predecessor = entry.predecessorOwnership;
+      const fence = receipts.find(receipt => receipt.workId === entry.workId &&
+        receipt.reclaimedGeneration === predecessor.generation);
+      generations.add(predecessor.generation);
+      if (fence) {
+        if (fence.previousGeneration < currentClaim) prior.add(fence.previousGeneration);
+        if (authorizedBotPredecessor(predecessor))
+          claimCandidates.push({workId: entry.workId, generation: fence.previousGeneration,
+            recoveredAtMs: fence.reclaimedAtMs, externalGap: true});
+      } else {
+        prior.add(predecessor.generation);
+        claimCandidates.push({workId: entry.workId, generation: predecessor.generation,
+          recoveredAtMs: entry.claimedAtMs, externalGap: authorizedBotPredecessor(predecessor)});
+      }
+    }
+    priorClaims.set(entry.workId, prior);
+    if (!matching) {
+      claimCandidates.push({workId: entry.workId, generation: entry.generation, claimedAtMs: entry.claimedAtMs,
+        predecessor: entry.predecessorOwnership, attempts: entry.attempts});
+      if (entry.status !== 'leased') missingEntries.push(entry);
+    }
+  }
+  for (const item of archived) {
+    claims += Math.max(1, receiptWork.get(item.workId) ?? 0);
+    knownWork.add(item.workId);
+    if (!receipts.some(receipt => receipt.workId === item.workId && receipt.outcome === item.status))
+      unreceipted++;
+  }
+  for (const [workId, attempts] of receiptWork) {
+    if (!knownWork.has(workId)) claims += attempts;
+  }
+  const ordered = [...receipts].sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
+  const batches = [];
+  for (const receipt of ordered) {
+    const last = batches.at(-1);
+    if (last && last.at(-1).reclaimedAtMs === receipt.reclaimedAtMs &&
+        last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) return null;
+    else batches.push([receipt]);
+  }
+  if (ordered.length === 250) {
+    const boundary = ordered[0];
+    if (missingEntries.some(entry => entry.generation < boundary.reclaimedGeneration &&
+        entry.status !== 'cancelled')) return null;
+  }
+  unreceipted += missingEntries.length;
+  // Claim-time expiry fences other work before allocating the new claim generation in the same CAS.
+  const claimBatches = new Set();
+  for (const candidate of claimCandidates) {
+    const batch = batches.find(items => (items.at(-1).reclaimedGeneration + 1 === candidate.generation ||
+        (candidate.externalGap === true && items.at(-1).reclaimedGeneration < candidate.generation &&
+          ![...generations].some(generation => generation > items.at(-1).reclaimedGeneration &&
+            generation < candidate.generation)) ||
+        (authorizedBotPredecessor(candidate.predecessor) &&
+          candidate.predecessor?.generation !== undefined &&
+          (candidate.predecessor.reclaimedBotClaim === true || candidate.attempts > 1) &&
+          candidate.predecessor.generation + 1 === candidate.generation &&
+          candidate.predecessor.generation >= items.at(-1).reclaimedGeneration)) &&
+      (candidate.claimedAtMs === undefined || items.at(-1).reclaimedAtMs === candidate.claimedAtMs) &&
+      (candidate.recoveredAtMs === undefined || items.at(-1).reclaimedAtMs <= candidate.recoveredAtMs) &&
+      items.every(receipt => receipt.workId !== candidate.workId && receipt.runState === 'lease_expired'));
+    if (batch) {
+      if (candidate.claimedAtMs === undefined) return null;
+      claimBatches.add(batch);
+    }
+  }
+  for (const entry of entries) if (entry.attempts > 1 &&
+      (priorClaims.get(entry.workId)?.size ?? 0) < entry.attempts - 1) return null;
+  return claims + unreceipted + batches.length - claimBatches.size;
+}
+
+function hostedQueueRenewalEvidence(entries) {
+  return entries.filter(entry => entry.leaseExpiresAtMs > entry.claimedAtMs + entry.leaseTtlMs).length;
+}
+
+function hostedQueueRenewals(queue, entries, receipts, nowMs) {
+  const top = Object.hasOwn(queue, 'renewalEvidence');
+  const nested = queue.state !== null && Object.hasOwn(queue.state, 'renewalEvidence');
+  if (top && nested) return null;
+  if (!top && !nested) return {count: hostedQueueRenewalEvidence(entries), ambiguous: false};
+  const evidence = top ? queue.renewalEvidence : queue.state.renewalEvidence;
+  if (!dense(evidence, 250)) return null;
+  const sequences = new Set();
+  const counts = new Map();
+  let ambiguous = false;
+  const claimGenerations = new Map(entries.map(entry => {
+    const matching = receipts.find(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    return [entry.workId, matching?.previousGeneration ?? entry.generation];
+  }));
+  const claimGeneration = entry => claimGenerations.get(entry.workId);
+  for (const item of evidence) {
+    if (!shape(item, ['workId', 'generation', 'sequence', 'renewedAtMs']) ||
+        !token(item.workId, 160) || !positive(item.generation) || !positive(item.sequence) || item.sequence < 2 ||
+        !time(item.renewedAtMs) || item.sequence > queue.state.sequence || item.renewedAtMs > nowMs ||
+        item.renewedAtMs > queue.observedAtMs || sequences.has(item.sequence)) return null;
+    const entry = entries.find(value => value.workId === item.workId);
+    if (!entry) return null;
+    const matching = receipts.find(receipt => receipt.workId === item.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    const currentClaim = claimGeneration(entry);
+    const priorRecoveries = receipts.filter(receipt => receipt.workId === item.workId &&
+      receipt.reclaimedGeneration < currentClaim).length;
+    const precedingClaimGenerations = new Set();
+    for (const value of entries) {
+      const generation = claimGeneration(value);
+      if (value.claimedAtMs < item.renewedAtMs ||
+          (value.claimedAtMs === item.renewedAtMs && generation <= item.generation))
+        precedingClaimGenerations.add(generation);
+      for (const receipt of receipts) if (receipt.workId === value.workId &&
+          receipt.reclaimedGeneration < generation &&
+          (receipt.reclaimedAtMs < item.renewedAtMs || receipt.previousGeneration < item.generation))
+        precedingClaimGenerations.add(receipt.previousGeneration);
+    }
+    const precedingClaims = precedingClaimGenerations.size;
+    const precedingReceipts = receipts.filter(receipt => receipt.reclaimedAtMs < item.renewedAtMs ||
+        (receipt.reclaimedAtMs === item.renewedAtMs && receipt.reclaimedGeneration < item.generation))
+      .sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
+    const recoveryBatches = [];
+    for (const receipt of precedingReceipts) {
+      const last = recoveryBatches.at(-1);
+      if (last && last.at(-1).reclaimedAtMs === receipt.reclaimedAtMs &&
+          last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) {
+        last.push(receipt);
+        ambiguous = true;
+      }
+      else recoveryBatches.push([receipt]);
+    }
+    const shared = recoveryBatches.filter(batch => entries.some(value =>
+      value.claimedAtMs === batch.at(-1).reclaimedAtMs &&
+      (claimGeneration(value) === batch.at(-1).reclaimedGeneration + 1 ||
+        (value.predecessorOwnership?.reclaimedBotClaim === true &&
+          value.predecessorOwnership.generation >= batch.at(-1).reclaimedGeneration &&
+          claimGeneration(value) > value.predecessorOwnership.generation)) &&
+      batch.every(receipt => receipt.workId !== value.workId && receipt.runState === 'lease_expired'))).length;
+    const precedingRecoveries = recoveryBatches.length - shared;
+    const precedingSettlements = entries.filter(value => value.workId !== entry.workId &&
+      value.status !== 'leased' && claimGeneration(value) < item.generation &&
+      (value.claimedAtMs < item.renewedAtMs || value.claimedAtMs === item.renewedAtMs) &&
+      !receipts.some(receipt => receipt.workId === value.workId &&
+        receipt.reclaimedGeneration === value.generation)).length;
+    const laterReceipts = receipts.filter(receipt => receipt.reclaimedAtMs > item.renewedAtMs)
+      .sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
+    const laterBatches = [];
+    for (const receipt of laterReceipts) {
+      const last = laterBatches.at(-1);
+      if (last && last.at(-1).reclaimedAtMs === receipt.reclaimedAtMs &&
+          last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) last.push(receipt);
+      else laterBatches.push([receipt]);
+    }
+    const priorRenewals = evidence.filter(value => value !== item && shape(value, ['workId', 'generation', 'sequence', 'renewedAtMs']) &&
+      positive(value.sequence) && value.sequence < item.sequence && time(value.renewedAtMs) &&
+      value.renewedAtMs <= item.renewedAtMs).length;
+    const globalLower = precedingClaims + precedingRecoveries + precedingSettlements + priorRenewals + 1;
+    if (item.generation !== (matching?.previousGeneration ?? entry.generation) ||
+        item.renewedAtMs < entry.claimedAtMs ||
+        item.renewedAtMs >= entry.executionDeadlineMs ||
+        item.sequence <= entry.attempts + priorRecoveries ||
+        item.sequence < globalLower ||
+        item.renewedAtMs > entry.leaseExpiresAtMs ||
+        (entry.status === 'leased' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
+        (matching?.runState === 'lease_expired' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
+        (entry.status !== 'leased' && item.sequence >= queue.state.sequence) ||
+        item.sequence + laterBatches.length > queue.state.sequence ||
+        (matching && item.renewedAtMs > matching.reclaimedAtMs)) return null;
+    if (item.sequence > globalLower && entries.some(value => value.claimedAtMs > item.renewedAtMs))
+      ambiguous = true;
+    sequences.add(item.sequence);
+    counts.set(item.workId, (counts.get(item.workId) ?? 0) + 1);
+  }
+  const ordered = [...evidence].sort((a, b) => a.sequence - b.sequence);
+  for (let index = 1; index < ordered.length; index++)
+    if (ordered[index].renewedAtMs < ordered[index - 1].renewedAtMs) return null;
+  return {count: entries.reduce((total, entry) => total + Math.max(counts.get(entry.workId) ?? 0,
+    entry.leaseExpiresAtMs > entry.claimedAtMs + entry.leaseTtlMs ? 1 : 0), 0), ambiguous};
+}
+
+function hostedQueueState(input, control, queue) {
+  if (!optionalShape(queue, hostedQueueKeys, ['renewalEvidence']) || queue.evidenceSource !== 'github-work-queue-state' ||
+      !positive(queue.repositoryId) || !repoName(queue.repository) || queue.ref !== control.ref ||
+      (control.refPresent ? !objectId(queue.refOid) : queue.refOid !== null) ||
+      !time(queue.observedAtMs))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (queue.repositoryId !== input.repositoryId || queue.repository !== input.repository)
+    return 'HOSTED_REPOSITORY_MISMATCH';
+  if (queue.refOid !== control.refOid) return 'HOSTED_QUEUE_REF_MISMATCH';
+  if (!fresh(queue.observedAtMs, input.nowMs, input.maxAgeMs))
+    return 'STALE_HOSTED_QUEUE_EVIDENCE';
+  const state = queue.state;
+  if (!control.refPresent && state === null) {
+    if (Object.hasOwn(queue, 'renewalEvidence') &&
+        (!dense(queue.renewalEvidence, 250) || queue.renewalEvidence.length !== 0))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    return null;
+  }
+  if (!optionalShape(state, hostedQueueStateKeys, ['archivedTerminal', 'renewalEvidence']) ||
+      state.schemaVersion !== 1 || !['v3', 'v4'].includes(state.protocol) ||
+      !time(state.sequence) || state.sequence >= Number.MAX_SAFE_INTEGER || !positive(state.nextGeneration) ||
+      !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
+      (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)) ||
+      state.sequence < state.recoveryReceipts.length ||
+      (state.sequence === 0 && state.nextGeneration !== 1))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (!control.refPresent && (state.sequence !== 0 || state.nextGeneration !== 1 ||
+      state.entries.length > 0 || state.recoveryReceipts.length > 0 || (state.archivedTerminal?.length ?? 0) > 0))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (state.entries.length === 0 && state.recoveryReceipts.length === 0 &&
+      (state.archivedTerminal?.length ?? 0) === 0 && (state.sequence !== 0 || state.nextGeneration !== 1))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  const seen = new Set();
+  const generations = new Map();
+  const predecessors = new Map();
+  const externalPredecessors = new Set();
+  const receiptGenerations = new Set();
+  const previousGenerations = new Set();
+  const receiptRuns = new Set();
+  const receiptsByWork = new Map();
+  const archivedWork = new Set((state.archivedTerminal ?? []).filter(item =>
+    shape(item, ['workId', 'status'])).map(item => item.workId));
+  const queueBlockers = new Set();
+  for (const entry of state.entries) {
+    if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration ||
+        entry.generation < entry.attempts)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.attempts === 1 && entry.predecessorOwnership !== undefined &&
+        entry.predecessorOwnership.reclaimedBotClaim !== true)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.attempts > 1 &&
+        (!Array.isArray(entry.priorRuns) || entry.priorRuns.length !== entry.attempts - 1))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.attempts > 1 && entry.predecessorOwnership !== undefined) {
+      const predecessor = entry.predecessorOwnership;
+      if (predecessor.nonTerminal !== true || predecessor.expiresAtMs > entry.claimedAtMs ||
+          predecessor.generation < entry.attempts - 1)
+        return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    }
+    if (entry.predecessorOwnership !== undefined) {
+      const predecessor = entry.predecessorOwnership;
+      const matching = state.recoveryReceipts.find(receipt => shape(receipt, hostedQueueReceiptKeys) &&
+        receipt.workId === entry.workId && receipt.reclaimedGeneration === entry.generation);
+      if (matching && !hostedQueueReceipt(matching)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+      const claimGeneration = matching?.previousGeneration ?? entry.generation;
+      if (predecessor.reclaimedBotClaim === true &&
+          (predecessor.agentLogin !== 'copilot-swe-agent[bot]' ||
+            (entry.attempts === 1 && predecessor.generation >= claimGeneration)))
+        return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+      if (entry.attempts === 1 && predecessor.reclaimedBotClaim === true) {
+        externalPredecessors.add(predecessor.generation);
+      } else {
+        if (predecessors.has(predecessor.generation) && predecessors.get(predecessor.generation) !== entry.workId)
+          return 'HOSTED_QUEUE_GENERATION_CONFLICT';
+        predecessors.set(predecessor.generation, entry.workId);
+      }
+    }
+    if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
+      return 'HOSTED_REPOSITORY_MISMATCH';
+    if (seen.has(entry.workId) || entry.leaseExpiresAtMs < entry.claimedAtMs)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (generations.has(entry.generation)) return 'HOSTED_QUEUE_GENERATION_CONFLICT';
+    seen.add(entry.workId);
+    generations.set(entry.generation, entry.workId);
+    if (entry.claimedAtMs > input.nowMs || entry.claimedAtMs > queue.observedAtMs)
+      return 'HOSTED_QUEUE_CLOCK_SKEW';
+    if (entry.status === 'requeued' &&
+        (entry.leaseExpiresAtMs > queue.observedAtMs || entry.attempts >= entry.maxAttempts))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.status === 'exhausted' && entry.attempts !== entry.maxAttempts)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    const ownReceipts = state.recoveryReceipts.filter(receipt =>
+      shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
+      positive(receipt.reclaimedGeneration) && positive(receipt.attempts));
+    if (ownReceipts.some(receipt => receipt.reclaimedGeneration > entry.generation ||
+        receipt.targetType !== entry.targetType ||
+        (receipt.reclaimedGeneration < entry.generation &&
+          (receipt.attempts >= entry.attempts ||
+            (receipt.outcome === 'requeued' && positive(receipt.maxAttempts) && receipt.maxAttempts < entry.maxAttempts) ||
+            !entry.priorRuns ||
+            entry.priorRuns[receipt.attempts - 1]?.runId !== receipt.previousRunId ||
+            entry.priorRuns[receipt.attempts - 1]?.runAttempt !== receipt.previousRunAttempt ||
+            !time(receipt.reclaimedAtMs) || receipt.reclaimedAtMs > entry.claimedAtMs))))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.attempts > 1 && entry.predecessorOwnership !== undefined) {
+      const predecessor = entry.predecessorOwnership;
+      if (ownReceipts.some(receipt => (receipt.reclaimedGeneration > predecessor.generation &&
+          receipt.reclaimedGeneration < entry.generation) ||
+          (receipt.reclaimedGeneration === predecessor.generation &&
+            (receipt.outcome !== 'requeued' || receipt.attempts !== entry.attempts - 1 ||
+              !time(receipt.reclaimedAtMs) || predecessor.expiresAtMs > receipt.reclaimedAtMs))))
+        return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    }
+    const matching = state.recoveryReceipts.filter(receipt =>
+      shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    if (entry.attempts > 1 && entry.predecessorOwnership !== undefined &&
+        matching.some(receipt => positive(receipt.previousGeneration) &&
+          entry.predecessorOwnership.generation >= receipt.previousGeneration))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (matching.length > 1 || matching.some(receipt => receipt.outcome !== entry.status ||
+        receipt.targetType !== entry.targetType || receipt.previousRunId !== entry.runId ||
+        receipt.previousRunAttempt !== entry.runAttempt || receipt.attempts !== entry.attempts ||
+        !positive(receipt.maxAttempts) ||
+        (entry.status === 'requeued' && receipt.maxAttempts !== entry.maxAttempts) ||
+        (['completed', 'exhausted'].includes(entry.status) &&
+          (receipt.maxAttempts > entry.maxAttempts ||
+            (receipt.maxAttempts < entry.maxAttempts && entry.attempts !== entry.maxAttempts))) ||
+        !time(receipt.reclaimedAtMs) || entry.claimedAtMs > receipt.reclaimedAtMs ||
+        entry.leaseExpiresAtMs > receipt.reclaimedAtMs ||
+        (receipt.runState === 'lease_expired' &&
+          (receipt.reclaimedAtMs < entry.claimedAtMs + entry.leaseTtlMs ||
+            entry.leaseExpiresAtMs < Math.min(entry.executionDeadlineMs, entry.claimedAtMs + entry.leaseTtlMs)))))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
+      queueBlockers.add('EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY');
+    else if (entry.status === 'leased') queueBlockers.add('ACTIVE_WORK_QUEUE_ENTRY');
+    else if (terminalClaimStatuses.has(entry.status)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
+  }
+  const ownership = state.entries.map(entry => {
+    const pathSet = new Set(entry.ownedPaths);
+    const prefixes = new Set();
+    for (const path of pathSet) {
+      const parts = path.split('/');
+      for (let index = 1; index < parts.length; index++) prefixes.add(parts.slice(0, index).join('/'));
+    }
+    return {entry, paths: entry.ownedPaths, pathSet, prefixes};
+  });
+  for (let index = 0; index < ownership.length; index++) for (let other = index + 1; other < ownership.length; other++) {
+    const left = ownership[index];
+    const right = ownership[other];
+    if (left.entry.claimedAtMs >= right.entry.leaseExpiresAtMs ||
+        right.entry.claimedAtMs >= left.entry.leaseExpiresAtMs) continue;
+    const overlap = left.entry.lane === right.entry.lane ||
+      left.paths.some(path => right.pathSet.has(path) || right.prefixes.has(path)) ||
+      right.paths.some(path => left.prefixes.has(path));
+    if (overlap)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  }
+  for (const [generation, workId] of predecessors) {
+    if (generations.has(generation) && generations.get(generation) !== workId)
+      return 'HOSTED_QUEUE_GENERATION_CONFLICT';
+    generations.set(generation, workId);
+  }
+  for (const receipt of state.recoveryReceipts) {
+    if (!hostedQueueReceipt(receipt) || receipt.reclaimedGeneration >= state.nextGeneration)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (receipt.repositoryId !== input.repositoryId || !receipt.workId.startsWith(`${input.repositoryId}:`))
+      return 'HOSTED_REPOSITORY_MISMATCH';
+    const runKey = `${receipt.workId}:${receipt.previousRunId}:${receipt.previousRunAttempt}`;
+    if (receiptGenerations.has(receipt.reclaimedGeneration) || receiptRuns.has(runKey) ||
+        previousGenerations.has(receipt.previousGeneration) ||
+        (generations.has(receipt.reclaimedGeneration) && generations.get(receipt.reclaimedGeneration) !== receipt.workId) ||
+        (generations.has(receipt.previousGeneration) && generations.get(receipt.previousGeneration) !== receipt.workId))
+      return receiptRuns.has(runKey) ? 'INVALID_HOSTED_QUEUE_EVIDENCE' : 'HOSTED_QUEUE_GENERATION_CONFLICT';
+    receiptGenerations.add(receipt.reclaimedGeneration);
+    previousGenerations.add(receipt.previousGeneration);
+    receiptRuns.add(runKey);
+    generations.set(receipt.previousGeneration, receipt.workId);
+    generations.set(receipt.reclaimedGeneration, receipt.workId);
+    if (!receiptsByWork.has(receipt.workId)) receiptsByWork.set(receipt.workId, []);
+    receiptsByWork.get(receipt.workId).push(receipt);
+    if (receipt.reclaimedAtMs > input.nowMs || receipt.reclaimedAtMs > queue.observedAtMs)
+      return 'HOSTED_QUEUE_CLOCK_SKEW';
+    if (receipt.outcome === 'requeued' && !seen.has(receipt.workId) && !archivedWork.has(receipt.workId))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (terminalClaimStatuses.has(receipt.outcome)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
+  }
+  const knownClaims = new Map();
+  for (const entry of state.entries) {
+    const matching = state.recoveryReceipts.find(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    const generation = matching?.previousGeneration ?? entry.generation;
+    knownClaims.set(generation, entry.claimedAtMs);
+  }
+  const timeline = new Map(knownClaims);
+  for (const receipt of state.recoveryReceipts) {
+    if (timeline.has(receipt.reclaimedGeneration) && timeline.get(receipt.reclaimedGeneration) !== receipt.reclaimedAtMs)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    timeline.set(receipt.reclaimedGeneration, receipt.reclaimedAtMs);
+  }
+  let previousTime = 0;
+  for (const [, claimedAtMs] of [...timeline].sort((a, b) => a[0] - b[0])) {
+    if (claimedAtMs < previousTime) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    previousTime = claimedAtMs;
+  }
+  const knownGenerations = new Set(generations.keys());
+  const renewals = hostedQueueRenewals(queue, state.entries, state.recoveryReceipts, input.nowMs);
+  if (renewals === null) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (renewals.ambiguous) queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
+  const explicitRenewals = Object.hasOwn(queue, 'renewalEvidence') || Object.hasOwn(state, 'renewalEvidence');
+  let minimum;
+  const getMinimum = () => {
+    if (minimum === undefined) minimum = hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts,
+      state.archivedTerminal ?? []);
+    return minimum;
+  };
+  const external = [...externalPredecessors, ...predecessors.keys()].filter(generation => state.entries.some(entry =>
+    entry.predecessorOwnership?.generation === generation &&
+    authorizedBotPredecessor(entry.predecessorOwnership) &&
+    (entry.predecessorOwnership.reclaimedBotClaim === true || state.recoveryReceipts.some(receipt =>
+      receipt.workId === entry.workId && receipt.reclaimedGeneration === generation) ||
+      (entry.attempts > 1 && entry.agentLogin === 'copilot-swe-agent[bot]' &&
+        typeof entry.harness === 'string'))));
+  for (const entry of state.entries) {
+    if (!authorizedBotPredecessor(entry.predecessorOwnership)) continue;
+    const fence = state.recoveryReceipts.find(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.predecessorOwnership.generation);
+    if (fence) external.push(fence.previousGeneration);
+    if (entry.attempts > 1) for (const receipt of state.recoveryReceipts) {
+      if (receipt.workId === entry.workId && receipt.attempts === 1) external.push(receipt.previousGeneration);
+    }
+  }
+  const maxKnown = Math.max(0, ...knownGenerations);
+  if (state.nextGeneration !== maxKnown + 1 && state.nextGeneration !== 1 &&
+      ((state.entries.length > 0 && (state.archivedTerminal?.length ?? 0) === 0) ||
+        state.nextGeneration - 1 > state.sequence))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  const orderedKnown = [...knownGenerations].sort((a, b) => a - b);
+  let previous = 0;
+  let priorBudget = 0;
+  for (const entry of state.entries) {
+    const matching = state.recoveryReceipts.find(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    const currentClaim = matching?.previousGeneration ?? entry.generation;
+    const known = new Set(state.recoveryReceipts.filter(receipt => receipt.workId === entry.workId &&
+      receipt.previousGeneration < currentClaim).map(receipt => receipt.previousGeneration));
+    if (entry.predecessorOwnership?.generation < currentClaim &&
+        !state.recoveryReceipts.some(receipt => receipt.workId === entry.workId &&
+          receipt.reclaimedGeneration === entry.predecessorOwnership.generation))
+      known.add(entry.predecessorOwnership.generation);
+    priorBudget += Math.max(0, entry.attempts - 1 - known.size);
+  }
+  for (const [workId, receipts] of receiptsByWork) {
+    if (!seen.has(workId)) priorBudget += Math.max(...receipts.map(receipt => receipt.attempts)) - 1;
+  }
+  if (state.recoveryReceipts.length === 250) {
+    const boundary = Math.min(...state.recoveryReceipts.map(receipt => receipt.reclaimedGeneration));
+    priorBudget += state.entries.filter(entry => entry.generation < boundary &&
+      !state.recoveryReceipts.some(receipt => receipt.workId === entry.workId &&
+        receipt.reclaimedGeneration === entry.generation)).length;
+  }
+  for (const generation of orderedKnown) {
+    const gap = generation - previous - 1;
+    if (gap > 0 && external.some(value => value > previous && value <= generation) &&
+        (state.archivedTerminal?.length ?? 0) === 0 &&
+        getMinimum() !== null && state.sequence > getMinimum() + renewals.count)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (gap > 0 && !external.some(value => value > previous && value <= generation) &&
+        (state.archivedTerminal?.length ?? 0) === 0) {
+      if (gap > priorBudget) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+      priorBudget -= gap;
+    }
+    previous = generation;
+  }
+  for (const receipts of receiptsByWork.values()) {
+    receipts.sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
+    for (let index = 1; index < receipts.length; index++) {
+      if (receipts[index].previousGeneration <= receipts[index - 1].reclaimedGeneration ||
+          receipts[index].attempts <= receipts[index - 1].attempts ||
+          receipts[index].reclaimedAtMs < receipts[index - 1].reclaimedAtMs ||
+          (receipts[index - 1].outcome === 'requeued' && receipts[index].maxAttempts > receipts[index - 1].maxAttempts))
+        return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    }
+  }
+  for (const archived of state.archivedTerminal ?? []) {
+    if (!shape(archived, ['workId', 'status']) || !token(archived.workId, 160) ||
+        !terminalClaimStatuses.has(archived.status) || seen.has(archived.workId))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (!archived.workId.startsWith(`${input.repositoryId}:`)) return 'HOSTED_REPOSITORY_MISMATCH';
+    if (!hostedQueueWorkId(archived.workId, input.repositoryId)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (state.recoveryReceipts.some(receipt => receipt.workId === archived.workId &&
+        terminalClaimStatuses.has(receipt.outcome) && receipt.outcome !== archived.status))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    seen.add(archived.workId);
+    queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
+  }
+  const renewalLowerBound = explicitRenewals ? renewals.count : hostedQueueRenewalEvidence(
+    state.entries.filter(entry => entry.status !== 'leased'));
+  const minimumSequence = getMinimum();
+  if (minimumSequence === null) {
+    if (state.sequence < state.entries.reduce((total, entry) => total + entry.attempts, 0) &&
+        state.entries.some(entry => entry.status !== 'leased')) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
+  } else if (state.sequence < minimumSequence + renewalLowerBound) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  return queueBlockers.size === 0 ? null : (queueBlockers.size === 1 ? [...queueBlockers][0] : [...queueBlockers]);
+}
+
+export function evaluateChiefOfStaffHostedPersistenceGate(input) {
+  const fail = hostedPersistenceDenied;
+
+  if (!optionalShape(input, hostedPersistenceGateKeys, ['queueState', 'authorizedApprovers']) ||
+      input.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION ||
+      !positive(input.repositoryId) || !repoName(input.repository) ||
+      !gitRef(input.defaultBranchRef) || !objectId(input.headSha) ||
+      !time(input.nowMs) || !positive(input.maxAgeMs) || input.maxAgeMs > MAX_AGE_MS)
+    return fail('INVALID_HOSTED_PERSISTENCE_GATE');
+
+  const authError = validateRepositoryAuth(input.repositoryId, input.authorizedRepositoryIds);
+  if (authError) return fail(authError);
+
+  const control = input.controlPlane;
+  if (!optionalShape(control, hostedControlPlaneKeys, ['queueState']) ||
+      control.evidenceSource !== 'github-read-only-control-plane' ||
+      !positive(control.repositoryId) || !repoName(control.repository) ||
+      !gitRef(control.defaultBranchRef) || !objectId(control.headSha) ||
+      !time(control.observedAtMs) || control.ref !== 'refs/heads/work-queue' ||
+      typeof control.refPresent !== 'boolean' ||
+      (control.refPresent ? !objectId(control.refOid) : control.refOid !== null) ||
+      !time(control.rulesetId) || !time(control.retentionDays) ||
+      control.retentionDays > 3650 ||
+      typeof control.protected !== 'boolean' ||
+      typeof control.nonForceCasVerified !== 'boolean' ||
+      !['owner-approved-broker', 'unconfigured'].includes(control.writerSource) ||
+      !hostedWriterShape(control) ||
+      typeof control.leastPrivilegeVerified !== 'boolean' ||
+      typeof control.githubHostedExecutionVerified !== 'boolean' ||
+      typeof control.persistEnabled !== 'boolean' ||
+      typeof control.brokerConfigured !== 'boolean' ||
+      typeof control.stopVerified !== 'boolean' ||
+      typeof control.rollbackVerified !== 'boolean')
+    return fail('INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
+  if (control.repositoryId !== input.repositoryId || control.repository !== input.repository)
+    return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (control.ref === input.defaultBranchRef || control.ref === control.defaultBranchRef)
+    return fail('HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH');
+  if (control.defaultBranchRef !== input.defaultBranchRef || control.headSha !== input.headSha)
+    return fail('HOSTED_CONTROL_PLANE_HEAD_MISMATCH');
+  if (!fresh(control.observedAtMs, input.nowMs, input.maxAgeMs))
+    return fail('STALE_HOSTED_CONTROL_PLANE');
+
+  const topQueue = Object.hasOwn(input, 'queueState');
+  const controlQueue = Object.hasOwn(control, 'queueState');
+  if (topQueue && controlQueue) return fail('INVALID_HOSTED_QUEUE_EVIDENCE');
+  const queueError = hostedQueueState(input, control, topQueue ? input.queueState : optionalValue(control, 'queueState'));
+  const queueBlockers = Array.isArray(queueError) ? queueError : (queueError ? [queueError] : []);
+  if (queueBlockers.some(code => !hostedQueueDecisions.has(code))) return fail(queueError);
+
+  const approval = input.ownerApproval;
+  if (!optionalShape(approval, hostedOwnerApprovalKeys, ['authorizedApprovers']) ||
+      approval.evidenceSource !== 'github-owner-decision' ||
+      !time(approval.approvalId) || !positive(approval.repositoryId) ||
+      !repoName(approval.repository) || approval.scope !== HOSTED_PERSISTENCE_PROOF_SCOPE ||
+      !objectId(approval.headSha) || typeof approval.approved !== 'boolean' ||
+      typeof approval.revoked !== 'boolean' ||
+      (approval.approver !== null && !login(approval.approver)) ||
+      (approval.actorType !== null && approval.actorType !== 'human') ||
+      (approval.requester !== null && !login(approval.requester)) ||
+      !hostedWriterShape(approval) ||
+      !time(approval.approvedAtMs))
+    return fail('INVALID_HOSTED_OWNER_APPROVAL');
+  if (approval.repositoryId !== input.repositoryId || approval.repository !== input.repository)
+    return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (approval.headSha !== input.headSha) return fail('HOSTED_OWNER_APPROVAL_HEAD_MISMATCH');
+  const topApprovers = Object.hasOwn(input, 'authorizedApprovers');
+  const approvalApprovers = Object.hasOwn(approval, 'authorizedApprovers');
+  if (topApprovers && approvalApprovers) return fail('INVALID_HOSTED_OWNER_APPROVAL');
+  const approvers = topApprovers ? input.authorizedApprovers : optionalValue(approval, 'authorizedApprovers');
+  if (approvers !== undefined && (!dense(approvers, 32) || !approvers.every(login) ||
+      approvers.some(botLogin) || new Set(approvers.map(item => item.toLowerCase())).size !== approvers.length))
+    return fail('INVALID_HOSTED_OWNER_APPROVAL');
+  if (approval.approvedAtMs > input.nowMs)
+    return fail('FUTURE_HOSTED_OWNER_APPROVAL');
+  if (approval.approved &&
+      (!positive(approval.approvedAtMs) ||
+       !fresh(approval.approvedAtMs, input.nowMs, input.maxAgeMs)))
+    return fail('STALE_HOSTED_OWNER_APPROVAL');
+  if (approval.approved && !approval.revoked) {
+    if (approval.approver === null || approval.actorType !== 'human' || approval.requester === null ||
+        approvers === undefined || approvers.length === 0)
+      return fail('INVALID_HOSTED_OWNER_APPROVAL');
+    if (botLogin(approval.approver)) return fail('BOT_APPROVER_FORBIDDEN');
+    if (!approvers.some(item => item.toLowerCase() === approval.approver.toLowerCase()))
+      return fail('UNAUTHORIZED_APPROVER');
+    if (approval.approver.toLowerCase() === approval.requester.toLowerCase())
+      return fail('SELF_APPROVAL_FORBIDDEN');
+    if (control.writerSource === 'owner-approved-broker' &&
+        (control.writerId === null || control.writerRef !== control.ref ||
+          control.writerCapabilities.length !== 2 || approval.writerId === null ||
+          !hostedWriterMatches(control, approval)))
+      return fail('HOSTED_WRITER_MISMATCH');
+  }
+
+  if (!shape(input.budget, budgetKeys) ||
+      !['includedOnly', 'overageDisabled', 'authorityVerified', 'hardStopEnforced'].every(key =>
+        typeof input.budget[key] === 'boolean') ||
+      !time(input.budget.observedAtMs) || !time(input.budget.paidUsageMicros) ||
+      !['remaining', 'reserved', 'active', 'maxActive', 'unitsPerRun'].every(key => time(input.budget[key])) ||
+      input.budget.unitsPerRun === 0 || input.budget.maxActive === 0 ||
+      input.budget.active > input.budget.maxActive || input.budget.reserved > input.budget.remaining)
+    return fail('INVALID_BUDGET');
+  if (!fresh(input.budget.observedAtMs, input.nowMs, input.maxAgeMs)) return fail('STALE_BUDGET');
+
+  const blockers = [];
+  const block = (code, actionRequired) => blockers.push(
+    decisionRequest(code, input.repositoryId, 0, input.headSha, actionRequired)
+  );
+  if (!control.githubHostedExecutionVerified)
+    block('SUPPORTED_HOSTED_EXECUTION_UNVERIFIED',
+      'Verify a supported fresh GitHub-hosted execution from trusted default-branch code');
+  for (const code of queueBlockers) block(code, hostedQueueDecisions.get(code));
+  if (!control.refPresent)
+    block('PROTECTED_WORK_QUEUE_REF_MISSING',
+      'Owner must provision refs/heads/work-queue for this repository');
+  if (control.protected !== true || control.rulesetId === 0)
+    block('WORK_QUEUE_REF_PROTECTION_UNVERIFIED',
+      'Owner must provide an active ruleset protecting refs/heads/work-queue');
+  if (!control.nonForceCasVerified)
+    block('WORK_QUEUE_NON_FORCE_CAS_UNVERIFIED',
+      'Owner must verify the work-queue writer enforces expected-OID non-force CAS');
+  if (control.retentionDays === 0)
+    block('WORK_QUEUE_RETENTION_UNVERIFIED',
+      'Owner must approve and evidence bounded retention for the work-queue ref');
+  if (control.writerSource !== 'owner-approved-broker' || !control.leastPrivilegeVerified ||
+      control.writerId === null || control.writerRef !== control.ref || control.writerCapabilities.length !== 2)
+    block('DURABLE_CAS_WRITER_UNVERIFIED',
+      'Owner must provision a separately approved least-privilege ref-scoped writer');
+  if (!control.brokerConfigured)
+    block('PERSISTENCE_ACTIVATION_UNVERIFIED',
+      'Owner must configure the approved broker path; activation requires separate authorization');
+  if (!control.stopVerified || !control.rollbackVerified)
+    block('HOSTED_STOP_ROLLBACK_UNVERIFIED',
+      'Owner must verify visible stop and rollback controls for the bounded proof');
+
+  const budget = evaluateBudget(input.budget, input.nowMs, input.maxAgeMs);
+  if (budget.reason) {
+    block('HOSTED_ZERO_COST_GATE_UNVERIFIED',
+      'Owner must evidence included-only capacity and an enforced provider-level $0 overage hard-stop');
+  } else {
+    if (Math.floor((input.budget.remaining - input.budget.reserved) / input.budget.unitsPerRun) < 2)
+      block('INSUFFICIENT_INCLUDED_CAPACITY',
+        'Owner must reserve verified included capacity for both distinct hosted runs');
+    if (input.budget.maxActive - input.budget.active < 1)
+      block('HOSTED_EXECUTION_CAPACITY_UNAVAILABLE',
+        'Owner must reserve one available sequential hosted execution slot');
+  }
+
+  if (!approval.approved || approval.revoked || approval.approvalId === 0 ||
+      approval.approver === null || approval.actorType !== 'human' || approval.requester === null ||
+      approvers === undefined || approvers.length === 0) {
+    block('OWNER_LIVE_ACTIVATION_REQUIRED',
+      'Owner must approve this exact repository, head, scope, writer, and two-run synthetic proof');
+  }
+
+  const ready = blockers.length === 0;
+  return Object.freeze({
+    shadow: true,
+    accepted: false,
+    ready,
+    reason: ready ? 'HOSTED_PERSISTENCE_GATE_SATISFIED' : 'HOSTED_PERSISTENCE_GATE_BLOCKED',
+    liveActivation: false,
+    liveDispatch: false,
+    liveMerge: false,
+    credentialsProvisioned: false,
+    externalCallsMade: false,
+    hostedPersistenceVerified: false,
+    independentGitHubAttestationRequired: true,
+    evidenceValidated: true,
+    proofScope: HOSTED_PERSISTENCE_PROOF_SCOPE,
+    repositoryId: input.repositoryId,
+    repository: input.repository,
+    headSha: input.headSha,
+    ref: control.ref,
+    requiredHostedRuns: 2,
+    blockers: Object.freeze(blockers.map(item => item.code)),
+    ownerDecisionRequests: Object.freeze(blockers)
+  });
 }
 
 export function verifyChiefOfStaffHostedResumeEvidence(input) {

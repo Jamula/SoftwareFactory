@@ -2,12 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {
+  claimWorkQueueLease, createInMemoryWorkQueueRefStore, reconcileWorkQueueRunStates, renewWorkQueueLease
+} from '../../tools/engineering-coordinator/work-queue-cas.mjs';
+import {
   CHIEF_OF_STAFF_CONTRACT_VERSION,
   CHIEF_OF_STAFF_HOSTED_BLOCKERS,
   EXPLORATORY_FORECAST_MIN_SAMPLES,
+  HOSTED_PERSISTENCE_PROOF_SCOPE,
   reconstructChiefOfStaff,
   createChiefOfStaffHandoff,
   createChiefOfStaffRecoveryReceipt,
+  evaluateChiefOfStaffHostedPersistenceGate,
   resumeChiefOfStaffSession,
   verifyChiefOfStaffHostedResumeEvidence,
   coordinateChiefOfStaff,
@@ -162,6 +167,79 @@ const recoveryReceiptFixture = () => {
     ]
   };
 };
+
+const hostedPersistenceGateFixture = () => ({
+  schemaVersion: 1,
+  repositoryId: 7,
+  repository: 'example-org/sample-repo',
+  authorizedRepositoryIds: [7],
+  defaultBranchRef: 'refs/heads/main',
+  headSha: head,
+  nowMs: 2000,
+  maxAgeMs: 1000,
+  controlPlane: {
+    evidenceSource: 'github-read-only-control-plane',
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    defaultBranchRef: 'refs/heads/main',
+    headSha: head,
+    observedAtMs: 1900,
+    ref: 'refs/heads/work-queue',
+    refPresent: true,
+    refOid: '8'.repeat(40),
+    rulesetId: 42,
+    protected: true,
+    nonForceCasVerified: true,
+    retentionDays: 30,
+    writerSource: 'owner-approved-broker',
+    writerId: 'broker-214',
+    writerRef: 'refs/heads/work-queue',
+    writerCapabilities: ['read', 'write-non-force'],
+    leastPrivilegeVerified: true,
+    githubHostedExecutionVerified: true,
+    persistEnabled: false,
+    brokerConfigured: true,
+    stopVerified: true,
+    rollbackVerified: true
+  },
+  queueState: {
+    evidenceSource: 'github-work-queue-state',
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    ref: 'refs/heads/work-queue',
+    refOid: '8'.repeat(40),
+    observedAtMs: 1900,
+    state: {schemaVersion: 1, protocol: 'v3', sequence: 0, nextGeneration: 1, entries: [], recoveryReceipts: []}
+  },
+  ownerApproval: {
+    evidenceSource: 'github-owner-decision',
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    approvalId: 9,
+    scope: HOSTED_PERSISTENCE_PROOF_SCOPE,
+    headSha: head,
+    approved: true,
+    revoked: false,
+    approver: 'repo-owner',
+    actorType: 'human',
+    approvedAtMs: 1800,
+    requester: 'proof-requester',
+    writerId: 'broker-214',
+    writerRef: 'refs/heads/work-queue',
+    writerCapabilities: ['write-non-force', 'read'],
+    authorizedApprovers: ['repo-owner']
+  },
+  budget: {...validBudget(), observedAtMs: 1900}
+});
+
+const queueEntry = (overrides = {}) => ({
+  workId: '7:issue:214', targetType: 'issue', repository: 'example-org/sample-repo',
+  repositoryId: 7, issueNumber: 214, pullNumber: null, headSha: null, lane: 'coordinator',
+  ownedPaths: ['tools/engineering-coordinator/chief-of-staff.mjs'], status: 'leased',
+  generation: 1, attempts: 1, maxAttempts: 3, workerId: 'worker-1', runId: 51, runAttempt: 1,
+  claimedAtMs: 1800, leaseTtlMs: 100, leaseExpiresAtMs: 1900,
+  maxExecutionMs: 1000, executionDeadlineMs: 2800, ...overrides
+});
 
 const validBudget = () => ({
   includedOnly: true,
@@ -388,6 +466,1151 @@ test('creates provenance-bound handoff and resumes cleanly across synthetic cold
   assert.equal(resumed.nonAuthoritativeHintsIgnored.length, 2);
   assert.ok(resumed.nonAuthoritativeHintsIgnored.every(h => h.authoritative === false));
   assert.deepEqual(resumed.ownerDecisionRequests, []);
+});
+
+test('hosted persistence gate binds exact repository, head, owner approval, and $0 capacity without activating', () => {
+  const base = hostedPersistenceGateFixture();
+  const result = evaluateChiefOfStaffHostedPersistenceGate(base);
+  assert.equal(result.reason, 'HOSTED_PERSISTENCE_GATE_SATISFIED');
+  assert.equal(result.ready, true);
+  assert.equal(result.accepted, false);
+  assert.equal(result.evidenceValidated, true);
+  assert.equal(result.hostedPersistenceVerified, false);
+  assert.equal(result.independentGitHubAttestationRequired, true);
+  assert.equal(result.liveActivation, false);
+  assert.equal(result.liveDispatch, false);
+  assert.equal(result.liveMerge, false);
+  assert.equal(result.credentialsProvisioned, false);
+  assert.equal(result.externalCallsMade, false);
+  assert.equal(result.requiredHostedRuns, 2);
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(result.ownerDecisionRequests, []);
+  assert.equal(result.persistEnabled, undefined);
+  assert.equal(base.controlPlane.persistEnabled, false);
+});
+
+test('hosted persistence gate reports every current owner action instead of claiming readiness', () => {
+  const base = hostedPersistenceGateFixture();
+  base.controlPlane = {
+    ...base.controlPlane,
+    refPresent: false,
+    refOid: null,
+    rulesetId: 0,
+    protected: false,
+    nonForceCasVerified: false,
+    retentionDays: 0,
+    writerSource: 'unconfigured',
+    writerId: null,
+    writerRef: null,
+    writerCapabilities: [],
+    leastPrivilegeVerified: false,
+    githubHostedExecutionVerified: false,
+    persistEnabled: false,
+    brokerConfigured: false,
+    stopVerified: false,
+    rollbackVerified: false
+  };
+  base.queueState = {...base.queueState, refOid: null};
+  base.ownerApproval = {
+    ...base.ownerApproval,
+    approvalId: 0,
+    approved: false,
+    approver: null,
+    actorType: null,
+    approvedAtMs: 0,
+    requester: null,
+    writerId: null,
+    writerRef: null,
+    writerCapabilities: [],
+    authorizedApprovers: []
+  };
+  base.budget = {...base.budget, remaining: 1, reserved: 0, unitsPerRun: 1};
+
+  const result = evaluateChiefOfStaffHostedPersistenceGate(base);
+  assert.equal(result.reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
+  assert.equal(result.ready, false);
+  assert.deepEqual(result.blockers, [
+    'SUPPORTED_HOSTED_EXECUTION_UNVERIFIED',
+    'PROTECTED_WORK_QUEUE_REF_MISSING',
+    'WORK_QUEUE_REF_PROTECTION_UNVERIFIED',
+    'WORK_QUEUE_NON_FORCE_CAS_UNVERIFIED',
+    'WORK_QUEUE_RETENTION_UNVERIFIED',
+    'DURABLE_CAS_WRITER_UNVERIFIED',
+    'PERSISTENCE_ACTIVATION_UNVERIFIED',
+    'HOSTED_STOP_ROLLBACK_UNVERIFIED',
+    'INSUFFICIENT_INCLUDED_CAPACITY',
+    'OWNER_LIVE_ACTIVATION_REQUIRED'
+  ]);
+  assert.equal(result.ownerDecisionRequests.length, result.blockers.length);
+  assert.ok(result.ownerDecisionRequests.every(request =>
+    request.repositoryId === base.repositoryId && request.headSha === base.headSha &&
+    typeof request.actionRequired === 'string' && request.actionRequired.length > 0));
+});
+
+test('hosted persistence gate fails closed on malformed, stale, conflicting, or unsafe evidence', () => {
+  const base = hostedPersistenceGateFixture();
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate(null).reason,
+    'INVALID_HOSTED_PERSISTENCE_GATE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, authorizedRepositoryIds: [8]
+  }).reason, 'UNAUTHORIZED_REPOSITORY');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, repositoryId: 8}
+  }).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, headSha: altHead}
+  }).reason, 'HOSTED_CONTROL_PLANE_HEAD_MISMATCH');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, nowMs: 3000
+  }).reason, 'STALE_HOSTED_CONTROL_PLANE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, ref: 'refs/heads/main'}
+  }).reason, 'INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, defaultBranchRef: 'refs/heads/work-queue',
+    controlPlane: {...base.controlPlane, defaultBranchRef: 'refs/heads/work-queue'}
+  }).reason, 'HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, defaultBranchRef: 'refs/heads/work-queue'}
+  }).reason, 'HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, refPresent: false}
+  }).reason, 'INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, approvedAtMs: 2001}
+  }).reason, 'FUTURE_HOSTED_OWNER_APPROVAL');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, approvedAtMs: 999}
+  }).reason, 'STALE_HOSTED_OWNER_APPROVAL');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, scope: 'live-production-activation'}
+  }).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, hardStopEnforced: false}
+  }).blockers.includes('HOSTED_ZERO_COST_GATE_UNVERIFIED'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, revoked: true}
+  }).blockers.includes('OWNER_LIVE_ACTIVATION_REQUIRED'), true);
+});
+
+test('hosted gate binds writer identity and exact ref-scoped capabilities to approval', () => {
+  const base = hostedPersistenceGateFixture();
+  const check = (control, approval) => evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, ...control},
+    ownerApproval: {...base.ownerApproval, ...approval}
+  });
+  for (const change of [
+    {writerId: 'different-broker'}, {writerRef: 'refs/heads/other'},
+    {writerCapabilities: ['read']}, {writerCapabilities: ['read', 'admin']},
+    {writerCapabilities: ['read', 'read']}
+  ]) {
+    assert.equal(check({}, change).reason, change.writerCapabilities?.includes('admin') ||
+      change.writerCapabilities?.length === 2 && change.writerCapabilities[0] === change.writerCapabilities[1]
+      ? 'INVALID_HOSTED_OWNER_APPROVAL' : 'HOSTED_WRITER_MISMATCH');
+  }
+  assert.equal(check({writerId: null}, {}).reason, 'HOSTED_WRITER_MISMATCH');
+  assert.equal(check({writerRef: 'refs/heads/other'}, {}).reason, 'HOSTED_WRITER_MISMATCH');
+  assert.equal(check({writerCapabilities: ['read']}, {}).reason, 'HOSTED_WRITER_MISMATCH');
+  assert.equal(check({writerCapabilities: ['read', 'write-non-force']},
+    {writerCapabilities: ['write-non-force', 'read']}).ready, true);
+});
+
+test('hosted gate validates fresh bound queue evidence and blocks active, terminal, expired and malformed records', () => {
+  const base = hostedPersistenceGateFixture();
+  const check = (queue, control = {}) => {
+    const {entries, ...other} = queue;
+    return evaluateChiefOfStaffHostedPersistenceGate({
+      ...base, queueState: {...base.queueState, ...other,
+        ...(entries === undefined ? {} : {state: {...base.queueState.state, entries,
+          sequence: entries.reduce((total, item) => total + (Number.isSafeInteger(item?.attempts) ? item.attempts : 1) +
+            (item?.status && item.status !== 'leased' ? 1 : 0), 0),
+          nextGeneration: entries.every(item => Number.isSafeInteger(item?.generation))
+            ? Math.max(2, ...entries.map(item => item.generation + 1)) : 2}})},
+      controlPlane: {...base.controlPlane, ...control}
+    });
+  };
+  assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100})]}).reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
+  const active = check({entries: [queueEntry({leaseExpiresAtMs: 2100})]});
+  assert.equal(active.evidenceValidated, true);
+  assert.equal(active.ownerDecisionRequests[0].code, 'ACTIVE_WORK_QUEUE_ENTRY');
+  assert.equal(active.ownerDecisionRequests[0].repositoryId, base.repositoryId);
+  assert.equal(check({entries: [queueEntry()]}).blockers.includes('EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY'), true);
+  for (const status of ['completed', 'cancelled', 'exhausted'])
+    assert.equal(check({entries: [queueEntry(status === 'exhausted'
+      ? {status, attempts: 3, generation: 3, priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]}
+      : {status})]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check({entries: [queueEntry({status: 'requeued'})]}).ready, true);
+  assert.equal(check({entries: [queueEntry({status: 'requeued', leaseExpiresAtMs: 1901})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 3})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: Array.from({length: 129}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued', generation: index + 1,
+    lane: `lane-${index}`, ownedPaths: [`src/${index}`]
+  }))}).ready, true);
+  assert.equal(check({entries: Array.from({length: 250}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued', generation: index + 1,
+    lane: `lane-${index}`, ownedPaths: [`src/${index}`]
+  }))}).ready, true);
+  assert.equal(check({entries: Array.from({length: 251}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued', generation: index + 1,
+    lane: `lane-${index}`, ownedPaths: [`src/${index}`]
+  }))}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'unknown'})]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100}), {}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({repositoryId: 8, workId: '8:issue:214'})]}).reason,
+    'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({entries: [queueEntry({repository: 'another/repo'})]}).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({entries: [queueEntry({
+    claimedAtMs: 1901, leaseExpiresAtMs: 2100, executionDeadlineMs: 2901
+  })]}).reason, 'HOSTED_QUEUE_CLOCK_SKEW');
+  assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 1799})]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued'}), queueEntry({status: 'requeued'})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  for (const field of ['repositoryId', 'repository', 'ref', 'refOid', 'observedAtMs']) {
+    const values = {repositoryId: 8, repository: 'another/repo', ref: 'refs/heads/other',
+      refOid: '9'.repeat(40), observedAtMs: 999};
+    assert.notEqual(check({[field]: values[field]}).ready, true);
+  }
+  assert.equal(check({observedAtMs: 999}).reason, 'STALE_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry()]}, {refPresent: false, refOid: null}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const nested = {...base.controlPlane, queueState: base.queueState};
+  const {queueState, ...withoutQueue} = base;
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...withoutQueue, controlPlane: nested}).ready, true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, controlPlane: nested}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate(withoutQueue).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, queueState: {...base.queueState, refOid: null}
+  }).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const absent = {...base, controlPlane: {...base.controlPlane, refPresent: false, refOid: null},
+    queueState: {...base.queueState, refOid: null}};
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate(absent).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...absent, queueState: {...absent.queueState, state: null}
+  }).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...absent, queueState: {...absent.queueState, state: null, renewalEvidence: []}
+  }).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...absent, queueState: {...absent.queueState, state: null, renewalEvidence: [{}]}
+  }).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({state: null}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+});
+
+test('hosted gate validates complete queue generation, protocol, recovery receipts and archived repository isolation', () => {
+  const base = hostedPersistenceGateFixture();
+  const state = base.queueState.state;
+  const receipt = {
+    workId: '7:issue:214', repositoryId: 7, targetType: 'issue', runState: 'lease_expired',
+    conclusion: null, previousRunId: 51, previousRunAttempt: 1, previousGeneration: 1,
+    reclaimedGeneration: 2, attempts: 1, maxAttempts: 3, outcome: 'requeued', reclaimedAtMs: 1900
+  };
+  const historyEntry = queueEntry({status: 'requeued', generation: 3, attempts: 2,
+    claimedAtMs: 1900, executionDeadlineMs: 2900, priorRuns: [{runId: 50, runAttempt: 1}]});
+  const check = changes => {
+    const receipts = changes.recoveryReceipts;
+    const entry = changes.entries === undefined && Array.isArray(receipts) && receipts.length === 1 &&
+      receipts[0]?.outcome === 'requeued' && receipts[0].workId === '7:issue:214'
+      ? [queueEntry({status: 'requeued', generation: 2, claimedAtMs: 1700, leaseExpiresAtMs: 1800,
+        executionDeadlineMs: 2700})] : undefined;
+    const entries = changes.entries ?? entry ?? [];
+    const minimum = entries.reduce((total, item) => total + (Number.isSafeInteger(item?.attempts) ? item.attempts : 1) +
+      (item?.status && item.status !== 'leased' ? 1 : 0), 0) +
+      (changes.archivedTerminal?.length ?? 0) * 2;
+    return evaluateChiefOfStaffHostedPersistenceGate({
+      ...base, queueState: {...base.queueState, state: {...state,
+        ...(entry ? {entries: entry} : {}),
+        sequence: Math.max(state.sequence, Array.isArray(receipts) ? 10 : 0,
+          minimum), ...changes}}
+    });
+  };
+  for (const changes of [{schemaVersion: 2}, {protocol: 'v5'}, {sequence: -1}, {nextGeneration: 0},
+    {entries: [queueEntry()], nextGeneration: 1}, {recoveryReceipts: [{}]}, {archivedTerminal: [{}]}]) {
+    assert.equal(check(changes).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  }
+  assert.equal(check({sequence: Number.MAX_SAFE_INTEGER, nextGeneration: 2}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({protocol: 'v4'}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [receipt]}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'failure'}]}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, conclusion: 'success'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, outcome: 'completed'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'success'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal',
+    conclusion: 'success', outcome: 'completed'}]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, runState: 'run_terminal',
+    conclusion: 'success', outcome: 'completed', attempts: 3, previousGeneration: 3, reclaimedGeneration: 4,
+    maxAttempts: 2}]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check({sequence: 0, nextGeneration: 2, entries: [queueEntry()]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 1, nextGeneration: 2, entries: [queueEntry({status: 'requeued'})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 3, nextGeneration: 3, entries: [
+    queueEntry({status: 'requeued', generation: 1}),
+    queueEntry({status: 'requeued', generation: 2, workId: '7:issue:215', issueNumber: 215})
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 2, nextGeneration: 3, entries: [
+    queueEntry({status: 'requeued', generation: 1}),
+    queueEntry({status: 'leased', generation: 2, workId: '7:issue:215', issueNumber: 215, leaseExpiresAtMs: 2100})
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 0, nextGeneration: 2}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 1, nextGeneration: 1}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 1, nextGeneration: 3, entries: [
+    queueEntry({generation: 1}), queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2})
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 1, nextGeneration: 3, entries: [queueEntry({generation: 1})],
+    archivedTerminal: [{workId: '7:issue:215', status: 'completed'}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, attempts: 3, previousGeneration: 3,
+    reclaimedGeneration: 4, outcome: 'exhausted'}]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 2, outcome: 'exhausted'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 2, previousGeneration: 1}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 2, generation: 1,
+    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 3}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 2, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, repositoryId: 8}]}).reason,
+    'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, workId: '8:issue:214'}]}).reason,
+    'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1901}]}).reason,
+    'HOSTED_QUEUE_CLOCK_SKEW');
+  assert.equal(check({sequence: 2, archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).blockers
+    .includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check({sequence: 2, archivedTerminal: [{workId: '8:issue:214', status: 'completed'}]}).reason,
+    'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({entries: [queueEntry({status: 'requeued'})],
+    archivedTerminal: [{workId: '7:issue:214', status: 'completed'}], sequence: 4, nextGeneration: 2}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseTtlMs: 50})],
+    nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1850}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, claimedAtMs: 1700,
+    leaseExpiresAtMs: 1800, executionDeadlineMs: 2700})],
+    nextGeneration: 3, recoveryReceipts: [receipt]}).ready, true);
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
+    nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1899}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
+    nextGeneration: 3, recoveryReceipts: [{...receipt, outcome: 'completed'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  for (const changes of [{targetType: 'pull_request'}, {previousRunId: 52},
+    {previousRunAttempt: 2}, {attempts: 2}, {maxAttempts: 4}]) {
+    assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
+      nextGeneration: 3, recoveryReceipts: [{...receipt, ...changes}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  }
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 2})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 2, generation: 2,
+    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 3}).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 3, generation: 3,
+    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 4}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2})],
+    nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: Symbol('bad')}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
+    nextGeneration: 3, recoveryReceipts: [receipt, receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    receipt, {...receipt, previousRunId: 52, previousGeneration: 1, reclaimedGeneration: 3}
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    {...receipt, reclaimedAtMs: 1850}, {...receipt, previousRunId: 52, previousGeneration: 3, reclaimedGeneration: 4, attempts: 2}
+  ], entries: [queueEntry({status: 'requeued', generation: 4, attempts: 2,
+    priorRuns: [{runId: 51, runAttempt: 1}], runId: 52, claimedAtMs: 1850, leaseTtlMs: 50,
+    executionDeadlineMs: 2850})]}).ready, true);
+  assert.equal(check({nextGeneration: 6, recoveryReceipts: [
+    {...receipt, reclaimedAtMs: 1850}, {...receipt, previousRunId: 52, previousGeneration: 3,
+      reclaimedGeneration: 4, attempts: 2, reclaimedAtMs: 1800}
+  ], entries: [queueEntry({status: 'requeued', generation: 5, attempts: 3, claimedAtMs: 1900,
+    executionDeadlineMs: 2900, priorRuns: [{runId: 51, runAttempt: 1}, {runId: 52, runAttempt: 1}]})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 7, recoveryReceipts: [
+    {...receipt, previousGeneration: 2, reclaimedGeneration: 3, attempts: 2},
+    {...receipt, previousRunId: 52, previousGeneration: 4, reclaimedGeneration: 5, attempts: 1}
+  ], entries: [queueEntry({status: 'requeued', generation: 6, attempts: 3,
+    priorRuns: [{runId: 51, runAttempt: 1}, {runId: 52, runAttempt: 1}]})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [{...historyEntry, claimedAtMs: 1800, executionDeadlineMs: 2800}],
+    nextGeneration: 4, recoveryReceipts: [
+    {...receipt, previousRunId: 50, reclaimedGeneration: 2, reclaimedAtMs: 1850}
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    {...receipt, reclaimedGeneration: 3},
+    {...receipt, workId: '7:issue:215', previousRunId: 52, previousGeneration: 2, reclaimedGeneration: 3}
+  ], entries: [queueEntry({status: 'requeued', generation: 3}),
+    queueEntry({status: 'requeued', generation: 4, workId: '7:issue:215', issueNumber: 215,
+      attempts: 2, claimedAtMs: 1900, executionDeadlineMs: 2900,
+      priorRuns: [{runId: 52, runAttempt: 1}]})]}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    receipt, {...receipt, workId: '7:issue:215', previousRunId: 52, previousGeneration: 3,
+      reclaimedGeneration: 4, runState: 'launch_failed'}
+  ], entries: [queueEntry({status: 'requeued', generation: 2}),
+    queueEntry({status: 'requeued', generation: 4, workId: '7:issue:215', issueNumber: 215, runId: 52,
+      claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900})]}).ready, true);
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    receipt, {...receipt, workId: '7:issue:215', previousRunId: 52, reclaimedGeneration: 3}
+  ], entries: [queueEntry({status: 'requeued', generation: 2}),
+    queueEntry({status: 'requeued', generation: 3, workId: '7:issue:215', issueNumber: 215, runId: 52,
+      lane: 'other', ownedPaths: ['src/other']})]}).reason,
+    'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 1})],
+    nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [historyEntry], nextGeneration: 4, recoveryReceipts: [
+    {...receipt, previousRunId: 52, reclaimedGeneration: 2}
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [historyEntry], nextGeneration: 4, recoveryReceipts: [
+    {...receipt, previousRunId: 50, reclaimedGeneration: 2}
+  ]}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, targetType: 'pull_request'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, workId: '7:unknown:214'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 0, nextGeneration: 3, recoveryReceipts: [receipt]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'completed', generation: 2})], nextGeneration: 3,
+    recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'success', outcome: 'completed',
+      maxAttempts: 4}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'completed', generation: 4, attempts: 3,
+    priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]})], nextGeneration: 5,
+    recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'success', outcome: 'completed',
+      attempts: 3, previousGeneration: 3, reclaimedGeneration: 4, maxAttempts: 2}]}).blockers
+    .includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3,
+    priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]})], nextGeneration: 5,
+    recoveryReceipts: [{...receipt, outcome: 'exhausted', attempts: 3, previousGeneration: 3,
+      reclaimedGeneration: 4, maxAttempts: 4}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 3, attempts: 2,
+    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 4}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  let coerced = 0;
+  const badLimit = {get valueOf() { coerced++; return () => 4; }};
+  for (const maxAttempts of [Symbol('bad'), badLimit]) {
+    assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3,
+      priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]})],
+      nextGeneration: 5, recoveryReceipts: [{...receipt, outcome: 'exhausted', attempts: 3,
+        previousGeneration: 3, reclaimedGeneration: 4, maxAttempts}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  }
+  assert.equal(coerced, 0);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, targetType: 'pull_request',
+    workId: `7:pr:214:${head}`}], entries: [queueEntry({status: 'requeued', generation: 2,
+    targetType: 'pull_request', workId: `7:pr:214:${head}`, issueNumber: null, pullNumber: 214, headSha: head})]}).ready, true);
+  assert.equal(check({nextGeneration: 3, entries: [], recoveryReceipts: [receipt]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({workId: '7:issue:214'}), queueEntry({workId: '7:issue:215', issueNumber: 215})],
+    nextGeneration: 3}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check({entries: [queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2})],
+    nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+});
+
+test('hosted queue sequence covers validated claims and only receipt-backed atomic recoveries', () => {
+  const base = hostedPersistenceGateFixture();
+  const work = (index, overrides = {}) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, lane: `lane-${index}`,
+    ownedPaths: [`src/${index}`], ...overrides
+  });
+  const receipt = (index, previousGeneration, reclaimedGeneration, changes = {}) => ({
+    workId: `7:issue:${214 + index}`, repositoryId: 7, targetType: 'issue', runState: 'lease_expired',
+    conclusion: null, previousRunId: 51, previousRunAttempt: 1, previousGeneration, reclaimedGeneration,
+    attempts: 1, maxAttempts: 3, outcome: 'requeued', reclaimedAtMs: 1900, ...changes
+  });
+  const check = (sequence, entries, recoveryReceipts = [], archivedTerminal = []) =>
+    evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+      ...base.queueState.state, sequence, nextGeneration: Math.max(1, ...entries.map(entry => entry.generation + 1),
+        ...recoveryReceipts.map(item => item.reclaimedGeneration + 1)), entries, recoveryReceipts,
+      ...(archivedTerminal.length ? {archivedTerminal} : {})
+    }}});
+  const retry = work(0, {status: 'requeued', attempts: 2, generation: 2, priorRuns: [{runId: 50, runAttempt: 1}]});
+  assert.equal(check(2, [retry]).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(3, [retry]).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(3, [work(0, {status: 'requeued'}), work(1, {status: 'requeued', generation: 2})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [work(0, {status: 'requeued'}), work(1, {status: 'requeued', generation: 2})]).ready, true);
+  assert.equal(check(4, [work(0, {status: 'requeued', ownedPaths: ['src/a']}),
+    work(1, {status: 'requeued', generation: 2, ownedPaths: ['src/a/file.mjs']})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const disjoint = Array.from({length: 250}, (_, index) => work(index, {
+    status: 'requeued', generation: index + 1, claimedAtMs: index * 2, leaseTtlMs: 1,
+    leaseExpiresAtMs: index * 2 + 1, maxExecutionMs: 1000, executionDeadlineMs: index * 2 + 1000,
+    ownedPaths: Array.from({length: 64}, (_, path) => `src/${index}/${path}`)
+  }));
+  assert.equal(check(500, disjoint).ready, true);
+  assert.equal(check(4, [queueEntry({status: 'requeued'}), queueEntry({status: 'requeued', generation: 2,
+    workId: '7:issue:215', issueNumber: 215})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 2, claimedAtMs: 1800,
+    leaseExpiresAtMs: 1800, executionDeadlineMs: 2800})], [receipt(0, 1, 2)]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+    ...base.queueState.state, sequence: 3, nextGeneration: 3,
+    entries: [work(0, {status: 'requeued', generation: 2, claimedAtMs: 1700,
+      leaseExpiresAtMs: 1800, executionDeadlineMs: 2700})], recoveryReceipts: [receipt(0, 1, 2)]
+  }, renewalEvidence: [{workId: '7:issue:214', generation: 1, sequence: 2, renewedAtMs: 1800}]}}).reason,
+  'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const current = work(0, {status: 'requeued', generation: 2, claimedAtMs: 1700,
+    leaseExpiresAtMs: 1800, executionDeadlineMs: 2700});
+  const leased = work(1, {status: 'leased', generation: 3, claimedAtMs: 1900,
+    leaseExpiresAtMs: 2100, executionDeadlineMs: 2900});
+  assert.equal(check(2, [current, leased]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(1, [current, leased], [receipt(0, 1, 2)]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.deepEqual(check(2, [current, leased], [receipt(0, 1, 2)]).blockers, ['ACTIVE_WORK_QUEUE_ENTRY']);
+  assert.equal(check(2, [current, leased], [receipt(0, 1, 2, {reclaimedAtMs: 1899})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(2, [current, leased], [receipt(0, 1, 2, {runState: 'run_terminal', conclusion: 'failure'})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const batchedEntries = [work(0, {status: 'requeued', generation: 3, claimedAtMs: 1700,
+    leaseExpiresAtMs: 1800, executionDeadlineMs: 2700}),
+    work(1, {status: 'requeued', generation: 4, claimedAtMs: 1700,
+      leaseExpiresAtMs: 1800, executionDeadlineMs: 2700})];
+  const batchedReceipts = [receipt(0, 1, 3), receipt(1, 2, 4)];
+  assert.equal(check(2, batchedEntries, batchedReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(3, batchedEntries, batchedReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(3, batchedEntries, [batchedReceipts[0], {...batchedReceipts[1], reclaimedAtMs: 1899}]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [batchedEntries[0], {...batchedEntries[1], generation: 5}],
+    [batchedReceipts[0], {...batchedReceipts[1], reclaimedGeneration: 5}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const history = work(0, {status: 'requeued', generation: 3, attempts: 2, claimedAtMs: 1900,
+    executionDeadlineMs: 2900, priorRuns: [{runId: 50, runAttempt: 1}]});
+  const prior = receipt(0, 1, 2, {previousRunId: 50});
+  assert.equal(check(3, [history], [prior]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [history], [prior]).ready, true);
+  const laterRetry = work(1, {status: 'requeued', generation: 5, attempts: 2, runId: 53,
+    claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
+    priorRuns: [{runId: 52, runAttempt: 1}]});
+  const earlierRecovery = receipt(1, 3, 4, {previousRunId: 52, reclaimedAtMs: 1850});
+  assert.equal(check(5, [current, laterRetry], [receipt(0, 1, 2), earlierRecovery]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(6, [current, laterRetry], [receipt(0, 1, 2), earlierRecovery]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(5, [current, laterRetry], [receipt(0, 1, 2), {...earlierRecovery, reclaimedAtMs: 1900}]).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 2, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900})], [receipt(0, 1, 2, {reclaimedAtMs: 1850})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const ordinaryJump = work(1, {status: 'requeued', generation: 43, attempts: 2, runId: 53, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, priorRuns: [{runId: 52, runAttempt: 1}],
+    predecessorOwnership: {generation: 40, harness: null, agentLogin: null, expiresAtMs: 1800,
+      nonTerminal: true, reclaimedBotClaim: false}});
+  const ordinaryReceipts = [receipt(0, 1, 2),
+    receipt(1, 42, 43, {previousRunId: 53, attempts: 2, runState: 'launch_failed'})];
+  assert.equal(check(4, [current, ordinaryJump], ordinaryReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(5, [current, ordinaryJump], ordinaryReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(2, [work(0, {generation: 1, claimedAtMs: 1900, leaseExpiresAtMs: 2000,
+    executionDeadlineMs: 2900}), work(1, {generation: 2, claimedAtMs: 1800, leaseExpiresAtMs: 1900,
+    executionDeadlineMs: 2800})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 3, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900}),
+    work(1, {status: 'requeued', generation: 4, claimedAtMs: 1800, leaseExpiresAtMs: 1800,
+      executionDeadlineMs: 2800})], [receipt(0, 1, 3), receipt(1, 2, 4)]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 2})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+    ...base.queueState.state, sequence: 3, nextGeneration: 3, entries: [work(0, {status: 'requeued', generation: 1})]
+  }}}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+    ...base.queueState.state, sequence: 1, nextGeneration: 1000000, entries: [work(0)]
+  }}}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(2, [work(0, {status: 'requeued', generation: 1, leaseTtlMs: 50})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 1, leaseTtlMs: 50})]).ready, true);
+  const predecessor = (generation, changes = {}) => ({
+    generation, harness: null, agentLogin: null, expiresAtMs: 1800, nonTerminal: true,
+    reclaimedBotClaim: false, ...changes
+  });
+  const bot = {harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', reclaimedBotClaim: true};
+  let coerced = 0;
+  const badGeneration = {get valueOf() { coerced++; return () => 2; }};
+  assert.equal(check(4, [work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(2, bot)})],
+  [receipt(1, badGeneration, 3)]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(coerced, 0);
+  const renewedQueue = {...base.queueState.state, sequence: 5, nextGeneration: 5,
+    entries: [work(0, {status: 'requeued', generation: 3}), work(1, {status: 'requeued', generation: 4})],
+    recoveryReceipts: [receipt(0, 1, 3), receipt(1, 2, 4, {reclaimedAtMs: 1901})]};
+  const renewalQueue = sequence => evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    observedAtMs: 1901, state: renewedQueue, renewalEvidence: [{workId: '7:issue:215', generation: 2, sequence, renewedAtMs: 1850}]}});
+  assert.equal(renewalQueue(2).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(renewalQueue(3).ready, true);
+  const orderedRenewal = {...renewedQueue, entries: [
+    work(0, {status: 'requeued', generation: 3, claimedAtMs: 1700, leaseExpiresAtMs: 1900, executionDeadlineMs: 2700}),
+    work(1, {status: 'requeued', generation: 4, claimedAtMs: 1850, leaseExpiresAtMs: 1950, executionDeadlineMs: 2850})
+  ], recoveryReceipts: renewedQueue.recoveryReceipts.map((value, index) => ({...value, reclaimedAtMs: index ? 1950 : 1949}))};
+  const orderedResult = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    observedAtMs: 1950, state: orderedRenewal,
+    renewalEvidence: [{workId: '7:issue:214', generation: 1, sequence: 2, renewedAtMs: 1800}]}});
+  assert.equal(orderedResult.ready, true, JSON.stringify(orderedResult));
+  const recoveryOrder = (sequence, renewalTime = 2000) => evaluateChiefOfStaffHostedPersistenceGate({...base,
+    queueState: {...base.queueState, observedAtMs: 2000, state: {...base.queueState.state, sequence: 4,
+      nextGeneration: 4, entries: [
+        work(0, {status: 'requeued', generation: 2, claimedAtMs: 1700, leaseExpiresAtMs: 1800, executionDeadlineMs: 2700}),
+        work(1, {generation: 3, claimedAtMs: 1900, leaseExpiresAtMs: 2100, executionDeadlineMs: 2900})
+      ], recoveryReceipts: [receipt(0, 1, 2, {runState: 'launch_failed', reclaimedAtMs: 1800})]},
+      renewalEvidence: [{workId: '7:issue:215', generation: 3, sequence, renewedAtMs: renewalTime}]}});
+  assert.equal(recoveryOrder(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(recoveryOrder(4).blockers.includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
+  assert.equal(recoveryOrder(3, 1800).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const historicalRenewal = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    observedAtMs: 2000, state: {...base.queueState.state, sequence: 4, nextGeneration: 5, entries: [
+      work(0, {status: 'requeued', generation: 4, attempts: 2, claimedAtMs: 2000, leaseExpiresAtMs: 2000,
+        executionDeadlineMs: 3000, priorRuns: [{runId: 51, runAttempt: 1}]}),
+      work(1, {generation: 3, claimedAtMs: 1700, leaseExpiresAtMs: 2100, executionDeadlineMs: 2700})
+    ], recoveryReceipts: [receipt(0, 1, 2, {runState: 'launch_failed', reclaimedAtMs: 1800})]},
+    renewalEvidence: [{workId: '7:issue:215', generation: 3, sequence: 3, renewedAtMs: 1850}]}});
+  assert.equal(historicalRenewal.reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const grouped = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    observedAtMs: 2000, state: {...base.queueState.state, sequence: 5, nextGeneration: 6, entries: [
+      work(0, {status: 'requeued', generation: 3, claimedAtMs: 1700, leaseExpiresAtMs: 1800, executionDeadlineMs: 2700}),
+      work(2, {status: 'requeued', generation: 4, claimedAtMs: 1700, leaseExpiresAtMs: 1800, executionDeadlineMs: 2700}),
+      work(1, {generation: 5, claimedAtMs: 1850, leaseExpiresAtMs: 2100, executionDeadlineMs: 2850})
+    ], recoveryReceipts: [receipt(0, 1, 3, {runState: 'launch_failed', reclaimedAtMs: 1800}),
+      receipt(2, 2, 4, {runState: 'launch_failed', reclaimedAtMs: 1800})]},
+    renewalEvidence: [{workId: '7:issue:215', generation: 5, sequence: 5, renewedAtMs: 1900}]}});
+  assert.equal(grouped.blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+    ...base.queueState.state, sequence: 4, nextGeneration: 2, entries: [work(0, {leaseExpiresAtMs: 2100})]
+  }, renewalEvidence: [{workId: '7:issue:214', generation: 1, sequence: 2, renewedAtMs: 1850},
+    {workId: '7:issue:214', generation: 1, sequence: 3, renewedAtMs: 1800}]}}).reason,
+  'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const ambiguousOrder = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    observedAtMs: 2000, state: {...base.queueState.state, sequence: 5, nextGeneration: 3, entries: [
+      work(0, {generation: 1, claimedAtMs: 1700, leaseExpiresAtMs: 2100, executionDeadlineMs: 2700}),
+      work(1, {generation: 2, claimedAtMs: 1900, leaseExpiresAtMs: 2100, executionDeadlineMs: 2900})
+    ]}, renewalEvidence: [{workId: '7:issue:214', generation: 1, sequence: 4, renewedAtMs: 1800}]}});
+  assert.equal(ambiguousOrder.blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  const fenceQueue = {...base.queueState,
+    observedAtMs: 1400, state: {...base.queueState.state, sequence: 6, nextGeneration: 6, entries: [
+      work(0, {status: 'requeued', generation: 2, claimedAtMs: 1000, leaseExpiresAtMs: 1100, executionDeadlineMs: 2000}),
+      work(1, {status: 'requeued', generation: 5, claimedAtMs: 1100, leaseExpiresAtMs: 1200, executionDeadlineMs: 2100}),
+      work(2, {status: 'requeued', generation: 4, claimedAtMs: 1200, leaseExpiresAtMs: 1300, executionDeadlineMs: 2200})
+    ], recoveryReceipts: [
+      receipt(0, 1, 2, {runState: 'lease_expired', reclaimedAtMs: 1100}),
+      receipt(1, 3, 5, {runState: 'launch_failed', reclaimedAtMs: 1250})
+    ]}};
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: fenceQueue}).ready, true);
+  const claimFencing = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...fenceQueue,
+    renewalEvidence: [{workId: '7:issue:216', generation: 4, sequence: 5, renewedAtMs: 1300}]}});
+  assert.equal(claimFencing.ready, true, JSON.stringify(claimFencing));
+  const externalOne = work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(1, bot)});
+  const externalOneReceipt = receipt(1, 2, 3, {runState: 'launch_failed'});
+  assert.equal(check(3, [work(0, {leaseExpiresAtMs: 2100}), externalOne], [externalOneReceipt]).blockers
+    .includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check(3, [externalOne], [externalOneReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const externalEntry = work(1, {status: 'requeued', generation: 42, claimedAtMs: 1100,
+    leaseExpiresAtMs: 1100, executionDeadlineMs: 2100, harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(40, {...bot, expiresAtMs: 1100})});
+  const externalReceipt = receipt(1, 41, 42, {runState: 'launch_failed', reclaimedAtMs: 1150});
+  assert.equal(check(3, [externalEntry], [externalReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const aRecovery = receipt(0, 1, 2, {runState: 'launch_failed', reclaimedAtMs: 1800});
+  const bRecovery = receipt(1, 41, 42, {runState: 'launch_failed', reclaimedAtMs: 1900});
+  const a = work(0, {status: 'requeued', generation: 2, claimedAtMs: 1700,
+    leaseExpiresAtMs: 1800, executionDeadlineMs: 2700});
+  const b = {...externalEntry, claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900};
+  const c = work(2, {generation: 3, claimedAtMs: 1850, leaseExpiresAtMs: 2100, executionDeadlineMs: 2850});
+  assert.equal(check(5, [a, b, c], [aRecovery, bRecovery]).blockers.includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check(5, [a, b], [aRecovery, bRecovery]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const human = {...externalEntry, generation: 43, attempts: 2, runId: 53, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, agentLogin: 'human-owner',
+    priorRuns: [{runId: 52, runAttempt: 1}], predecessorOwnership: predecessor(40,
+      {harness: 'copilot-cloud-agent', agentLogin: 'human-owner', reclaimedBotClaim: false})};
+  assert.equal(check(3, [human], [receipt(1, 42, 43, {previousRunId: 53, attempts: 2,
+    runState: 'launch_failed'})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const retryBot = work(0, {status: 'requeued', generation: 5, attempts: 2, runId: 53, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]', priorRuns: [{runId: 52, runAttempt: 1}],
+    predecessorOwnership: predecessor(1, {...bot, expiresAtMs: 1800})});
+  const intervening = work(1, {status: 'requeued', generation: 3, claimedAtMs: 1800,
+    leaseExpiresAtMs: 1800, executionDeadlineMs: 2800});
+  assert.equal(check(5, [retryBot, intervening], [
+    receipt(1, 2, 3, {runState: 'launch_failed'}),
+    receipt(0, 4, 5, {previousRunId: 53, attempts: 2, runState: 'launch_failed'})
+  ]).ready, true);
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 2,
+    predecessorOwnership: predecessor(1)})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [work(0, {status: 'requeued', generation: 2}),
+    work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
+      agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(2,
+        {harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', reclaimedBotClaim: true})})]).reason,
+    'HOSTED_PERSISTENCE_GATE_SATISFIED');
+  const predecessorRetry = work(1, {status: 'requeued', generation: 3, attempts: 2,
+    claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
+    priorRuns: [{runId: 50, runAttempt: 1}], predecessorOwnership: predecessor(2)});
+  assert.equal(check(3, [predecessorRetry]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const renewal = (sequence, renewedAtMs) => ({workId: predecessorRetry.workId, generation: 3, sequence, renewedAtMs});
+  const renewalGate = evidence => evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    state: {...base.queueState.state, sequence: 4, nextGeneration: 4, entries: [predecessorRetry]}, renewalEvidence: [evidence]}});
+  assert.equal(renewalGate(renewal(2, 1900)).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(renewalGate(renewal(3, 1901)).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {nonTerminal: false})}]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {expiresAtMs: 1901})}]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const predecessorReceipt = receipt(1, 1, 2, {previousRunId: 50});
+  assert.equal(check(4, [predecessorRetry], [predecessorReceipt]).ready, true);
+  assert.equal(check(4, [{...predecessorRetry, predecessorOwnership: predecessor(1)}],
+    [predecessorReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [{...predecessorRetry, predecessorOwnership: predecessor(2, {expiresAtMs: 1900})}],
+    [{...predecessorReceipt, reclaimedAtMs: 1899}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [predecessorRetry], [{...predecessorReceipt, runState: 'run_terminal',
+    conclusion: 'failure', outcome: 'exhausted', attempts: 1, maxAttempts: 1}]).reason,
+  'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const recoveredRetry = {...predecessorRetry, generation: 4, runId: 53,
+    predecessorOwnership: predecessor(2)};
+  const recoveredReceipt = receipt(1, 3, 4, {previousRunId: 53, attempts: 2, runState: 'launch_failed'});
+  assert.equal(check(4, [recoveredRetry], [predecessorReceipt, recoveredReceipt]).ready, true);
+  assert.equal(check(4, [{...recoveredRetry, predecessorOwnership: predecessor(3)}], [recoveredReceipt]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [{...recoveredRetry, attempts: 3,
+    priorRuns: [{runId: 50, runAttempt: 1}, {runId: 52, runAttempt: 1}],
+    predecessorOwnership: predecessor(1)}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const colliding = {...predecessorRetry, predecessorOwnership: predecessor(1)};
+  assert.equal(check(5, [work(0, {status: 'requeued'}), colliding]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check(5, [colliding, work(0, {status: 'requeued'})]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check(5, [colliding], [receipt(0, 1, 2)]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check(6, [predecessorRetry, work(0, {status: 'requeued', generation: 4, attempts: 2,
+    priorRuns: [{runId: 50, runAttempt: 1}], predecessorOwnership: predecessor(2)})]).reason,
+  'HOSTED_QUEUE_GENERATION_CONFLICT');
+  const ceilingReceipt = receipt(1, 1, 2, {previousRunId: 50, maxAttempts: 2});
+  const ceilingRetry = work(1, {status: 'requeued', generation: 3, attempts: 2, runId: 53,
+    claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
+    priorRuns: [{runId: 50, runAttempt: 1}]});
+  assert.equal(check(5, [ceilingRetry], [ceilingReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.deepEqual(check(5, [{...ceilingRetry, status: 'exhausted', maxAttempts: 2}], [ceilingReceipt]).blockers,
+    ['TERMINAL_WORK_QUEUE_ENTRY']);
+  assert.equal(check(5, [ceilingRetry], [ceilingReceipt, receipt(1, 3, 4,
+    {previousRunId: 53, attempts: 2, maxAttempts: 3})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const terminal = {workId: '7:issue:214', status: 'completed'};
+  assert.equal(check(2, [leased], [], [terminal]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.deepEqual(check(3, [leased], [], [terminal]).blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'TERMINAL_WORK_QUEUE_ENTRY']);
+  const terminalReceipt = receipt(0, 1, 2, {runState: 'run_terminal', conclusion: 'success', outcome: 'completed'});
+  assert.equal(check(1, [], [terminalReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.deepEqual(check(2, [], [terminalReceipt]).blockers, ['TERMINAL_WORK_QUEUE_ENTRY']);
+  assert.deepEqual(check(2, [], [terminalReceipt], [terminal]).blockers, ['TERMINAL_WORK_QUEUE_ENTRY']);
+  assert.equal(check(2, [leased], [terminalReceipt], [terminal]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [], [{...terminalReceipt, outcome: 'exhausted', attempts: 3, maxAttempts: 3,
+    previousGeneration: 3, reclaimedGeneration: 4, conclusion: 'failure'}], [terminal]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+    ...base.queueState.state, sequence: 4, nextGeneration: 3, entries: [
+      work(0, {status: 'requeued', generation: 1}),
+      work(1, {generation: 2, claimedAtMs: 1800, leaseExpiresAtMs: 2100})
+    ]}, renewalEvidence: [{workId: '7:issue:215', generation: 2, sequence: 3, renewedAtMs: 1900}]}}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const largeEntries = Array.from({length: 250}, (_, index) =>
+    work(index, {status: 'requeued', generation: index + 1}));
+  assert.equal(check(251, largeEntries).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(499, largeEntries).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(500, largeEntries).ready, true);
+  const largeReceipts = Array.from({length: 250}, (_, index) => receipt(index, index + 1, index + 251));
+  const recoveredEntries = largeEntries.map((entry, index) => ({...entry, generation: index + 251,
+    claimedAtMs: 1700, leaseExpiresAtMs: 1800, executionDeadlineMs: 2700}));
+  assert.equal(check(250, recoveredEntries, largeReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(251, recoveredEntries, largeReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(251, recoveredEntries, largeReceipts.slice(0, 249)).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const partial = check(252, recoveredEntries, largeReceipts.slice(0, 249));
+  assert.equal(partial.reason, 'INVALID_HOSTED_QUEUE_EVIDENCE', JSON.stringify(partial));
+  const timedEntries = Array.from({length: 250}, (_, index) => work(index, {status: 'requeued',
+    generation: index + 251, claimedAtMs: 1000, leaseTtlMs: 1000, leaseExpiresAtMs: 1100 + index,
+    maxExecutionMs: 10000, executionDeadlineMs: 11000}));
+  const timedReceipts = Array.from({length: 249}, (_, index) => receipt(index + 1, index + 2, index + 252,
+    {runState: 'launch_failed', reclaimedAtMs: 1101 + index}));
+  timedEntries[249] = {...timedEntries[249], generation: 502, attempts: 2, runId: 52, claimedAtMs: 1500,
+    leaseExpiresAtMs: 1600, executionDeadlineMs: 11500, priorRuns: [{runId: 51, runAttempt: 1}]};
+  timedReceipts.push(receipt(249, 501, 502, {runState: 'launch_failed', previousRunId: 52,
+    attempts: 2, reclaimedAtMs: 1600}));
+  assert.equal(check(501, timedEntries, timedReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(502, timedEntries, timedReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  const capped = Array.from({length: 248}, (_, index) => receipt(1000 + index, 6 + index * 2, 7 + index * 2,
+    {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1900}));
+  const cappedRetry = work(1, {status: 'requeued', generation: 5, attempts: 2, runId: 53, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, priorRuns: [{runId: 52, runAttempt: 1}]});
+  const cappedReceipts = [receipt(0, 1, 2), receipt(1, 4, 5,
+    {previousRunId: 53, attempts: 2, runState: 'launch_failed'}), ...capped];
+  assert.equal(check(499, [current, cappedRetry], cappedReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(check(1000, [current, cappedRetry], cappedReceipts).reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
+  const cappedResult = check(500, [current, cappedRetry], cappedReceipts);
+  assert.deepEqual(cappedResult.blockers, ['TERMINAL_WORK_QUEUE_ENTRY', 'HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'],
+    JSON.stringify(cappedResult));
+  const uncertainReceipts = [cappedReceipts[1], ...capped, receipt(1248, 502, 503,
+    {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1900})];
+  assert.equal(check(502, [current, cappedRetry], uncertainReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+});
+
+test('hosted queue preserves producer claim-time fencing after claimant recovery and retry', async () => {
+  const base = hostedPersistenceGateFixture();
+  let refStore = createInMemoryWorkQueueRefStore();
+  const config = {
+    schemaVersion: 1, project: {key: 'sample', repository: base.repository, defaultBranch: 'main'},
+    execution: {enabled: true, mode: 'shadow', stop: false},
+    limits: {maxConcurrentLanes: 3, leaseMs: 1000, maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 10},
+    adapters: {workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite'},
+    lanes: [{id: 'first', owners: ['src/a'], prompt: 'docs/a.md'},
+      {id: 'second', owners: ['src/b'], prompt: 'docs/b.md'},
+      {id: 'third', owners: ['src/c'], prompt: 'docs/c.md'}]
+  };
+  const candidate = (index, runId) => ({
+    targetType: 'issue', repository: base.repository, repositoryId: base.repositoryId, issueNumber: 214 + index,
+    lane: ['first', 'second', 'third'][index], ownedPaths: [`src/${['a', 'b', 'c'][index]}/file.mjs`],
+    workerId: 'worker-1', runId, leaseTtlMs: 100, maxExecutionMs: 1000
+  });
+  const claim = async (index, runId, nowMs) =>
+    claimWorkQueueLease({refStore, config, candidate: candidate(index, runId), nowMs});
+  const recover = async (entry, nowMs) => reconcileWorkQueueRunStates({refStore, nowMs, observedRuns: [{
+    workId: entry.workId, runId: entry.runId, runAttempt: entry.runAttempt,
+    leaseGeneration: entry.generation, runState: 'launch_failed'
+  }]});
+  const gate = (sequence = undefined) => {
+    const snapshot = refStore.readRef();
+    return evaluateChiefOfStaffHostedPersistenceGate({...base,
+      controlPlane: {...base.controlPlane, refOid: snapshot.oid},
+      queueState: {...base.queueState, refOid: snapshot.oid, observedAtMs: 2000,
+        state: sequence === undefined ? snapshot.state : {...snapshot.state, sequence}}});
+  };
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const second = await claim(1, 52, 1100);
+  assert.equal(second.ok, true);
+  assert.equal(second.lease.generation, 3);
+  assert.equal(refStore.readRef().state.sequence, 2);
+  assert.equal((await recover(second.lease, 1150)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 3);
+  assert.equal(gate().ready, true);
+  assert.equal(gate(2).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const retried = await claim(1, 53, 1950);
+  assert.equal(retried.ok, true);
+  assert.equal(retried.lease.attempts, 2);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.deepEqual(gate().blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED']);
+  assert.equal(gate(3).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal((await recover(retried.lease, 1960)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 5);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(gate(4).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const first = await claim(1, 52, 1100);
+  assert.equal(first.ok, true);
+  assert.equal(first.lease.generation, 3);
+  const receiptFreeRetry = await claim(1, 53, 1300);
+  assert.equal(receiptFreeRetry.ok, true);
+  assert.equal(receiptFreeRetry.lease.generation, 4);
+  assert.equal(refStore.readRef().state.recoveryReceipts.length, 1);
+  assert.equal((await recover(receiptFreeRetry.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(gate(3).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  assert.equal((await claim(1, 52, 1100)).ok, true);
+  assert.equal((await claim(1, 53, 1300)).ok, true);
+  const retryLease = refStore.readRef().state.entries.find(entry => entry.issueNumber === 215);
+  assert.equal((await recover(retryLease, 1350)).ok, true);
+  const thirdClaim = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 54), nowMs: 1950,
+    githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
+  assert.equal(thirdClaim.ok, true);
+  assert.equal(thirdClaim.lease.attempts, 3);
+  assert.equal(thirdClaim.lease.predecessorOwnership.generation, 5);
+  assert.equal(refStore.readRef().state.sequence, 5);
+  assert.deepEqual(gate().blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED']);
+  assert.equal(gate(4).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  assert.equal((await claim(1, 52, 1100)).ok, true);
+  const ordinaryRetry = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 53), nowMs: 1300,
+    githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
+  assert.equal(ordinaryRetry.ok, true);
+  assert.equal(ordinaryRetry.lease.predecessorOwnership.harness, null);
+  assert.equal(ordinaryRetry.lease.predecessorOwnership.agentLogin, null);
+  assert.equal(ordinaryRetry.lease.predecessorOwnership.generation, 3);
+  assert.equal((await recover(ordinaryRetry.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(gate(3).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  assert.equal((await claim(1, 52, 1100)).ok, true);
+  assert.equal((await claim(2, 54, 1150)).ok, true);
+  const interleavedRetry = await claim(1, 53, 1300);
+  assert.equal(interleavedRetry.ok, true);
+  assert.equal(interleavedRetry.lease.generation, 6);
+  assert.equal((await recover(interleavedRetry.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 5);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(gate(4).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const external = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
+      labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {repositoryId: base.repositoryId, issueNumber: 215, generation: 40,
+      harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', expiresAtMs: 1100}});
+  assert.equal(external.ok, true);
+  assert.equal(external.lease.generation, 41);
+  assert.equal(external.lease.predecessorOwnership.reclaimedBotClaim, true);
+  assert.equal((await recover(external.lease, 1150)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 3);
+  assert.equal(gate().ready, true);
+  assert.equal(gate(2).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const snapshot = refStore.readRef();
+  const unapproved = {...snapshot.state, entries: snapshot.state.entries.map(entry => entry.issueNumber === 215
+    ? {...entry, predecessorOwnership: {...entry.predecessorOwnership, reclaimedBotClaim: false}} : entry)};
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: snapshot.oid},
+    queueState: {...base.queueState, refOid: snapshot.oid, state: unapproved}}).reason,
+  'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const externalRetry = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
+      labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {repositoryId: base.repositoryId, issueNumber: 215, generation: 40,
+      harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', expiresAtMs: 1100}});
+  assert.equal(externalRetry.ok, true);
+  const retriedExternal = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 53), nowMs: 1300,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
+  assert.equal(retriedExternal.ok, true);
+  assert.equal(retriedExternal.lease.predecessorOwnership.generation, 41);
+  assert.equal(retriedExternal.lease.predecessorOwnership.reclaimedBotClaim, false);
+  assert.equal((await recover(retriedExternal.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(gate(3).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const externalTrace = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
+      labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {repositoryId: base.repositoryId, issueNumber: 215, generation: 40,
+      harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', expiresAtMs: 1100}});
+  assert.equal(externalTrace.ok, true);
+  assert.equal((await recover(externalTrace.lease, 1150)).ok, true);
+  const externalNext = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 53), nowMs: 1300,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
+  assert.equal(externalNext.ok, true);
+  assert.equal((await recover(externalNext.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 5);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(gate(4).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+
+  refStore = createInMemoryWorkQueueRefStore();
+  const renewed = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
+      labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {repositoryId: base.repositoryId, issueNumber: 215, generation: 40,
+      harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', expiresAtMs: 1100}});
+  assert.equal(renewed.ok, true);
+  assert.equal((await renewWorkQueueLease({refStore, workId: renewed.lease.workId, workerId: renewed.lease.workerId,
+    generation: renewed.lease.generation, leaseTtlMs: 50, nowMs: 1150})).ok, true);
+  assert.equal((await renewWorkQueueLease({refStore, workId: renewed.lease.workId, workerId: renewed.lease.workerId,
+    generation: renewed.lease.generation, leaseTtlMs: 50, nowMs: 1160})).ok, true);
+  assert.equal((await recover(renewed.lease, 1250)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.equal(gate().reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const renewalSnapshot = refStore.readRef();
+  const renewalEvidence = [{workId: renewed.lease.workId, generation: 41, sequence: 2, renewedAtMs: 1150},
+    {workId: renewed.lease.workId, generation: 41, sequence: 3, renewedAtMs: 1160}];
+  const gateRenewals = evidence => evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: renewalSnapshot.oid},
+    queueState: {...base.queueState, refOid: renewalSnapshot.oid, observedAtMs: 2000,
+      state: renewalSnapshot.state, renewalEvidence: evidence}});
+  assert.equal(gateRenewals(renewalEvidence).ready, true);
+  assert.equal(gateRenewals([renewalEvidence[0], renewalEvidence[0]]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(gateRenewals([{...renewalEvidence[0], generation: 42}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(gateRenewals([{...renewalEvidence[0], sequence: 1}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(gateRenewals([{...renewalEvidence[0], sequence: 4}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: renewalSnapshot.oid},
+    queueState: {...base.queueState, refOid: renewalSnapshot.oid, observedAtMs: 2000,
+      state: {...renewalSnapshot.state, sequence: 3}, renewalEvidence}}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+});
+
+test('hosted queue accounts for a retained receipt boundary after producer recovery eviction', async () => {
+  const base = hostedPersistenceGateFixture();
+  const entries = Array.from({length: 250}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, generation: index + 1,
+    lane: `lane-${index}`, ownedPaths: [`src/${index}`],
+    claimedAtMs: 1000, leaseTtlMs: 10000, leaseExpiresAtMs: 11000, maxExecutionMs: 20000, executionDeadlineMs: 21000
+  }));
+  const refStore = createInMemoryWorkQueueRefStore({
+    ...base.queueState.state, sequence: 250, nextGeneration: 251, entries
+  });
+  for (let index = 0; index < 250; index += 2) {
+    const result = await reconcileWorkQueueRunStates({refStore, nowMs: 1100 + index / 2,
+      observedRuns: entries.slice(index, index + 2).map(entry => ({
+        workId: entry.workId, runId: entry.runId, runAttempt: entry.runAttempt,
+        leaseGeneration: entry.generation, runState: 'launch_failed'
+      }))});
+    assert.equal(result.ok, true);
+  }
+  assert.equal(refStore.readRef().state.sequence, 375);
+  assert.equal(refStore.readRef().state.recoveryReceipts.length, 250);
+  const retryEntry = refStore.readRef().state.entries.at(-1);
+  const retry = await claimWorkQueueLease({refStore, nowMs: 1400,
+    config: {schemaVersion: 1, project: {key: 'sample', repository: base.repository, defaultBranch: 'main'},
+      execution: {enabled: true, mode: 'shadow', stop: false},
+      limits: {maxConcurrentLanes: 2, leaseMs: 1000, maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 10},
+      adapters: {workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite'},
+      lanes: [{id: 'coordinator', owners: ['tools/engineering-coordinator'], prompt: 'docs/coord.md'}]},
+    candidate: {targetType: 'issue', repository: base.repository, repositoryId: base.repositoryId,
+      issueNumber: retryEntry.issueNumber, lane: 'coordinator', ownedPaths: ['tools/engineering-coordinator/chief-of-staff.mjs'],
+      workerId: 'worker-1', runId: 52, leaseTtlMs: 1000, maxExecutionMs: 2000}});
+  assert.equal(retry.ok, true);
+  const recovery = await reconcileWorkQueueRunStates({refStore, nowMs: 1500, observedRuns: [{
+    workId: retry.lease.workId, runId: retry.lease.runId, runAttempt: retry.lease.runAttempt,
+    leaseGeneration: retry.lease.generation, runState: 'launch_failed'
+  }]});
+  assert.equal(recovery.ok, true);
+  const snapshot = refStore.readRef();
+  assert.equal(snapshot.state.sequence, 377);
+  assert.equal(snapshot.state.recoveryReceipts.length, 250);
+  assert.equal(snapshot.state.recoveryReceipts[0].reclaimedGeneration, 252);
+  assert.equal(snapshot.state.entries[0].generation, 251);
+  const gate = (sequence = snapshot.state.sequence) => evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: snapshot.oid},
+    queueState: {...base.queueState, refOid: snapshot.oid, state: {...snapshot.state, sequence}}});
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(gate(376).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+});
+
+test('hosted queue preserves multiple evicted members of one producer recovery batch', async () => {
+  const base = hostedPersistenceGateFixture();
+  const entries = Array.from({length: 250}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, generation: index + 1,
+    lane: `lane-${index}`, ownedPaths: [`src/${index}`],
+    claimedAtMs: 1000, leaseTtlMs: 100, leaseExpiresAtMs: 1100, maxExecutionMs: 10000, executionDeadlineMs: 11000
+  }));
+  const refStore = createInMemoryWorkQueueRefStore({
+    ...base.queueState.state, sequence: 250, nextGeneration: 251, entries
+  });
+  const bulk = await reconcileWorkQueueRunStates({refStore, nowMs: 1200, observedRuns: []});
+  assert.equal(bulk.ok, true);
+  assert.equal(refStore.readRef().state.sequence, 251);
+  const config = {schemaVersion: 1, project: {key: 'sample', repository: base.repository, defaultBranch: 'main'},
+    execution: {enabled: true, mode: 'shadow', stop: false},
+    limits: {maxConcurrentLanes: 2, leaseMs: 1000, maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 10},
+    adapters: {workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite'},
+    lanes: [{id: 'coordinator', owners: ['tools/engineering-coordinator'], prompt: 'docs/coord.md'}]};
+  for (const [index, runId, nowMs] of [[249, 52, 1300], [248, 53, 1400]]) {
+    const retry = await claimWorkQueueLease({refStore, config, nowMs, candidate: {
+      targetType: 'issue', repository: base.repository, repositoryId: base.repositoryId, issueNumber: 214 + index,
+      lane: 'coordinator', ownedPaths: ['tools/engineering-coordinator/chief-of-staff.mjs'],
+      workerId: 'worker-1', runId, leaseTtlMs: 1000, maxExecutionMs: 2000}});
+    assert.equal(retry.ok, true);
+    assert.equal((await reconcileWorkQueueRunStates({refStore, nowMs: nowMs + 50, observedRuns: [{
+      workId: retry.lease.workId, runId: retry.lease.runId, runAttempt: retry.lease.runAttempt,
+      leaseGeneration: retry.lease.generation, runState: 'launch_failed'
+    }]})).ok, true);
+  }
+  const snapshot = refStore.readRef();
+  assert.equal(snapshot.state.sequence, 255);
+  assert.equal(snapshot.state.recoveryReceipts.length, 250);
+  assert.equal(snapshot.state.recoveryReceipts[0].reclaimedGeneration, 253);
+  const gate = (sequence = snapshot.state.sequence) => evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: snapshot.oid},
+    queueState: {...base.queueState, refOid: snapshot.oid, state: {...snapshot.state, sequence}}});
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.equal(gate(254).blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
+  assert.match(readFileSync(new URL('../../docs/chief-of-staff.md', import.meta.url), 'utf8'),
+    /`synthetic-two-run-reconstruction-recovery`/);
+});
+
+test('hosted gate requires independent human repository approver and preserves explicit budget and slot failures', () => {
+  const base = hostedPersistenceGateFixture();
+  const approval = changes => evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, ...changes}
+  });
+
+  test('valid queue blockers accumulate with owner actions only after approval and budget validation', () => {
+    const base = hostedPersistenceGateFixture();
+    base.queueState.state = {...base.queueState.state, sequence: 1, nextGeneration: 2,
+      entries: [queueEntry({leaseExpiresAtMs: 2100})]};
+    const result = evaluateChiefOfStaffHostedPersistenceGate({...base,
+      ownerApproval: {...base.ownerApproval, approved: false},
+      budget: {...base.budget, hardStopEnforced: false}});
+    assert.equal(result.reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
+    assert.deepEqual(result.blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'HOSTED_ZERO_COST_GATE_UNVERIFIED',
+      'OWNER_LIVE_ACTIVATION_REQUIRED']);
+    assert.equal(result.ownerDecisionRequests.length, 3);
+    assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base,
+      ownerApproval: {...base.ownerApproval, approver: 'unauthorized'}}).reason, 'UNAUTHORIZED_APPROVER');
+    assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, budget: null}).reason, 'INVALID_BUDGET');
+    const mixed = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+      state: {...base.queueState.state, sequence: 3, nextGeneration: 3, entries: [
+        queueEntry({leaseExpiresAtMs: 2100}),
+        queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2, status: 'completed',
+          lane: 'other', ownedPaths: ['src/other']})
+      ]}}});
+    assert.deepEqual(mixed.blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'TERMINAL_WORK_QUEUE_ENTRY']);
+    assert.equal(mixed.ownerDecisionRequests.length, 2);
+  });
+  assert.equal(approval({authorizedApprovers: []}).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(approval({authorizedApprovers: ['somebody-else']}).reason, 'UNAUTHORIZED_APPROVER');
+  assert.equal(approval({approver: 'proof-requester', authorizedApprovers: ['proof-requester']}).reason,
+    'SELF_APPROVAL_FORBIDDEN');
+  assert.equal(approval({approver: 'repo-owner[bot]', authorizedApprovers: ['repo-owner']}).reason,
+    'BOT_APPROVER_FORBIDDEN');
+  assert.equal(approval({approver: 'github-actions'}).reason, 'BOT_APPROVER_FORBIDDEN');
+  assert.equal(approval({approver: 'github-actions', authorizedApprovers: ['github-actions']}).reason,
+    'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(approval({requester: 'github-actions'}).ready, true);
+  assert.equal(approval({requester: null}).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(approval({repositoryId: 8}).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(approval({repository: 'another/repo'}).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(approval({headSha: altHead}).reason, 'HOSTED_OWNER_APPROVAL_HEAD_MISMATCH');
+  assert.equal(approval({approver: 'REPO-OWNER'}).ready, true);
+  const {authorizedApprovers, ...withoutApprovers} = base.ownerApproval;
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: withoutApprovers, authorizedApprovers
+  }).ready, true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, authorizedApprovers
+  }).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  for (const budget of [null, {}, {...base.budget, remaining: -1}, {...base.budget, maxActive: 0},
+    {...base.budget, active: 5}, {...base.budget, reserved: 21}, {...base.budget, unitsPerRun: 0},
+    {...base.budget, hardStopEnforced: 'true'}]) {
+    const result = evaluateChiefOfStaffHostedPersistenceGate({...base, budget});
+    assert.equal(result.reason, 'INVALID_BUDGET');
+    assert.equal(result.evidenceValidated, undefined);
+  }
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, observedAtMs: 999}
+  }).reason, 'STALE_BUDGET');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, active: 0, maxActive: 1, remaining: 8, reserved: 2, unitsPerRun: 3}
+  }).ready, true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, active: 1, maxActive: 1}
+  }).blockers.includes('HOSTED_EXECUTION_CAPACITY_UNAVAILABLE'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, remaining: 7, reserved: 2, unitsPerRun: 3}
+  }).blockers.includes('INSUFFICIENT_INCLUDED_CAPACITY'), true);
 });
 
 test('createChiefOfStaffHandoff fails closed on malformed inputs, untrusted writers, and bad references', () => {

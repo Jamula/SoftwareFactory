@@ -50,11 +50,19 @@ rm -rf .local coverage-evidence.json cobertura-coverage.xml
 ```sh
 node tools/engineering-factory/run.mjs \
   [--smoke | --inventory | --reconcile-pull | --reconcile-issue | --reconcile-event | \
-   --plan-lanes | --evaluate-squash | --verify-admission | --verify-m01-readiness] \
+   --plan-lanes | --evaluate-squash | --verify-admission | --verify-m01-readiness | \
+   --verify-hosted-persistence] \
   [--receipt]
 ```
 
-Every CLI mode bounds input payloads (`<= 262,144` UTF-8 bytes), rejects proxies/getters/non-plain prototypes, verifies repository identity (`1471342715` for `Jamula/SoftwareFactory`), and emits a sanitized execution receipt when `--receipt` is supplied without mutating GitHub.
+Every CLI mode bounds input payloads (`<= 262,144` UTF-8 bytes), rejects proxies/getters/non-plain prototypes, verifies repository identity (`1471342715` for `Jamula/SoftwareFactory`), and emits a sanitized execution receipt when `--receipt` is supplied without mutating GitHub. The hosted-persistence command separately allows `<= 4,194,304` bytes to accommodate complete bounded work-queue snapshots.
+`--verify-hosted-persistence` additionally validates owner-gate metadata for a
+two-run hosted coordinator proof, including exact writer approval and a fresh
+complete work-queue snapshot. It uses the runner's validated clock and emits
+an `evaluate` receipt, not acceptance. It never provisions or activates the
+ref, writer, variables, billing controls, or workflow; persistence may remain
+disabled. Use `--input-stdin` for large snapshots instead of setting
+`FACTORY_INPUT_JSON`, which can exceed the operating-system environment limit.
 
 ## Chronicle retrospective rules (non-negotiable)
 
