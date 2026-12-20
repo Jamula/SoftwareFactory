@@ -148,7 +148,9 @@ provenance; ordinary predecessor claims can only share adjacent generations.
 A full receipt window with an older non-cancelled entry missing its recovery
 receipt returns `HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED`; adjacency at
 the retention boundary does not prove a shared update. Missing receipts
-otherwise cannot establish batching.
+otherwise cannot establish batching. This blocker cannot be cleared by
+`renewalEvidence` alone; it requires a separately reviewed producer/evaluator
+transition contract.
 Persisted retry predecessors must be nonterminal and expired at the retry;
 their generations cannot belong to other work, and retained requeued retry
 ceilings cannot increase. A predecessor must agree with the latest retained
