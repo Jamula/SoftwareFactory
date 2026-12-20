@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
+import {
+  evaluateUnattendedCycleManifest,
+  unattendedCycleReceiptSha256,
+  unattendedCycleInvariantErrors
+} from '../../tools/engineering-factory/unattended-cycle-harness.mjs';
 
 const root = new URL('../../', import.meta.url);
 const schema = JSON.parse(readFileSync(new URL('docs/evidence/unattended-cycle-receipt.schema.json', root), 'utf8'));
@@ -398,205 +403,117 @@ function schemaValid(valueSchema, value) {
   return schemaErrors(value, valueSchema, valueSchema === schema ? schema : valueSchema).length === 0;
 }
 
-function receiptInvariantErrors(receipt) {
-  const errors = [];
-  const sourcesById = new Map();
-  for (const source of receipt.sourceReferences) {
-    const matches = sourcesById.get(source.immutableId) ?? [];
-    matches.push(source);
-    sourcesById.set(source.immutableId, matches);
-  }
-  const reviewBySequence = new Map(receipt.independentReviewHistory.map(entry => [entry.sequence, entry]));
-  const addOnce = error => {
-    if (!errors.includes(error)) errors.push(error);
+function validAdmissionAttestation(issueNumbers = [101, 102, 103]) {
+  return {
+    receiptId: 'admission-295',
+    attestedAt: 100,
+    issue204: {issueNumber: 204, accepted: true, receiptId: 'accepted-204'},
+    issue214: {issueNumber: 214, accepted: true, receiptId: 'accepted-214'},
+    issue279: {issueNumber: 279, accepted: true, receiptId: 'accepted-279'},
+    issue295: {issueNumber: 295, accepted: true, receiptId: 'accepted-295'},
+    mainAndRulesetHealth: {
+      healthy: true,
+      mainSha: 'a'.repeat(40),
+      rulesetId: 28054442,
+      receiptId: 'main-ruleset-health'
+    },
+    killSwitchAndRollback: {
+      killSwitchReady: true,
+      rollbackReady: true,
+      killSwitchReceiptId: 'kill-switch',
+      rollbackReceiptId: 'rollback'
+    },
+    candidates: issueNumbers.map(issueNumber => ({
+      issueNumber,
+      name: `Candidate ${issueNumber}`,
+      disjoint: true,
+      laneReceiptId: `lane-${issueNumber}`
+    })),
+    ownerGo: {
+      decision: 'GO',
+      ownerIdentity: 'owner',
+      receiptId: 'owner-go'
+    },
+    repositoryCapacity: {
+      repository: 'Jamula/SoftwareFactory',
+      repositoryId: 1471342715,
+      cloudAgentIncludedCapacity: 3,
+      sandboxIncludedCapacity: 3,
+      receiptId: 'capacity'
+    },
+    payerAndInstallation: {
+      payerIdentity: 'owner-payer',
+      payerAccountId: 1,
+      installationId: 2,
+      installationIdentity: 'copilot-cloud-agent',
+      receiptId: 'payer-installation'
+    },
+    zeroOverageHardStops: {
+      enabled: true,
+      maximumIncrementalBilledUsdCents: 0,
+      maximumOverageUsdCents: 0,
+      receiptId: 'zero-overage'
+    }
   };
-  const resolveSource = (receiptId, kind) => {
-    const matches = sourcesById.get(receiptId) ?? [];
-    if (matches.length !== 1) return null;
-    return matches[0].kind === kind ? matches[0] : null;
-  };
-  const isCopilot = identity =>
-    ['copilot-pull-request-reviewer', 'copilot-pull-request-reviewer[bot]']
-      .includes(identity.toLowerCase());
-  const effectiveReviewAt = (headSha, cutoff) => {
-    const decisions = new Map();
-    const summaries = new Map();
-    for (const entry of receipt.independentReviewHistory) {
-      if (entry.occurredAt > cutoff) continue;
-      const reviewer = entry.reviewerIdentity.toLowerCase();
-      if (entry.state === 'DISMISSED') {
-        if (decisions.get(reviewer)?.reviewId === entry.reviewId) decisions.delete(reviewer);
-        if (summaries.get(reviewer)?.reviewId === entry.reviewId) summaries.delete(reviewer);
-      } else if (entry.state === 'APPROVED') {
-        summaries.set(reviewer, entry);
-        if (entry.reviewedHeadSha === headSha) decisions.set(reviewer, entry);
-      } else if (entry.state === 'COMMENTED') {
-        if (isCopilot(reviewer)) summaries.set(reviewer, entry);
-      } else {
-        decisions.set(reviewer, entry);
-      }
-    }
-    return {decisions, summaries};
-  };
-  const reviewClearAt = (headSha, cutoff, cited) => {
-    const {decisions, summaries} = effectiveReviewAt(headSha, cutoff);
-    for (const decision of decisions.values()) {
-      if (['CHANGES_REQUESTED', 'PENDING'].includes(decision.state)) return false;
-    }
-    for (const summary of summaries.values()) {
-      if (summary.reviewedHeadSha !== headSha ||
-          summary.summaryDisposition !== 'clear' ||
-          summary.unresolvedSummaryFindings !== 0 ||
-          summary.blockingReviewCount !== 0) return false;
-    }
-    if (cited.reviewedHeadSha !== headSha ||
-        cited.summaryDisposition !== 'clear' ||
-        cited.unresolvedSummaryFindings !== 0 ||
-        cited.blockingReviewCount !== 0) return false;
-    if (cited.state === 'APPROVED') {
-      const decision = decisions.get(cited.reviewerIdentity.toLowerCase());
-      if (decision !== cited) return false;
-    } else if (cited.state === 'COMMENTED') {
-      if (!isCopilot(cited.reviewerIdentity) || !cited.reviewerIsBot ||
-          cited.summaryDisposition !== 'clear' ||
-          summaries.get(cited.reviewerIdentity.toLowerCase()) !== cited) return false;
-    } else {
-      return false;
-    }
-    return true;
-  };
-  const reviewSourceMatches = (receiptId, cited) => {
-    const source = resolveSource(receiptId, 'review');
-    return source !== null &&
-      source.reviewId === cited.reviewId &&
-      source.reviewerIdentity === cited.reviewerIdentity &&
-      source.reviewerIsBot === cited.reviewerIsBot &&
-      source.reviewedHeadSha === cited.reviewedHeadSha &&
-      source.reviewState === cited.state &&
-      source.occurredAt === cited.occurredAt &&
-      source.summary === cited.summary &&
-      source.summaryDisposition === cited.summaryDisposition &&
-      source.unresolvedSummaryFindings === cited.unresolvedSummaryFindings &&
-      source.blockingReviewCount === cited.blockingReviewCount;
-  };
-  const checkReceiptsMatch = admission => {
-    const expectedRunIds = [...admission.requiredCheckRunIds].sort((left, right) => left - right);
-    const actualRuns = [];
-    for (const receiptId of admission.requiredCheckReceiptIds) {
-      const source = resolveSource(receiptId, 'checks');
-      if (source === null || source.headSha !== admission.headSha) return false;
-      for (const run of source.checkRuns) {
-        if (run.headSha !== admission.headSha ||
-            run.status !== 'completed' ||
-            run.conclusion !== 'success') return false;
-        actualRuns.push(run);
-      }
-    }
-    const actualRunIds = actualRuns.map(run => run.checkRunId).sort((left, right) => left - right);
-    return JSON.stringify(actualRunIds) === JSON.stringify(expectedRunIds) &&
-      Math.max(...actualRuns.map(run => run.completedAt)) === admission.requiredChecksSucceededAt;
-  };
-  const sameSet = (left, right) =>
-    left.length === right.length &&
-    [...left].sort().every((value, index) => value === [...right].sort()[index]);
-
-  let previousSequence = 0;
-  let previousOccurredAt = 0;
-  for (const [index, entry] of receipt.independentReviewHistory.entries()) {
-    if (entry.sequence !== index + 1 || entry.sequence <= previousSequence) {
-      addOnce('review sequence is not complete and ordered');
-    }
-    if (entry.occurredAt < previousOccurredAt) {
-      addOnce('review timestamps do not follow sequence order');
-    }
-    previousSequence = entry.sequence;
-    previousOccurredAt = entry.occurredAt;
-  }
-
-  if (resolveSource(receipt.laptopOfflineReceiptId, 'laptop-offline-receipt') === null) {
-    errors.push('laptop offline receipt source reference mismatch');
-  }
-  if (receipt.laptopOfflineInterval.receiptId !== receipt.laptopOfflineReceiptId ||
-      receipt.laptopOfflineInterval.sourceReferenceReceiptId !== receipt.laptopOfflineReceiptId ||
-  receipt.laptopOfflineInterval.executionSource !== 'github-hosted' ||
-  receipt.laptopOfflineInterval.producerIdentityProviderVerified !== true ||
-  receipt.laptopOfflineInterval.producerRunId !== receipt.cloudAgentRunId ||
-  receipt.laptopOfflineInterval.producerJobId !== receipt.cloudAgentJobId ||
-      receipt.laptopOfflineInterval.offlineStartedAt > receipt.startedAt ||
-  receipt.startedAt >= receipt.mergedAt ||
-  receipt.laptopOfflineInterval.offlineEndedAt < receipt.mainHealthVerifiedAt ||
-  receipt.mainHealthVerifiedAt < receipt.mergedAt) {
-    addOnce('laptop offline hosted provenance does not cover the complete cycle');
-  }
-  if (resolveSource(receipt.independentReviewHistoryReceiptId, 'review-history') === null ||
-  resolveSource(receipt.independentReviewDismissalHistoryReceiptId, 'review-dismissal-history') === null) {
-    errors.push('review history source reference mismatch');
-  }
-
-  const dismissedHistoryEntries = receipt.independentReviewHistory.filter(
-    entry => entry.state === 'DISMISSED'
-  );
-  for (const entry of dismissedHistoryEntries) {
-    const dismissalMatches = receipt.independentReviewDismissalHistory.filter(item =>
-      item.reviewId === entry.reviewId && item.dismissedAt === entry.occurredAt);
-    if (dismissalMatches.length !== 1) addOnce('dismissal history mismatch');
-  }
-  for (const dismissal of receipt.independentReviewDismissalHistory) {
-    const entryMatches = dismissedHistoryEntries.filter(entry =>
-      entry.reviewId === dismissal.reviewId && entry.occurredAt === dismissal.dismissedAt);
-    if (entryMatches.length !== 1) {
-      addOnce('dismissal history mismatch');
-    }
-  }
-
-  const queueEntryIds = new Set();
-  let previousAdmittedAt = -1;
-  receipt.queueAdmissions.forEach((admission, index) => {
-    const cited = reviewBySequence.get(admission.independentReviewSequence);
-    if (admission.admissionOrdinal !== index + 1 ||
-        admission.admissionKind !== (index === 0 ? 'INITIAL' : 'REENTRY') ||
-        admission.admittedAt < previousAdmittedAt ||
-        queueEntryIds.has(admission.mergeQueueEntryId) ||
-        admission.reviewClearAt >= admission.admittedAt ||
-        admission.requiredChecksSucceededAt >= admission.admittedAt ||
-        admission.admittedAt > receipt.mergedAt ||
-        cited === undefined ||
-        cited.reviewId !== admission.independentReviewId ||
-        admission.reviewClearAt < cited.occurredAt ||
-        !reviewClearAt(admission.headSha, admission.admittedAt, cited) ||
-        !reviewSourceMatches(admission.independentReviewReceiptId, cited) ||
-        !checkReceiptsMatch(admission) ||
-        resolveSource(admission.sourceReferenceReceiptId, 'queue-admission') === null) {
-      addOnce('queue admission lacks preceding clear exact-head evidence');
-    }
-    previousAdmittedAt = admission.admittedAt;
-    queueEntryIds.add(admission.mergeQueueEntryId);
-  });
-  if (receipt.queueAdmissions.at(-1)?.mergeQueueEntryId !== receipt.mergeQueueEntryId) {
-    errors.push('final merge queue entry mismatch');
-  }
-  const finalAdmission = receipt.queueAdmissions.at(-1);
-  const finalReview = reviewBySequence.get(finalAdmission?.independentReviewSequence);
-  if (finalAdmission === undefined || finalReview === undefined ||
-      finalAdmission.headSha !== receipt.headSha ||
-      finalAdmission.independentReviewId !== receipt.independentReviewId ||
-      finalAdmission.independentReviewReceiptId !== receipt.independentReviewReceiptId ||
-      finalReview.reviewId !== receipt.independentReviewId ||
-      !sameSet(finalAdmission.requiredCheckReceiptIds, receipt.requiredCheckReceiptIds) ||
-      !sameSet(finalAdmission.requiredCheckRunIds, receipt.requiredCheckRunIds) ||
-      finalReview.reviewerIdentity !== receipt.independentReviewerIdentity ||
-      finalReview.reviewerIsBot !== receipt.independentReviewerIsBot ||
-      finalReview.reviewedHeadSha !== receipt.reviewedHeadSha ||
-      finalReview.state !== receipt.independentReviewDisposition ||
-      finalReview.summary !== receipt.independentReviewSummary ||
-      finalReview.summaryDisposition !== receipt.independentReviewSummaryDisposition ||
-      finalReview.unresolvedSummaryFindings !== receipt.independentReviewUnresolvedSummaryFindings ||
-      finalReview.blockingReviewCount !== receipt.independentReviewBlockingReviewCount ||
-      !reviewClearAt(receipt.headSha, receipt.mergedAt, finalReview)) {
-    errors.push('cited review is not the effective current-head review');
-  }
-  return errors;
 }
+
+function admittedCycle(ordinal, predecessorReceiptSha256) {
+  const receipt = validCycle();
+  const headSha = String(ordinal + 1).repeat(40);
+  const issueNumber = 100 + ordinal;
+  const pullRequestNumber = 200 + ordinal;
+  Object.assign(receipt, {
+    cycleOrdinal: ordinal,
+    issueNumber,
+    issue: issueNumber,
+    pullRequestNumber,
+    pr: pullRequestNumber,
+    headSha,
+    reviewedHeadSha: headSha,
+    head: headSha,
+    reviewedHead: headSha,
+    parallelCandidate: ordinal < 3,
+    reviewFix: ordinal === 3,
+    predecessorReceiptSha256
+  });
+  receipt.independentReviewHistory.forEach(entry => {
+    entry.reviewedHeadSha = headSha;
+  });
+  receipt.queueAdmissions.forEach(admission => {
+    admission.headSha = headSha;
+  });
+  receipt.coverageReports.forEach(report => {
+    report.head = headSha;
+  });
+  receipt.sourceReferences.forEach(reference => {
+    if (reference.kind === 'review') reference.reviewedHeadSha = headSha;
+    if (reference.kind === 'checks') {
+      reference.headSha = headSha;
+      reference.checkRuns.forEach(run => {
+        run.headSha = headSha;
+      });
+    }
+    if (reference.kind === 'queue-admission') {
+      reference.immutableUrl =
+        `https://api.github.com/repos/Jamula/SoftwareFactory/issues/${pullRequestNumber}/timeline`;
+    }
+  });
+  if (ordinal === 3) {
+    receipt.restartOrStop = {
+      exercised: true,
+      operationType: 'RESTART',
+      outcome: 'RESUMED',
+      operationId: 'restart-3',
+      receiptId: 'restart-receipt-3',
+      duplicateWorkerCount: 0
+    };
+    receipt.recoveryReceiptId = 'restart-receipt-3';
+  }
+  receipt.receiptSha256 = unattendedCycleReceiptSha256(receipt);
+  return receipt;
+}
+
+const receiptInvariantErrors = unattendedCycleInvariantErrors;
 
 function assertReceiptInvariants(receipt) {
   assert.deepEqual(receiptInvariantErrors(receipt), []);
@@ -609,6 +526,15 @@ test('blocked manifest remains unaccepted and the receipt schema accepts blocked
   assert.deepEqual(manifest.cycles, []);
   assert.equal(manifest.scope.authorizesDispatch, false);
   assert.equal(manifest.scope.authorizesLiveActivation, false);
+  assert.deepEqual(evaluateUnattendedCycleManifest(manifest), {
+    shadow: true,
+    liveActivation: false,
+    admitted: false,
+    accepted: false,
+    reason: 'PRE_FLIGHT_READY_REQUIRED',
+    acceptedCycles: 0,
+    requiredCycles: 3
+  });
 });
 
 test('receipt schema and semantic invariants accept verified Copilot COMMENTED and human APPROVED cycles', () => {
@@ -664,7 +590,7 @@ test('offline proof requires a matching immutable reference and an actual cycle-
   );
   offlineSource.immutableId = 'different-offline-receipt';
   assert.equal(schemaValid(cycleSchema, mismatched), true);
-  assert.match(receiptInvariantErrors(mismatched).join('\n'), /source reference mismatch/);
+  assert.match(receiptInvariantErrors(mismatched).join('\n'), /hosted offline receipt/);
 
   const notOffline = validCycle();
   notOffline.laptopOfflineInterval.actuallyOffline = false;
@@ -694,7 +620,7 @@ test('offline proof requires a matching immutable reference and an actual cycle-
   const unrelatedRun = validCycle();
   unrelatedRun.laptopOfflineInterval.producerRunId++;
   assert.equal(schemaValid(cycleSchema, unrelatedRun), true);
-  assert.match(receiptInvariantErrors(unrelatedRun).join('\n'), /hosted provenance/);
+  assert.match(receiptInvariantErrors(unrelatedRun).join('\n'), /hosted offline receipt/);
 });
 
 test('every initial admission and re-entry requires preceding clear review and successful checks', () => {
@@ -732,7 +658,8 @@ test('complete pinned review and dismissal history determines the effective clea
   const missingDismissal = validCycle();
   missingDismissal.independentReviewDismissalHistory = [];
   assert.equal(schemaValid(cycleSchema, missingDismissal), true);
-  assert.match(receiptInvariantErrors(missingDismissal).join('\n'), /dismissal history mismatch/);
+  assert.match(receiptInvariantErrors(missingDismissal).join('\n'),
+    /dismissal history does not match/);
 });
 
 test('each admission recomputes effective review state at its own timestamp', () => {
@@ -1167,7 +1094,7 @@ test('review timestamps, dismissal history, and clear-event timestamps stay caus
   const outOfOrder = validCycle();
   outOfOrder.independentReviewHistory.at(-1).occurredAt = 140;
   assert.match(receiptInvariantErrors(outOfOrder).join('\n'),
-    /timestamps do not follow sequence order/);
+    /review sequence and timestamps are not causally ordered/);
 
   const contradictoryDismissal = validCycle();
   contradictoryDismissal.independentReviewDismissalHistory.push({
@@ -1177,10 +1104,251 @@ test('review timestamps, dismissal history, and clear-event timestamps stay caus
     reason: 'Not present in the pinned review history'
   });
   assert.match(receiptInvariantErrors(contradictoryDismissal).join('\n'),
-    /dismissal history mismatch/);
+    /dismissal history does not match/);
 
   const impossibleClearTimestamp = validCycle();
   impossibleClearTimestamp.independentReviewHistory.at(-1).occurredAt = 350;
   assert.match(receiptInvariantErrors(impossibleClearTimestamp).join('\n'),
     /preceding clear exact-head evidence/);
+});
+
+test('the harness resolves pending reviews, provider bot metadata, and dismissal targets exactly', () => {
+  const pendingThenSubmitted = validCycle();
+  const finalReview = pendingThenSubmitted.independentReviewHistory.at(-1);
+  finalReview.sequence = 4;
+  pendingThenSubmitted.independentReviewHistory.splice(2, 0, {
+    sequence: 3,
+    reviewId: finalReview.reviewId,
+    reviewerIdentity: finalReview.reviewerIdentity,
+    reviewerIsBot: true,
+    reviewedHeadSha: head,
+    state: 'PENDING',
+    occurredAt: 175,
+    summary: '',
+    summaryDisposition: 'not_applicable',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 1
+  });
+  pendingThenSubmitted.queueAdmissions[0].independentReviewSequence = 4;
+  assertReceiptInvariants(pendingThenSubmitted);
+
+  const unverifiedBot = validCycle();
+  unverifiedBot.independentReviewHistory.at(-1).reviewerIsBot = false;
+  unverifiedBot.independentReviewerIsBot = true;
+  assert.match(receiptInvariantErrors(unverifiedBot).join('\n'),
+    /preceding clear exact-head evidence|effective current-head review/);
+
+  const missingDismissalTarget = validCycle();
+  missingDismissalTarget.independentReviewHistory.push({
+    sequence: 4,
+    reviewId: 599,
+    reviewerIdentity: 'maintainer',
+    reviewerIsBot: false,
+    reviewedHeadSha: head,
+    state: 'DISMISSED',
+    occurredAt: 250,
+    summary: 'Dismissal without an original review',
+    summaryDisposition: 'not_applicable',
+    unresolvedSummaryFindings: 0,
+    blockingReviewCount: 0
+  });
+  missingDismissalTarget.independentReviewDismissalHistory.push({
+    reviewId: 599,
+    dismissedAt: 250,
+    dismissedByIdentity: 'maintainer',
+    reason: 'Missing immutable target'
+  });
+  assert.match(receiptInvariantErrors(missingDismissalTarget).join('\n'),
+    /dismissal target is absent/);
+});
+
+test('the harness binds queue timing and source provenance to the hosted cycle', () => {
+  const beforeOffline = validCycle();
+  beforeOffline.queueAdmissions[0].admittedAt = 49;
+  beforeOffline.queueAdmissions[0].reviewClearAt = 48;
+  beforeOffline.queueAdmissions[0].requiredChecksSucceededAt = 49 - 1;
+  assert.match(receiptInvariantErrors(beforeOffline).join('\n'),
+    /queue admission lacks preceding clear exact-head evidence/);
+
+  const ambiguousAtAdmission = validCycle();
+  ambiguousAtAdmission.independentReviewHistory.push({
+    ...ambiguousAtAdmission.independentReviewHistory.at(-1),
+    sequence: 4,
+    reviewId: 599,
+    occurredAt: 300,
+    summary: 'Review event at the admission boundary',
+    summaryDisposition: 'uncertain',
+    unresolvedSummaryFindings: 1
+  });
+  assert.match(receiptInvariantErrors(ambiguousAtAdmission).join('\n'),
+    /queue admission lacks preceding clear exact-head evidence/);
+
+  const wrongOfflineSource = validCycle();
+  wrongOfflineSource.sourceReferences.find(
+    reference => reference.kind === 'laptop-offline-receipt'
+  ).immutableUrl =
+    'https://api.github.com/repos/Jamula/SoftwareFactory/actions/runs/999';
+  assert.match(receiptInvariantErrors(wrongOfflineSource).join('\n'),
+    /hosted offline receipt does not cover/);
+
+  const wrongQueueSource = validCycle();
+  wrongQueueSource.sourceReferences.find(
+    reference => reference.kind === 'queue-admission'
+  ).immutableUrl =
+    'https://api.github.com/repos/Jamula/SoftwareFactory/issues/999/timeline';
+  assert.match(receiptInvariantErrors(wrongQueueSource).join('\n'),
+    /queue admission lacks preceding clear exact-head evidence/);
+});
+
+test('the harness rejects proxy and getter-shaped metadata before evaluating evidence', () => {
+  assert.deepEqual(unattendedCycleInvariantErrors(new Proxy(validCycle(), {})), [
+    'receipt evidence is malformed'
+  ]);
+  const getterReceipt = validCycle();
+  Object.defineProperty(getterReceipt, 'headSha', {
+    enumerable: true,
+    get: () => head
+  });
+  assert.deepEqual(unattendedCycleInvariantErrors(getterReceipt), [
+    'receipt evidence is malformed'
+  ]);
+});
+
+test('the harness canonicalizes receipt digests and never treats a partial admission as ready', () => {
+  const receipt = validCycle();
+  receipt.receiptSha256 = unattendedCycleReceiptSha256(receipt);
+  assert.equal(
+    unattendedCycleReceiptSha256({...receipt, receiptSha256: digest}),
+    receipt.receiptSha256
+  );
+
+  const partial = {
+    ...manifest,
+    status: 'PARTIAL',
+    cohortAdmissionAttestation: undefined
+  };
+  delete partial.cohortAdmissionAttestation;
+  assert.equal(
+    evaluateUnattendedCycleManifest(partial).reason,
+    'PRE_FLIGHT_READY_REQUIRED'
+  );
+});
+
+test('the harness fails closed on malformed admission states and receipts', () => {
+  for (const malformed of [
+    null,
+    {...manifest, cycles: {}},
+    {...manifest, repository: 'Jamula/Elsewhere'},
+    {...manifest, repositoryId: 1},
+    {...manifest, issueNumber: 260},
+    {...manifest, requiredCycles: 2},
+    {...manifest, scope: {}}
+  ]) {
+    assert.equal(evaluateUnattendedCycleManifest(malformed).reason, 'EVIDENCE_UNKNOWN');
+  }
+
+  assert.equal(
+    evaluateUnattendedCycleManifest({
+      ...manifest,
+      cycles: [validCycle()]
+    }).reason,
+    'BLOCKED_MANIFEST_INVALID'
+  );
+
+  const attested = {
+    ...manifest,
+    status: 'WAITING',
+    cohortAdmissionAttestation: validAdmissionAttestation()
+  };
+  assert.equal(evaluateUnattendedCycleManifest(attested).reason, 'MANIFEST_STATE_UNKNOWN');
+
+  const nestedGetterAttestation = validAdmissionAttestation();
+  Object.defineProperty(nestedGetterAttestation.ownerGo, 'decision', {
+    enumerable: true,
+    get() {
+      throw new Error('getter must not execute');
+    }
+  });
+  assert.equal(
+    evaluateUnattendedCycleManifest({
+      ...manifest,
+      status: 'PARTIAL',
+      cohortAdmissionAttestation: nestedGetterAttestation
+    }).reason,
+    'PRE_FLIGHT_READY_REQUIRED'
+  );
+
+  const malformedCycle = validCycle();
+  malformedCycle.receiptSha256 = 'f'.repeat(64);
+  assert.equal(
+    evaluateUnattendedCycleManifest({
+      ...manifest,
+      status: 'PARTIAL',
+      accepted: false,
+      cycles: [malformedCycle],
+      cohortAdmissionAttestation: validAdmissionAttestation()
+    }).reason,
+    'CYCLE_RECEIPT_INVALID'
+  );
+
+  const reviewSourceMissing = validCycle();
+  reviewSourceMissing.sourceReferences.find(reference => reference.kind === 'review-history')
+    .immutableId = 'missing-review-history';
+  assert.match(receiptInvariantErrors(reviewSourceMissing).join('\n'),
+    /review history source reference mismatch/);
+
+  const citedPending = validCycle();
+  citedPending.independentReviewHistory.at(-1).state = 'PENDING';
+  assert.match(receiptInvariantErrors(citedPending).join('\n'),
+    /preceding clear exact-head evidence/);
+});
+
+test('the harness accepts only the exact complete three-cycle scenario', () => {
+  const cycle1 = admittedCycle(1, '0'.repeat(64));
+  const cycle2 = admittedCycle(2, cycle1.receiptSha256);
+  const cycle3 = admittedCycle(3, cycle2.receiptSha256);
+  const cohort = {
+    ...manifest,
+    status: 'PARTIAL',
+    accepted: false,
+    cycles: [cycle1],
+    cohortAdmissionAttestation: validAdmissionAttestation()
+  };
+  assert.equal(evaluateUnattendedCycleManifest(cohort).reason, 'LIVE_CYCLES_PENDING');
+
+  const complete = {
+    ...cohort,
+    status: 'COMPLETE',
+    accepted: true,
+    cycles: [cycle1, cycle2, cycle3]
+  };
+  assert.deepEqual(evaluateUnattendedCycleManifest(complete), {
+    shadow: true,
+    liveActivation: false,
+    admitted: true,
+    accepted: true,
+    reason: 'THREE_CYCLE_RECEIPTS_COMPLETE',
+    acceptedCycles: 3,
+    requiredCycles: 3
+  });
+
+  const missingScenario = {
+    ...complete,
+    cycles: complete.cycles.map(cycle => ({
+      ...cycle,
+      reviewFix: false,
+      parallelCandidate: false
+    }))
+  };
+  missingScenario.cycles[0].receiptSha256 =
+    unattendedCycleReceiptSha256(missingScenario.cycles[0]);
+  missingScenario.cycles[1].predecessorReceiptSha256 =
+    missingScenario.cycles[0].receiptSha256;
+  missingScenario.cycles[1].receiptSha256 =
+    unattendedCycleReceiptSha256(missingScenario.cycles[1]);
+  missingScenario.cycles[2].predecessorReceiptSha256 =
+    missingScenario.cycles[1].receiptSha256;
+  missingScenario.cycles[2].receiptSha256 =
+    unattendedCycleReceiptSha256(missingScenario.cycles[2]);
+  assert.equal(evaluateUnattendedCycleManifest(missingScenario).reason, 'SCENARIO_MISSING');
 });

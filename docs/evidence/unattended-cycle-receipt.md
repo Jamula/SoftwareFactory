@@ -58,6 +58,17 @@ Each cycle requires at least eight source references. Together they must cover t
 
 JSON Schema 2020-12 enforces the closed shape, fixed identities, conditional admission requirement, provider-verified `COMMENTED` bot flag, mandatory source-reference kinds, complete-history attestation fields, provider-verified hosted offline producer fields, actual-offline interval flag, main-health timestamp, per-admission review ID/sequence, pre-admission attestation flags, zero-spend/deployment constants, coverage minimums, genesis predecessor, three-cycle order, scenario counts, and at least one exercised restart-or-stop operation. Portable JSON Schema cannot express cross-object equality, receipt-ID resolution, effective history state, interval containment, timestamp ordering, or arithmetic.
 
+## Read-only execution harness
+
+`tools/engineering-factory/unattended-cycle-harness.mjs` is the reusable, deterministic harness for the schema's semantic invariants. It performs no dispatch, queue, review, merge, workflow, ruleset, credential, billing, or activation operation. `evaluateUnattendedCycleManifest` returns `PRE_FLIGHT_READY_REQUIRED` for the current blocked manifest and cannot admit a cohort without one `cohortAdmissionAttestation` naming exactly three distinct owner-selected candidates and accepted proofs for issues #204, #214, #279, and #295.
+
+The harness recomputes cycle receipt digests and predecessor links, resolves cited source IDs, replays review and dismissal history at every queue-admission timestamp, validates exact-head check receipts, binds hosted offline provenance through main-health verification, rejects admission-boundary ambiguity, and verifies the required parallel/review-repair/recovery scenarios. A blocked manifest or malformed, stale, partial, or incomplete receipt remains non-admitting; the function's result is evidence readiness only and is never execution authority.
+
+```powershell
+node --input-type=module -e "import fs from 'node:fs'; import { evaluateUnattendedCycleManifest } from './tools/engineering-factory/unattended-cycle-harness.mjs'; const manifest = JSON.parse(fs.readFileSync('docs/evidence/m01-19-cycle-receipts.json', 'utf8')); console.log(JSON.stringify(evaluateUnattendedCycleManifest(manifest)));"
+node --test tests/engineering-factory/unattended-cycle-receipt-schema.test.mjs
+```
+
 ## External validation and fail-closed rules
 
 Before changing `BLOCKED` or appending a cycle, the reviewer must:
