@@ -695,7 +695,9 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
       receipts[0]?.outcome === 'requeued' && receipts[0].workId === '7:issue:214'
       ? [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})] : undefined;
     return evaluateChiefOfStaffHostedPersistenceGate({
-      ...base, queueState: {...base.queueState, state: {...state, ...(entry ? {entries: entry} : {}), ...changes}}
+      ...base, queueState: {...base.queueState, state: {...state,
+        ...(entry ? {entries: entry} : {}),
+        ...(Array.isArray(receipts) ? {sequence: Math.max(state.sequence, receipts.length)} : {}), ...changes}}
     });
   };
   for (const changes of [{schemaVersion: 2}, {protocol: 'v5'}, {sequence: -1}, {nextGeneration: 0},
@@ -812,6 +814,14 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, workId: '7:unknown:214'}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 0, nextGeneration: 3, recoveryReceipts: [receipt]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'completed', generation: 2})], nextGeneration: 3,
+    recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'success', outcome: 'completed',
+      maxAttempts: 4}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3})], nextGeneration: 5,
+    recoveryReceipts: [{...receipt, outcome: 'exhausted', attempts: 3, previousGeneration: 3,
+      reclaimedGeneration: 4, maxAttempts: 4}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, targetType: 'pull_request',
     workId: `7:pr:214:${head}`}], entries: [queueEntry({status: 'requeued', generation: 2,
     targetType: 'pull_request', workId: `7:pr:214:${head}`, issueNumber: null, pullNumber: 214, headSha: head})]}).ready, true);

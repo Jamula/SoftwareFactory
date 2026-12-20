@@ -571,6 +571,7 @@ function hostedQueueState(input, control, queue) {
       state.schemaVersion !== 1 || !['v3', 'v4'].includes(state.protocol) ||
       !time(state.sequence) || !positive(state.nextGeneration) ||
       !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
+      state.sequence < state.recoveryReceipts.length ||
       (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)))
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   if (!control.refPresent && (state.sequence !== 0 || state.nextGeneration !== 1 ||
@@ -620,7 +621,8 @@ function hostedQueueState(input, control, queue) {
     if (matching.length > 1 || matching.some(receipt => receipt.outcome !== entry.status ||
         receipt.targetType !== entry.targetType || receipt.previousRunId !== entry.runId ||
         receipt.previousRunAttempt !== entry.runAttempt || receipt.attempts !== entry.attempts ||
-        (entry.status === 'requeued' && receipt.maxAttempts !== entry.maxAttempts) ||
+        (['requeued', 'completed'].includes(entry.status) && receipt.maxAttempts !== entry.maxAttempts) ||
+        (entry.status === 'exhausted' && receipt.maxAttempts > entry.maxAttempts) ||
         !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs ||
         (receipt.runState === 'lease_expired' &&
           receipt.reclaimedAtMs < entry.claimedAtMs + entry.leaseTtlMs)))
