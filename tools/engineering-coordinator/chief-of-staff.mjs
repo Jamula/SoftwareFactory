@@ -745,6 +745,15 @@ function hostedQueueState(input, control, queue) {
             entry.priorRuns[receipt.attempts - 1]?.runAttempt !== receipt.previousRunAttempt ||
             !time(receipt.reclaimedAtMs) || receipt.reclaimedAtMs > entry.claimedAtMs))))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.attempts > 1 && entry.predecessorOwnership !== undefined) {
+      const predecessor = entry.predecessorOwnership;
+      if (ownReceipts.some(receipt => (receipt.reclaimedGeneration > predecessor.generation &&
+          receipt.reclaimedGeneration < entry.generation) ||
+          (receipt.reclaimedGeneration === predecessor.generation &&
+            (receipt.outcome !== 'requeued' || receipt.attempts !== entry.attempts - 1 ||
+              !time(receipt.reclaimedAtMs) || predecessor.expiresAtMs > receipt.reclaimedAtMs))))
+        return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    }
     const matching = state.recoveryReceipts.filter(receipt =>
       shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
       receipt.reclaimedGeneration === entry.generation);

@@ -146,7 +146,9 @@ A full receipt window can account for an adjacent evicted recovery at its
 boundary. Missing receipts otherwise cannot establish batching.
 Persisted retry predecessors must be nonterminal and expired at the retry;
 their generations cannot belong to other work, and retained requeued retry
-ceilings cannot increase. Terminal archived work also blocks entry. The snapshot is
+ceilings cannot increase. A predecessor must agree with the latest retained
+same-work recovery, including its attempt and expiry. Terminal archived work
+also blocks entry. The snapshot is
 caller-supplied read-only metadata, not an independent GitHub attestation.
 The budget must provide valid numeric limits and a fresh observation; two
 sequential runs require funding for both, but only one available execution slot.

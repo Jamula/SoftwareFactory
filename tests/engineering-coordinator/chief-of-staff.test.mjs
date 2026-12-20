@@ -965,12 +965,22 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     reclaimedBotClaim: false, ...changes
   });
   const predecessorRetry = work(1, {status: 'requeued', generation: 3, attempts: 2,
+    claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
     priorRuns: [{runId: 50, runAttempt: 1}], predecessorOwnership: predecessor(2)});
   assert.equal(check(3, [predecessorRetry]).ready, true);
   assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {nonTerminal: false})}]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {expiresAtMs: 1801})}]).reason,
+  assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {expiresAtMs: 1901})}]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const predecessorReceipt = receipt(1, 1, 2, {previousRunId: 50});
+  assert.equal(check(4, [predecessorRetry], [predecessorReceipt]).ready, true);
+  assert.equal(check(4, [{...predecessorRetry, predecessorOwnership: predecessor(1)}],
+    [predecessorReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [{...predecessorRetry, predecessorOwnership: predecessor(2, {expiresAtMs: 1900})}],
+    [{...predecessorReceipt, reclaimedAtMs: 1899}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [predecessorRetry], [{...predecessorReceipt, runState: 'run_terminal',
+    conclusion: 'failure', outcome: 'exhausted', attempts: 1, maxAttempts: 1}]).reason,
+  'INVALID_HOSTED_QUEUE_EVIDENCE');
   const colliding = {...predecessorRetry, predecessorOwnership: predecessor(1)};
   assert.equal(check(5, [work(0, {status: 'requeued'}), colliding]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
   assert.equal(check(5, [colliding, work(0, {status: 'requeued'})]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
