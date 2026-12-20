@@ -563,7 +563,7 @@ function hostedQueueReceipt(receipt) {
 const authorizedBotPredecessor = value => value !== undefined && value.harness !== null &&
   typeof value.harness === 'string' && value.agentLogin === 'copilot-swe-agent[bot]';
 
-function hostedQueueSequenceMinimum(entries, receipts, archived) {
+function hostedQueueSequenceMinimum(entries, receipts, archived, onInference = () => {}) {
   let claims = 0;
   let unreceipted = 0;
   const knownWork = new Set();
@@ -654,6 +654,7 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
       evicted.add(entry);
       generation--;
     }
+    if (evicted.size > 0) onInference();
   }
   unreceipted += missingEntries.filter(entry => !evicted.has(entry)).length;
   // Claim-time expiry fences other work before allocating the new claim generation in the same CAS.
@@ -689,6 +690,7 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
       priorClaims.get(entry.workId).add(gap);
       generations.add(gap);
       claimBatches.add(batch);
+      onInference();
     }
   }
   return claims + unreceipted + batches.length - claimBatches.size;
@@ -727,9 +729,15 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
     if (!entry) return null;
     const matching = receipts.find(receipt => receipt.workId === item.workId &&
       receipt.reclaimedGeneration === entry.generation);
+    const claimGeneration = matching?.previousGeneration ?? entry.generation;
+    const priorRecoveries = receipts.filter(receipt => receipt.workId === item.workId &&
+      receipt.reclaimedGeneration < claimGeneration).length;
     if (item.generation !== (matching?.previousGeneration ?? entry.generation) ||
         item.renewedAtMs < entry.claimedAtMs ||
         item.renewedAtMs >= entry.executionDeadlineMs ||
+        item.sequence <= entry.attempts + priorRecoveries ||
+        item.renewedAtMs > entry.leaseExpiresAtMs ||
+        (entry.status === 'leased' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
         (entry.status !== 'leased' && item.sequence >= queue.state.sequence) ||
         (matching && item.renewedAtMs > matching.reclaimedAtMs)) return null;
     sequences.add(item.sequence);
@@ -800,7 +808,7 @@ function hostedQueueState(input, control, queue) {
       const claimGeneration = matching?.previousGeneration ?? entry.generation;
       if (predecessor.reclaimedBotClaim === true &&
           (predecessor.agentLogin !== 'copilot-swe-agent[bot]' ||
-            (entry.attempts === 1 && predecessor.generation + 1 !== claimGeneration)))
+            (entry.attempts === 1 && predecessor.generation >= claimGeneration)))
         return 'INVALID_HOSTED_QUEUE_EVIDENCE';
       if (entry.attempts === 1 && predecessor.reclaimedBotClaim === true) {
         externalPredecessors.add(predecessor.generation);
@@ -923,8 +931,9 @@ function hostedQueueState(input, control, queue) {
   if (renewals === null) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   const explicitRenewals = Object.hasOwn(queue, 'renewalEvidence') || Object.hasOwn(state, 'renewalEvidence');
   let minimum;
+  let inferred = false;
   const getMinimum = () => minimum ??= hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts,
-    state.archivedTerminal ?? []);
+    state.archivedTerminal ?? [], () => { inferred = true; });
   const external = [...externalPredecessors, ...predecessors.keys()].filter(generation => state.entries.some(entry =>
     entry.predecessorOwnership?.generation === generation &&
     authorizedBotPredecessor(entry.predecessorOwnership) &&
@@ -1009,6 +1018,7 @@ function hostedQueueState(input, control, queue) {
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
   }
+  if (inferred) queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
   return queueBlockers.size === 0 ? null : (queueBlockers.size === 1 ? [...queueBlockers][0] : [...queueBlockers]);
 }
 
