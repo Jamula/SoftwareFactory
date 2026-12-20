@@ -999,6 +999,14 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     state: renewedQueue, renewalEvidence: [{workId: '7:issue:215', generation: 2, sequence, renewedAtMs: 1900}]}});
   assert.equal(renewalQueue(2).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(renewalQueue(3).ready, true);
+  const orderedRenewal = {...renewedQueue, entries: [
+    work(0, {status: 'requeued', generation: 3, claimedAtMs: 1700, leaseExpiresAtMs: 1900, executionDeadlineMs: 2700}),
+    work(1, {status: 'requeued', generation: 4, claimedAtMs: 1850, leaseExpiresAtMs: 1900, executionDeadlineMs: 2850})
+  ], recoveryReceipts: renewedQueue.recoveryReceipts.map(value => ({...value, reclaimedAtMs: 1950}))};
+  const orderedResult = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    observedAtMs: 1950, state: orderedRenewal,
+    renewalEvidence: [{workId: '7:issue:214', generation: 1, sequence: 2, renewedAtMs: 1800}]}});
+  assert.equal(orderedResult.ready, true, JSON.stringify(orderedResult));
   const externalOne = work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
     agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(1, bot)});
   const externalOneReceipt = receipt(1, 2, 3, {runState: 'launch_failed'});

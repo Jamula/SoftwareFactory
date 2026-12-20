@@ -720,14 +720,6 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
   if (!dense(evidence, 250)) return null;
   const sequences = new Set();
   const counts = new Map();
-  const knownWork = new Set(entries.map(entry => entry.workId));
-  const orphanAttempts = new Map();
-  for (const receipt of receipts) {
-    if (!knownWork.has(receipt.workId))
-      orphanAttempts.set(receipt.workId, Math.max(orphanAttempts.get(receipt.workId) ?? 0, receipt.attempts));
-  }
-  const globalClaims = entries.reduce((total, entry) => total + entry.attempts, 0) +
-    (queue.state.archivedTerminal?.length ?? 0) + [...orphanAttempts.values()].reduce((total, value) => total + value, 0);
   for (const item of evidence) {
     if (!shape(item, ['workId', 'generation', 'sequence', 'renewedAtMs']) ||
         !token(item.workId, 160) || !positive(item.generation) || !positive(item.sequence) || item.sequence < 2 ||
@@ -740,11 +732,13 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
     const claimGeneration = matching?.previousGeneration ?? entry.generation;
     const priorRecoveries = receipts.filter(receipt => receipt.workId === item.workId &&
       receipt.reclaimedGeneration < claimGeneration).length;
+    const precedingClaims = entries.filter(value => value.claimedAtMs <= item.renewedAtMs)
+      .reduce((total, value) => total + value.attempts, 0);
     if (item.generation !== (matching?.previousGeneration ?? entry.generation) ||
         item.renewedAtMs < entry.claimedAtMs ||
         item.renewedAtMs >= entry.executionDeadlineMs ||
         item.sequence <= entry.attempts + priorRecoveries ||
-        item.sequence <= globalClaims ||
+        item.sequence <= precedingClaims ||
         item.renewedAtMs > entry.leaseExpiresAtMs ||
         (entry.status === 'leased' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
         (entry.status !== 'leased' && item.sequence >= queue.state.sequence) ||
