@@ -671,6 +671,10 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
   const absent = {...base, controlPlane: {...base.controlPlane, refPresent: false, refOid: null},
     queueState: {...base.queueState, refOid: null}};
   assert.equal(evaluateChiefOfStaffHostedPersistenceGate(absent).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...absent, queueState: {...absent.queueState, state: null}
+  }).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
+  assert.equal(check({state: null}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
 test('hosted gate validates complete queue generation, protocol, recovery receipts and archived repository isolation', () => {

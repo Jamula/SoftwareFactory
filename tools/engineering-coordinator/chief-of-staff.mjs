@@ -551,6 +551,7 @@ function hostedQueueState(input, control, queue) {
   if (!fresh(queue.observedAtMs, input.nowMs, input.maxAgeMs))
     return 'STALE_HOSTED_QUEUE_EVIDENCE';
   const state = queue.state;
+  if (!control.refPresent && state === null) return null;
   if (!optionalShape(state, hostedQueueStateKeys, ['archivedTerminal']) ||
       state.schemaVersion !== 1 || !['v3', 'v4'].includes(state.protocol) ||
       !time(state.sequence) || !positive(state.nextGeneration) ||

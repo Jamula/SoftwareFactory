@@ -124,7 +124,8 @@ persisted queue record: `schemaVersion`, `protocol` (`v3` or `v4`),
 `sequence`, `nextGeneration`, `entries` (up to 250), `recoveryReceipts`
 (up to 250), and optional `archivedTerminal` (up to 2000). An absent ref
 requires `refOid: null`, empty collections, `sequence: 0`, and
-`nextGeneration: 1`; a present ref requires its non-null OID. Entries use the
+`nextGeneration: 1` (or explicit `state: null` for absence); a present ref
+requires its non-null OID and a complete state. Entries use the
 existing work-queue CAS contract: malformed, duplicate, cross-repository,
 future-dated, leased/active, expired-unrecovered, and terminal entries fail
 closed; a `requeued` record must have an expiry no later than the snapshot and
