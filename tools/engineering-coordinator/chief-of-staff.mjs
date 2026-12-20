@@ -571,7 +571,7 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
     const current = entries.find(entry => entry.workId === receipt.workId &&
       entry.generation === receipt.reclaimedGeneration);
     claimCandidates.push({workId: receipt.workId, generation: receipt.previousGeneration,
-      claimedAtMs: current?.claimedAtMs});
+      claimedAtMs: current?.claimedAtMs, recoveredAtMs: receipt.reclaimedAtMs});
   }
   for (const entry of entries) {
     claims += entry.attempts;
@@ -615,6 +615,7 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
   for (const candidate of claimCandidates) {
     const batch = batches.find(items => items.at(-1).reclaimedGeneration + 1 === candidate.generation &&
       (candidate.claimedAtMs === undefined || items.at(-1).reclaimedAtMs === candidate.claimedAtMs) &&
+      (candidate.recoveredAtMs === undefined || items.at(-1).reclaimedAtMs <= candidate.recoveredAtMs) &&
       items.every(receipt => receipt.workId !== candidate.workId && receipt.runState === 'lease_expired'));
     if (batch) claimBatches.add(batch);
   }
@@ -700,7 +701,8 @@ function hostedQueueState(input, control, queue) {
         (['completed', 'exhausted'].includes(entry.status) &&
           (receipt.maxAttempts > entry.maxAttempts ||
             (receipt.maxAttempts < entry.maxAttempts && entry.attempts !== entry.maxAttempts))) ||
-        !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs ||
+        !time(receipt.reclaimedAtMs) || entry.claimedAtMs > receipt.reclaimedAtMs ||
+        entry.leaseExpiresAtMs > receipt.reclaimedAtMs ||
         (receipt.runState === 'lease_expired' &&
           receipt.reclaimedAtMs < entry.claimedAtMs + entry.leaseTtlMs)))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';

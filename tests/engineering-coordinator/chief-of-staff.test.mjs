@@ -940,6 +940,18 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   const prior = receipt(0, 1, 2, {previousRunId: 50});
   assert.equal(check(3, [history], [prior]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(4, [history], [prior]).ready, true);
+  const laterRetry = work(1, {status: 'requeued', generation: 5, attempts: 2, runId: 53,
+    claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
+    priorRuns: [{runId: 52, runAttempt: 1}]});
+  const earlierRecovery = receipt(1, 3, 4, {previousRunId: 52, reclaimedAtMs: 1850});
+  assert.equal(check(5, [current, laterRetry], [receipt(0, 1, 2), earlierRecovery]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(6, [current, laterRetry], [receipt(0, 1, 2), earlierRecovery]).ready, true);
+  assert.equal(check(5, [current, laterRetry], [receipt(0, 1, 2), {...earlierRecovery, reclaimedAtMs: 1900}]).ready,
+    true);
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 2, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900})], [receipt(0, 1, 2, {reclaimedAtMs: 1850})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
   const terminal = {workId: '7:issue:214', status: 'completed'};
   assert.equal(check(2, [leased], [], [terminal]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.deepEqual(check(3, [leased], [], [terminal]).blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'TERMINAL_WORK_QUEUE_ENTRY']);
