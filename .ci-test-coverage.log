@@ -114,22 +114,22 @@ test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.2972375Z ##[group]Checking out the ref
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.2974914Z [command]/usr/bin/git checkout --progress --force cde06b4526576afefcd1e30b876677e7d50335ea
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3363700Z Note: switching to 'cde06b4526576afefcd1e30b876677e7d50335ea'.
-test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3364049Z 
+test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3364049Z
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3364259Z You are in 'detached HEAD' state. You can look around, make experimental
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3364723Z changes and commit them, and you can discard any commits you make in this
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3365116Z state without impacting any branches by switching back to a branch.
-test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3365329Z 
+test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3365329Z
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3365492Z If you want to create a new branch to retain commits you create, you may
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3365864Z do so (now or later) by using -c with the switch command. Example:
-test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3366418Z 
+test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3366418Z
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3366559Z   git switch -c <new-branch-name>
-test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3366802Z 
+test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3366802Z
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3366989Z Or undo this operation with:
-test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3367172Z 
+test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3367172Z
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3367294Z   git switch -
-test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3367448Z 
+test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3367448Z
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3367748Z Turn off this advice by setting config variable advice.detachedHead to false
-test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3368046Z 
+test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3368046Z
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3368366Z HEAD is now at cde06b4 fix(gh-aw): validate onboarding artifact upload structurally
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3374379Z ##[endgroup]
 test-coverage	Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	2026-12-20T01:24:17.3409591Z [command]/usr/bin/git log -1 --format=%H
@@ -224,12 +224,12 @@ test-coverage	Install locked dependencies	2026-12-20T01:24:23.1689646Z shell: /u
 test-coverage	Install locked dependencies	2026-12-20T01:24:23.1689858Z env:
 test-coverage	Install locked dependencies	2026-12-20T01:24:23.1690026Z   NPM_CACHE_HIT: true
 test-coverage	Install locked dependencies	2026-12-20T01:24:23.1690196Z ##[endgroup]
-test-coverage	Install locked dependencies	2026-12-20T01:24:23.9406944Z 
+test-coverage	Install locked dependencies	2026-12-20T01:24:23.9406944Z
 test-coverage	Install locked dependencies	2026-12-20T01:24:23.9407850Z added 68 packages, and audited 69 packages in 730ms
-test-coverage	Install locked dependencies	2026-12-20T01:24:23.9408283Z 
+test-coverage	Install locked dependencies	2026-12-20T01:24:23.9408283Z
 test-coverage	Install locked dependencies	2026-12-20T01:24:23.9408469Z 4 packages are looking for funding
 test-coverage	Install locked dependencies	2026-12-20T01:24:23.9408766Z   run `npm fund` for details
-test-coverage	Install locked dependencies	2026-12-20T01:24:23.9414019Z 
+test-coverage	Install locked dependencies	2026-12-20T01:24:23.9414019Z
 test-coverage	Install locked dependencies	2026-12-20T01:24:23.9414159Z found 0 vulnerabilities
 test-coverage	Install locked dependencies	2026-12-20T01:24:23.9618792Z validate stage timing: job=test-coverage npm_cache_hit=true npm_ci_ms=785
 test-coverage	Full test suite and exact-source component coverage (98/95)	﻿2026-12-20T01:24:23.9644683Z ##[group]Run set -euo pipefail
@@ -243,10 +243,10 @@ test-coverage	Full test suite and exact-source component coverage (98/95)	2026-1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:23.9674700Z env:
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:23.9674928Z   FACTORY_EXPECTED_HEAD: cde06b4526576afefcd1e30b876677e7d50335ea
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:23.9675199Z ##[endgroup]
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.0416156Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.0416156Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.0416703Z > test:coverage
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.0418784Z > node --test --experimental-test-coverage --test-coverage-include="tools/engineering-factory/*.mjs" --test-coverage-include="tools/engineering-coordinator/*.mjs" --test-coverage-lines=98 --test-coverage-branches=95 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/engineering-factory/coverage-reporter.mjs --test-reporter-destination=coverage-evidence.json --test-reporter=cobertura --test-reporter-destination=cobertura-coverage.xml "tests/engineering-factory/*.test.mjs" "tests/engineering-coordinator/*.test.mjs" tools/engineering-factory/aspire-smoke.mjs
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.0420628Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.0420628Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.1038117Z (node:2502) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 end listeners added to [TestsStream]. MaxListeners is 10. Use emitter.setMaxListeners() to increase limit
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.1047053Z (Use `node --trace-warnings ...` to show where the warning was created)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:24.3320899Z ✔ collector returns a bounded complete public metadata snapshot (28.275072ms)
@@ -632,38 +632,38 @@ test-coverage	Full test suite and exact-source component coverage (98/95)	2026-1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2969651Z file:///home/runner/work/SoftwareFactory/SoftwareFactory/[eval1]:61
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2970367Z          throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2970848Z                ^
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2971184Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2971184Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2971441Z Error: EVALUATOR_RUNTIME_UNAVAILABLE
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2972061Z     at file:///home/runner/work/SoftwareFactory/SoftwareFactory/[eval1]:61:16
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2972744Z     at ModuleJob.run (node:internal/modules/esm/module_job:569:25)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2973376Z     at async node:internal/modules/esm/loader:226:26
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2974050Z     at async ModuleLoader.executeModuleJob (node:internal/modules/esm/loader:223:20)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2974775Z     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5)
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2975241Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2975241Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2975426Z Node.js v26.13.1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2976204Z file:///home/runner/work/SoftwareFactory/SoftwareFactory/[eval1]:61
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2976868Z          throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2977472Z                ^
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2977733Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2977733Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2977902Z Error: EVALUATOR_RUNTIME_UNAVAILABLE
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2978625Z     at file:///home/runner/work/SoftwareFactory/SoftwareFactory/[eval1]:61:16
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2979270Z     at ModuleJob.run (node:internal/modules/esm/module_job:569:25)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2979788Z     at async node:internal/modules/esm/loader:226:26
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2980396Z     at async ModuleLoader.executeModuleJob (node:internal/modules/esm/loader:223:20)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2981055Z     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5)
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2981414Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2981414Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2981533Z Node.js v26.13.1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2981987Z file:///home/runner/work/SoftwareFactory/SoftwareFactory/[eval1]:61
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2982396Z          throw new Error("EVALUATOR_RUNTIME_UNAVAILABLE");
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2982696Z                ^
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2982819Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2982819Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2982982Z Error: EVALUATOR_RUNTIME_UNAVAILABLE
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2983347Z     at file:///home/runner/work/SoftwareFactory/SoftwareFactory/[eval1]:61:16
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2983816Z     at ModuleJob.run (node:internal/modules/esm/module_job:569:25)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2984172Z     at async node:internal/modules/esm/loader:226:26
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2984561Z     at async ModuleLoader.executeModuleJob (node:internal/modules/esm/loader:223:20)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2985087Z     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5)
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2985396Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2985396Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2985507Z Node.js v26.13.1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2986476Z ✔ portable softwarefactory-onboard skill, custom agent, and prompt declare valid frontmatter and fail-closed contracts (415.183863ms)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:37.2987516Z ✔ prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4 milestones, priority:P* labels, claim locks, and user priority confirmation (18.529427ms)
@@ -1291,101 +1291,101 @@ test-coverage	Full test suite and exact-source component coverage (98/95)	2026-1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3969029Z ℹ -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3971201Z ℹ file                                   | line % | branch % | funcs % | uncovered lines
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3974060Z ℹ -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3976269Z ℹ tools                                  |        |          |         | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3976990Z ℹ  engineering-coordinator               |        |          |         | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3976269Z ℹ tools                                  |        |          |         |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3976990Z ℹ  engineering-coordinator               |        |          |         |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3977805Z ℹ   autonomous-onboarding-collector.mjs  |  99.33 |    95.82 |  100.00 | 540-541 549-550
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3978934Z ℹ   autonomous-onboarding.mjs            |  99.29 |    96.71 |   99.17 | 835-836 936-937 1154-1155 1187-1188 1214-1215 1485-1486
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3979801Z ℹ   chief-of-staff.mjs                   | 100.00 |    98.49 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3980518Z ℹ   coordinator.mjs                      | 100.00 |    97.92 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3981156Z ℹ   event-journal.mjs                    | 100.00 |    98.23 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3979801Z ℹ   chief-of-staff.mjs                   | 100.00 |    98.49 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3980518Z ℹ   coordinator.mjs                      | 100.00 |    97.92 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3981156Z ℹ   event-journal.mjs                    | 100.00 |    98.23 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3981939Z ℹ   milestone-forecast.mjs               |  99.87 |    97.53 |  100.00 | 430 1357-1358
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3982644Z ℹ   planner.mjs                          | 100.00 |   100.00 |   98.33 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3983294Z ℹ   project-config.mjs                   | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3984022Z ℹ   provider-adapters.mjs                | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3984705Z ℹ   retry.mjs                            | 100.00 |    98.39 |   80.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3985377Z ℹ   review-intent-store.mjs              | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3986404Z ℹ   review-provider.mjs                  | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3987085Z ℹ   sqlite-state-store.mjs               | 100.00 |    99.48 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3982644Z ℹ   planner.mjs                          | 100.00 |   100.00 |   98.33 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3983294Z ℹ   project-config.mjs                   | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3984022Z ℹ   provider-adapters.mjs                | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3984705Z ℹ   retry.mjs                            | 100.00 |    98.39 |   80.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3985377Z ℹ   review-intent-store.mjs              | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3986404Z ℹ   review-provider.mjs                  | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3987085Z ℹ   sqlite-state-store.mjs               | 100.00 |    99.48 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3988102Z ℹ   work-queue-cas.mjs                   |  99.38 |    97.98 |  100.00 | 163-164 570-571 573-574 685-686 778-779 825-826 857-858 1097-1098 1182-1183
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3989017Z ℹ  engineering-factory                   |        |          |         | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3989737Z ℹ   ai-credit-scorecard.mjs              | 100.00 |    98.93 |   92.86 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3989017Z ℹ  engineering-factory                   |        |          |         |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3989737Z ℹ   ai-credit-scorecard.mjs              | 100.00 |    98.93 |   92.86 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3990489Z ℹ   anti-rogue-audit.mjs                 |  99.87 |    98.66 |   98.88 | 326-327
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3991223Z ℹ   aspire-hosted-receipt.mjs            | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3992066Z ℹ   aspire-smoke.mjs                     | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3992767Z ℹ   aspire-telemetry-smoke.mjs           | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3993476Z ℹ   automode-enqueuer.mjs                | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3994159Z ℹ   billing-hardstop-smoke.mjs           | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3994874Z ℹ   budget.mjs                           | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3995517Z ℹ   capacity-scale.mjs                   | 100.00 |   100.00 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3991223Z ℹ   aspire-hosted-receipt.mjs            | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3992066Z ℹ   aspire-smoke.mjs                     | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3992767Z ℹ   aspire-telemetry-smoke.mjs           | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3993476Z ℹ   automode-enqueuer.mjs                | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3994159Z ℹ   billing-hardstop-smoke.mjs           | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3994874Z ℹ   budget.mjs                           | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3995517Z ℹ   capacity-scale.mjs                   | 100.00 |   100.00 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3996525Z ℹ   ci-stage-benchmark.mjs               |  99.87 |    99.81 |  100.00 | 760-761
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3997341Z ℹ   cloud-agent-admission.mjs            |  99.70 |    96.28 |  100.00 | 414 515-516
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3998287Z ℹ   consumer-onboarding.mjs              |  99.60 |    99.66 |  100.00 | 1093-1094 1113-1114 1123-1124 1127-1128 1173-1174 1287-1291
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3999150Z ℹ   contract-routing.mjs                 | 100.00 |    99.55 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3999813Z ℹ   core.mjs                             | 100.00 |    99.43 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4000450Z ℹ   coverage-evidence.mjs                | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4001136Z ℹ   curated-lessons.mjs                  | 100.00 |    99.39 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4001858Z ℹ   customer-one-usability-scorecard.mjs | 100.00 |    99.19 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4002603Z ℹ   dispatch-intent.mjs                  | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4003263Z ℹ   event-envelope.mjs                   | 100.00 |    98.10 |   98.08 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3999150Z ℹ   contract-routing.mjs                 | 100.00 |    99.55 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.3999813Z ℹ   core.mjs                             | 100.00 |    99.43 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4000450Z ℹ   coverage-evidence.mjs                | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4001136Z ℹ   curated-lessons.mjs                  | 100.00 |    99.39 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4001858Z ℹ   customer-one-usability-scorecard.mjs | 100.00 |    99.19 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4002603Z ℹ   dispatch-intent.mjs                  | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4003263Z ℹ   event-envelope.mjs                   | 100.00 |    98.10 |   98.08 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4006812Z ℹ   factory-board.mjs                    |  98.39 |    95.33 |   96.67 | 97-98 140-141 205-206 634-674 683-684 720-721 757-758 771-772 883-884 891-892 928-934 957-958 967-968 1163-1164 1242-1243 1252-1253 1295-1296 1299-1300 1323-1324 1409-1410 1412-1413 1618-1619 1660-1661 1695-1696 2898-2899 2906-2907 3934-3935 3997-3998 4026 4028-4029 4052-4053 4587-4588 4592 4643-4644 5219-5220 6746-6747 7105-7106 7394 7449-7450 7975-7979 8351-8353 8371-8372 8417-8418 9302-9303 9311-9313 9339 9342-9343 9555-9556 9720-9721 9760-9761 9827-9830 9882-9883 9922-9923 9928-9929 9950-9951 9977-9978 9988-9989 10008-10010 10022-10026 10078-10081 10105-10108 10378-10379 10578 10925-10926
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4009383Z ℹ   familyhub-pilot-readiness.mjs        |  99.69 |    99.65 |  100.00 | 612-613
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4010156Z ℹ   familytree-pilot-readiness.mjs       | 100.00 |   100.00 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4010156Z ℹ   familytree-pilot-readiness.mjs       | 100.00 |   100.00 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4011616Z ℹ   gh-aw-lock-verifier.mjs              |  93.83 |    95.72 |   93.10 | 794 1443-1444 1482-1483 1498-1499 1572-1582 1584 1590-1594 1596-1601 1605-1607 1611 1614-1626 1629 1632-1640 1642-1660 1662-1728 1780-1789 1807-1808 1823 1937-1949 2251-2267
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4012771Z ℹ   historical-baseline-report.mjs       | 100.00 |    98.43 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4013583Z ℹ   inspect-dashboard-metric-schema.mjs  | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4014300Z ℹ   integration-train.mjs                | 100.00 |    99.38 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4015017Z ℹ   issue-event.mjs                      | 100.00 |    98.29 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4015683Z ℹ   lease-transition.mjs                 | 100.00 |    98.55 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4016477Z ℹ   local-otel-sdk.mjs                   | 100.00 |    98.25 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4017209Z ℹ   local-shadow-host.mjs                | 100.00 |    96.30 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4017904Z ℹ   locked-build-cache.mjs               | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4018689Z ℹ   main-health-audit.mjs                | 100.00 |    99.84 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4012771Z ℹ   historical-baseline-report.mjs       | 100.00 |    98.43 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4013583Z ℹ   inspect-dashboard-metric-schema.mjs  | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4014300Z ℹ   integration-train.mjs                | 100.00 |    99.38 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4015017Z ℹ   issue-event.mjs                      | 100.00 |    98.29 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4015683Z ℹ   lease-transition.mjs                 | 100.00 |    98.55 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4016477Z ℹ   local-otel-sdk.mjs                   | 100.00 |    98.25 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4017209Z ℹ   local-shadow-host.mjs                | 100.00 |    96.30 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4017904Z ℹ   locked-build-cache.mjs               | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4018689Z ℹ   main-health-audit.mjs                | 100.00 |    99.84 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4019603Z ℹ   mcp-agent-connector.mjs              |  99.68 |    97.96 |   96.67 | 1824-1825 2185-2186 2489 2567-2568 2647-2648 2734-2735
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4020424Z ℹ   merge-queue-slo.mjs                  | 100.00 |    99.39 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4021159Z ℹ   no-python-guard.mjs                  | 100.00 |   100.00 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4020424Z ℹ   merge-queue-slo.mjs                  | 100.00 |    99.39 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4021159Z ℹ   no-python-guard.mjs                  | 100.00 |   100.00 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4022330Z ℹ   optimistic-improver.mjs              |  99.07 |    97.95 |   99.07 | 151-152 1059-1060 1082-1083 1095-1096 1098-1099 1103-1104 1561-1562 1577-1578 1580-1581 1583-1584 1813-1814 3122-3129
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4023358Z ℹ   outcome-measurement.mjs              | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4024063Z ℹ   pilot-readiness.mjs                  | 100.00 |    99.77 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4024769Z ℹ   platform-merge-gates.mjs             | 100.00 |    98.63 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4025482Z ℹ   portfolio-train-benchmark.mjs        | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4026337Z ℹ   pr-iterations.mjs                    | 100.00 |    96.55 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4027013Z ℹ   pr-lifecycle.mjs                     | 100.00 |    98.18 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4027669Z ℹ   protected-paths.mjs                  | 100.00 |    98.15 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4028397Z ℹ   protected-squash.mjs                 | 100.00 |    97.88 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4029079Z ℹ   pull-signals.mjs                     | 100.00 |    99.10 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4029755Z ℹ   queue-inspection.mjs                 | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4030457Z ℹ   queue-reread.mjs                     | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4031068Z ℹ   review-batch.mjs                     | 100.00 |   100.00 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4023358Z ℹ   outcome-measurement.mjs              | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4024063Z ℹ   pilot-readiness.mjs                  | 100.00 |    99.77 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4024769Z ℹ   platform-merge-gates.mjs             | 100.00 |    98.63 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4025482Z ℹ   portfolio-train-benchmark.mjs        | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4026337Z ℹ   pr-iterations.mjs                    | 100.00 |    96.55 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4027013Z ℹ   pr-lifecycle.mjs                     | 100.00 |    98.18 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4027669Z ℹ   protected-paths.mjs                  | 100.00 |    98.15 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4028397Z ℹ   protected-squash.mjs                 | 100.00 |    97.88 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4029079Z ℹ   pull-signals.mjs                     | 100.00 |    99.10 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4029755Z ℹ   queue-inspection.mjs                 | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4030457Z ℹ   queue-reread.mjs                     | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4031068Z ℹ   review-batch.mjs                     | 100.00 |   100.00 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4031798Z ℹ   review-history.mjs                   |  99.51 |    96.07 |  100.00 | 110-111
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4032493Z ℹ   run.mjs                              | 100.00 |    98.92 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4032493Z ℹ   run.mjs                              | 100.00 |    98.92 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4033710Z ℹ   shadow-dispatch-ledger.mjs           |  98.80 |    97.42 |   97.25 | 839-840 900-901 908-909 918-919 1067-1068 1122-1123 1799-1801 1968-1969 1987-1988 1998-1999 2013-2014 2030 2168-2170 2201-2203
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4034760Z ℹ   shadow-runtime.mjs                   | 100.00 |    99.72 |   97.87 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4035448Z ℹ   spellbook-pilot-readiness.mjs        | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4036509Z ℹ   stage-aggregate.mjs                  | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4037191Z ℹ   stage-latency.mjs                    | 100.00 |    99.01 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4037857Z ℹ   telemetry.mjs                        | 100.00 |    99.78 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4038512Z ℹ   validation-diagnosis.mjs             | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4039271Z ℹ   verify-dashboard-api.mjs             | 100.00 |    99.12 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4039948Z ℹ   verify-dashboard-export.mjs          | 100.00 |   100.00 |  100.00 | 
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4040640Z ℹ   verify-dashboard-metric-receipt.mjs  | 100.00 |   100.00 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4034760Z ℹ   shadow-runtime.mjs                   | 100.00 |    99.72 |   97.87 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4035448Z ℹ   spellbook-pilot-readiness.mjs        | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4036509Z ℹ   stage-aggregate.mjs                  | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4037191Z ℹ   stage-latency.mjs                    | 100.00 |    99.01 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4037857Z ℹ   telemetry.mjs                        | 100.00 |    99.78 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4038512Z ℹ   validation-diagnosis.mjs             | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4039271Z ℹ   verify-dashboard-api.mjs             | 100.00 |    99.12 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4039948Z ℹ   verify-dashboard-export.mjs          | 100.00 |   100.00 |  100.00 |
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4040640Z ℹ   verify-dashboard-metric-receipt.mjs  | 100.00 |   100.00 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4041432Z ℹ   worker-ladder-handoff.mjs            |  99.59 |    99.70 |  100.00 | 1360-1365
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4042237Z ℹ   workstation-preflight.mjs            | 100.00 |    99.01 |  100.00 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4042237Z ℹ   workstation-preflight.mjs            | 100.00 |    99.01 |  100.00 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4045236Z ℹ -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4047406Z ℹ all files                              |  99.29 |    98.21 |   98.78 | 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4047406Z ℹ all files                              |  99.29 |    98.21 |   98.78 |
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4050346Z ℹ -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.4052229Z ℹ end of coverage report
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5229218Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5229218Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5230122Z ✖ failing tests:
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5230400Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5230400Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5230706Z test at tests/engineering-coordinator/autonomous-onboarding.test.mjs:2391:1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5231385Z ✖ tracked gh-aw onboarding workflow is pinned, staged, read-only, and default-off (164.997311ms)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5231938Z   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5232322Z   + actual - expected
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5232556Z   
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5232556Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5232874Z   + "${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}"
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5233241Z   - "${{ '1' }}"
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5233484Z          ^
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5233709Z   
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5233709Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5234483Z       at assertExecutableOnboardingLock (file:///home/runner/work/SoftwareFactory/SoftwareFactory/tests/engineering-coordinator/autonomous-onboarding.test.mjs:2310:10)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5235377Z       at TestContext.<anonymous> (file:///home/runner/work/SoftwareFactory/SoftwareFactory/tests/engineering-coordinator/autonomous-onboarding.test.mjs:2490:3)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5236200Z       at Test.runInAsyncScope (node:async_hooks:226:14)
@@ -1398,7 +1398,7 @@ test-coverage	Full test suite and exact-source component coverage (98/95)	2026-1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5239283Z node:events:505
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5239545Z     throw er; // Unhandled 'error' event
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5239843Z     ^
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5239966Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5239966Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5240155Z Error: COVERAGE_EVIDENCE_COMPONENT_BELOW_TARGET
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5240701Z     at reporter (file:///home/runner/work/SoftwareFactory/SoftwareFactory/tests/engineering-factory/coverage-reporter.mjs:24:28)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5241319Z     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
@@ -1407,7 +1407,7 @@ test-coverage	Full test suite and exact-source component coverage (98/95)	2026-1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5242543Z     at emitErrorNT (node:internal/streams/destroy:170:8)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5242910Z     at emitErrorCloseNT (node:internal/streams/destroy:129:3)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5243413Z     at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5243654Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5243654Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5243770Z Node.js v26.13.1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5244032Z     code: 'ERR_ASSERTION',
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5244373Z     actual: "${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}",
@@ -1415,7 +1415,7 @@ test-coverage	Full test suite and exact-source component coverage (98/95)	2026-1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5244965Z     operator: 'strictEqual',
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5245266Z     diff: 'simple'
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5245486Z   }
-test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5245614Z 
+test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5245614Z
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5245839Z test at tests/engineering-coordinator/autonomous-onboarding.test.mjs:2501:1
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5246637Z ✖ tracked onboarding lock assertions reject executable tampering (821.111545ms)
 test-coverage	Full test suite and exact-source component coverage (98/95)	2026-12-20T01:24:57.5247100Z   AssertionError [ERR_ASSERTION]: artifact retention fixture mutation failed
