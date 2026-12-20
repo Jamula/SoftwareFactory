@@ -132,7 +132,9 @@ closed; a `requeued` record must have an expiry no later than the snapshot and
 attempts below its maximum. Recovery receipts and archived work IDs must stay
 in the same repository; generation fences must be valid. Matching recovery
 receipts must agree with the entry status and clamp expiry to their reclaim
-time. Terminal archived work also blocks entry. The snapshot is
+time. Generation identities are unique across work, and retry attempts above
+one require complete distinct prior-run history. Terminal archived work also
+blocks entry. The snapshot is
 caller-supplied read-only metadata, not an independent GitHub attestation.
 The budget must provide valid numeric limits and a fresh observation; two
 sequential runs require funding for both, but only one available execution slot.

@@ -525,9 +525,20 @@ function hostedWriterMatches(control, approval) {
     control.writerCapabilities.every(cap => approval.writerCapabilities.includes(cap));
 }
 
+function hostedQueueWorkId(workId, repositoryId) {
+  const parts = workId.split(':');
+  if (!/^[1-9][0-9]*$/.test(parts[0]) || !positive(Number(parts[0])) ||
+      (repositoryId !== undefined && parts[0] !== String(repositoryId)) || !positive(Number(parts[2])) ||
+      !/^[1-9][0-9]*$/.test(parts[2])) return null;
+  if (parts[1] === 'issue' && parts.length === 3) return 'issue';
+  if (parts[1] === 'pr' && parts.length === 4 && sha(parts[3], 40)) return 'pull_request';
+  return null;
+}
+
 function hostedQueueReceipt(receipt) {
   return shape(receipt, hostedQueueReceiptKeys) && token(receipt.workId, 160) &&
     positive(receipt.repositoryId) && ['issue', 'pull_request'].includes(receipt.targetType) &&
+    hostedQueueWorkId(receipt.workId) === receipt.targetType &&
     hostedQueueRunStates.has(receipt.runState) &&
     (receipt.runState === 'run_terminal'
       ? hostedQueueConclusions.has(receipt.conclusion) : receipt.conclusion === null) &&
@@ -565,6 +576,10 @@ function hostedQueueState(input, control, queue) {
       state.entries.length > 0 || state.recoveryReceipts.length > 0 || (state.archivedTerminal?.length ?? 0) > 0))
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   const seen = new Set();
+  const generations = new Map();
+  const receiptGenerations = new Set();
+  const receiptRuns = new Set();
+  const receiptsByWork = new Map();
   let blocked = null;
   for (const entry of state.entries) {
     if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration)
@@ -574,9 +589,10 @@ function hostedQueueState(input, control, queue) {
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
       return 'HOSTED_REPOSITORY_MISMATCH';
-    if (seen.has(entry.workId) || entry.leaseExpiresAtMs < entry.claimedAtMs)
+    if (seen.has(entry.workId) || generations.has(entry.generation) || entry.leaseExpiresAtMs < entry.claimedAtMs)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     seen.add(entry.workId);
+    generations.set(entry.generation, entry.workId);
     if (entry.claimedAtMs > input.nowMs || entry.claimedAtMs > queue.observedAtMs)
       return 'HOSTED_QUEUE_CLOCK_SKEW';
     if (entry.status === 'requeued' &&
@@ -603,15 +619,31 @@ function hostedQueueState(input, control, queue) {
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (receipt.repositoryId !== input.repositoryId || !receipt.workId.startsWith(`${input.repositoryId}:`))
       return 'HOSTED_REPOSITORY_MISMATCH';
+    const runKey = `${receipt.workId}:${receipt.previousRunId}:${receipt.previousRunAttempt}`;
+    if (receiptGenerations.has(receipt.reclaimedGeneration) || receiptRuns.has(runKey) ||
+        (generations.has(receipt.reclaimedGeneration) && generations.get(receipt.reclaimedGeneration) !== receipt.workId))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    receiptGenerations.add(receipt.reclaimedGeneration);
+    receiptRuns.add(runKey);
+    if (!receiptsByWork.has(receipt.workId)) receiptsByWork.set(receipt.workId, []);
+    receiptsByWork.get(receipt.workId).push(receipt);
     if (receipt.reclaimedAtMs > input.nowMs || receipt.reclaimedAtMs > queue.observedAtMs)
       return 'HOSTED_QUEUE_CLOCK_SKEW';
     if (terminalClaimStatuses.has(receipt.outcome)) blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
+  }
+  for (const receipts of receiptsByWork.values()) {
+    receipts.sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
+    for (let index = 1; index < receipts.length; index++) {
+      if (receipts[index].previousGeneration <= receipts[index - 1].reclaimedGeneration)
+        return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    }
   }
   for (const archived of state.archivedTerminal ?? []) {
     if (!shape(archived, ['workId', 'status']) || !token(archived.workId, 160) ||
         !terminalClaimStatuses.has(archived.status) || seen.has(archived.workId))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (!archived.workId.startsWith(`${input.repositoryId}:`)) return 'HOSTED_REPOSITORY_MISMATCH';
+    if (!hostedQueueWorkId(archived.workId, input.repositoryId)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     seen.add(archived.workId);
     blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
   }

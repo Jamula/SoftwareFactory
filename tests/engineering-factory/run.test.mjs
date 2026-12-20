@@ -313,10 +313,10 @@ test('runner prepares hosted-persistence evidence receipts without activating li
   return {workId:`1471342715:issue:${issueNumber}`,targetType:'issue',repository:'Jamula/SoftwareFactory',
    repositoryId:1471342715,issueNumber,pullNumber:null,headSha:null,lane:'coordinator',
    ownedPaths:Array.from({length:8},(_,path)=>`src/${path}-${'a'.repeat(145)}.mjs`),status:'requeued',
-   generation:1,attempts:1,maxAttempts:3,workerId:'worker-1',runId:51,runAttempt:1,
+   generation:index+1,attempts:1,maxAttempts:3,workerId:'worker-1',runId:51,runAttempt:1,
    claimedAtMs:1800,leaseTtlMs:100,leaseExpiresAtMs:1900,maxExecutionMs:1000,executionDeadlineMs:2800};
  });
- const large={...input,queueState:{...input.queueState,state:{...input.queueState.state,entries,nextGeneration:2}}};
+ const large={...input,queueState:{...input.queueState,state:{...input.queueState.state,entries,nextGeneration:251}}};
  assert.ok(Buffer.byteLength(JSON.stringify(large),'utf8')>MAX_INPUT_UTF8_BYTES);
  const largeOut=[];
  assert.equal(await run(['--verify-hosted-persistence'],{input:large,env:{},clock:()=>2001,

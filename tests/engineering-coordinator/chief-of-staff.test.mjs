@@ -618,7 +618,9 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
     const {entries, ...other} = queue;
     return evaluateChiefOfStaffHostedPersistenceGate({
       ...base, queueState: {...base.queueState, ...other,
-        ...(entries === undefined ? {} : {state: {...base.queueState.state, entries, nextGeneration: 2}})},
+        ...(entries === undefined ? {} : {state: {...base.queueState.state, entries,
+          nextGeneration: entries.every(item => Number.isSafeInteger(item?.generation))
+            ? Math.max(2, ...entries.map(item => item.generation + 1)) : 2}})},
       controlPlane: {...base.controlPlane, ...control}
     });
   };
@@ -632,13 +634,13 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
   assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 3})]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: Array.from({length: 129}, (_, index) => queueEntry({
-    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued'
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued', generation: index + 1
   }))}).ready, true);
   assert.equal(check({entries: Array.from({length: 250}, (_, index) => queueEntry({
-    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued'
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued', generation: index + 1
   }))}).ready, true);
   assert.equal(check({entries: Array.from({length: 251}, (_, index) => queueEntry({
-    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued'
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued', generation: index + 1
   }))}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({status: 'unknown'})]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100}), {}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -752,6 +754,28 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
     nextGeneration: 3, recoveryReceipts: [receipt, receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    receipt, {...receipt, previousRunId: 52, previousGeneration: 1, reclaimedGeneration: 3}
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    receipt, {...receipt, previousRunId: 52, previousGeneration: 3, reclaimedGeneration: 4}
+  ]}).ready, true);
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    receipt, {...receipt, workId: '7:issue:215'}
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [
+    receipt, {...receipt, workId: '7:issue:215', previousRunId: 52, reclaimedGeneration: 3}
+  ]}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, targetType: 'pull_request'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, workId: '7:unknown:214'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, targetType: 'pull_request',
+    workId: `7:pr:214:${head}`}]}).ready, true);
+  assert.equal(check({entries: [queueEntry({workId: '7:issue:214'}), queueEntry({workId: '7:issue:215', issueNumber: 215})],
+    nextGeneration: 3}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2})],
+    nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
 test('hosted gate requires independent human repository approver and preserves explicit budget and slot failures', () => {
