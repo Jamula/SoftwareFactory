@@ -631,7 +631,7 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
   for (const receipt of ordered) {
     const last = batches.at(-1);
     if (last && last.at(-1).reclaimedAtMs === receipt.reclaimedAtMs &&
-        last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) last.push(receipt);
+        last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) return null;
     else batches.push([receipt]);
   }
   if (ordered.length === 250) {

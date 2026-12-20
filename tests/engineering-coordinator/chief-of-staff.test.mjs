@@ -971,7 +971,8 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
       leaseExpiresAtMs: 1800, executionDeadlineMs: 2700})];
   const batchedReceipts = [receipt(0, 1, 3), receipt(1, 2, 4)];
   assert.equal(check(2, batchedEntries, batchedReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check(3, batchedEntries, batchedReceipts).ready, true);
+  assert.equal(check(3, batchedEntries, batchedReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
   assert.equal(check(3, batchedEntries, [batchedReceipts[0], {...batchedReceipts[1], reclaimedAtMs: 1899}]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(3, [batchedEntries[0], {...batchedEntries[1], generation: 5}],
@@ -1031,17 +1032,17 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(2, bot)})],
   [receipt(1, badGeneration, 3)]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(coerced, 0);
-  const renewedQueue = {...base.queueState.state, sequence: 4, nextGeneration: 5,
+  const renewedQueue = {...base.queueState.state, sequence: 5, nextGeneration: 5,
     entries: [work(0, {status: 'requeued', generation: 3}), work(1, {status: 'requeued', generation: 4})],
-    recoveryReceipts: [receipt(0, 1, 3), receipt(1, 2, 4)]};
+    recoveryReceipts: [receipt(0, 1, 3), receipt(1, 2, 4, {reclaimedAtMs: 1901})]};
   const renewalQueue = sequence => evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
-    state: renewedQueue, renewalEvidence: [{workId: '7:issue:215', generation: 2, sequence, renewedAtMs: 1850}]}});
+    observedAtMs: 1901, state: renewedQueue, renewalEvidence: [{workId: '7:issue:215', generation: 2, sequence, renewedAtMs: 1850}]}});
   assert.equal(renewalQueue(2).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(renewalQueue(3).ready, true);
   const orderedRenewal = {...renewedQueue, entries: [
     work(0, {status: 'requeued', generation: 3, claimedAtMs: 1700, leaseExpiresAtMs: 1900, executionDeadlineMs: 2700}),
     work(1, {status: 'requeued', generation: 4, claimedAtMs: 1850, leaseExpiresAtMs: 1950, executionDeadlineMs: 2850})
-  ], recoveryReceipts: renewedQueue.recoveryReceipts.map(value => ({...value, reclaimedAtMs: 1950}))};
+  ], recoveryReceipts: renewedQueue.recoveryReceipts.map((value, index) => ({...value, reclaimedAtMs: index ? 1950 : 1949}))};
   const orderedResult = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
     observedAtMs: 1950, state: orderedRenewal,
     renewalEvidence: [{workId: '7:issue:214', generation: 1, sequence: 2, renewedAtMs: 1800}]}});
@@ -1203,7 +1204,8 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   const recoveredEntries = largeEntries.map((entry, index) => ({...entry, generation: index + 251,
     claimedAtMs: 1700, leaseExpiresAtMs: 1800, executionDeadlineMs: 2700}));
   assert.equal(check(250, recoveredEntries, largeReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check(251, recoveredEntries, largeReceipts).ready, true);
+  assert.equal(check(251, recoveredEntries, largeReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
   assert.equal(check(251, recoveredEntries, largeReceipts.slice(0, 249)).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const partial = check(252, recoveredEntries, largeReceipts.slice(0, 249));
   assert.equal(partial.reason, 'INVALID_HOSTED_QUEUE_EVIDENCE', JSON.stringify(partial));
