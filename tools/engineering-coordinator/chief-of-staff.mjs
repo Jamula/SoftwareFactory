@@ -559,6 +559,48 @@ function hostedQueueReceipt(receipt) {
     (receipt.outcome !== 'exhausted' || receipt.attempts >= receipt.maxAttempts) && time(receipt.reclaimedAtMs);
 }
 
+function hostedQueueSequenceMinimum(entries, receipts, archived) {
+  let claims = 0;
+  let unreceipted = 0;
+  const knownWork = new Set();
+  const receiptWork = new Map();
+  for (const receipt of receipts) {
+    receiptWork.set(receipt.workId, Math.max(receiptWork.get(receipt.workId) ?? 0, receipt.attempts));
+  }
+  for (const entry of entries) {
+    claims += entry.attempts;
+    knownWork.add(entry.workId);
+    if (entry.status !== 'leased' && !receipts.some(receipt => receipt.workId === entry.workId &&
+        receipt.reclaimedGeneration === entry.generation && receipt.outcome === entry.status)) unreceipted++;
+  }
+  for (const item of archived) {
+    claims++;
+    knownWork.add(item.workId);
+    if (!receipts.some(receipt => receipt.workId === item.workId && receipt.outcome === item.status))
+      unreceipted++;
+  }
+  for (const [workId, attempts] of receiptWork) {
+    if (!knownWork.has(workId)) claims += attempts;
+  }
+  const ordered = [...receipts].sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
+  const batches = [];
+  for (const receipt of ordered) {
+    const last = batches.at(-1);
+    if (last && last.at(-1).reclaimedAtMs === receipt.reclaimedAtMs &&
+        last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) last.push(receipt);
+    else batches.push([receipt]);
+  }
+  // Claim-time expiry fences other work before allocating the new claim generation in the same CAS.
+  const claimBatches = new Set();
+  for (const entry of entries) {
+    const batch = batches.find(items => items.at(-1).reclaimedGeneration + 1 === entry.generation &&
+      items.at(-1).reclaimedAtMs === entry.claimedAtMs &&
+      items.every(receipt => receipt.workId !== entry.workId && receipt.runState === 'lease_expired'));
+    if (batch) claimBatches.add(batch);
+  }
+  return claims + unreceipted + batches.length - claimBatches.size;
+}
+
 function hostedQueueState(input, control, queue) {
   if (!shape(queue, hostedQueueKeys) || queue.evidenceSource !== 'github-work-queue-state' ||
       !positive(queue.repositoryId) || !repoName(queue.repository) || queue.ref !== control.ref ||
@@ -578,10 +620,6 @@ function hostedQueueState(input, control, queue) {
       !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
       (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)) ||
       state.sequence < state.recoveryReceipts.length ||
-      state.sequence < state.entries.length + (state.archivedTerminal?.length ?? 0) +
-        (state.entries.length + (state.archivedTerminal?.length ?? 0) > 0 &&
-          !state.entries.some(entry => entry !== null && typeof entry === 'object' && !types.isProxy(entry) &&
-            Object.getOwnPropertyDescriptor(entry, 'status')?.value === 'leased') ? 1 : 0) ||
       (state.sequence === 0 && state.nextGeneration !== 1))
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   if (!control.refPresent && (state.sequence !== 0 || state.nextGeneration !== 1 ||
@@ -693,6 +731,8 @@ function hostedQueueState(input, control, queue) {
     seen.add(archived.workId);
     queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
+  if (state.sequence < hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? []))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   return queueBlockers.size === 0 ? null : (queueBlockers.size === 1 ? [...queueBlockers][0] : [...queueBlockers]);
 }
 

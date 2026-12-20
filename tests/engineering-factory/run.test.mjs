@@ -322,19 +322,23 @@ test('runner prepares hosted-persistence evidence receipts without activating li
    generation:index+1,attempts:1,maxAttempts:3,workerId:'worker-1',runId:51,runAttempt:1,
    claimedAtMs:1800,leaseTtlMs:100,leaseExpiresAtMs:1900,maxExecutionMs:1000,executionDeadlineMs:2800};
  });
- const large={...input,queueState:{...input.queueState,state:{...input.queueState.state,entries,sequence:251,nextGeneration:251}}};
+ const large={...input,queueState:{...input.queueState,state:{...input.queueState.state,entries,sequence:500,nextGeneration:251}}};
  assert.ok(Buffer.byteLength(JSON.stringify(large),'utf8')>MAX_INPUT_UTF8_BYTES);
  const largeOut=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input:{...large,queueState:{...large.queueState,
+  state:{...large.queueState.state,sequence:251}}},env:{},clock:()=>2001,
+  write:v=>largeOut.push(JSON.parse(v))}),0);
+ assert.equal(largeOut[0].reason,'INVALID_HOSTED_QUEUE_EVIDENCE');
  assert.equal(await run(['--verify-hosted-persistence'],{input:large,env:{},clock:()=>2001,
   write:v=>largeOut.push(JSON.parse(v))}),0);
- assert.equal(largeOut[0].ready,true);
+ assert.equal(largeOut[1].ready,true);
  assert.equal(await run(['--verify-hosted-persistence'],{input:JSON.stringify(large),env:{},clock:()=>2001,
   write:v=>largeOut.push(JSON.parse(v))}),0);
- assert.equal(largeOut[1].ready,true);
+ assert.equal(largeOut[2].ready,true);
  const oversized=' '.repeat(MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES+1);
  assert.equal(await run(['--verify-hosted-persistence'],{input:oversized,env:{},clock:()=>2001,
   write:v=>largeOut.push(JSON.parse(v))}),1);
- assert.equal(largeOut[2].reason,'RESPONSE_LIMIT');
+ assert.equal(largeOut[3].reason,'RESPONSE_LIMIT');
  const stdinOut=[];
  assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
   stdin:Readable.from([JSON.stringify(large)]),env:{},clock:()=>2001,

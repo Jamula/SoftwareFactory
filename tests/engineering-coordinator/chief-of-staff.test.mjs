@@ -619,7 +619,8 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
     return evaluateChiefOfStaffHostedPersistenceGate({
       ...base, queueState: {...base.queueState, ...other,
         ...(entries === undefined ? {} : {state: {...base.queueState.state, entries,
-          sequence: entries.length + entries.filter(item => item?.status && item.status !== 'leased').length,
+          sequence: entries.reduce((total, item) => total + (Number.isSafeInteger(item?.attempts) ? item.attempts : 1) +
+            (item?.status && item.status !== 'leased' ? 1 : 0), 0),
           nextGeneration: entries.every(item => Number.isSafeInteger(item?.generation))
             ? Math.max(2, ...entries.map(item => item.generation + 1)) : 2}})},
       controlPlane: {...base.controlPlane, ...control}
@@ -702,12 +703,13 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
       receipts[0]?.outcome === 'requeued' && receipts[0].workId === '7:issue:214'
       ? [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})] : undefined;
     const entries = changes.entries ?? entry ?? [];
-    const minimum = entries.length + entries.filter(item => item?.status && item.status !== 'leased').length +
+    const minimum = entries.reduce((total, item) => total + (Number.isSafeInteger(item?.attempts) ? item.attempts : 1) +
+      (item?.status && item.status !== 'leased' ? 1 : 0), 0) +
       (changes.archivedTerminal?.length ?? 0) * 2;
     return evaluateChiefOfStaffHostedPersistenceGate({
       ...base, queueState: {...base.queueState, state: {...state,
         ...(entry ? {entries: entry} : {}),
-        sequence: Math.max(state.sequence, Array.isArray(receipts) ? receipts.length : 0,
+        sequence: Math.max(state.sequence, Array.isArray(receipts) ? 10 : 0,
           minimum), ...changes}}
     });
   };
@@ -738,11 +740,11 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({sequence: 3, nextGeneration: 3, entries: [
     queueEntry({status: 'requeued', generation: 1}),
     queueEntry({status: 'requeued', generation: 2, workId: '7:issue:215', issueNumber: 215})
-  ]}).ready, true);
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 2, nextGeneration: 3, entries: [
     queueEntry({status: 'requeued', generation: 1}),
     queueEntry({status: 'leased', generation: 2, workId: '7:issue:215', issueNumber: 215, leaseExpiresAtMs: 2100})
-  ]}).blockers.includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 0, nextGeneration: 2}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 1, nextGeneration: 1}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 1, nextGeneration: 3, entries: [
@@ -887,6 +889,73 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     nextGeneration: 3}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
   assert.equal(check({entries: [queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2})],
     nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+});
+
+test('hosted queue sequence covers validated claims and only receipt-backed atomic recoveries', () => {
+  const base = hostedPersistenceGateFixture();
+  const work = (index, overrides = {}) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, ...overrides
+  });
+  const receipt = (index, previousGeneration, reclaimedGeneration, changes = {}) => ({
+    workId: `7:issue:${214 + index}`, repositoryId: 7, targetType: 'issue', runState: 'lease_expired',
+    conclusion: null, previousRunId: 51, previousRunAttempt: 1, previousGeneration, reclaimedGeneration,
+    attempts: 1, maxAttempts: 3, outcome: 'requeued', reclaimedAtMs: 1900, ...changes
+  });
+  const check = (sequence, entries, recoveryReceipts = [], archivedTerminal = []) =>
+    evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+      ...base.queueState.state, sequence, nextGeneration: Math.max(1, ...entries.map(entry => entry.generation + 1),
+        ...recoveryReceipts.map(item => item.reclaimedGeneration + 1)), entries, recoveryReceipts,
+      ...(archivedTerminal.length ? {archivedTerminal} : {})
+    }}});
+  const retry = work(0, {status: 'requeued', attempts: 2, generation: 2, priorRuns: [{runId: 50, runAttempt: 1}]});
+  assert.equal(check(2, [retry]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [retry]).ready, true);
+  assert.equal(check(3, [work(0, {status: 'requeued'}), work(1, {status: 'requeued', generation: 2})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [work(0, {status: 'requeued'}), work(1, {status: 'requeued', generation: 2})]).ready, true);
+  const current = work(0, {status: 'requeued', generation: 2, leaseExpiresAtMs: 1800});
+  const leased = work(1, {status: 'leased', generation: 3, claimedAtMs: 1900,
+    leaseExpiresAtMs: 2100, executionDeadlineMs: 2900});
+  assert.equal(check(2, [current, leased]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(1, [current, leased], [receipt(0, 1, 2)]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.deepEqual(check(2, [current, leased], [receipt(0, 1, 2)]).blockers, ['ACTIVE_WORK_QUEUE_ENTRY']);
+  assert.equal(check(2, [current, leased], [receipt(0, 1, 2, {reclaimedAtMs: 1899})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(2, [current, leased], [receipt(0, 1, 2, {runState: 'run_terminal', conclusion: 'failure'})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const batchedEntries = [work(0, {status: 'requeued', generation: 3, leaseExpiresAtMs: 1800}),
+    work(1, {status: 'requeued', generation: 4, leaseExpiresAtMs: 1800})];
+  const batchedReceipts = [receipt(0, 1, 3), receipt(1, 2, 4)];
+  assert.equal(check(2, batchedEntries, batchedReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, batchedEntries, batchedReceipts).ready, true);
+  assert.equal(check(3, batchedEntries, [batchedReceipts[0], {...batchedReceipts[1], reclaimedAtMs: 1899}]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [batchedEntries[0], {...batchedEntries[1], generation: 5}],
+    [batchedReceipts[0], {...batchedReceipts[1], reclaimedGeneration: 5}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const history = work(0, {status: 'requeued', generation: 3, attempts: 2, claimedAtMs: 1900,
+    executionDeadlineMs: 2900, priorRuns: [{runId: 50, runAttempt: 1}]});
+  const prior = receipt(0, 1, 2, {previousRunId: 50});
+  assert.equal(check(3, [history], [prior]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [history], [prior]).ready, true);
+  const terminal = {workId: '7:issue:214', status: 'completed'};
+  assert.equal(check(2, [leased], [], [terminal]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.deepEqual(check(3, [leased], [], [terminal]).blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'TERMINAL_WORK_QUEUE_ENTRY']);
+  const terminalReceipt = receipt(0, 1, 2, {runState: 'run_terminal', conclusion: 'success', outcome: 'completed'});
+  assert.equal(check(1, [], [terminalReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.deepEqual(check(2, [], [terminalReceipt]).blockers, ['TERMINAL_WORK_QUEUE_ENTRY']);
+  assert.deepEqual(check(2, [], [terminalReceipt], [terminal]).blockers, ['TERMINAL_WORK_QUEUE_ENTRY']);
+  assert.equal(check(2, [leased], [terminalReceipt], [terminal]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const largeEntries = Array.from({length: 250}, (_, index) =>
+    work(index, {status: 'requeued', generation: index + 1}));
+  assert.equal(check(251, largeEntries).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(499, largeEntries).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(500, largeEntries).ready, true);
+  const largeReceipts = Array.from({length: 250}, (_, index) => receipt(index, index + 1, index + 251));
+  const recoveredEntries = largeEntries.map((entry, index) => ({...entry, generation: index + 251, leaseExpiresAtMs: 1800}));
+  assert.equal(check(250, recoveredEntries, largeReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(251, recoveredEntries, largeReceipts).ready, true);
+  assert.equal(check(251, recoveredEntries, largeReceipts.slice(0, 249)).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(252, recoveredEntries, largeReceipts.slice(0, 249)).ready, true);
 });
 
 test('hosted gate requires independent human repository approver and preserves explicit budget and slot failures', () => {

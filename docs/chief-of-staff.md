@@ -133,8 +133,12 @@ attempts below its maximum. Recovery receipts and archived work IDs must stay
 in the same repository; generation fences must be valid. Matching recovery
 receipts must agree with the entry status and clamp expiry to their reclaim
 time. Generation identities are unique across work, and retry attempts above
-one require complete distinct prior-run history. Terminal archived work also
-blocks entry. The snapshot is
+one require complete distinct prior-run history. Queue sequence must cover all
+validated claims and non-leased transitions; receipt-free entries require
+separate transitions, while same-time consecutive receipt generations can
+prove one batched recovery, including claim-time expiry fencing. Receipt
+retention cannot establish batching for missing receipts. Terminal archived
+work also blocks entry. The snapshot is
 caller-supplied read-only metadata, not an independent GitHub attestation.
 The budget must provide valid numeric limits and a fresh observation; two
 sequential runs require funding for both, but only one available execution slot.
