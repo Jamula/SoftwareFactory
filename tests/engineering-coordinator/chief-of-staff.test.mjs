@@ -735,6 +735,14 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 1, nextGeneration: 2, entries: [queueEntry({status: 'requeued'})]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 3, nextGeneration: 3, entries: [
+    queueEntry({status: 'requeued', generation: 1}),
+    queueEntry({status: 'requeued', generation: 2, workId: '7:issue:215', issueNumber: 215})
+  ]}).ready, true);
+  assert.equal(check({sequence: 2, nextGeneration: 3, entries: [
+    queueEntry({status: 'requeued', generation: 1}),
+    queueEntry({status: 'leased', generation: 2, workId: '7:issue:215', issueNumber: 215, leaseExpiresAtMs: 2100})
+  ]}).blockers.includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({sequence: 0, nextGeneration: 2}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 1, nextGeneration: 1}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 1, nextGeneration: 3, entries: [
