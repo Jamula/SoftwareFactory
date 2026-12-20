@@ -387,6 +387,11 @@ test('runner prepares hosted-persistence evidence receipts without activating li
  const inherited=Object.create({get input(){inheritedCalls++;throw Error('getter');}});
  assert.equal(await run(['--verify-hosted-persistence'],inherited),1);
  assert.equal(inheritedCalls,0);
+ let clockGetterCalls=0;
+ const badClock={env:{},write:()=>{}};
+ Object.defineProperty(badClock,'clock',{get(){clockGetterCalls++;throw Error('clock getter');}});
+ assert.equal(await run(['--verify-hosted-persistence'],badClock),1);
+ assert.equal(clockGetterCalls,0);
 });
 
 test('runner sanitizes command failures through its fixed error channel',async()=>{

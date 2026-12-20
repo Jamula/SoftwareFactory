@@ -605,14 +605,17 @@ function hostedQueueState(input, control, queue) {
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
       return 'HOSTED_REPOSITORY_MISMATCH';
-    if (seen.has(entry.workId) || generations.has(entry.generation) || entry.leaseExpiresAtMs < entry.claimedAtMs)
+    if (seen.has(entry.workId) || entry.leaseExpiresAtMs < entry.claimedAtMs)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (generations.has(entry.generation)) return 'HOSTED_QUEUE_GENERATION_CONFLICT';
     seen.add(entry.workId);
     generations.set(entry.generation, entry.workId);
     if (entry.claimedAtMs > input.nowMs || entry.claimedAtMs > queue.observedAtMs)
       return 'HOSTED_QUEUE_CLOCK_SKEW';
     if (entry.status === 'requeued' &&
         (entry.leaseExpiresAtMs > queue.observedAtMs || entry.attempts >= entry.maxAttempts))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.status === 'exhausted' && entry.attempts !== entry.maxAttempts)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     const ownReceipts = state.recoveryReceipts.filter(receipt =>
       shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
@@ -655,7 +658,7 @@ function hostedQueueState(input, control, queue) {
         previousGenerations.has(receipt.previousGeneration) ||
         (generations.has(receipt.reclaimedGeneration) && generations.get(receipt.reclaimedGeneration) !== receipt.workId) ||
         (generations.has(receipt.previousGeneration) && generations.get(receipt.previousGeneration) !== receipt.workId))
-      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+      return receiptRuns.has(runKey) ? 'INVALID_HOSTED_QUEUE_EVIDENCE' : 'HOSTED_QUEUE_GENERATION_CONFLICT';
     receiptGenerations.add(receipt.reclaimedGeneration);
     previousGenerations.add(receipt.previousGeneration);
     receiptRuns.add(runKey);

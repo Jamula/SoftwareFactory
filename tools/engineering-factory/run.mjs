@@ -47,7 +47,7 @@ const PLAN_INPUT_KEYS=new Set(['config','tasks','active','policy']);
 const SQUASH_INPUT_KEYS=new Set(['intent','evidence','scope']);
 const OPTION_GUARDED_KEYS=[
   'repositoryId','repository','branch','workflowPath','scope','input','request',
-  'verifyHostedPersistence','stdin'
+  'verifyHostedPersistence','stdin','clock'
 ];
 
 const EVENT_TELEMETRY_REASON_MAP=new Map([
@@ -83,6 +83,7 @@ const HOSTED_TELEMETRY_REASON_MAP=new Map([
   ['STALE_BUDGET','STALE_EVIDENCE'],
   ['FUTURE_HOSTED_OWNER_APPROVAL','EVIDENCE_UNKNOWN'],
   ['HOSTED_QUEUE_CLOCK_SKEW','CLOCK_SKEW_REJECTED'],
+  ['HOSTED_QUEUE_GENERATION_CONFLICT','LEASE_CONFLICT'],
   ['HOSTED_REPOSITORY_MISMATCH','PROVENANCE_MISMATCH'],
   ['HOSTED_CONTROL_PLANE_HEAD_MISMATCH','HEAD_OR_BASE_MISMATCH'],
   ['HOSTED_OWNER_APPROVAL_HEAD_MISMATCH','HEAD_OR_BASE_MISMATCH'],
@@ -673,7 +674,6 @@ export async function run(args,options={}) {
     verifyM01Readiness=verifyM01AutonomousExit,
     env=process.env,
     observe=(_stage,work)=>work(),
-    clock=Date.now,
     writeReceipt,
     receiptId,
     quota=null,
@@ -681,6 +681,9 @@ export async function run(args,options={}) {
     humanTouches=null,
     correlation=null
   }=options;
+  const clockDescriptor=Object.getOwnPropertyDescriptor(options,'clock');
+  const clock=clockDescriptor&&Object.hasOwn(clockDescriptor,'value')&&clockDescriptor.value!==undefined
+    ?clockDescriptor.value:Date.now;
   const hostedHook=Object.getOwnPropertyDescriptor(options,'verifyHostedPersistence');
   const verifyHostedPersistence=hostedHook&&Object.hasOwn(hostedHook,'value')&&hostedHook.value!==undefined
     ?hostedHook.value:evaluateChiefOfStaffHostedPersistenceGate;

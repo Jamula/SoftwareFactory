@@ -631,7 +631,9 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
   assert.equal(active.ownerDecisionRequests[0].repositoryId, base.repositoryId);
   assert.equal(check({entries: [queueEntry()]}).blockers.includes('EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY'), true);
   for (const status of ['completed', 'cancelled', 'exhausted'])
-    assert.equal(check({entries: [queueEntry({status})]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
+    assert.equal(check({entries: [queueEntry(status === 'exhausted'
+      ? {status, attempts: 3, generation: 3, priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]}
+      : {status})]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({entries: [queueEntry({status: 'requeued'})]}).ready, true);
   assert.equal(check({entries: [queueEntry({status: 'requeued', leaseExpiresAtMs: 1901})]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -814,7 +816,8 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     {...receipt, workId: '7:issue:215', previousRunId: 52, previousGeneration: 2, reclaimedGeneration: 3}
   ], entries: [queueEntry({status: 'requeued', generation: 3}),
     queueEntry({status: 'requeued', generation: 4, workId: '7:issue:215', issueNumber: 215,
-      attempts: 2, priorRuns: [{runId: 52, runAttempt: 1}]})]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+      attempts: 2, claimedAtMs: 1900, executionDeadlineMs: 2900,
+      priorRuns: [{runId: 52, runAttempt: 1}]})]}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [
     receipt, {...receipt, workId: '7:issue:215', previousRunId: 52, previousGeneration: 3, reclaimedGeneration: 4}
   ], entries: [queueEntry({status: 'requeued', generation: 2}),
@@ -823,7 +826,7 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     receipt, {...receipt, workId: '7:issue:215', previousRunId: 52, reclaimedGeneration: 3}
   ], entries: [queueEntry({status: 'requeued', generation: 2}),
     queueEntry({status: 'requeued', generation: 3, workId: '7:issue:215', issueNumber: 215, runId: 52})]}).reason,
-    'INVALID_HOSTED_QUEUE_EVIDENCE');
+    'HOSTED_QUEUE_GENERATION_CONFLICT');
   assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 1})],
     nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [historyEntry], nextGeneration: 4, recoveryReceipts: [
@@ -850,6 +853,8 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]})], nextGeneration: 5,
     recoveryReceipts: [{...receipt, outcome: 'exhausted', attempts: 3, previousGeneration: 3,
       reclaimedGeneration: 4, maxAttempts: 4}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 3, attempts: 2,
+    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 4}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   let coerced = 0;
   const badLimit = {get valueOf() { coerced++; return () => 4; }};
   for (const maxAttempts of [Symbol('bad'), badLimit]) {
@@ -865,9 +870,9 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({nextGeneration: 3, entries: [], recoveryReceipts: [receipt]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({workId: '7:issue:214'}), queueEntry({workId: '7:issue:215', issueNumber: 215})],
-    nextGeneration: 3}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+    nextGeneration: 3}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
   assert.equal(check({entries: [queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2})],
-    nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+    nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
 });
 
 test('hosted gate requires independent human repository approver and preserves explicit budget and slot failures', () => {
