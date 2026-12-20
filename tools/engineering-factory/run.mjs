@@ -308,12 +308,21 @@ function parseBoundedInput(injectedInput,env,maxBytes=MAX_INPUT_UTF8_BYTES) {
 }
 
 async function readBoundedStdin(stream,maxBytes) {
-  if(stream===null||typeof stream!=='object'||types.isProxy(stream)||
-     typeof stream[Symbol.asyncIterator]!=='function')
+  if(stream===null||typeof stream!=='object'||types.isProxy(stream))
     return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
   const chunks=[];
   let size=0;
   try {
+    let current=stream,iterator;
+    while(current!==null&&!types.isProxy(current)) {
+      const descriptor=Object.getOwnPropertyDescriptor(current,Symbol.asyncIterator);
+      if(descriptor) {
+        iterator=Object.hasOwn(descriptor,'value')?descriptor.value:null;
+        break;
+      }
+      current=Object.getPrototypeOf(current);
+    }
+    if(typeof iterator!=='function') return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
     for await(const chunk of stream) {
       if(typeof chunk!=='string'&&!Buffer.isBuffer(chunk))
         return {ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};

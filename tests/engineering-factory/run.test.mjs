@@ -350,6 +350,14 @@ test('runner prepares hosted-persistence evidence receipts without activating li
   write:v=>stdinOut.push(JSON.parse(v))
  }),1);
  assert.equal(stdinOut[3].reason,'EVIDENCE_UNKNOWN');
+ let stdinGetterCalls=0;
+ const badStream={};
+ Object.defineProperty(badStream,Symbol.asyncIterator,{get(){stdinGetterCalls++;throw Error('getter');}});
+ assert.equal(await run(['--verify-hosted-persistence','--input-stdin'],{
+  stdin:badStream,env:{},clock:()=>2001,write:v=>stdinOut.push(JSON.parse(v))
+ }),1);
+ assert.equal(stdinOut[4].reason,'EVIDENCE_UNKNOWN');
+ assert.equal(stdinGetterCalls,0);
  assert.equal(await run(['--inventory','--input-stdin'],{env:{},write:()=>{},fail:()=>{}}),2);
  const now=Date.now();
  const executableInput={...large,nowMs:now,
