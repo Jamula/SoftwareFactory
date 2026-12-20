@@ -950,8 +950,8 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(6, [current, laterRetry], [receipt(0, 1, 2), earlierRecovery]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check(5, [current, laterRetry], [receipt(0, 1, 2), {...earlierRecovery, reclaimedAtMs: 1900}]).ready,
-    true);
+  assert.equal(check(5, [current, laterRetry], [receipt(0, 1, 2), {...earlierRecovery, reclaimedAtMs: 1900}]).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
   assert.equal(check(3, [work(0, {status: 'requeued', generation: 2, claimedAtMs: 1900,
     leaseExpiresAtMs: 1900, executionDeadlineMs: 2900})], [receipt(0, 1, 2, {reclaimedAtMs: 1850})]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -1007,6 +1007,16 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     observedAtMs: 1950, state: orderedRenewal,
     renewalEvidence: [{workId: '7:issue:214', generation: 1, sequence: 2, renewedAtMs: 1800}]}});
   assert.equal(orderedResult.ready, true, JSON.stringify(orderedResult));
+  const recoveryOrder = (sequence, renewalTime = 2000) => evaluateChiefOfStaffHostedPersistenceGate({...base,
+    queueState: {...base.queueState, observedAtMs: 2000, state: {...base.queueState.state, sequence: 4,
+      nextGeneration: 4, entries: [
+        work(0, {status: 'requeued', generation: 2, claimedAtMs: 1700, leaseExpiresAtMs: 1800, executionDeadlineMs: 2700}),
+        work(1, {generation: 3, claimedAtMs: 1900, leaseExpiresAtMs: 2100, executionDeadlineMs: 2900})
+      ], recoveryReceipts: [receipt(0, 1, 2, {runState: 'launch_failed', reclaimedAtMs: 1800})]},
+      renewalEvidence: [{workId: '7:issue:215', generation: 3, sequence, renewedAtMs: renewalTime}]}});
+  assert.equal(recoveryOrder(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(recoveryOrder(4).blockers.includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
+  assert.equal(recoveryOrder(3, 1800).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const externalOne = work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
     agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(1, bot)});
   const externalOneReceipt = receipt(1, 2, 3, {runState: 'launch_failed'});
@@ -1187,11 +1197,11 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(retried.ok, true);
   assert.equal(retried.lease.attempts, 2);
   assert.equal(refStore.readRef().state.sequence, 4);
-  assert.deepEqual(gate().blockers, ['ACTIVE_WORK_QUEUE_ENTRY']);
+  assert.deepEqual(gate().blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED']);
   assert.equal(gate(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal((await recover(retried.lease, 1960)).ok, true);
   assert.equal(refStore.readRef().state.sequence, 5);
-  assert.equal(gate().ready, true);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
   assert.equal(gate(4).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 
   refStore = createInMemoryWorkQueueRefStore();
@@ -1234,7 +1244,7 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(ordinaryRetry.lease.predecessorOwnership.generation, 3);
   assert.equal((await recover(ordinaryRetry.lease, 1350)).ok, true);
   assert.equal(refStore.readRef().state.sequence, 4);
-  assert.equal(gate().ready, true);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
   assert.equal(gate(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 
   refStore = createInMemoryWorkQueueRefStore();
@@ -1289,7 +1299,7 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(retriedExternal.lease.predecessorOwnership.reclaimedBotClaim, false);
   assert.equal((await recover(retriedExternal.lease, 1350)).ok, true);
   assert.equal(refStore.readRef().state.sequence, 4);
-  assert.equal(gate().ready, true);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
   assert.equal(gate(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 
   refStore = createInMemoryWorkQueueRefStore();
@@ -1308,7 +1318,7 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(externalNext.ok, true);
   assert.equal((await recover(externalNext.lease, 1350)).ok, true);
   assert.equal(refStore.readRef().state.sequence, 5);
-  assert.equal(gate().ready, true);
+  assert.equal(gate().blockers.includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
   assert.equal(gate(4).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 
   refStore = createInMemoryWorkQueueRefStore();

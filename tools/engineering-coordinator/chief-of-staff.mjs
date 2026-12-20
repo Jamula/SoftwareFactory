@@ -672,7 +672,10 @@ function hostedQueueSequenceMinimum(entries, receipts, archived, onInference = (
       (candidate.claimedAtMs === undefined || items.at(-1).reclaimedAtMs === candidate.claimedAtMs) &&
       (candidate.recoveredAtMs === undefined || items.at(-1).reclaimedAtMs <= candidate.recoveredAtMs) &&
       items.every(receipt => receipt.workId !== candidate.workId && receipt.runState === 'lease_expired'));
-    if (batch) claimBatches.add(batch);
+    if (batch) {
+      claimBatches.add(batch);
+      if (candidate.claimedAtMs === undefined) onInference();
+    }
   }
   for (const batch of batches) {
     if (claimBatches.has(batch)) continue;
@@ -720,6 +723,7 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
   if (!dense(evidence, 250)) return null;
   const sequences = new Set();
   const counts = new Map();
+  const globalClaims = entries.reduce((total, entry) => total + entry.attempts, 0);
   for (const item of evidence) {
     if (!shape(item, ['workId', 'generation', 'sequence', 'renewedAtMs']) ||
         !token(item.workId, 160) || !positive(item.generation) || !positive(item.sequence) || item.sequence < 2 ||
@@ -732,13 +736,28 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
     const claimGeneration = matching?.previousGeneration ?? entry.generation;
     const priorRecoveries = receipts.filter(receipt => receipt.workId === item.workId &&
       receipt.reclaimedGeneration < claimGeneration).length;
-    const precedingClaims = entries.filter(value => value.claimedAtMs <= item.renewedAtMs)
+    const precedingClaims = entries.filter(value => value.claimedAtMs < item.renewedAtMs)
       .reduce((total, value) => total + value.attempts, 0);
+    const precedingReceipts = receipts.filter(receipt => receipt.reclaimedAtMs < item.renewedAtMs)
+      .sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
+    const recoveryBatches = [];
+    for (const receipt of precedingReceipts) {
+      const last = recoveryBatches.at(-1);
+      if (last && last.at(-1).reclaimedAtMs === receipt.reclaimedAtMs &&
+          last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) last.push(receipt);
+      else recoveryBatches.push([receipt]);
+    }
+    const shared = recoveryBatches.filter(batch => entries.some(value =>
+      value.claimedAtMs === batch.at(-1).reclaimedAtMs &&
+      value.generation === batch.at(-1).reclaimedGeneration + 1 &&
+      batch.every(receipt => receipt.workId !== value.workId))).length;
+    const precedingRecoveries = recoveryBatches.length - shared;
     if (item.generation !== (matching?.previousGeneration ?? entry.generation) ||
         item.renewedAtMs < entry.claimedAtMs ||
         item.renewedAtMs >= entry.executionDeadlineMs ||
         item.sequence <= entry.attempts + priorRecoveries ||
-        item.sequence <= precedingClaims ||
+        item.sequence <= precedingClaims + precedingRecoveries ||
+        (item.sequence === globalClaims + 1 && entries.some(value => value.claimedAtMs > item.renewedAtMs)) ||
         item.renewedAtMs > entry.leaseExpiresAtMs ||
         (entry.status === 'leased' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
         (entry.status !== 'leased' && item.sequence >= queue.state.sequence) ||
