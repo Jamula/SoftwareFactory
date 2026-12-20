@@ -141,8 +141,9 @@ claim generations remain evidence across recovery and retry, but cannot share
 a batch later than their own recovery; receipt-free retries can retain an
 unoccupied prior claim generation across other work, including in a full
 receipt window, and validated external predecessor jumps retain their fencing
-provenance. A full receipt window can account for an adjacent evicted recovery
-at its boundary. Missing receipts otherwise cannot establish batching.
+provenance; ordinary predecessor claims can only share adjacent generations.
+A full receipt window can account for an adjacent evicted recovery at its
+boundary. Missing receipts otherwise cannot establish batching.
 Terminal archived work also blocks entry. The snapshot is
 caller-supplied read-only metadata, not an independent GitHub attestation.
 The budget must provide valid numeric limits and a fresh observation; two

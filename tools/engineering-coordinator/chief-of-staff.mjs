@@ -590,11 +590,9 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
     if (entry.attempts > 1 && entry.predecessorOwnership?.generation < currentClaim) {
       prior.add(entry.predecessorOwnership.generation);
       generations.add(entry.predecessorOwnership.generation);
-      if (typeof entry.predecessorOwnership.harness === 'string' &&
-          typeof entry.predecessorOwnership.agentLogin === 'string') {
-        claimCandidates.push({workId: entry.workId, generation: entry.predecessorOwnership.generation,
-          recoveredAtMs: entry.claimedAtMs, externalGap: true});
-      }
+      claimCandidates.push({workId: entry.workId, generation: entry.predecessorOwnership.generation,
+        recoveredAtMs: entry.claimedAtMs, externalGap: typeof entry.predecessorOwnership.harness === 'string' &&
+          typeof entry.predecessorOwnership.agentLogin === 'string'});
     }
     priorClaims.set(entry.workId, prior);
     if (!matching) {

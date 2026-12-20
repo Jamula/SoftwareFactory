@@ -952,6 +952,14 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(check(3, [work(0, {status: 'requeued', generation: 2, claimedAtMs: 1900,
     leaseExpiresAtMs: 1900, executionDeadlineMs: 2900})], [receipt(0, 1, 2, {reclaimedAtMs: 1850})]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const ordinaryJump = work(1, {status: 'requeued', generation: 43, attempts: 2, runId: 53, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, priorRuns: [{runId: 52, runAttempt: 1}],
+    predecessorOwnership: {generation: 40, harness: null, agentLogin: null, expiresAtMs: 1800,
+      nonTerminal: true, reclaimedBotClaim: false}});
+  const ordinaryReceipts = [receipt(0, 1, 2),
+    receipt(1, 42, 43, {previousRunId: 53, attempts: 2, runState: 'launch_failed'})];
+  assert.equal(check(4, [current, ordinaryJump], ordinaryReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(5, [current, ordinaryJump], ordinaryReceipts).ready, true);
   const terminal = {workId: '7:issue:214', status: 'completed'};
   assert.equal(check(2, [leased], [], [terminal]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.deepEqual(check(3, [leased], [], [terminal]).blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'TERMINAL_WORK_QUEUE_ENTRY']);
@@ -1043,6 +1051,20 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(receiptFreeRetry.lease.generation, 4);
   assert.equal(refStore.readRef().state.recoveryReceipts.length, 1);
   assert.equal((await recover(receiptFreeRetry.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.equal(gate().ready, true);
+  assert.equal(gate(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  assert.equal((await claim(1, 52, 1100)).ok, true);
+  const ordinaryRetry = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 53), nowMs: 1300,
+    githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
+  assert.equal(ordinaryRetry.ok, true);
+  assert.equal(ordinaryRetry.lease.predecessorOwnership.harness, null);
+  assert.equal(ordinaryRetry.lease.predecessorOwnership.agentLogin, null);
+  assert.equal(ordinaryRetry.lease.predecessorOwnership.generation, 3);
+  assert.equal((await recover(ordinaryRetry.lease, 1350)).ok, true);
   assert.equal(refStore.readRef().state.sequence, 4);
   assert.equal(gate().ready, true);
   assert.equal(gate(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
