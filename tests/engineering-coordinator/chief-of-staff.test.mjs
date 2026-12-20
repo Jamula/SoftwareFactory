@@ -822,6 +822,14 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3})], nextGeneration: 5,
     recoveryReceipts: [{...receipt, outcome: 'exhausted', attempts: 3, previousGeneration: 3,
       reclaimedGeneration: 4, maxAttempts: 4}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  let coerced = 0;
+  const badLimit = {get valueOf() { coerced++; return () => 4; }};
+  for (const maxAttempts of [Symbol('bad'), badLimit]) {
+    assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3})],
+      nextGeneration: 5, recoveryReceipts: [{...receipt, outcome: 'exhausted', attempts: 3,
+        previousGeneration: 3, reclaimedGeneration: 4, maxAttempts}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  }
+  assert.equal(coerced, 0);
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, targetType: 'pull_request',
     workId: `7:pr:214:${head}`}], entries: [queueEntry({status: 'requeued', generation: 2,
     targetType: 'pull_request', workId: `7:pr:214:${head}`, issueNumber: null, pullNumber: 214, headSha: head})]}).ready, true);

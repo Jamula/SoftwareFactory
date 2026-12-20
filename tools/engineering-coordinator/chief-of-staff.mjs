@@ -621,6 +621,7 @@ function hostedQueueState(input, control, queue) {
     if (matching.length > 1 || matching.some(receipt => receipt.outcome !== entry.status ||
         receipt.targetType !== entry.targetType || receipt.previousRunId !== entry.runId ||
         receipt.previousRunAttempt !== entry.runAttempt || receipt.attempts !== entry.attempts ||
+        !positive(receipt.maxAttempts) ||
         (['requeued', 'completed'].includes(entry.status) && receipt.maxAttempts !== entry.maxAttempts) ||
         (entry.status === 'exhausted' && receipt.maxAttempts > entry.maxAttempts) ||
         !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs ||
