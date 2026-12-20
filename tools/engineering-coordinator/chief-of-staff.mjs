@@ -564,17 +564,27 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
   let unreceipted = 0;
   const knownWork = new Set();
   const receiptWork = new Map();
+  const claimCandidates = [];
+  const missingEntries = [];
   for (const receipt of receipts) {
     receiptWork.set(receipt.workId, Math.max(receiptWork.get(receipt.workId) ?? 0, receipt.attempts));
+    const current = entries.find(entry => entry.workId === receipt.workId &&
+      entry.generation === receipt.reclaimedGeneration);
+    claimCandidates.push({workId: receipt.workId, generation: receipt.previousGeneration,
+      claimedAtMs: current?.claimedAtMs});
   }
   for (const entry of entries) {
     claims += entry.attempts;
     knownWork.add(entry.workId);
-    if (entry.status !== 'leased' && !receipts.some(receipt => receipt.workId === entry.workId &&
-        receipt.reclaimedGeneration === entry.generation && receipt.outcome === entry.status)) unreceipted++;
+    const matching = receipts.some(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation && receipt.outcome === entry.status);
+    if (!matching) {
+      claimCandidates.push({workId: entry.workId, generation: entry.generation, claimedAtMs: entry.claimedAtMs});
+      if (entry.status !== 'leased') missingEntries.push(entry);
+    }
   }
   for (const item of archived) {
-    claims++;
+    claims += Math.max(1, receiptWork.get(item.workId) ?? 0);
     knownWork.add(item.workId);
     if (!receipts.some(receipt => receipt.workId === item.workId && receipt.outcome === item.status))
       unreceipted++;
@@ -582,6 +592,7 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
   for (const [workId, attempts] of receiptWork) {
     if (!knownWork.has(workId)) claims += attempts;
   }
+  const knownCount = new Set([...knownWork, ...receiptWork.keys()]).size;
   const ordered = [...receipts].sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
   const batches = [];
   for (const receipt of ordered) {
@@ -590,12 +601,21 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
         last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) last.push(receipt);
     else batches.push([receipt]);
   }
+  let evicted = undefined;
+  if (ordered.length === 250) {
+    const boundary = ordered[0];
+    // The first retained receipt can share a batch with an adjacent evicted recovery, not an initial/retry claim.
+    evicted = missingEntries.find(entry => entry.status !== 'cancelled' &&
+      entry.workId !== boundary.workId && entry.generation + 1 === boundary.reclaimedGeneration &&
+      entry.generation > knownCount + entry.attempts - 1);
+  }
+  unreceipted += missingEntries.filter(entry => entry !== evicted).length;
   // Claim-time expiry fences other work before allocating the new claim generation in the same CAS.
   const claimBatches = new Set();
-  for (const entry of entries) {
-    const batch = batches.find(items => items.at(-1).reclaimedGeneration + 1 === entry.generation &&
-      items.at(-1).reclaimedAtMs === entry.claimedAtMs &&
-      items.every(receipt => receipt.workId !== entry.workId && receipt.runState === 'lease_expired'));
+  for (const candidate of claimCandidates) {
+    const batch = batches.find(items => items.at(-1).reclaimedGeneration + 1 === candidate.generation &&
+      (candidate.claimedAtMs === undefined || items.at(-1).reclaimedAtMs === candidate.claimedAtMs) &&
+      items.every(receipt => receipt.workId !== candidate.workId && receipt.runState === 'lease_expired'));
     if (batch) claimBatches.add(batch);
   }
   return claims + unreceipted + batches.length - claimBatches.size;
