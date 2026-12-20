@@ -960,6 +960,33 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     receipt(1, 42, 43, {previousRunId: 53, attempts: 2, runState: 'launch_failed'})];
   assert.equal(check(4, [current, ordinaryJump], ordinaryReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(5, [current, ordinaryJump], ordinaryReceipts).ready, true);
+  const predecessor = (generation, changes = {}) => ({
+    generation, harness: null, agentLogin: null, expiresAtMs: 1800, nonTerminal: true,
+    reclaimedBotClaim: false, ...changes
+  });
+  const predecessorRetry = work(1, {status: 'requeued', generation: 3, attempts: 2,
+    priorRuns: [{runId: 50, runAttempt: 1}], predecessorOwnership: predecessor(2)});
+  assert.equal(check(3, [predecessorRetry]).ready, true);
+  assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {nonTerminal: false})}]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {expiresAtMs: 1801})}]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const colliding = {...predecessorRetry, predecessorOwnership: predecessor(1)};
+  assert.equal(check(5, [work(0, {status: 'requeued'}), colliding]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check(5, [colliding, work(0, {status: 'requeued'})]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check(5, [colliding], [receipt(0, 1, 2)]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
+  assert.equal(check(6, [predecessorRetry, work(0, {status: 'requeued', generation: 4, attempts: 2,
+    priorRuns: [{runId: 50, runAttempt: 1}], predecessorOwnership: predecessor(2)})]).reason,
+  'HOSTED_QUEUE_GENERATION_CONFLICT');
+  const ceilingReceipt = receipt(1, 1, 2, {previousRunId: 50, maxAttempts: 2});
+  const ceilingRetry = work(1, {status: 'requeued', generation: 3, attempts: 2, runId: 53,
+    claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
+    priorRuns: [{runId: 50, runAttempt: 1}]});
+  assert.equal(check(5, [ceilingRetry], [ceilingReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.deepEqual(check(5, [{...ceilingRetry, status: 'exhausted', maxAttempts: 2}], [ceilingReceipt]).blockers,
+    ['TERMINAL_WORK_QUEUE_ENTRY']);
+  assert.equal(check(5, [ceilingRetry], [ceilingReceipt, receipt(1, 3, 4,
+    {previousRunId: 53, attempts: 2, maxAttempts: 3})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const terminal = {workId: '7:issue:214', status: 'completed'};
   assert.equal(check(2, [leased], [], [terminal]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.deepEqual(check(3, [leased], [], [terminal]).blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'TERMINAL_WORK_QUEUE_ENTRY']);

@@ -695,6 +695,7 @@ function hostedQueueState(input, control, queue) {
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   const seen = new Set();
   const generations = new Map();
+  const retryPredecessors = new Map();
   const receiptGenerations = new Set();
   const previousGenerations = new Set();
   const receiptRuns = new Set();
@@ -709,6 +710,14 @@ function hostedQueueState(input, control, queue) {
     if (entry.attempts > 1 &&
         (!Array.isArray(entry.priorRuns) || entry.priorRuns.length !== entry.attempts - 1))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.attempts > 1 && entry.predecessorOwnership !== undefined) {
+      const predecessor = entry.predecessorOwnership;
+      if (predecessor.nonTerminal !== true || predecessor.expiresAtMs > entry.claimedAtMs)
+        return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+      if (retryPredecessors.has(predecessor.generation) && retryPredecessors.get(predecessor.generation) !== entry.workId)
+        return 'HOSTED_QUEUE_GENERATION_CONFLICT';
+      retryPredecessors.set(predecessor.generation, entry.workId);
+    }
     if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
       return 'HOSTED_REPOSITORY_MISMATCH';
     if (seen.has(entry.workId) || entry.leaseExpiresAtMs < entry.claimedAtMs)
@@ -729,7 +738,9 @@ function hostedQueueState(input, control, queue) {
     if (ownReceipts.some(receipt => receipt.reclaimedGeneration > entry.generation ||
         receipt.targetType !== entry.targetType ||
         (receipt.reclaimedGeneration < entry.generation &&
-          (receipt.attempts >= entry.attempts || !entry.priorRuns ||
+          (receipt.attempts >= entry.attempts ||
+            (receipt.outcome === 'requeued' && positive(receipt.maxAttempts) && receipt.maxAttempts < entry.maxAttempts) ||
+            !entry.priorRuns ||
             entry.priorRuns[receipt.attempts - 1]?.runId !== receipt.previousRunId ||
             entry.priorRuns[receipt.attempts - 1]?.runAttempt !== receipt.previousRunAttempt ||
             !time(receipt.reclaimedAtMs) || receipt.reclaimedAtMs > entry.claimedAtMs))))
@@ -754,6 +765,11 @@ function hostedQueueState(input, control, queue) {
       queueBlockers.add('EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY');
     else if (entry.status === 'leased') queueBlockers.add('ACTIVE_WORK_QUEUE_ENTRY');
     else if (terminalClaimStatuses.has(entry.status)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
+  }
+  for (const [generation, workId] of retryPredecessors) {
+    if (generations.has(generation) && generations.get(generation) !== workId)
+      return 'HOSTED_QUEUE_GENERATION_CONFLICT';
+    generations.set(generation, workId);
   }
   for (const receipt of state.recoveryReceipts) {
     if (!hostedQueueReceipt(receipt) || receipt.reclaimedGeneration >= state.nextGeneration)
@@ -784,7 +800,8 @@ function hostedQueueState(input, control, queue) {
     for (let index = 1; index < receipts.length; index++) {
       if (receipts[index].previousGeneration <= receipts[index - 1].reclaimedGeneration ||
           receipts[index].attempts <= receipts[index - 1].attempts ||
-          receipts[index].reclaimedAtMs < receipts[index - 1].reclaimedAtMs)
+          receipts[index].reclaimedAtMs < receipts[index - 1].reclaimedAtMs ||
+          (receipts[index - 1].outcome === 'requeued' && receipts[index].maxAttempts > receipts[index - 1].maxAttempts))
         return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     }
   }
