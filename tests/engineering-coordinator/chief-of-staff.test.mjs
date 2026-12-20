@@ -724,7 +724,7 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     conclusion: 'success', outcome: 'completed'}]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, runState: 'run_terminal',
     conclusion: 'success', outcome: 'completed', attempts: 3, previousGeneration: 3, reclaimedGeneration: 4,
-    maxAttempts: 2}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+    maxAttempts: 2}]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({sequence: 0, nextGeneration: 2, entries: [queueEntry()]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 0, nextGeneration: 2}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -841,13 +841,20 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({entries: [queueEntry({status: 'completed', generation: 2})], nextGeneration: 3,
     recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'success', outcome: 'completed',
       maxAttempts: 4}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3})], nextGeneration: 5,
+  assert.equal(check({entries: [queueEntry({status: 'completed', generation: 4, attempts: 3,
+    priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]})], nextGeneration: 5,
+    recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'success', outcome: 'completed',
+      attempts: 3, previousGeneration: 3, reclaimedGeneration: 4, maxAttempts: 2}]}).blockers
+    .includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3,
+    priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]})], nextGeneration: 5,
     recoveryReceipts: [{...receipt, outcome: 'exhausted', attempts: 3, previousGeneration: 3,
       reclaimedGeneration: 4, maxAttempts: 4}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   let coerced = 0;
   const badLimit = {get valueOf() { coerced++; return () => 4; }};
   for (const maxAttempts of [Symbol('bad'), badLimit]) {
-    assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3})],
+    assert.equal(check({entries: [queueEntry({status: 'exhausted', generation: 4, attempts: 3,
+      priorRuns: [{runId: 49, runAttempt: 1}, {runId: 50, runAttempt: 1}]})],
       nextGeneration: 5, recoveryReceipts: [{...receipt, outcome: 'exhausted', attempts: 3,
         previousGeneration: 3, reclaimedGeneration: 4, maxAttempts}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   }
@@ -883,6 +890,13 @@ test('hosted gate requires independent human repository approver and preserves e
     assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base,
       ownerApproval: {...base.ownerApproval, approver: 'unauthorized'}}).reason, 'UNAUTHORIZED_APPROVER');
     assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, budget: null}).reason, 'INVALID_BUDGET');
+    const mixed = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+      state: {...base.queueState.state, sequence: 2, nextGeneration: 3, entries: [
+        queueEntry({leaseExpiresAtMs: 2100}),
+        queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2, status: 'completed'})
+      ]}}});
+    assert.deepEqual(mixed.blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'TERMINAL_WORK_QUEUE_ENTRY']);
+    assert.equal(mixed.ownerDecisionRequests.length, 2);
   });
   assert.equal(approval({authorizedApprovers: []}).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
   assert.equal(approval({authorizedApprovers: ['somebody-else']}).reason, 'UNAUTHORIZED_APPROVER');

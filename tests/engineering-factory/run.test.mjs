@@ -377,8 +377,8 @@ test('runner prepares hosted-persistence evidence receipts without activating li
   !key.startsWith('FACTORY_')&&!key.startsWith('GITHUB_')));
  const subprocess=spawnSync(process.execPath,['tools/engineering-factory/run.mjs','--verify-hosted-persistence',
   '--input-stdin','--receipt'],{input:JSON.stringify(executableInput),encoding:'utf8',
-  env:{...childEnv,GITHUB_ACTIONS:'false'},maxBuffer:1024*1024});
- assert.equal(subprocess.status,0,subprocess.stderr);
+  env:{...childEnv,GITHUB_ACTIONS:'false'},maxBuffer:1024*1024,timeout:15000});
+ assert.equal(subprocess.status,0,subprocess.stderr||subprocess.error?.message);
  const subprocessReceipt=JSON.parse(subprocess.stdout);
  assert.equal(subprocessReceipt.valid,true);
  assert.equal(subprocessReceipt.stage,'evaluate');

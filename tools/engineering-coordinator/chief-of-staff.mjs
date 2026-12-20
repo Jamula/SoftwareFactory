@@ -556,7 +556,6 @@ function hostedQueueReceipt(receipt) {
     ((receipt.outcome === 'completed') ===
       (receipt.runState === 'run_terminal' && receipt.conclusion === 'success')) &&
     (receipt.outcome !== 'requeued' || receipt.attempts < receipt.maxAttempts) &&
-    (receipt.outcome !== 'completed' || receipt.attempts <= receipt.maxAttempts) &&
     (receipt.outcome !== 'exhausted' || receipt.attempts >= receipt.maxAttempts) && time(receipt.reclaimedAtMs);
 }
 
@@ -596,7 +595,7 @@ function hostedQueueState(input, control, queue) {
   const receiptsByWork = new Map();
   const archivedWork = new Set((state.archivedTerminal ?? []).filter(item =>
     shape(item, ['workId', 'status'])).map(item => item.workId));
-  let blocked = null;
+  const queueBlockers = new Set();
   for (const entry of state.entries) {
     if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration ||
         entry.generation < entry.attempts)
@@ -633,16 +632,18 @@ function hostedQueueState(input, control, queue) {
         receipt.targetType !== entry.targetType || receipt.previousRunId !== entry.runId ||
         receipt.previousRunAttempt !== entry.runAttempt || receipt.attempts !== entry.attempts ||
         !positive(receipt.maxAttempts) ||
-        (['requeued', 'completed'].includes(entry.status) && receipt.maxAttempts !== entry.maxAttempts) ||
-        (entry.status === 'exhausted' && receipt.maxAttempts > entry.maxAttempts) ||
+        (entry.status === 'requeued' && receipt.maxAttempts !== entry.maxAttempts) ||
+        (['completed', 'exhausted'].includes(entry.status) &&
+          (receipt.maxAttempts > entry.maxAttempts ||
+            (receipt.maxAttempts < entry.maxAttempts && entry.attempts !== entry.maxAttempts))) ||
         !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs ||
         (receipt.runState === 'lease_expired' &&
           receipt.reclaimedAtMs < entry.claimedAtMs + entry.leaseTtlMs)))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
-      blocked ??= 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY';
-    else if (entry.status === 'leased') blocked ??= 'ACTIVE_WORK_QUEUE_ENTRY';
-    else if (terminalClaimStatuses.has(entry.status)) blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
+      queueBlockers.add('EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY');
+    else if (entry.status === 'leased') queueBlockers.add('ACTIVE_WORK_QUEUE_ENTRY');
+    else if (terminalClaimStatuses.has(entry.status)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
   for (const receipt of state.recoveryReceipts) {
     if (!hostedQueueReceipt(receipt) || receipt.reclaimedGeneration >= state.nextGeneration)
@@ -666,7 +667,7 @@ function hostedQueueState(input, control, queue) {
       return 'HOSTED_QUEUE_CLOCK_SKEW';
     if (receipt.outcome === 'requeued' && !seen.has(receipt.workId) && !archivedWork.has(receipt.workId))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
-    if (terminalClaimStatuses.has(receipt.outcome)) blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
+    if (terminalClaimStatuses.has(receipt.outcome)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
   for (const receipts of receiptsByWork.values()) {
     receipts.sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
@@ -684,9 +685,9 @@ function hostedQueueState(input, control, queue) {
     if (!archived.workId.startsWith(`${input.repositoryId}:`)) return 'HOSTED_REPOSITORY_MISMATCH';
     if (!hostedQueueWorkId(archived.workId, input.repositoryId)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     seen.add(archived.workId);
-    blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
+    queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
-  return blocked;
+  return queueBlockers.size === 0 ? null : (queueBlockers.size === 1 ? [...queueBlockers][0] : [...queueBlockers]);
 }
 
 export function evaluateChiefOfStaffHostedPersistenceGate(input) {
@@ -736,7 +737,8 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
   const controlQueue = Object.hasOwn(control, 'queueState');
   if (topQueue && controlQueue) return fail('INVALID_HOSTED_QUEUE_EVIDENCE');
   const queueError = hostedQueueState(input, control, topQueue ? input.queueState : optionalValue(control, 'queueState'));
-  if (queueError && !hostedQueueDecisions.has(queueError)) return fail(queueError);
+  const queueBlockers = Array.isArray(queueError) ? queueError : (queueError ? [queueError] : []);
+  if (queueBlockers.some(code => !hostedQueueDecisions.has(code))) return fail(queueError);
 
   const approval = input.ownerApproval;
   if (!optionalShape(approval, hostedOwnerApprovalKeys, ['authorizedApprovers']) ||
@@ -800,7 +802,7 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
   if (!control.githubHostedExecutionVerified)
     block('SUPPORTED_HOSTED_EXECUTION_UNVERIFIED',
       'Verify a supported fresh GitHub-hosted execution from trusted default-branch code');
-  if (queueError) block(queueError, hostedQueueDecisions.get(queueError));
+  for (const code of queueBlockers) block(code, hostedQueueDecisions.get(code));
   if (!control.refPresent)
     block('PROTECTED_WORK_QUEUE_REF_MISSING',
       'Owner must provision refs/heads/work-queue for this repository');
