@@ -910,12 +910,24 @@ function hostedQueueState(input, control, queue) {
     else if (entry.status === 'leased') queueBlockers.add('ACTIVE_WORK_QUEUE_ENTRY');
     else if (terminalClaimStatuses.has(entry.status)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
-  for (let index = 0; index < state.entries.length; index++) for (let other = index + 1; other < state.entries.length; other++) {
-    const left = state.entries[index];
-    const right = state.entries[other];
-    const overlap = left.lane === right.lane || left.ownedPaths.some(a => right.ownedPaths.some(b =>
-      a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)));
-    if (overlap && left.claimedAtMs < right.leaseExpiresAtMs && right.claimedAtMs < left.leaseExpiresAtMs)
+  const ownership = state.entries.map(entry => {
+    const pathSet = new Set(entry.ownedPaths);
+    const prefixes = new Set();
+    for (const path of pathSet) {
+      const parts = path.split('/');
+      for (let index = 1; index < parts.length; index++) prefixes.add(parts.slice(0, index).join('/'));
+    }
+    return {entry, paths: entry.ownedPaths, pathSet, prefixes};
+  });
+  for (let index = 0; index < ownership.length; index++) for (let other = index + 1; other < ownership.length; other++) {
+    const left = ownership[index];
+    const right = ownership[other];
+    if (left.entry.claimedAtMs >= right.entry.leaseExpiresAtMs ||
+        right.entry.claimedAtMs >= left.entry.leaseExpiresAtMs) continue;
+    const overlap = left.entry.lane === right.entry.lane ||
+      left.paths.some(path => right.pathSet.has(path) || right.prefixes.has(path)) ||
+      right.paths.some(path => left.prefixes.has(path));
+    if (overlap)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   }
   for (const [generation, workId] of predecessors) {

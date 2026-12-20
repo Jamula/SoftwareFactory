@@ -926,6 +926,15 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(check(3, [work(0, {status: 'requeued'}), work(1, {status: 'requeued', generation: 2})]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(4, [work(0, {status: 'requeued'}), work(1, {status: 'requeued', generation: 2})]).ready, true);
+  assert.equal(check(4, [work(0, {status: 'requeued', ownedPaths: ['src/a']}),
+    work(1, {status: 'requeued', generation: 2, ownedPaths: ['src/a/file.mjs']})]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const disjoint = Array.from({length: 250}, (_, index) => work(index, {
+    status: 'requeued', generation: index + 1, claimedAtMs: index * 2, leaseTtlMs: 1,
+    leaseExpiresAtMs: index * 2 + 1, maxExecutionMs: 1000, executionDeadlineMs: index * 2 + 1000,
+    ownedPaths: Array.from({length: 64}, (_, path) => `src/${index}/${path}`)
+  }));
+  assert.equal(check(500, disjoint).ready, true);
   assert.equal(check(4, [queueEntry({status: 'requeued'}), queueEntry({status: 'requeued', generation: 2,
     workId: '7:issue:215', issueNumber: 215})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(3, [work(0, {status: 'requeued', generation: 2, claimedAtMs: 1800,
