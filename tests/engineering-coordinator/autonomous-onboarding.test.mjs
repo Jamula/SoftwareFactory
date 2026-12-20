@@ -2691,6 +2691,68 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
   }
 });
 
+test('onboarding verifier normalizes compiler-only input for bare workflow_dispatch', () => {
+  const markdownSource = readFileSync(new URL(
+    '../../.github/workflows/autonomous-onboarding.md',
+    import.meta.url
+  ), 'utf8').replace(/\r\n/g, '\n');
+  const lockYamlSource = readFileSync(new URL(
+    '../../.github/workflows/autonomous-onboarding.lock.yml',
+    import.meta.url
+  ), 'utf8').replace(/\r\n/g, '\n');
+  const bareMarkdown = markdownSource.replace(
+    /on:\n  workflow_dispatch:\n    inputs:\n[\s\S]*?\nconcurrency:/,
+    'on:\n  workflow_dispatch:\nconcurrency:'
+  );
+  const compilerInput = [
+    'on:',
+    '  workflow_dispatch:',
+    '    inputs:',
+    '      aw_context:',
+    '        default: ""',
+    '        description: "Agent caller context (Reserved for Agentic Workflows)."',
+    '        required: false',
+    '        type: string',
+    '',
+    '# Jobs receive only their explicitly declared permissions.'
+  ].join('\n');
+  const bareLock = lockYamlSource.replace(
+    /on:\n  workflow_dispatch:\n    inputs:\n[\s\S]*?\n# Jobs receive only their explicitly declared permissions\./,
+    compilerInput
+  );
+  assert.notEqual(bareMarkdown, markdownSource);
+  assert.notEqual(bareLock, lockYamlSource);
+  const rehashedLock = bareLock.replace(
+    /"frontmatter_hash":"[a-f0-9]{64}"/,
+    `"frontmatter_hash":"${computeFrontmatterSha256(bareMarkdown)}"`
+  );
+  const valid = verifyGhAwWorkflowLock({
+    markdownSource: bareMarkdown,
+    lockYamlSource: rehashedLock
+  });
+  assert.equal(valid.valid, true, valid.reason);
+
+  const unexpectedInputLock = rehashedLock.replace(
+    '        type: string\n\n# Jobs receive',
+    '        type: string\n      unexpected:\n        type: boolean\n\n# Jobs receive'
+  );
+  const invalid = verifyGhAwWorkflowLock({
+    markdownSource: bareMarkdown,
+    lockYamlSource: unexpectedInputLock
+  });
+  assert.equal(invalid.valid, false);
+  assert.equal(invalid.reason, 'TRIGGER_PARITY_MISMATCH');
+
+  const missingJobsLock = lockYamlSource.replace('\njobs:\n', '\nalternate-jobs:\n');
+  assert.notEqual(missingJobsLock, lockYamlSource);
+  const missingJobs = verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: missingJobsLock
+  });
+  assert.equal(missingJobs.valid, false);
+  assert.equal(missingJobs.reason, 'INVALID_LOCK_YAML');
+});
+
 test('Stage 2 is explicit-owner-gated, offline, and remains unimplemented for live transition', () => {
   const fixture = stage2Fixture();
   const result = evaluateAutonomousStage2Go(fixture);

@@ -1438,12 +1438,16 @@ function lockTriggersMatchFrontmatter(frontmatterTriggers, lockTriggers) {
   if (marshalCanonicalJson(frontmatterTriggers) === marshalCanonicalJson(lockTriggers)) {
     return true;
   }
-  if (!isMapObject(frontmatterTriggers?.workflow_dispatch) ||
-      !isMapObject(lockTriggers?.workflow_dispatch)) {
+  const frontmatterDispatch = frontmatterTriggers?.workflow_dispatch;
+  const lockDispatch = lockTriggers?.workflow_dispatch;
+  if ((frontmatterDispatch !== null && !isMapObject(frontmatterDispatch)) ||
+      !isMapObject(lockDispatch)) {
     return false;
   }
-  const expectedInputs = frontmatterTriggers.workflow_dispatch.inputs;
-  const lockDispatch = lockTriggers.workflow_dispatch;
+  const normalizedFrontmatterDispatch = frontmatterDispatch === null
+    ? {}
+    : {...frontmatterDispatch};
+  const expectedInputs = normalizedFrontmatterDispatch.inputs ?? {};
   const lockInputs = lockDispatch.inputs;
   const reservedInput = lockInputs?.aw_context;
   const compilerInput = {
@@ -1459,6 +1463,17 @@ function lockTriggersMatchFrontmatter(frontmatterTriggers, lockTriggers) {
   }
   const normalizedInputs = Object.fromEntries(
     Object.entries(lockInputs).filter(([key]) => key !== 'aw_context'));
+  if (Object.keys(normalizedInputs).length === 0) {
+    delete normalizedFrontmatterDispatch.inputs;
+    const normalizedDispatch = {...lockDispatch};
+    delete normalizedDispatch.inputs;
+    const normalizedLock = {...lockTriggers, workflow_dispatch: normalizedDispatch};
+    const normalizedFrontmatter = {
+      ...frontmatterTriggers,
+      workflow_dispatch: normalizedFrontmatterDispatch
+    };
+    return marshalCanonicalJson(normalizedFrontmatter) === marshalCanonicalJson(normalizedLock);
+  }
   const normalizedDispatch = {...lockDispatch, inputs: normalizedInputs};
   const normalizedLock = {...lockTriggers, workflow_dispatch: normalizedDispatch};
   return marshalCanonicalJson(frontmatterTriggers) === marshalCanonicalJson(normalizedLock);
@@ -1503,6 +1518,9 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
       !Object.hasOwn(lockDoc.on, 'workflow_dispatch') ||
       !lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on)) {
     return deny('TRIGGER_PARITY_MISMATCH');
+  }
+  if (!isMapObject(lockDoc.jobs)) {
+    return deny('INVALID_LOCK_YAML');
   }
   const jobIds = [
     'activation', 'agent', 'pre-inference-admission',
@@ -1637,8 +1655,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
   if (!/needs\.agent\.result != 'skipped'/.test(lock)) {
     return deny('ONBOARDING_SKIPPED_AGENT_GATE_INVALID');
   }
-  if (!isMapObject(lockDoc.jobs) ||
-      !isMapObject(lockDoc.permissions) || Object.keys(lockDoc.permissions).length !== 0) {
+  if (!isMapObject(lockDoc.permissions) || Object.keys(lockDoc.permissions).length !== 0) {
     return deny('INVALID_LOCK_YAML');
   }
   for (const job of Object.values(lockDoc.jobs)) {
