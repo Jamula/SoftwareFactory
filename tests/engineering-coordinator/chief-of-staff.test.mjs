@@ -619,7 +619,8 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
     return evaluateChiefOfStaffHostedPersistenceGate({
       ...base, queueState: {...base.queueState, ...other,
         ...(entries === undefined ? {} : {state: {...base.queueState.state, entries,
-          sequence: entries.length, nextGeneration: entries.every(item => Number.isSafeInteger(item?.generation))
+          sequence: entries.length + entries.filter(item => item?.status && item.status !== 'leased').length,
+          nextGeneration: entries.every(item => Number.isSafeInteger(item?.generation))
             ? Math.max(2, ...entries.map(item => item.generation + 1)) : 2}})},
       controlPlane: {...base.controlPlane, ...control}
     });
@@ -700,11 +701,14 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     const entry = changes.entries === undefined && Array.isArray(receipts) && receipts.length === 1 &&
       receipts[0]?.outcome === 'requeued' && receipts[0].workId === '7:issue:214'
       ? [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})] : undefined;
+    const entries = changes.entries ?? entry ?? [];
+    const minimum = entries.length + entries.filter(item => item?.status && item.status !== 'leased').length +
+      (changes.archivedTerminal?.length ?? 0) * 2;
     return evaluateChiefOfStaffHostedPersistenceGate({
       ...base, queueState: {...base.queueState, state: {...state,
         ...(entry ? {entries: entry} : {}),
         sequence: Math.max(state.sequence, Array.isArray(receipts) ? receipts.length : 0,
-          Array.isArray(changes.entries) ? changes.entries.length : 0), ...changes}}
+          minimum), ...changes}}
     });
   };
   for (const changes of [{schemaVersion: 2}, {protocol: 'v5'}, {sequence: -1}, {nextGeneration: 0},
@@ -728,6 +732,8 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     conclusion: 'success', outcome: 'completed', attempts: 3, previousGeneration: 3, reclaimedGeneration: 4,
     maxAttempts: 2}]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({sequence: 0, nextGeneration: 2, entries: [queueEntry()]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 1, nextGeneration: 2, entries: [queueEntry({status: 'requeued'})]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 0, nextGeneration: 2}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 1, nextGeneration: 1}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -753,12 +759,12 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1901}]}).reason,
     'HOSTED_QUEUE_CLOCK_SKEW');
-  assert.equal(check({sequence: 1, archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).blockers
+  assert.equal(check({sequence: 2, archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).blockers
     .includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
-  assert.equal(check({sequence: 1, archivedTerminal: [{workId: '8:issue:214', status: 'completed'}]}).reason,
+  assert.equal(check({sequence: 2, archivedTerminal: [{workId: '8:issue:214', status: 'completed'}]}).reason,
     'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(check({entries: [queueEntry({status: 'requeued'})],
-    archivedTerminal: [{workId: '7:issue:214', status: 'completed'}], nextGeneration: 2}).reason,
+    archivedTerminal: [{workId: '7:issue:214', status: 'completed'}], sequence: 4, nextGeneration: 2}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseTtlMs: 50})],
     nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1850}]}).reason,
@@ -896,7 +902,7 @@ test('hosted gate requires independent human repository approver and preserves e
       ownerApproval: {...base.ownerApproval, approver: 'unauthorized'}}).reason, 'UNAUTHORIZED_APPROVER');
     assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, budget: null}).reason, 'INVALID_BUDGET');
     const mixed = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
-      state: {...base.queueState.state, sequence: 2, nextGeneration: 3, entries: [
+      state: {...base.queueState.state, sequence: 3, nextGeneration: 3, entries: [
         queueEntry({leaseExpiresAtMs: 2100}),
         queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2, status: 'completed'})
       ]}}});

@@ -578,7 +578,9 @@ function hostedQueueState(input, control, queue) {
       !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
       (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)) ||
       state.sequence < state.recoveryReceipts.length ||
-      state.sequence < state.entries.length + (state.archivedTerminal?.length ?? 0) ||
+      state.sequence < state.entries.length + (state.archivedTerminal?.length ?? 0) * 2 +
+        state.entries.filter(entry => entry !== null && typeof entry === 'object' && !types.isProxy(entry) &&
+          Object.getOwnPropertyDescriptor(entry, 'status')?.value !== 'leased').length ||
       (state.sequence === 0 && state.nextGeneration !== 1))
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   if (!control.refPresent && (state.sequence !== 0 || state.nextGeneration !== 1 ||
