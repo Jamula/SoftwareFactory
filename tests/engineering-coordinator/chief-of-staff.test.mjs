@@ -986,6 +986,19 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     reclaimedBotClaim: false, ...changes
   });
   const bot = {harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', reclaimedBotClaim: true};
+  let coerced = 0;
+  const badGeneration = {get valueOf() { coerced++; return () => 2; }};
+  assert.equal(check(4, [work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(2, bot)})],
+  [receipt(1, badGeneration, 3)]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(coerced, 0);
+  const renewedQueue = {...base.queueState.state, sequence: 4, nextGeneration: 5,
+    entries: [work(0, {status: 'requeued', generation: 3}), work(1, {status: 'requeued', generation: 4})],
+    recoveryReceipts: [receipt(0, 1, 3), receipt(1, 2, 4)]};
+  const renewalQueue = sequence => evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState,
+    state: renewedQueue, renewalEvidence: [{workId: '7:issue:215', generation: 2, sequence, renewedAtMs: 1900}]}});
+  assert.equal(renewalQueue(2).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(renewalQueue(3).ready, true);
   const externalOne = work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
     agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(1, bot)});
   const externalOneReceipt = receipt(1, 2, 3, {runState: 'launch_failed'});

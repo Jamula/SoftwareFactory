@@ -720,6 +720,14 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
   if (!dense(evidence, 250)) return null;
   const sequences = new Set();
   const counts = new Map();
+  const knownWork = new Set(entries.map(entry => entry.workId));
+  const orphanAttempts = new Map();
+  for (const receipt of receipts) {
+    if (!knownWork.has(receipt.workId))
+      orphanAttempts.set(receipt.workId, Math.max(orphanAttempts.get(receipt.workId) ?? 0, receipt.attempts));
+  }
+  const globalClaims = entries.reduce((total, entry) => total + entry.attempts, 0) +
+    (queue.state.archivedTerminal?.length ?? 0) + [...orphanAttempts.values()].reduce((total, value) => total + value, 0);
   for (const item of evidence) {
     if (!shape(item, ['workId', 'generation', 'sequence', 'renewedAtMs']) ||
         !token(item.workId, 160) || !positive(item.generation) || !positive(item.sequence) || item.sequence < 2 ||
@@ -736,6 +744,7 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
         item.renewedAtMs < entry.claimedAtMs ||
         item.renewedAtMs >= entry.executionDeadlineMs ||
         item.sequence <= entry.attempts + priorRecoveries ||
+        item.sequence <= globalClaims ||
         item.renewedAtMs > entry.leaseExpiresAtMs ||
         (entry.status === 'leased' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
         (entry.status !== 'leased' && item.sequence >= queue.state.sequence) ||
@@ -805,6 +814,7 @@ function hostedQueueState(input, control, queue) {
       const predecessor = entry.predecessorOwnership;
       const matching = state.recoveryReceipts.find(receipt => shape(receipt, hostedQueueReceiptKeys) &&
         receipt.workId === entry.workId && receipt.reclaimedGeneration === entry.generation);
+      if (matching && !hostedQueueReceipt(matching)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
       const claimGeneration = matching?.previousGeneration ?? entry.generation;
       if (predecessor.reclaimedBotClaim === true &&
           (predecessor.agentLogin !== 'copilot-swe-agent[bot]' ||
