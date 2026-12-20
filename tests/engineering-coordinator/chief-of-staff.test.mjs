@@ -1017,6 +1017,19 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(recoveryOrder(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(recoveryOrder(4).blockers.includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
   assert.equal(recoveryOrder(3, 1800).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const fenceQueue = {...base.queueState,
+    observedAtMs: 1400, state: {...base.queueState.state, sequence: 6, nextGeneration: 6, entries: [
+      work(0, {status: 'requeued', generation: 2, claimedAtMs: 1000, leaseExpiresAtMs: 1100, executionDeadlineMs: 2000}),
+      work(1, {status: 'requeued', generation: 5, claimedAtMs: 1100, leaseExpiresAtMs: 1200, executionDeadlineMs: 2100}),
+      work(2, {status: 'requeued', generation: 4, claimedAtMs: 1200, leaseExpiresAtMs: 1300, executionDeadlineMs: 2200})
+    ], recoveryReceipts: [
+      receipt(0, 1, 2, {runState: 'lease_expired', reclaimedAtMs: 1100}),
+      receipt(1, 3, 5, {runState: 'launch_failed', reclaimedAtMs: 1250})
+    ]}};
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: fenceQueue}).ready, true);
+  const claimFencing = evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...fenceQueue,
+    renewalEvidence: [{workId: '7:issue:216', generation: 4, sequence: 5, renewedAtMs: 1300}]}});
+  assert.equal(claimFencing.ready, true, JSON.stringify(claimFencing));
   const externalOne = work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
     agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(1, bot)});
   const externalOneReceipt = receipt(1, 2, 3, {runState: 'launch_failed'});
