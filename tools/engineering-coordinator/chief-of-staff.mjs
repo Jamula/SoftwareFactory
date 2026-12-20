@@ -709,8 +709,36 @@ function hostedQueueRenewalEvidence(entries) {
   return entries.filter(entry => entry.leaseExpiresAtMs > entry.claimedAtMs + entry.leaseTtlMs).length;
 }
 
+function hostedQueueRenewals(queue, entries, receipts, nowMs) {
+  const top = Object.hasOwn(queue, 'renewalEvidence');
+  const nested = queue.state !== null && Object.hasOwn(queue.state, 'renewalEvidence');
+  if (top && nested) return null;
+  if (!top && !nested) return hostedQueueRenewalEvidence(entries);
+  const evidence = top ? queue.renewalEvidence : queue.state.renewalEvidence;
+  if (!dense(evidence, 250)) return null;
+  const sequences = new Set();
+  const counts = new Map();
+  for (const item of evidence) {
+    if (!shape(item, ['workId', 'generation', 'sequence', 'renewedAtMs']) ||
+        !token(item.workId, 160) || !positive(item.generation) || !positive(item.sequence) ||
+        !time(item.renewedAtMs) || item.sequence > queue.state.sequence || item.renewedAtMs > nowMs ||
+        item.renewedAtMs > queue.observedAtMs || sequences.has(item.sequence)) return null;
+    const entry = entries.find(value => value.workId === item.workId);
+    if (!entry) return null;
+    const matching = receipts.find(receipt => receipt.workId === item.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    if (item.generation !== (matching?.previousGeneration ?? entry.generation) ||
+        item.renewedAtMs < entry.claimedAtMs ||
+        (matching && item.renewedAtMs > matching.reclaimedAtMs)) return null;
+    sequences.add(item.sequence);
+    counts.set(item.workId, (counts.get(item.workId) ?? 0) + 1);
+  }
+  return entries.reduce((total, entry) => total + Math.max(counts.get(entry.workId) ?? 0,
+    entry.leaseExpiresAtMs > entry.claimedAtMs + entry.leaseTtlMs ? 1 : 0), 0);
+}
+
 function hostedQueueState(input, control, queue) {
-  if (!shape(queue, hostedQueueKeys) || queue.evidenceSource !== 'github-work-queue-state' ||
+  if (!optionalShape(queue, hostedQueueKeys, ['renewalEvidence']) || queue.evidenceSource !== 'github-work-queue-state' ||
       !positive(queue.repositoryId) || !repoName(queue.repository) || queue.ref !== control.ref ||
       (control.refPresent ? !objectId(queue.refOid) : queue.refOid !== null) ||
       !time(queue.observedAtMs))
@@ -722,7 +750,7 @@ function hostedQueueState(input, control, queue) {
     return 'STALE_HOSTED_QUEUE_EVIDENCE';
   const state = queue.state;
   if (!control.refPresent && state === null) return null;
-  if (!optionalShape(state, hostedQueueStateKeys, ['archivedTerminal']) ||
+  if (!optionalShape(state, hostedQueueStateKeys, ['archivedTerminal', 'renewalEvidence']) ||
       state.schemaVersion !== 1 || !['v3', 'v4'].includes(state.protocol) ||
       !time(state.sequence) || !positive(state.nextGeneration) ||
       !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
@@ -884,6 +912,11 @@ function hostedQueueState(input, control, queue) {
     previousTime = claimedAtMs;
   }
   const knownGenerations = new Set(generations.keys());
+  const renewals = hostedQueueRenewals(queue, state.entries, state.recoveryReceipts, input.nowMs);
+  if (renewals === null) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  let minimum;
+  const getMinimum = () => minimum ??= hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts,
+    state.archivedTerminal ?? []);
   const external = [...predecessors.keys()].filter(generation => state.entries.some(entry =>
     entry.predecessorOwnership?.generation === generation &&
     authorizedBotPredecessor(entry.predecessorOwnership) &&
@@ -933,8 +966,7 @@ function hostedQueueState(input, control, queue) {
     const gap = generation - previous - 1;
     if (gap > 0 && external.some(value => value > previous && value <= generation) &&
         (state.archivedTerminal?.length ?? 0) === 0 &&
-        state.sequence > hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? []) +
-          hostedQueueRenewalEvidence(state.entries))
+        state.sequence > getMinimum() + renewals)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (gap > 0 && !external.some(value => value > previous && value <= generation) &&
         (state.archivedTerminal?.length ?? 0) === 0) {
@@ -962,7 +994,7 @@ function hostedQueueState(input, control, queue) {
     seen.add(archived.workId);
     queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
-  if (state.sequence < hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? [])) {
+  if (state.sequence < getMinimum()) {
     if (!hostedQueueEvictionUncertain(state.entries, state.recoveryReceipts)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
   }

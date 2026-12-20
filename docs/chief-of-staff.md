@@ -150,6 +150,12 @@ ceilings cannot increase. A predecessor must agree with the latest retained
 same-work recovery, including its attempt and expiry. Terminal archived work
 also blocks entry. The snapshot is
 caller-supplied read-only metadata, not an independent GitHub attestation.
+When sequence includes generation-preserving renewals, supply optional
+`renewalEvidence` on `queueState` (or exclusively on `state`): each record
+contains `workId`, `generation`, `sequence` and `renewedAtMs`. It must bind to
+the retained claim, use unique sequence values, and precede any matching
+recovery. Observable expiry extensions remain evidence for one renewal when
+explicit transition records are absent.
 The budget must provide valid numeric limits and a fresh observation; two
 sequential runs require funding for both, but only one available execution slot.
 

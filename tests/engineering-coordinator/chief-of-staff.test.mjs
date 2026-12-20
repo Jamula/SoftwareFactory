@@ -1285,9 +1285,21 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(renewed.ok, true);
   assert.equal((await renewWorkQueueLease({refStore, workId: renewed.lease.workId, workerId: renewed.lease.workerId,
     generation: renewed.lease.generation, leaseTtlMs: 50, nowMs: 1150})).ok, true);
+  assert.equal((await renewWorkQueueLease({refStore, workId: renewed.lease.workId, workerId: renewed.lease.workerId,
+    generation: renewed.lease.generation, leaseTtlMs: 50, nowMs: 1160})).ok, true);
   assert.equal((await recover(renewed.lease, 1250)).ok, true);
-  assert.equal(refStore.readRef().state.sequence, 3);
-  assert.equal(gate().ready, true);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.equal(gate().reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const renewalSnapshot = refStore.readRef();
+  const renewalEvidence = [{workId: renewed.lease.workId, generation: 41, sequence: 2, renewedAtMs: 1150},
+    {workId: renewed.lease.workId, generation: 41, sequence: 3, renewedAtMs: 1160}];
+  const gateRenewals = evidence => evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: renewalSnapshot.oid},
+    queueState: {...base.queueState, refOid: renewalSnapshot.oid, observedAtMs: 2000,
+      state: renewalSnapshot.state, renewalEvidence: evidence}});
+  assert.equal(gateRenewals(renewalEvidence).ready, true);
+  assert.equal(gateRenewals([renewalEvidence[0], renewalEvidence[0]]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(gateRenewals([{...renewalEvidence[0], generation: 42}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
 test('hosted queue accounts for a retained receipt boundary after producer recovery eviction', async () => {
