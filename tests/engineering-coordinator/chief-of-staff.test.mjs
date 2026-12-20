@@ -981,6 +981,15 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(check(4, [predecessorRetry], [{...predecessorReceipt, runState: 'run_terminal',
     conclusion: 'failure', outcome: 'exhausted', attempts: 1, maxAttempts: 1}]).reason,
   'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const recoveredRetry = {...predecessorRetry, generation: 4, runId: 53,
+    predecessorOwnership: predecessor(2)};
+  const recoveredReceipt = receipt(1, 3, 4, {previousRunId: 53, attempts: 2, runState: 'launch_failed'});
+  assert.equal(check(4, [recoveredRetry], [recoveredReceipt]).ready, true);
+  assert.equal(check(4, [{...recoveredRetry, predecessorOwnership: predecessor(3)}], [recoveredReceipt]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(4, [{...recoveredRetry, attempts: 3,
+    priorRuns: [{runId: 50, runAttempt: 1}, {runId: 52, runAttempt: 1}],
+    predecessorOwnership: predecessor(1)}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const colliding = {...predecessorRetry, predecessorOwnership: predecessor(1)};
   assert.equal(check(5, [work(0, {status: 'requeued'}), colliding]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
   assert.equal(check(5, [colliding, work(0, {status: 'requeued'})]).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');

@@ -712,7 +712,8 @@ function hostedQueueState(input, control, queue) {
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.attempts > 1 && entry.predecessorOwnership !== undefined) {
       const predecessor = entry.predecessorOwnership;
-      if (predecessor.nonTerminal !== true || predecessor.expiresAtMs > entry.claimedAtMs)
+      if (predecessor.nonTerminal !== true || predecessor.expiresAtMs > entry.claimedAtMs ||
+          predecessor.generation < entry.attempts - 1)
         return 'INVALID_HOSTED_QUEUE_EVIDENCE';
       if (retryPredecessors.has(predecessor.generation) && retryPredecessors.get(predecessor.generation) !== entry.workId)
         return 'HOSTED_QUEUE_GENERATION_CONFLICT';
@@ -757,6 +758,10 @@ function hostedQueueState(input, control, queue) {
     const matching = state.recoveryReceipts.filter(receipt =>
       shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
       receipt.reclaimedGeneration === entry.generation);
+    if (entry.attempts > 1 && entry.predecessorOwnership !== undefined &&
+        matching.some(receipt => positive(receipt.previousGeneration) &&
+          entry.predecessorOwnership.generation >= receipt.previousGeneration))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (matching.length > 1 || matching.some(receipt => receipt.outcome !== entry.status ||
         receipt.targetType !== entry.targetType || receipt.previousRunId !== entry.runId ||
         receipt.previousRunAttempt !== entry.runAttempt || receipt.attempts !== entry.attempts ||
