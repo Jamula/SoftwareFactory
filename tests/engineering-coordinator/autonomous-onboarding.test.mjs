@@ -2743,14 +2743,20 @@ test('onboarding verifier normalizes compiler-only input for bare workflow_dispa
   assert.equal(invalid.valid, false);
   assert.equal(invalid.reason, 'TRIGGER_PARITY_MISMATCH');
 
-  const missingJobsLock = lockYamlSource.replace('\njobs:\n', '\nalternate-jobs:\n');
-  assert.notEqual(missingJobsLock, lockYamlSource);
-  const missingJobs = verifyGhAwWorkflowLock({
-    markdownSource,
-    lockYamlSource: missingJobsLock
-  });
-  assert.equal(missingJobs.valid, false);
-  assert.equal(missingJobs.reason, 'INVALID_LOCK_YAML');
+  const nonMapJobsDocument = parseDocument(lockYamlSource);
+  nonMapJobsDocument.set('jobs', []);
+  for (const malformedJobsLock of [
+    lockYamlSource.replace('\njobs:\n', '\nalternate-jobs:\n'),
+    nonMapJobsDocument.toString()
+  ]) {
+    assert.notEqual(malformedJobsLock, lockYamlSource);
+    const malformedJobs = verifyGhAwWorkflowLock({
+      markdownSource,
+      lockYamlSource: malformedJobsLock
+    });
+    assert.equal(malformedJobs.valid, false);
+    assert.equal(malformedJobs.reason, 'INVALID_LOCK_YAML');
+  }
 });
 
 test('Stage 2 is explicit-owner-gated, offline, and remains unimplemented for live transition', () => {
