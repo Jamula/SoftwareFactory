@@ -316,7 +316,7 @@ test('runner prepares hosted-persistence evidence receipts without activating li
    generation:index+1,attempts:1,maxAttempts:3,workerId:'worker-1',runId:51,runAttempt:1,
    claimedAtMs:1800,leaseTtlMs:100,leaseExpiresAtMs:1900,maxExecutionMs:1000,executionDeadlineMs:2800};
  });
- const large={...input,queueState:{...input.queueState,state:{...input.queueState.state,entries,nextGeneration:251}}};
+ const large={...input,queueState:{...input.queueState,state:{...input.queueState.state,entries,sequence:250,nextGeneration:251}}};
  assert.ok(Buffer.byteLength(JSON.stringify(large),'utf8')>MAX_INPUT_UTF8_BYTES);
  const largeOut=[];
  assert.equal(await run(['--verify-hosted-persistence'],{input:large,env:{},clock:()=>2001,

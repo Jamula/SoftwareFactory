@@ -619,7 +619,7 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
     return evaluateChiefOfStaffHostedPersistenceGate({
       ...base, queueState: {...base.queueState, ...other,
         ...(entries === undefined ? {} : {state: {...base.queueState.state, entries,
-          nextGeneration: entries.every(item => Number.isSafeInteger(item?.generation))
+          sequence: entries.length, nextGeneration: entries.every(item => Number.isSafeInteger(item?.generation))
             ? Math.max(2, ...entries.map(item => item.generation + 1)) : 2}})},
       controlPlane: {...base.controlPlane, ...control}
     });
@@ -697,7 +697,8 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     return evaluateChiefOfStaffHostedPersistenceGate({
       ...base, queueState: {...base.queueState, state: {...state,
         ...(entry ? {entries: entry} : {}),
-        ...(Array.isArray(receipts) ? {sequence: Math.max(state.sequence, receipts.length)} : {}), ...changes}}
+        sequence: Math.max(state.sequence, Array.isArray(receipts) ? receipts.length : 0,
+          Array.isArray(changes.entries) ? changes.entries.length : 0), ...changes}}
     });
   };
   for (const changes of [{schemaVersion: 2}, {protocol: 'v5'}, {sequence: -1}, {nextGeneration: 0},
@@ -717,6 +718,11 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal',
     conclusion: 'success', outcome: 'completed'}]}).reason, 'TERMINAL_WORK_QUEUE_ENTRY');
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, runState: 'run_terminal',
+    conclusion: 'success', outcome: 'completed', attempts: 3, previousGeneration: 3, reclaimedGeneration: 4,
+    maxAttempts: 2}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 0, nextGeneration: 2, entries: [queueEntry()]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, attempts: 3, previousGeneration: 3,
@@ -735,9 +741,9 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1901}]}).reason,
     'HOSTED_QUEUE_CLOCK_SKEW');
-  assert.equal(check({archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).reason,
+  assert.equal(check({sequence: 1, archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).reason,
     'TERMINAL_WORK_QUEUE_ENTRY');
-  assert.equal(check({archivedTerminal: [{workId: '8:issue:214', status: 'completed'}]}).reason,
+  assert.equal(check({sequence: 1, archivedTerminal: [{workId: '8:issue:214', status: 'completed'}]}).reason,
     'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(check({entries: [queueEntry({status: 'requeued'})],
     archivedTerminal: [{workId: '7:issue:214', status: 'completed'}], nextGeneration: 2}).reason,

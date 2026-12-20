@@ -551,6 +551,7 @@ function hostedQueueReceipt(receipt) {
     ((receipt.outcome === 'completed') ===
       (receipt.runState === 'run_terminal' && receipt.conclusion === 'success')) &&
     (receipt.outcome !== 'requeued' || receipt.attempts < receipt.maxAttempts) &&
+    (receipt.outcome !== 'completed' || receipt.attempts <= receipt.maxAttempts) &&
     (receipt.outcome !== 'exhausted' || receipt.attempts >= receipt.maxAttempts) && time(receipt.reclaimedAtMs);
 }
 
@@ -571,8 +572,10 @@ function hostedQueueState(input, control, queue) {
       state.schemaVersion !== 1 || !['v3', 'v4'].includes(state.protocol) ||
       !time(state.sequence) || !positive(state.nextGeneration) ||
       !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
+      (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)) ||
       state.sequence < state.recoveryReceipts.length ||
-      (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)))
+      (state.sequence === 0 && (state.entries.length > 0 ||
+        (Object.hasOwn(state, 'archivedTerminal') && state.archivedTerminal.length > 0))))
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   if (!control.refPresent && (state.sequence !== 0 || state.nextGeneration !== 1 ||
       state.entries.length > 0 || state.recoveryReceipts.length > 0 || (state.archivedTerminal?.length ?? 0) > 0))
