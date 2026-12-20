@@ -1434,10 +1434,15 @@ function compiledJobCondition(jobText) {
   return parts.join(' ');
 }
 
-function lockTriggersMatchFrontmatter(frontmatterTriggers, lockTriggers) {
+function lockTriggersMatchFrontmatter(
+  frontmatterTriggers,
+  lockTriggers,
+  allowCompilerContextInput = false
+) {
   if (marshalCanonicalJson(frontmatterTriggers) === marshalCanonicalJson(lockTriggers)) {
     return true;
   }
+  if (!allowCompilerContextInput) return false;
   const frontmatterDispatch = frontmatterTriggers?.workflow_dispatch;
   const lockDispatch = lockTriggers?.workflow_dispatch;
   if ((frontmatterDispatch !== null && !isMapObject(frontmatterDispatch)) ||
@@ -1517,7 +1522,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
   if (lockDoc === null || !isMapObject(lockDoc.on) ||
       Object.keys(lockDoc.on).length !== 1 ||
       !Object.hasOwn(lockDoc.on, 'workflow_dispatch') ||
-      !lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on)) {
+      !lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on, true)) {
     return deny('TRIGGER_PARITY_MISMATCH');
   }
   if (!isMapObject(lockDoc.jobs)) {
@@ -1680,10 +1685,10 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
     return deny('ONBOARDING_REQUIRED_JOB_MISSING');
   }
   const expectedPermissions = {
-    activation: {actions: 'read', contents: 'read', 'id-token': 'write'},
+    activation: {actions: 'read', contents: 'read', 'id-token': 'none'},
     agent: {actions: 'read', checks: 'read', contents: 'read', 'copilot-requests': 'write',
       'id-token': 'none', issues: 'read', 'pull-requests': 'read'},
-    conclusion: {actions: 'read', 'id-token': 'write', issues: 'write'},
+    conclusion: {actions: 'read', 'id-token': 'none', issues: 'write'},
     detection: {contents: 'read', 'copilot-requests': 'write'},
     'pre-inference-admission': {contents: 'read'},
     safe_outputs: {},

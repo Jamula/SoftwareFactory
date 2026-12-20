@@ -128,7 +128,7 @@ jobs:
     permissions:
       actions: read # Read workflow runs and artifacts for workflow context.
       contents: read
-      id-token: write # Request an OIDC token for authenticated services.
+      id-token: none # Deny access to id-token.
     env:
       GH_AW_MAX_DAILY_AI_CREDITS: "1000"
       GH_AW_RUNTIME_FEATURES: ${{ vars.GH_AW_RUNTIME_FEATURES }}
@@ -1421,7 +1421,7 @@ jobs:
     # Permissions for the conclusion job (workflow permissions default to none).
     permissions:
       actions: read # Read workflow runs and artifacts for workflow context.
-      id-token: write # Request an OIDC token for authenticated services.
+      id-token: none # Deny access to id-token.
       issues: write # Enabled by issue reporting, safe outputs, steering, work queues, reaction cleanup, or explicit job permissions.
     concurrency:
       group: "gh-aw-conclusion-autonomous-onboarding-${{ github.run_id }}"
