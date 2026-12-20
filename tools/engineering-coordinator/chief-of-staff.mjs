@@ -589,7 +589,9 @@ function hostedQueueState(input, control, queue) {
         receipt.targetType !== entry.targetType || receipt.previousRunId !== entry.runId ||
         receipt.previousRunAttempt !== entry.runAttempt || receipt.attempts !== entry.attempts ||
         (entry.status === 'requeued' && receipt.maxAttempts !== entry.maxAttempts) ||
-        !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs))
+        !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs ||
+        (receipt.runState === 'lease_expired' &&
+          receipt.reclaimedAtMs < entry.claimedAtMs + entry.leaseTtlMs)))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
       blocked ??= 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY';
