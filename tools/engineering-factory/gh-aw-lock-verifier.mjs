@@ -1566,18 +1566,27 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
       !/planned-files\.json/.test(jobs['stage-0-evaluate'])) {
     return deny('ONBOARDING_EVALUATOR_DAG_INVALID');
   }
-  const onboardingArtifactStep = lockDoc.jobs['stage-0-discovery'].steps.find(step =>
-    isMapObject(step) && step.name === 'Upload review-only onboarding results');
+  const onboardingDiscoverySteps = lockDoc.jobs['stage-0-discovery']?.steps;
+  if (!Array.isArray(onboardingDiscoverySteps) ||
+      onboardingDiscoverySteps.some(step => !isMapObject(step))) {
+    return deny('INVALID_LOCK_YAML');
+  }
+  const onboardingArtifactSteps = onboardingDiscoverySteps.filter(step =>
+    typeof step.uses === 'string' &&
+    step.uses.toLowerCase().startsWith('actions/upload-artifact@'));
+  const onboardingArtifactStep = onboardingArtifactSteps[0];
   const expectedRetentionCondition =
     "${{ always() && " +
       "(vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '' || " +
       "vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '1') }}";
-  if (!isMapObject(onboardingArtifactStep) ||
+  if (onboardingArtifactSteps.length !== 1 ||
+      onboardingArtifactStep.name !== 'Upload review-only onboarding results' ||
       normalizeCompiledCondition(onboardingArtifactStep.if) !==
         normalizeCompiledCondition(expectedRetentionCondition) ||
-      !/name: autonomous-onboarding-review[\s\S]+?retention-days: (?:1|\$\{\{ vars\.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS \|\| '1' \}\})\n/.test(
-        jobs['stage-0-discovery']
-      )) {
+      !isMapObject(onboardingArtifactStep.with) ||
+      onboardingArtifactStep.with.name !== 'autonomous-onboarding-review' ||
+      onboardingArtifactStep.with['retention-days'] !== "${{ '1' }}" ||
+      /^\s*#\s*retention-days:/m.test(jobs['stage-0-discovery'])) {
     return deny('ONBOARDING_ARTIFACT_RETENTION_INVALID');
   }
   const creditCounts = [...lock.matchAll(/GH_AW_MAX_AI_CREDITS="(\d+)"/g)]
@@ -1633,7 +1642,11 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
     return deny('INVALID_LOCK_YAML');
   }
   for (const job of Object.values(lockDoc.jobs)) {
-    const envValues = [lockDoc.env, job.env, ...(job.steps ?? []).map(step => step.env)];
+    if (!isMapObject(job) || !Array.isArray(job.steps) ||
+        job.steps.some(step => !isMapObject(step))) {
+      return deny('INVALID_LOCK_YAML');
+    }
+    const envValues = [lockDoc.env, job.env, ...job.steps.map(step => step.env)];
     if (envValues.some(env => isMapObject(env) && Object.values(env).some(value =>
       typeof value === 'string' &&
       /\$\{\{[^}]*target_repository(?:_id)?[^}]*\}\}/i.test(value)))) {

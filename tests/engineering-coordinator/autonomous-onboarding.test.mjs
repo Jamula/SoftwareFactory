@@ -2291,16 +2291,25 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   assert.match(discoveryJob, /^    needs: pre-inference-admission$/m);
   assert.match(evaluationJob, /^    needs: stage-0-discovery$/m);
   assert.match(discoveryJob, /autonomous-onboarding-collector\.mjs/);
-  assert.match(discoveryJob,
-    /name: autonomous-onboarding-review[\s\S]+retention-days: (?:1|\$\{\{ vars\.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS \|\| '1' \}\})(?:\r?\n|$)/);
-  const artifactUploadStep = parseDocument(lockYaml)
-    .toJS().jobs['stage-0-discovery'].steps
-    .find(step => step.name === 'Upload review-only onboarding results');
+  const artifactUploadSteps = parseDocument(lockYaml)
+    .toJS().jobs['stage-0-discovery'].steps;
+  assert.ok(Array.isArray(artifactUploadSteps));
+  assert.ok(artifactUploadSteps.every(step => step && typeof step === 'object'));
+  const onboardingArtifactUploads = artifactUploadSteps.filter(step =>
+    typeof step?.uses === 'string' &&
+    step.uses.toLowerCase().startsWith('actions/upload-artifact@'));
+  assert.equal(onboardingArtifactUploads.length, 1);
+  const [artifactUploadStep] = onboardingArtifactUploads;
+  assert.equal(artifactUploadStep.name, 'Upload review-only onboarding results');
   assert.equal(
     artifactUploadStep.if,
     "${{ always() && " +
       "(vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '' || " +
       "vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '1') }}"
+  );
+  assert.equal(
+    artifactUploadStep.with['retention-days'],
+    "${{ '1' }}"
   );
   assert.match(evaluationJob, /planned-files\.json/);
   assert.match(detectionJob,
@@ -2322,7 +2331,7 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   assert.match(lockYaml, /OTEL_EXPORTER_OTLP_ENDPOINT: http:\/\/127\.0\.0\.1:4318/);
   assert.match(lockYaml, /GH_AW_OTLP_LOGS_ENABLED: "false"/);
   assert.match(markdown,
-  /name: autonomous-onboarding-review[\s\S]+retention-days: 1(?:\s*#.*)?(?:\r?\n|$)/);
+  /name: autonomous-onboarding-review[\s\S]+retention-days: \$\{\{ '1' \}\}(?:\s*#.*)?(?:\r?\n|$)/);
   assert.doesNotMatch(lockYaml,
     /GH_AW_DEFAULT_OTLP_(?:ENDPOINT|HEADERS): \$\{\{ (?:secrets|vars)\./);
   assert.doesNotMatch(lockYaml,
@@ -2538,10 +2547,29 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
       'tampered-onboarding-collector.mjs', 'ONBOARDING_EVALUATOR_DAG_INVALID'],
     ['artifact retention',
       "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
-        "          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}",
+        "          retention-days: ${{ '1' }}",
       "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
-        "          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '90' }}",
+        "          retention-days: ${{ '90' }}",
       'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
+    ['commented artifact retention',
+      "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
+        "          retention-days: ${{ '1' }}",
+      "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
+        "          # retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}\n" +
+        "          retention-days: ${{ '1' }}",
+      'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
+    ['duplicate artifact upload',
+      /      - name: Upload review-only onboarding results\n[\s\S]+?          retention-days: \$\{\{ '1' \}\}\n/,
+      match => `${match}${match}`,
+      'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
+    ['missing discovery steps',
+      /(\n  stage-0-discovery:[\s\S]*?\n)    steps:\n/,
+      '$1    alternate-steps:\n',
+      'INVALID_LOCK_YAML'],
+    ['malformed required job step',
+      /(\n  stage-0-evaluate:[\s\S]*?\n    steps:\n)(      - )/,
+      '$1$2null\n      - ',
+      'INVALID_LOCK_YAML'],
     ['artifact retention guard',
       "vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS == '1') }}\n" +
         '        uses: actions/upload-artifact',
