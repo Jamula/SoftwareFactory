@@ -1761,7 +1761,10 @@ test('allows only the pinned policy-scan install before the canonical scan', () 
 });
 
 test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery schedule, and zero untrusted PR-text interpolation', () => {
-  const shadowReconcileYaml = readFileSync(resolve(repoRoot, '.github/workflows/shadow-reconcile.yml'), 'utf8');
+  const shadowReconcileYaml = readFileSync(
+    resolve(repoRoot, '.github/workflows/shadow-reconcile.yml'),
+    'utf8'
+  ).replaceAll('\r\n', '\n');
   const shadowVerdict = verifyEventTriggerMatrix(shadowReconcileYaml, {
     requireRecoverySchedule: false,
     allowPartialTriggers: true

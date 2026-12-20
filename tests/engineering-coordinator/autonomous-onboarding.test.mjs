@@ -2262,6 +2262,12 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   const detectionJob = lockJob(lockYaml, 'detection');
   const conclusionJob = lockJob(lockYaml, 'conclusion');
   const safeOutputsJob = lockJob(lockYaml, 'safe_outputs');
+  const onboardingJobs = parseDocument(lockYaml).toJS().jobs;
+  for (const job of Object.values(onboardingJobs)) {
+    assert.ok(Array.isArray(job.steps) && job.steps.length > 0);
+    assert.ok(job.steps.every(step =>
+      step !== null && typeof step === 'object' && !Array.isArray(step)));
+  }
 
   for (const guard of [
     "vars.FACTORY_GHAW_ENABLED == 'true'",
@@ -2309,7 +2315,11 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   );
   assert.equal(
     artifactUploadStep.with['retention-days'],
-    "${{ '1' }}"
+    1
+  );
+  assert.doesNotMatch(
+    discoveryJob,
+    /^\s*#\s*retention-days:/m
   );
   assert.match(evaluationJob, /planned-files\.json/);
   assert.match(detectionJob,
@@ -2331,7 +2341,7 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   assert.match(lockYaml, /OTEL_EXPORTER_OTLP_ENDPOINT: http:\/\/127\.0\.0\.1:4318/);
   assert.match(lockYaml, /GH_AW_OTLP_LOGS_ENABLED: "false"/);
   assert.match(markdown,
-  /name: autonomous-onboarding-review[\s\S]+retention-days: \$\{\{ '1' \}\}(?:\s*#.*)?(?:\r?\n|$)/);
+  /name: autonomous-onboarding-review[\s\S]+retention-days: 1(?:\s*#.*)?(?:\r?\n|$)/);
   assert.doesNotMatch(lockYaml,
     /GH_AW_DEFAULT_OTLP_(?:ENDPOINT|HEADERS): \$\{\{ (?:secrets|vars)\./);
   assert.doesNotMatch(lockYaml,
@@ -2547,19 +2557,19 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
       'tampered-onboarding-collector.mjs', 'ONBOARDING_EVALUATOR_DAG_INVALID'],
     ['artifact retention',
       "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
-        "          retention-days: ${{ '1' }}",
+        "          retention-days: 1",
       "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
-        "          retention-days: ${{ '90' }}",
+        "          retention-days: 90",
       'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
     ['commented artifact retention',
       "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
-        "          retention-days: ${{ '1' }}",
+        "          retention-days: 1",
       "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
         "          # retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}\n" +
-        "          retention-days: ${{ '1' }}",
+        "          retention-days: 90",
       'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
     ['duplicate artifact upload',
-      /      - name: Upload review-only onboarding results\n[\s\S]+?          retention-days: \$\{\{ '1' \}\}\n/,
+      /      - name: Upload review-only onboarding results\n[\s\S]+?          retention-days: 1\n/,
       match => `${match}${match}`,
       'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
     ['missing discovery steps',

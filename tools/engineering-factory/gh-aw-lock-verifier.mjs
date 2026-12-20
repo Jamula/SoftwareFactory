@@ -1585,7 +1585,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
         normalizeCompiledCondition(expectedRetentionCondition) ||
       !isMapObject(onboardingArtifactStep.with) ||
       onboardingArtifactStep.with.name !== 'autonomous-onboarding-review' ||
-      onboardingArtifactStep.with['retention-days'] !== "${{ '1' }}" ||
+      onboardingArtifactStep.with['retention-days'] !== 1 ||
       /^\s*#\s*retention-days:/m.test(jobs['stage-0-discovery'])) {
     return deny('ONBOARDING_ARTIFACT_RETENTION_INVALID');
   }
