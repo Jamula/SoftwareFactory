@@ -264,7 +264,7 @@ test('runner prepares hosted-persistence evidence receipts without activating li
  assert.equal(thrownReceipt[0].reason,'RUNTIME');
  const consumer=[];
  assert.equal(await run(['--verify-hosted-persistence'],{
-  repositoryId:8,repository:'Other/Repo',input:{...input,repositoryId:8},
+  repositoryId:8,repository:'Other/Repo',input:{...input,repositoryId:8},env:{},
   verifyHostedPersistence:()=>assert.fail('consumer branch must be trusted'),
   write:v=>consumer.push(JSON.parse(v))
  }),0);
