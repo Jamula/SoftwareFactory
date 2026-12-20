@@ -690,6 +690,14 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   }
   assert.equal(check({protocol: 'v4'}).ready, true);
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [receipt]}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'failure'}]}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, conclusion: 'success'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3, outcome: 'exhausted'}]}).ready, true);
   assert.equal(check({nextGeneration: 2, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, repositoryId: 8}]}).reason,
     'HOSTED_REPOSITORY_MISMATCH');
@@ -697,12 +705,25 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1901}]}).reason,
     'HOSTED_QUEUE_CLOCK_SKEW');
-  assert.equal(check({archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).ready, true);
+  assert.equal(check({archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).reason,
+    'TERMINAL_WORK_QUEUE_ENTRY');
   assert.equal(check({archivedTerminal: [{workId: '8:issue:214', status: 'completed'}]}).reason,
     'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(check({entries: [queueEntry({status: 'requeued'})],
     archivedTerminal: [{workId: '7:issue:214', status: 'completed'}], nextGeneration: 2}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2})],
+    nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
+    nextGeneration: 3, recoveryReceipts: [receipt]}).ready, true);
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
+    nextGeneration: 3, recoveryReceipts: [{...receipt, outcome: 'completed'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2})],
+    nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: Symbol('bad')}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
+    nextGeneration: 3, recoveryReceipts: [receipt, receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
 test('hosted gate requires independent human repository approver and preserves explicit budget and slot failures', () => {

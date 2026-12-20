@@ -55,7 +55,7 @@ node tools/engineering-factory/run.mjs \
   [--receipt]
 ```
 
-Every CLI mode bounds input payloads (`<= 262,144` UTF-8 bytes), rejects proxies/getters/non-plain prototypes, verifies repository identity (`1471342715` for `Jamula/SoftwareFactory`), and emits a sanitized execution receipt when `--receipt` is supplied without mutating GitHub.
+Every CLI mode bounds input payloads (`<= 262,144` UTF-8 bytes), rejects proxies/getters/non-plain prototypes, verifies repository identity (`1471342715` for `Jamula/SoftwareFactory`), and emits a sanitized execution receipt when `--receipt` is supplied without mutating GitHub. The hosted-persistence command separately allows `<= 4,194,304` bytes to accommodate complete bounded work-queue snapshots.
 `--verify-hosted-persistence` additionally validates owner-gate metadata for a
 two-run hosted coordinator proof, including exact writer approval and a fresh
 complete work-queue snapshot. It uses the runner's validated clock and emits

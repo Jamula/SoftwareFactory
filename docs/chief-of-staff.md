@@ -129,7 +129,9 @@ existing work-queue CAS contract: malformed, duplicate, cross-repository,
 future-dated, leased/active, expired-unrecovered, and terminal entries fail
 closed; a `requeued` record must have an expiry no later than the snapshot and
 attempts below its maximum. Recovery receipts and archived work IDs must stay
-in the same repository; generation fences must be valid. The snapshot is
+in the same repository; generation fences must be valid. Matching recovery
+receipts must agree with the entry status and clamp expiry to their reclaim
+time. Terminal archived work also blocks entry. The snapshot is
 caller-supplied read-only metadata, not an independent GitHub attestation.
 The budget must provide valid numeric limits and a fresh observation; two
 sequential runs require funding for both, but only one available execution slot.
@@ -154,6 +156,8 @@ local `evaluate` receipt (not acceptance) unless the command runs from a
 verified GitHub-hosted runner. The CLI evaluates freshness using its own
 validated clock, not the input's `nowMs`, so replayed evidence cannot become
 fresh by advancing that payload field.
+The hosted-persistence CLI accepts up to `4,194,304` UTF-8 bytes for complete
+supported snapshots; other commands retain their `262,144`-byte bound.
 The `persistEnabled` flag is informational only: `false` is valid for the
 preflight, and a separate owner authorization remains necessary for activation.
 

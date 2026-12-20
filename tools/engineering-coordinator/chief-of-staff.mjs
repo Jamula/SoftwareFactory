@@ -529,12 +529,14 @@ function hostedQueueReceipt(receipt) {
   return shape(receipt, hostedQueueReceiptKeys) && token(receipt.workId, 160) &&
     positive(receipt.repositoryId) && ['issue', 'pull_request'].includes(receipt.targetType) &&
     hostedQueueRunStates.has(receipt.runState) &&
-    (receipt.conclusion === null || hostedQueueConclusions.has(receipt.conclusion)) &&
+    (receipt.runState === 'run_terminal'
+      ? hostedQueueConclusions.has(receipt.conclusion) : receipt.conclusion === null) &&
     positive(receipt.previousRunId) && positive(receipt.previousRunAttempt) &&
     positive(receipt.previousGeneration) && positive(receipt.reclaimedGeneration) &&
     receipt.reclaimedGeneration > receipt.previousGeneration && positive(receipt.attempts) &&
     positive(receipt.maxAttempts) && receipt.maxAttempts <= 5 &&
-    ['requeued', 'exhausted', 'completed'].includes(receipt.outcome) && time(receipt.reclaimedAtMs);
+    ['requeued', 'exhausted', 'completed'].includes(receipt.outcome) &&
+    (receipt.outcome !== 'requeued' || receipt.attempts < receipt.maxAttempts) && time(receipt.reclaimedAtMs);
 }
 
 function hostedQueueState(input, control, queue) {
@@ -573,6 +575,12 @@ function hostedQueueState(input, control, queue) {
     if (entry.status === 'requeued' &&
         (entry.leaseExpiresAtMs > queue.observedAtMs || entry.attempts >= entry.maxAttempts))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    const matching = state.recoveryReceipts.filter(receipt =>
+      shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    if (matching.length > 1 || matching.some(receipt => receipt.outcome !== entry.status ||
+        !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
       blocked ??= 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY';
     else if (entry.status === 'leased') blocked ??= 'ACTIVE_WORK_QUEUE_ENTRY';
@@ -592,6 +600,7 @@ function hostedQueueState(input, control, queue) {
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (!archived.workId.startsWith(`${input.repositoryId}:`)) return 'HOSTED_REPOSITORY_MISMATCH';
     seen.add(archived.workId);
+    blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
   }
   return blocked;
 }

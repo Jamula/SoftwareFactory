@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {run,runCliIfDirect} from '../../tools/engineering-factory/run.mjs';
+import {run,runCliIfDirect,MAX_INPUT_UTF8_BYTES,MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES} from '../../tools/engineering-factory/run.mjs';
 import {createSignals,receiptStageRows} from '../../tools/engineering-factory/telemetry.mjs';
 import {aggregateStage} from '../../tools/engineering-factory/stage-aggregate.mjs';
 import {plan} from '../../tools/engineering-factory/shadow-runtime.mjs';
@@ -306,6 +306,27 @@ test('runner prepares hosted-persistence evidence receipts without activating li
  Object.defineProperty(options,'verifyHostedPersistence',{enumerable:true,get(){getterCalls++;throw Error('getter');}});
  assert.equal(await run(['--verify-hosted-persistence'],options),1);
  assert.equal(getterCalls,0);
+ const entries=Array.from({length:250},(_,index)=>{
+  const issueNumber=214+index;
+  return {workId:`1471342715:issue:${issueNumber}`,targetType:'issue',repository:'Jamula/SoftwareFactory',
+   repositoryId:1471342715,issueNumber,pullNumber:null,headSha:null,lane:'coordinator',
+   ownedPaths:Array.from({length:8},(_,path)=>`src/${path}-${'a'.repeat(145)}.mjs`),status:'requeued',
+   generation:1,attempts:1,maxAttempts:3,workerId:'worker-1',runId:51,runAttempt:1,
+   claimedAtMs:1800,leaseTtlMs:100,leaseExpiresAtMs:1900,maxExecutionMs:1000,executionDeadlineMs:2800};
+ });
+ const large={...input,queueState:{...input.queueState,state:{...input.queueState.state,entries,nextGeneration:2}}};
+ assert.ok(Buffer.byteLength(JSON.stringify(large),'utf8')>MAX_INPUT_UTF8_BYTES);
+ const largeOut=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input:large,env:{},clock:()=>2001,
+  write:v=>largeOut.push(JSON.parse(v))}),0);
+ assert.equal(largeOut[0].ready,true);
+ assert.equal(await run(['--verify-hosted-persistence'],{input:JSON.stringify(large),env:{},clock:()=>2001,
+  write:v=>largeOut.push(JSON.parse(v))}),0);
+ assert.equal(largeOut[1].ready,true);
+ const oversized=' '.repeat(MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES+1);
+ assert.equal(await run(['--verify-hosted-persistence'],{input:oversized,env:{},clock:()=>2001,
+  write:v=>largeOut.push(JSON.parse(v))}),1);
+ assert.equal(largeOut[2].reason,'RESPONSE_LIMIT');
 });
 
 test('runner sanitizes command failures through its fixed error channel',async()=>{

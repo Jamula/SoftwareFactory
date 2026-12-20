@@ -17,6 +17,7 @@ export const DEFAULT_REPOSITORY_ID=1471342715;
 export const DEFAULT_BRANCH='main';
 export const DEFAULT_WORKFLOW_PATH='.github/workflows/shadow-reconcile.yml';
 export const MAX_INPUT_UTF8_BYTES=262_144;
+export const MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES=4_194_304;
 
 let localReceiptSequence=0;
 const nextLocalSequence=()=>{
@@ -279,13 +280,13 @@ function resolveReconcileScope(repoBinding,inputObj) {
   };
 }
 
-function parseBoundedInput(injectedInput,env) {
+function parseBoundedInput(injectedInput,env,maxBytes=MAX_INPUT_UTF8_BYTES) {
   const envJson=readEnvValue(env,'FACTORY_INPUT_JSON');
   if(!envJson.ok) return {present:true,ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
   const rawSource=injectedInput!==undefined?injectedInput:envJson.value;
   if(rawSource===undefined) return {present:false,ok:true,reason:null,value:undefined};
   if(typeof rawSource==='string') {
-    if(Buffer.byteLength(rawSource,'utf8')>MAX_INPUT_UTF8_BYTES) {
+    if(Buffer.byteLength(rawSource,'utf8')>maxBytes) {
       return {present:true,ok:false,reason:'RESPONSE_LIMIT',value:undefined};
     }
     try {
@@ -300,7 +301,7 @@ function parseBoundedInput(injectedInput,env) {
   if(!plainJsonObject(rawSource)) {
     return {present:true,ok:false,reason:'EVIDENCE_UNKNOWN',value:undefined};
   }
-  if(Buffer.byteLength(JSON.stringify(rawSource),'utf8')>MAX_INPUT_UTF8_BYTES) {
+  if(Buffer.byteLength(JSON.stringify(rawSource),'utf8')>maxBytes) {
     return {present:true,ok:false,reason:'RESPONSE_LIMIT',value:undefined};
   }
   return {present:true,ok:true,reason:null,value:rawSource};
@@ -673,7 +674,8 @@ export async function run(args,options={}) {
       });
     }
     effectiveRepositoryId=repoBinding.repositoryId;
-    const inputCheck=parseBoundedInput(options.input,env);
+    const inputCheck=parseBoundedInput(options.input,env,parsed.command==='--verify-hosted-persistence'
+      ?MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES:MAX_INPUT_UTF8_BYTES);
     if(!inputCheck.ok) {
       const blocked=genericBlocked(inputCheck.reason);
       await observedResult(observe,spec.stage,parsed.command,async()=>blocked);
