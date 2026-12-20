@@ -578,6 +578,7 @@ function hostedQueueState(input, control, queue) {
   const seen = new Set();
   const generations = new Map();
   const receiptGenerations = new Set();
+  const previousGenerations = new Set();
   const receiptRuns = new Set();
   const receiptsByWork = new Map();
   let blocked = null;
@@ -597,6 +598,16 @@ function hostedQueueState(input, control, queue) {
       return 'HOSTED_QUEUE_CLOCK_SKEW';
     if (entry.status === 'requeued' &&
         (entry.leaseExpiresAtMs > queue.observedAtMs || entry.attempts >= entry.maxAttempts))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    const ownReceipts = state.recoveryReceipts.filter(receipt =>
+      shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
+      positive(receipt.reclaimedGeneration) && positive(receipt.attempts));
+    if (ownReceipts.some(receipt => receipt.reclaimedGeneration > entry.generation ||
+        receipt.targetType !== entry.targetType ||
+        (receipt.reclaimedGeneration < entry.generation &&
+          (receipt.attempts >= entry.attempts || !entry.priorRuns ||
+            entry.priorRuns[receipt.attempts - 1]?.runId !== receipt.previousRunId ||
+            entry.priorRuns[receipt.attempts - 1]?.runAttempt !== receipt.previousRunAttempt))))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     const matching = state.recoveryReceipts.filter(receipt =>
       shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
@@ -621,10 +632,15 @@ function hostedQueueState(input, control, queue) {
       return 'HOSTED_REPOSITORY_MISMATCH';
     const runKey = `${receipt.workId}:${receipt.previousRunId}:${receipt.previousRunAttempt}`;
     if (receiptGenerations.has(receipt.reclaimedGeneration) || receiptRuns.has(runKey) ||
-        (generations.has(receipt.reclaimedGeneration) && generations.get(receipt.reclaimedGeneration) !== receipt.workId))
+        previousGenerations.has(receipt.previousGeneration) ||
+        (generations.has(receipt.reclaimedGeneration) && generations.get(receipt.reclaimedGeneration) !== receipt.workId) ||
+        (generations.has(receipt.previousGeneration) && generations.get(receipt.previousGeneration) !== receipt.workId))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     receiptGenerations.add(receipt.reclaimedGeneration);
+    previousGenerations.add(receipt.previousGeneration);
     receiptRuns.add(runKey);
+    generations.set(receipt.previousGeneration, receipt.workId);
+    generations.set(receipt.reclaimedGeneration, receipt.workId);
     if (!receiptsByWork.has(receipt.workId)) receiptsByWork.set(receipt.workId, []);
     receiptsByWork.get(receipt.workId).push(receipt);
     if (receipt.reclaimedAtMs > input.nowMs || receipt.reclaimedAtMs > queue.observedAtMs)
