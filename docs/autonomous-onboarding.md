@@ -240,9 +240,9 @@ shell. The compiled model job remains explicitly non-executing
 custom jobs own collection and evaluation. The disabled model job has no bash
 or edit tool, exposes only an allowlisted metadata subset of local GitHub
 tools, has read-only repository, issue, pull-request, check, and Actions
-scopes, and explicitly denies `id-token`. The verifier permits the v1.4.8
-compiler's exact `id-token: write` grants only on its activation and conclusion
-helper jobs and continues to deny them on the model and custom evaluation jobs.
+scopes, and explicitly denies `id-token`. The activation and conclusion helper
+jobs also explicitly deny `id-token`; the verifier rejects `write` on those
+compiler-managed helper jobs as well as on the model and custom evaluation jobs.
 GitHub-managed
 `copilot-requests: write` is the inference identity; no personal Copilot PAT is
 referenced. The compiled `conclusion` safe-output job also has
