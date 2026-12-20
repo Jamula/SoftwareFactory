@@ -574,8 +574,8 @@ function hostedQueueState(input, control, queue) {
       !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
       (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)) ||
       state.sequence < state.recoveryReceipts.length ||
-      (state.sequence === 0 && (state.entries.length > 0 ||
-        (Object.hasOwn(state, 'archivedTerminal') && state.archivedTerminal.length > 0))))
+      state.sequence < state.entries.length + (state.archivedTerminal?.length ?? 0) ||
+      (state.sequence === 0 && state.nextGeneration !== 1))
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   if (!control.refPresent && (state.sequence !== 0 || state.nextGeneration !== 1 ||
       state.entries.length > 0 || state.recoveryReceipts.length > 0 || (state.archivedTerminal?.length ?? 0) > 0))
@@ -664,6 +664,7 @@ function hostedQueueState(input, control, queue) {
     receipts.sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
     for (let index = 1; index < receipts.length; index++) {
       if (receipts[index].previousGeneration <= receipts[index - 1].reclaimedGeneration ||
+          receipts[index].attempts <= receipts[index - 1].attempts ||
           receipts[index].reclaimedAtMs < receipts[index - 1].reclaimedAtMs)
         return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     }

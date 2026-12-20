@@ -723,6 +723,12 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     maxAttempts: 2}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({sequence: 0, nextGeneration: 2, entries: [queueEntry()]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 0, nextGeneration: 2}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 1, nextGeneration: 3, entries: [
+    queueEntry({generation: 1}), queueEntry({workId: '7:issue:215', issueNumber: 215, generation: 2})
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({sequence: 1, nextGeneration: 3, entries: [queueEntry({generation: 1})],
+    archivedTerminal: [{workId: '7:issue:215', status: 'completed'}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, attempts: 3, previousGeneration: 3,
@@ -788,6 +794,12 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
       reclaimedGeneration: 4, attempts: 2, reclaimedAtMs: 1800}
   ], entries: [queueEntry({status: 'requeued', generation: 5, attempts: 3, claimedAtMs: 1900,
     executionDeadlineMs: 2900, priorRuns: [{runId: 51, runAttempt: 1}, {runId: 52, runAttempt: 1}]})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 7, recoveryReceipts: [
+    {...receipt, previousGeneration: 2, reclaimedGeneration: 3, attempts: 2},
+    {...receipt, previousRunId: 52, previousGeneration: 4, reclaimedGeneration: 5, attempts: 1}
+  ], entries: [queueEntry({status: 'requeued', generation: 6, attempts: 3,
+    priorRuns: [{runId: 51, runAttempt: 1}, {runId: 52, runAttempt: 1}]})]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [{...historyEntry, claimedAtMs: 1800, executionDeadlineMs: 2800}],
     nextGeneration: 4, recoveryReceipts: [
