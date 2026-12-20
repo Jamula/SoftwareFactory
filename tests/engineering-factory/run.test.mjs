@@ -247,6 +247,12 @@ test('runner prepares hosted-persistence evidence receipts without activating li
    blockers:['ACTIVE_WORK_QUEUE_ENTRY','OWNER_LIVE_ACTIVATION_REQUIRED']}),
   env:{},clock:()=>2001,write:v=>queueReceipt.push(JSON.parse(v))}),0);
  assert.equal(queueReceipt[0].reason,'LEASE');
+ const provenance=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{input,
+  verifyHostedPersistence:()=>({ready:false,reason:'HOSTED_PERSISTENCE_GATE_BLOCKED',
+   blockers:['HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED']}),
+  env:{},clock:()=>2001,write:v=>provenance.push(JSON.parse(v))}),0);
+ assert.equal(provenance[0].reason,'INVALID_EVIDENCE');
  const nonplain=[],failures=[];
  assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:()=>null,
   env:{},clock:()=>2001,write:v=>nonplain.push(JSON.parse(v))}),0);

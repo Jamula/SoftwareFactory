@@ -640,7 +640,8 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
       if (entry.generation !== generation || entry.status === 'cancelled' || entry.workId === boundary.workId ||
           entry.generation <= knownCount + entry.attempts - 1 ||
           (entry.predecessorOwnership?.reclaimedBotClaim === true &&
-            entry.predecessorOwnership.generation + 1 === entry.generation)) break;
+            entry.predecessorOwnership.generation + 1 === entry.generation) ||
+          entry.leaseExpiresAtMs !== boundary.reclaimedAtMs) break;
       evicted.add(entry);
       generation--;
     }
@@ -851,27 +852,52 @@ function hostedQueueState(input, control, queue) {
     const generation = matching?.previousGeneration ?? entry.generation;
     knownClaims.set(generation, entry.claimedAtMs);
   }
+  const timeline = new Map(knownClaims);
+  for (const receipt of state.recoveryReceipts) {
+    if (timeline.has(receipt.reclaimedGeneration) && timeline.get(receipt.reclaimedGeneration) !== receipt.reclaimedAtMs)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    timeline.set(receipt.reclaimedGeneration, receipt.reclaimedAtMs);
+  }
   let previousTime = 0;
-  for (const [, claimedAtMs] of [...knownClaims].sort((a, b) => a[0] - b[0])) {
+  for (const [, claimedAtMs] of [...timeline].sort((a, b) => a[0] - b[0])) {
     if (claimedAtMs < previousTime) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     previousTime = claimedAtMs;
   }
   const knownGenerations = new Set(generations.keys());
   const external = [...predecessors.keys()].filter(generation => state.entries.some(entry =>
-    entry.predecessorOwnership?.generation === generation && entry.predecessorOwnership.reclaimedBotClaim === true));
+    entry.predecessorOwnership?.generation === generation &&
+    typeof entry.predecessorOwnership.harness === 'string' && typeof entry.predecessorOwnership.agentLogin === 'string'));
+  for (const entry of state.entries) {
+    if (typeof entry.predecessorOwnership?.harness !== 'string' ||
+        typeof entry.predecessorOwnership?.agentLogin !== 'string') continue;
+    const fence = state.recoveryReceipts.find(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.predecessorOwnership.generation);
+    if (fence) external.push(fence.previousGeneration);
+  }
   const maxKnown = Math.max(0, ...knownGenerations);
   if (state.nextGeneration !== maxKnown + 1 && state.nextGeneration !== 1 &&
-      state.nextGeneration - 1 > state.sequence)
+      ((state.entries.length > 0 && (state.archivedTerminal?.length ?? 0) === 0) ||
+        state.nextGeneration - 1 > state.sequence))
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   const orderedKnown = [...knownGenerations].sort((a, b) => a - b);
   let previous = 0;
+  let priorBudget = state.entries.reduce((total, entry) => total + entry.attempts - 1, 0);
+  for (const [workId, receipts] of receiptsByWork) {
+    if (!seen.has(workId)) priorBudget += Math.max(...receipts.map(receipt => receipt.attempts)) - 1;
+  }
+  if (state.recoveryReceipts.length === 250) {
+    const boundary = Math.min(...state.recoveryReceipts.map(receipt => receipt.reclaimedGeneration));
+    priorBudget += state.entries.filter(entry => entry.generation < boundary &&
+      !state.recoveryReceipts.some(receipt => receipt.workId === entry.workId &&
+        receipt.reclaimedGeneration === entry.generation)).length;
+  }
   for (const generation of orderedKnown) {
-    if (generation - previous > 1 && !external.some(value => value >= previous && value <= generation) &&
-        (state.archivedTerminal?.length ?? 0) === 0 &&
-        !(generation <= state.entries.length || (previous > 0 && generation - 1 <= state.entries.length)) &&
-        !state.entries.some(entry => entry.attempts > 1 && entry.generation >= generation) &&
-        !state.recoveryReceipts.some(receipt => receipt.attempts > 1 && receipt.previousGeneration >= generation))
-      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    const gap = generation - previous - 1;
+    if (gap > 0 && !external.some(value => value >= previous && value <= generation) &&
+        (state.archivedTerminal?.length ?? 0) === 0) {
+      if (gap > priorBudget) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+      priorBudget -= gap;
+    }
     previous = generation;
   }
   for (const receipts of receiptsByWork.values()) {

@@ -838,9 +838,11 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
       attempts: 2, claimedAtMs: 1900, executionDeadlineMs: 2900,
       priorRuns: [{runId: 52, runAttempt: 1}]})]}).reason, 'HOSTED_QUEUE_GENERATION_CONFLICT');
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [
-    receipt, {...receipt, workId: '7:issue:215', previousRunId: 52, previousGeneration: 3, reclaimedGeneration: 4}
+    receipt, {...receipt, workId: '7:issue:215', previousRunId: 52, previousGeneration: 3,
+      reclaimedGeneration: 4, runState: 'launch_failed'}
   ], entries: [queueEntry({status: 'requeued', generation: 2}),
-    queueEntry({status: 'requeued', generation: 4, workId: '7:issue:215', issueNumber: 215, runId: 52})]}).ready, true);
+    queueEntry({status: 'requeued', generation: 4, workId: '7:issue:215', issueNumber: 215, runId: 52,
+      claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900})]}).ready, true);
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [
     receipt, {...receipt, workId: '7:issue:215', previousRunId: 52, reclaimedGeneration: 3}
   ], entries: [queueEntry({status: 'requeued', generation: 2}),
@@ -946,7 +948,8 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   const earlierRecovery = receipt(1, 3, 4, {previousRunId: 52, reclaimedAtMs: 1850});
   assert.equal(check(5, [current, laterRetry], [receipt(0, 1, 2), earlierRecovery]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check(6, [current, laterRetry], [receipt(0, 1, 2), earlierRecovery]).ready, true);
+  assert.equal(check(6, [current, laterRetry], [receipt(0, 1, 2), earlierRecovery]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(5, [current, laterRetry], [receipt(0, 1, 2), {...earlierRecovery, reclaimedAtMs: 1900}]).ready,
     true);
   assert.equal(check(3, [work(0, {status: 'requeued', generation: 2, claimedAtMs: 1900,
@@ -959,7 +962,7 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   const ordinaryReceipts = [receipt(0, 1, 2),
     receipt(1, 42, 43, {previousRunId: 53, attempts: 2, runState: 'launch_failed'})];
   assert.equal(check(4, [current, ordinaryJump], ordinaryReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check(5, [current, ordinaryJump], ordinaryReceipts).ready, true);
+  assert.equal(check(5, [current, ordinaryJump], ordinaryReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(2, [work(0, {generation: 1, claimedAtMs: 1900, leaseExpiresAtMs: 2000,
     executionDeadlineMs: 2900}), work(1, {generation: 2, claimedAtMs: 1800, leaseExpiresAtMs: 1900,
     executionDeadlineMs: 2800})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -1044,19 +1047,30 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(check(251, recoveredEntries, largeReceipts).ready, true);
   assert.equal(check(251, recoveredEntries, largeReceipts.slice(0, 249)).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const partial = check(252, recoveredEntries, largeReceipts.slice(0, 249));
-  assert.equal(partial.ready, true, JSON.stringify(partial));
-  const capped = Array.from({length: 248}, (_, index) => receipt(1000 + index, 8 + index * 2, 9 + index * 2,
-    {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1800}));
-  const cappedRetry = work(1, {status: 'requeued', generation: 7, attempts: 2, runId: 53, claimedAtMs: 1900,
+  assert.equal(partial.reason, 'INVALID_HOSTED_QUEUE_EVIDENCE', JSON.stringify(partial));
+  const timedEntries = Array.from({length: 250}, (_, index) => work(index, {status: 'requeued',
+    generation: index + 251, claimedAtMs: 1000, leaseTtlMs: 1000, leaseExpiresAtMs: 1100 + index,
+    maxExecutionMs: 10000, executionDeadlineMs: 11000}));
+  const timedReceipts = Array.from({length: 249}, (_, index) => receipt(index + 1, index + 2, index + 252,
+    {runState: 'launch_failed', reclaimedAtMs: 1101 + index}));
+  timedEntries[249] = {...timedEntries[249], generation: 502, attempts: 2, runId: 52, claimedAtMs: 1500,
+    leaseExpiresAtMs: 1600, executionDeadlineMs: 11500, priorRuns: [{runId: 51, runAttempt: 1}]};
+  timedReceipts.push(receipt(249, 501, 502, {runState: 'launch_failed', previousRunId: 52,
+    attempts: 2, reclaimedAtMs: 1600}));
+  assert.equal(check(501, timedEntries, timedReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(502, timedEntries, timedReceipts).ready, true);
+  const capped = Array.from({length: 248}, (_, index) => receipt(1000 + index, 6 + index * 2, 7 + index * 2,
+    {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1900}));
+  const cappedRetry = work(1, {status: 'requeued', generation: 5, attempts: 2, runId: 53, claimedAtMs: 1900,
     leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, priorRuns: [{runId: 52, runAttempt: 1}]});
-  const cappedReceipts = [receipt(0, 1, 2), receipt(1, 6, 7,
+  const cappedReceipts = [receipt(0, 1, 2), receipt(1, 4, 5,
     {previousRunId: 53, attempts: 2, runState: 'launch_failed'}), ...capped];
   assert.equal(check(499, [current, cappedRetry], cappedReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(1000, [current, cappedRetry], cappedReceipts).reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
   const cappedResult = check(500, [current, cappedRetry], cappedReceipts);
   assert.deepEqual(cappedResult.blockers, ['TERMINAL_WORK_QUEUE_ENTRY'], JSON.stringify(cappedResult));
-  const uncertainReceipts = [cappedReceipts[1], ...capped, receipt(1248, 504, 505,
-    {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1800})];
+  const uncertainReceipts = [cappedReceipts[1], ...capped, receipt(1248, 502, 503,
+    {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1900})];
   assert.equal(check(502, [current, cappedRetry], uncertainReceipts).blockers
     .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
 });
