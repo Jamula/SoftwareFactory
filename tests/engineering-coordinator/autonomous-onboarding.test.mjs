@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {parseDocument} from 'yaml';
 import {
   AUTONOMOUS_ONBOARDING_CONTRACT_VERSION,
   AUTONOMOUS_ONBOARDING_STATE_MACHINE,
@@ -22,7 +23,7 @@ import {
 import {
   computeBodySha256,
   computeFrontmatterSha256,
-  PINNED_GHAW_RELEASE,
+  PINNED_GHAW_ONBOARDING_RELEASE,
   verifyGhAwWorkflowLock
 } from '../../tools/engineering-factory/gh-aw-lock-verifier.mjs';
 
@@ -2238,10 +2239,20 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
 
   assert.ok(lockYaml.includes(`"frontmatter_hash":"${frontmatterHash}"`));
   assert.ok(lockYaml.includes(`"body_hash":"${bodyHash}"`));
-  assert.ok(lockYaml.includes(`"compiler_version":"${PINNED_GHAW_RELEASE.version}"`));
-  assert.ok(lockYaml.includes(`"sha":"${PINNED_GHAW_RELEASE.commit}"`));
+  assert.ok(lockYaml.includes(
+    `"compiler_version":"${PINNED_GHAW_ONBOARDING_RELEASE.version}"`));
+  assert.ok(lockYaml.includes(`"sha":"${PINNED_GHAW_ONBOARDING_RELEASE.commit}"`));
   assert.deepEqual(yamlMappingKeys(lockYaml, 'on'), yamlMappingKeys(markdown, 'on'));
   assert.deepEqual(yamlMappingKeys(lockYaml, 'on'), ['workflow_dispatch']);
+  assert.deepEqual(
+    parseDocument(lockYaml).toJS().on.workflow_dispatch.inputs.aw_context,
+    {
+      default: '',
+      description: 'Agent caller context (Reserved for Agentic Workflows).',
+      required: false,
+      type: 'string'
+    }
+  );
 
   const activationJob = lockJob(lockYaml, 'activation');
   const agentJob = lockJob(lockYaml, 'agent');
@@ -2264,7 +2275,13 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   ]) {
     assert.ok(activationJob.includes(guard), guard);
   }
-  assert.match(agentJob, /^    if: .*\(false\)$/m);
+  const agentCondition = parseDocument(lockYaml).toJS().jobs.agent.if
+    .trim().replace(/\s+/g, ' ');
+  assert.equal(
+    agentCondition,
+    "(needs.activation.outputs.daily_ai_credits_exceeded != 'true' && " +
+      "needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked') && (false)"
+  );
   assert.match(agentJob, /needs:\n      - activation\n      - pre-inference-admission/);
   assert.match(admissionJob, /^    needs: activation$/m);
   assert.match(admissionJob, /^    timeout-minutes: 5$/m);
@@ -2275,9 +2292,7 @@ function assertExecutableOnboardingLock(markdownSource, lockYamlSource) {
   assert.match(evaluationJob, /^    needs: stage-0-discovery$/m);
   assert.match(discoveryJob, /autonomous-onboarding-collector\.mjs/);
   assert.match(discoveryJob,
-    /name: autonomous-onboarding-review[\s\S]+retention-days: 1(?:\r?\n|$)/);
-  assert.doesNotMatch(discoveryJob,
-    /name: autonomous-onboarding-review[\s\S]+retention-days:.*GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS/);
+    /name: autonomous-onboarding-review[\s\S]+retention-days: (?:1|\$\{\{ vars\.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS \|\| '1' \}\})(?:\r?\n|$)/);
   assert.match(evaluationJob, /planned-files\.json/);
   assert.match(detectionJob,
     /needs:\n      - activation\n      - agent\n    if: always\(\) && needs\.agent\.result != 'skipped'/);
@@ -2494,13 +2509,17 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
       '# Jobs receive only their explicitly declared permissions.\n' +
         '  push:\n    branches: [main]',
       'TRIGGER_PARITY_MISMATCH'],
+    ['compiler reserved trigger input',
+      'Agent caller context (Reserved for Agentic Workflows).',
+      'Untrusted caller context.',
+      'TRIGGER_PARITY_MISMATCH'],
     ['required job', '\n  stage-0-evaluate:\n',
       '\n  stage-0-evaluate-tampered:\n', 'ONBOARDING_REQUIRED_JOB_MISSING'],
     ['activation permission', '      actions: read # Read workflow runs and artifacts for workflow context.',
       '      actions: read # Read workflow runs and artifacts for workflow context.\n      issues: write',
       'ONBOARDING_ACTIVATION_GUARD_INVALID'],
-    ['agent guard', / && \(false\)\n    runs-on:/,
-      ' && (true)\n    runs-on:', 'ONBOARDING_AGENT_ISOLATION_INVALID'],
+    ['agent guard', '      (false)\n    runs-on:',
+      '      (true)\n    runs-on:', 'ONBOARDING_AGENT_ISOLATION_INVALID'],
     ['admission dependency', '\n      - pre-inference-admission\n',
       '\n', 'ONBOARDING_AGENT_ISOLATION_INVALID'],
     ['admission gate', /\n  pre-inference-admission:\n    name: pre-inference-admission\n    needs: activation/,
@@ -2508,6 +2527,12 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
       'ONBOARDING_ADMISSION_GATE_INVALID'],
     ['evaluator DAG', 'autonomous-onboarding-collector.mjs',
       'tampered-onboarding-collector.mjs', 'ONBOARDING_EVALUATOR_DAG_INVALID'],
+    ['artifact retention',
+      "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
+        "          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}",
+      "path: ${{ runner.temp }}/softwarefactory-onboarding-review\n" +
+        "          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '90' }}",
+      'ONBOARDING_ARTIFACT_RETENTION_INVALID'],
     ['agent budget', 'GH_AW_MAX_AI_CREDITS="100"',
       'GH_AW_MAX_AI_CREDITS="101"', 'ONBOARDING_RUNTIME_BUDGET_INVALID'],
     ['detection budget', 'GH_AW_MAX_AI_CREDITS="100"',
@@ -2577,8 +2602,8 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
     ['activation operator', "vars.FACTORY_GHAW_ENABLED == 'true' &&",
       "vars.FACTORY_GHAW_ENABLED == 'true' ||",
       'ONBOARDING_ACTIVATION_GUARD_INVALID'],
-    ['agent trailing false', " != 'true') && (false)",
-      " != 'true') || (false)",
+    ['agent trailing false', ") &&\n      (false)",
+      ") ||\n      (false)",
       'ONBOARDING_AGENT_ISOLATION_INVALID'],
     ['target id env input',
       'GH_AW_RUNTIME_FEATURES: ${{ vars.GH_AW_RUNTIME_FEATURES }}',
@@ -2601,7 +2626,7 @@ test('tracked onboarding lock assertions reject executable tampering', () => {
       'persist-credentials: true',
       'CHECKOUT_CREDENTIALS_PERSISTED'],
     ['gh-aw release pin',
-      'uses: github/gh-aw/actions/setup@399a445fe2d8926c616b54b1b82a16b5b2be4445',
+      `uses: github/gh-aw/actions/setup@${PINNED_GHAW_ONBOARDING_RELEASE.commit}`,
       `uses: github/gh-aw/actions/setup@${'0'.repeat(40)}`,
       'PINNED_RELEASE_MISMATCH']
   ]) {

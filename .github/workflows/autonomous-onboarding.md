@@ -233,6 +233,7 @@ permissions:
   checks: read
   actions: read
   copilot-requests: write
+  id-token: none
 tools:
   edit: false
   bash: []

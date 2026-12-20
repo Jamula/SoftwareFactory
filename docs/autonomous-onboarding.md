@@ -217,11 +217,13 @@ the still-unimplemented live transition.
 `.lock.yml` implement this workflow as a manual dispatch behind both
 `FACTORY_GHAW_ENABLED` and `FACTORY_GHAW_ONBOARDING_ENABLED`, plus a literal
 `owner_authorized == true` activation condition. Recompile only against the
-pinned `github/gh-aw` `v1.2.2` commit:
+pinned `github/gh-aw` `v1.4.8` commit. This is a scoped onboarding compiler
+upgrade; the separate `factory-orchestrator` work-queue workflow remains on its
+verified Protocol v3 `v1.2.2` contract.
 
 ```sh
 gh aw compile autonomous-onboarding --staged --no-check-update \
-  --gh-aw-ref 399a445fe2d8926c616b54b1b82a16b5b2be4445
+  --gh-aw-ref 8320375318b28229673a6b518c5208d774f7f30c
 ```
 
 The dispatch accepts exactly the target repository, immutable numeric ID,
@@ -237,8 +239,10 @@ shell. The compiled model job remains explicitly non-executing
 (`jobs.agent.if: false`); the deterministic
 custom jobs own collection and evaluation. The disabled model job has no bash
 or edit tool, exposes only an allowlisted metadata subset of local GitHub
-tools, and has read-only repository, issue, pull-request, check, and Actions
-scopes.
+tools, has read-only repository, issue, pull-request, check, and Actions
+scopes, and explicitly denies `id-token`. The verifier permits the v1.4.8
+compiler's exact `id-token: write` grants only on its activation and conclusion
+helper jobs and continues to deny them on the model and custom evaluation jobs.
 GitHub-managed
 `copilot-requests: write` is the inference identity; no personal Copilot PAT is
 referenced. The compiled `conclusion` safe-output job also has
