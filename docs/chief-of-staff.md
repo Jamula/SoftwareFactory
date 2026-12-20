@@ -135,8 +135,11 @@ receipts must agree with the entry status and clamp expiry to their reclaim
 time. Generation identities are unique across work, and retry attempts above
 one require complete distinct prior-run history. Queue sequence must cover all
 validated claims and non-leased transitions; receipt-free entries require
-separate transitions, while same-time consecutive receipt generations can
-prove one batched recovery, including claim-time expiry fencing. Historical
+separate transitions. Same-time consecutive recovery receipts are ambiguous,
+not proof of one batched update; without explicit transition evidence they
+return `HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED`. Claim-time expiry fencing
+is separately supported when the claimant and receipt evidence are verifiable.
+Historical
 claim generations remain evidence across recovery and retry, but cannot share
 a batch later than their own recovery; receipt-free retries can retain an
 unoccupied prior claim generation across other work, including in a full

@@ -127,7 +127,7 @@ const hostedQueueDecisions = new Map([
   ['ACTIVE_WORK_QUEUE_ENTRY', 'Owner must stop or settle the active work-queue lease before hosted proof entry'],
   ['EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY', 'Owner must reconcile the expired work-queue lease before hosted proof entry'],
   ['TERMINAL_WORK_QUEUE_ENTRY', 'Owner must resolve terminal work-queue evidence before hosted proof entry'],
-  ['HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED', 'Owner must reconcile evicted recovery provenance before hosted proof entry']
+  ['HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED', 'Owner must provide verifiable recovery and renewal transition evidence before hosted proof entry']
 ]);
 const hostedProofKeys = [
   'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
