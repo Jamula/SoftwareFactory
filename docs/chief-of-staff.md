@@ -96,8 +96,8 @@ inputs fail closed.
 ### 3. Hosted persistence owner-gate preflight (`evaluateChiefOfStaffHostedPersistenceGate`)
 
 `evaluateChiefOfStaffHostedPersistenceGate` validates caller-supplied, bounded
-read-only evidence for the prerequisites of one `synthetic-two-run-
-reconstruction-recovery` proof. It binds the repository numeric ID and name,
+read-only evidence for the prerequisites of one
+`synthetic-two-run-reconstruction-recovery` proof. It binds the repository numeric ID and name,
 trusted default-branch ref and exact head, fresh control-plane observation,
 work-queue object/ref/ruleset identity, bounded retention, least-privilege
 broker identity and capabilities, GitHub-hosted execution, broker readiness

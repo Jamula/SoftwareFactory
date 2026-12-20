@@ -588,11 +588,18 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
     const prior = new Set(receipts.filter(receipt => receipt.workId === entry.workId &&
       receipt.previousGeneration < currentClaim).map(receipt => receipt.previousGeneration));
     if (entry.attempts > 1 && entry.predecessorOwnership?.generation < currentClaim) {
-      prior.add(entry.predecessorOwnership.generation);
-      generations.add(entry.predecessorOwnership.generation);
-      claimCandidates.push({workId: entry.workId, generation: entry.predecessorOwnership.generation,
-        recoveredAtMs: entry.claimedAtMs, externalGap: typeof entry.predecessorOwnership.harness === 'string' &&
-          typeof entry.predecessorOwnership.agentLogin === 'string'});
+      const predecessor = entry.predecessorOwnership;
+      const fence = receipts.find(receipt => receipt.workId === entry.workId &&
+        receipt.reclaimedGeneration === predecessor.generation);
+      generations.add(predecessor.generation);
+      if (fence) {
+        if (fence.previousGeneration < currentClaim) prior.add(fence.previousGeneration);
+      } else {
+        prior.add(predecessor.generation);
+        claimCandidates.push({workId: entry.workId, generation: predecessor.generation,
+          recoveredAtMs: entry.claimedAtMs, externalGap: typeof predecessor.harness === 'string' &&
+            typeof predecessor.agentLogin === 'string'});
+      }
     }
     priorClaims.set(entry.workId, prior);
     if (!matching) {
@@ -619,15 +626,20 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
         last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) last.push(receipt);
     else batches.push([receipt]);
   }
-  let evicted = undefined;
+  const evicted = new Set();
   if (ordered.length === 250) {
     const boundary = ordered[0];
-    // The first retained receipt can share a batch with an adjacent evicted recovery, not an initial/retry claim.
-    evicted = missingEntries.find(entry => entry.status !== 'cancelled' &&
-      entry.workId !== boundary.workId && entry.generation + 1 === boundary.reclaimedGeneration &&
-      entry.generation > knownCount + entry.attempts - 1);
+    // The retained boundary can share a batch with consecutive evicted recoveries, not initial/retry claims.
+    let generation = boundary.reclaimedGeneration - 1;
+    for (const entry of missingEntries.filter(item => item.generation < boundary.reclaimedGeneration)
+      .sort((a, b) => b.generation - a.generation)) {
+      if (entry.generation !== generation || entry.status === 'cancelled' || entry.workId === boundary.workId ||
+          entry.generation <= knownCount + entry.attempts - 1) break;
+      evicted.add(entry);
+      generation--;
+    }
   }
-  unreceipted += missingEntries.filter(entry => entry !== evicted).length;
+  unreceipted += missingEntries.filter(entry => !evicted.has(entry)).length;
   // Claim-time expiry fences other work before allocating the new claim generation in the same CAS.
   const claimBatches = new Set();
   for (const candidate of claimCandidates) {
@@ -706,6 +718,9 @@ function hostedQueueState(input, control, queue) {
   for (const entry of state.entries) {
     if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration ||
         entry.generation < entry.attempts)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.attempts === 1 && entry.predecessorOwnership !== undefined &&
+        entry.predecessorOwnership.reclaimedBotClaim !== true)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.attempts > 1 &&
         (!Array.isArray(entry.priorRuns) || entry.priorRuns.length !== entry.attempts - 1))

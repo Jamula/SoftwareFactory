@@ -964,6 +964,8 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     generation, harness: null, agentLogin: null, expiresAtMs: 1800, nonTerminal: true,
     reclaimedBotClaim: false, ...changes
   });
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 2,
+    predecessorOwnership: predecessor(1)})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const predecessorRetry = work(1, {status: 'requeued', generation: 3, attempts: 2,
     claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
     priorRuns: [{runId: 50, runAttempt: 1}], predecessorOwnership: predecessor(2)});
@@ -1104,6 +1106,21 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   refStore = createInMemoryWorkQueueRefStore();
   assert.equal((await claim(0, 51, 1000)).ok, true);
   assert.equal((await claim(1, 52, 1100)).ok, true);
+  assert.equal((await claim(1, 53, 1300)).ok, true);
+  const retryLease = refStore.readRef().state.entries.find(entry => entry.issueNumber === 215);
+  assert.equal((await recover(retryLease, 1350)).ok, true);
+  const thirdClaim = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 54), nowMs: 1950,
+    githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
+  assert.equal(thirdClaim.ok, true);
+  assert.equal(thirdClaim.lease.attempts, 3);
+  assert.equal(thirdClaim.lease.predecessorOwnership.generation, 5);
+  assert.equal(refStore.readRef().state.sequence, 5);
+  assert.deepEqual(gate().blockers, ['ACTIVE_WORK_QUEUE_ENTRY']);
+  assert.equal(gate(4).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  assert.equal((await claim(1, 52, 1100)).ok, true);
   const ordinaryRetry = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 53), nowMs: 1300,
     githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
   assert.equal(ordinaryRetry.ok, true);
@@ -1216,6 +1233,50 @@ test('hosted queue accounts for a retained receipt boundary after producer recov
     queueState: {...base.queueState, refOid: snapshot.oid, state: {...snapshot.state, sequence}}});
   assert.equal(gate().ready, true);
   assert.equal(gate(376).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+});
+
+test('hosted queue preserves multiple evicted members of one producer recovery batch', async () => {
+  const base = hostedPersistenceGateFixture();
+  const entries = Array.from({length: 250}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, generation: index + 1,
+    claimedAtMs: 1000, leaseTtlMs: 10000, leaseExpiresAtMs: 11000, maxExecutionMs: 20000, executionDeadlineMs: 21000
+  }));
+  const refStore = createInMemoryWorkQueueRefStore({
+    ...base.queueState.state, sequence: 250, nextGeneration: 251, entries
+  });
+  const bulk = await reconcileWorkQueueRunStates({refStore, nowMs: 1100, observedRuns: entries.map(entry => ({
+    workId: entry.workId, runId: entry.runId, runAttempt: entry.runAttempt,
+    leaseGeneration: entry.generation, runState: 'launch_failed'
+  }))});
+  assert.equal(bulk.ok, true);
+  assert.equal(refStore.readRef().state.sequence, 251);
+  const config = {schemaVersion: 1, project: {key: 'sample', repository: base.repository, defaultBranch: 'main'},
+    execution: {enabled: true, mode: 'shadow', stop: false},
+    limits: {maxConcurrentLanes: 2, leaseMs: 1000, maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 10},
+    adapters: {workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite'},
+    lanes: [{id: 'coordinator', owners: ['tools/engineering-coordinator'], prompt: 'docs/coord.md'}]};
+  for (const [index, runId, nowMs] of [[249, 52, 1200], [248, 53, 1300]]) {
+    const retry = await claimWorkQueueLease({refStore, config, nowMs, candidate: {
+      targetType: 'issue', repository: base.repository, repositoryId: base.repositoryId, issueNumber: 214 + index,
+      lane: 'coordinator', ownedPaths: ['tools/engineering-coordinator/chief-of-staff.mjs'],
+      workerId: 'worker-1', runId, leaseTtlMs: 1000, maxExecutionMs: 2000}});
+    assert.equal(retry.ok, true);
+    assert.equal((await reconcileWorkQueueRunStates({refStore, nowMs: nowMs + 50, observedRuns: [{
+      workId: retry.lease.workId, runId: retry.lease.runId, runAttempt: retry.lease.runAttempt,
+      leaseGeneration: retry.lease.generation, runState: 'launch_failed'
+    }]})).ok, true);
+  }
+  const snapshot = refStore.readRef();
+  assert.equal(snapshot.state.sequence, 255);
+  assert.equal(snapshot.state.recoveryReceipts.length, 250);
+  assert.equal(snapshot.state.recoveryReceipts[0].reclaimedGeneration, 253);
+  const gate = (sequence = snapshot.state.sequence) => evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: snapshot.oid},
+    queueState: {...base.queueState, refOid: snapshot.oid, state: {...snapshot.state, sequence}}});
+  assert.equal(gate().ready, true);
+  assert.equal(gate(254).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.match(readFileSync(new URL('../../docs/chief-of-staff.md', import.meta.url), 'utf8'),
+    /`synthetic-two-run-reconstruction-recovery`/);
 });
 
 test('hosted gate requires independent human repository approver and preserves explicit budget and slot failures', () => {
