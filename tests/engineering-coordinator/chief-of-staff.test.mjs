@@ -971,6 +971,16 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(check(251, recoveredEntries, largeReceipts).ready, true);
   assert.equal(check(251, recoveredEntries, largeReceipts.slice(0, 249)).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(252, recoveredEntries, largeReceipts.slice(0, 249)).ready, true);
+  const capped = Array.from({length: 248}, (_, index) => receipt(1000 + index, 1000 + index * 2, 1001 + index * 2,
+    {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1800}));
+  const cappedRetry = work(1, {status: 'requeued', generation: 7, attempts: 2, runId: 53, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, priorRuns: [{runId: 52, runAttempt: 1}]});
+  const cappedReceipts = [receipt(0, 1, 2), receipt(1, 6, 7,
+    {previousRunId: 53, attempts: 2, runState: 'launch_failed'}), ...capped];
+  assert.equal(check(499, [current, cappedRetry], cappedReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(1000, [current, cappedRetry], cappedReceipts).reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
+  const cappedResult = check(500, [current, cappedRetry], cappedReceipts);
+  assert.deepEqual(cappedResult.blockers, ['TERMINAL_WORK_QUEUE_ENTRY'], JSON.stringify(cappedResult));
 });
 
 test('hosted queue preserves producer claim-time fencing after claimant recovery and retry', async () => {
@@ -979,14 +989,15 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   const config = {
     schemaVersion: 1, project: {key: 'sample', repository: base.repository, defaultBranch: 'main'},
     execution: {enabled: true, mode: 'shadow', stop: false},
-    limits: {maxConcurrentLanes: 2, leaseMs: 1000, maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 10},
+    limits: {maxConcurrentLanes: 3, leaseMs: 1000, maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 10},
     adapters: {workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite'},
     lanes: [{id: 'first', owners: ['src/a'], prompt: 'docs/a.md'},
-      {id: 'second', owners: ['src/b'], prompt: 'docs/b.md'}]
+      {id: 'second', owners: ['src/b'], prompt: 'docs/b.md'},
+      {id: 'third', owners: ['src/c'], prompt: 'docs/c.md'}]
   };
   const candidate = (index, runId) => ({
     targetType: 'issue', repository: base.repository, repositoryId: base.repositoryId, issueNumber: 214 + index,
-    lane: index ? 'second' : 'first', ownedPaths: [index ? 'src/b/file.mjs' : 'src/a/file.mjs'],
+    lane: ['first', 'second', 'third'][index], ownedPaths: [`src/${['a', 'b', 'c'][index]}/file.mjs`],
     workerId: 'worker-1', runId, leaseTtlMs: 100, maxExecutionMs: 1000
   });
   const claim = async (index, runId, nowMs) =>
@@ -1038,6 +1049,18 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
 
   refStore = createInMemoryWorkQueueRefStore();
   assert.equal((await claim(0, 51, 1000)).ok, true);
+  assert.equal((await claim(1, 52, 1100)).ok, true);
+  assert.equal((await claim(2, 54, 1150)).ok, true);
+  const interleavedRetry = await claim(1, 53, 1300);
+  assert.equal(interleavedRetry.ok, true);
+  assert.equal(interleavedRetry.lease.generation, 6);
+  assert.equal((await recover(interleavedRetry.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 5);
+  assert.equal(gate().ready, true);
+  assert.equal(gate(4).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
   const external = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
     harness: 'copilot-cloud-agent',
     githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
@@ -1058,6 +1081,26 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
     controlPlane: {...base.controlPlane, refOid: snapshot.oid},
     queueState: {...base.queueState, refOid: snapshot.oid, state: unapproved}}).reason,
   'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const externalRetry = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
+      labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {repositoryId: base.repositoryId, issueNumber: 215, generation: 40,
+      harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', expiresAtMs: 1100}});
+  assert.equal(externalRetry.ok, true);
+  const retriedExternal = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 53), nowMs: 1300,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
+  assert.equal(retriedExternal.ok, true);
+  assert.equal(retriedExternal.lease.predecessorOwnership.generation, 41);
+  assert.equal(retriedExternal.lease.predecessorOwnership.reclaimedBotClaim, false);
+  assert.equal((await recover(retriedExternal.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.equal(gate().ready, true);
+  assert.equal(gate(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
 test('hosted queue accounts for a retained receipt boundary after producer recovery eviction', async () => {
