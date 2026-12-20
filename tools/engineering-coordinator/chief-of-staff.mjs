@@ -736,12 +736,7 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
   const controlQueue = Object.hasOwn(control, 'queueState');
   if (topQueue && controlQueue) return fail('INVALID_HOSTED_QUEUE_EVIDENCE');
   const queueError = hostedQueueState(input, control, topQueue ? input.queueState : optionalValue(control, 'queueState'));
-  if (queueError) {
-    const action = hostedQueueDecisions.get(queueError);
-    return action ? Object.freeze({...fail(queueError), evidenceValidated: true,
-      ownerDecisionRequests: Object.freeze([decisionRequest(queueError, input.repositoryId, 0, input.headSha, action)])})
-      : fail(queueError);
-  }
+  if (queueError && !hostedQueueDecisions.has(queueError)) return fail(queueError);
 
   const approval = input.ownerApproval;
   if (!optionalShape(approval, hostedOwnerApprovalKeys, ['authorizedApprovers']) ||
@@ -805,6 +800,7 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
   if (!control.githubHostedExecutionVerified)
     block('SUPPORTED_HOSTED_EXECUTION_UNVERIFIED',
       'Verify a supported fresh GitHub-hosted execution from trusted default-branch code');
+  if (queueError) block(queueError, hostedQueueDecisions.get(queueError));
   if (!control.refPresent)
     block('PROTECTED_WORK_QUEUE_REF_MISSING',
       'Owner must provision refs/heads/work-queue for this repository');

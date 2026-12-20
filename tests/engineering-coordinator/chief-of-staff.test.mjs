@@ -624,14 +624,14 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
       controlPlane: {...base.controlPlane, ...control}
     });
   };
-  assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100})]}).reason, 'ACTIVE_WORK_QUEUE_ENTRY');
+  assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100})]}).reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
   const active = check({entries: [queueEntry({leaseExpiresAtMs: 2100})]});
   assert.equal(active.evidenceValidated, true);
   assert.equal(active.ownerDecisionRequests[0].code, 'ACTIVE_WORK_QUEUE_ENTRY');
   assert.equal(active.ownerDecisionRequests[0].repositoryId, base.repositoryId);
-  assert.equal(check({entries: [queueEntry()]}).reason, 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY');
+  assert.equal(check({entries: [queueEntry()]}).blockers.includes('EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY'), true);
   for (const status of ['completed', 'cancelled', 'exhausted'])
-    assert.equal(check({entries: [queueEntry({status})]}).reason, 'TERMINAL_WORK_QUEUE_ENTRY');
+    assert.equal(check({entries: [queueEntry({status})]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({entries: [queueEntry({status: 'requeued'})]}).ready, true);
   assert.equal(check({entries: [queueEntry({status: 'requeued', leaseExpiresAtMs: 1901})]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -721,7 +721,7 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'success'}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal',
-    conclusion: 'success', outcome: 'completed'}]}).reason, 'TERMINAL_WORK_QUEUE_ENTRY');
+    conclusion: 'success', outcome: 'completed'}]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, runState: 'run_terminal',
     conclusion: 'success', outcome: 'completed', attempts: 3, previousGeneration: 3, reclaimedGeneration: 4,
     maxAttempts: 2}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -737,8 +737,7 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, attempts: 3, previousGeneration: 3,
-    reclaimedGeneration: 4, outcome: 'exhausted'}]}).reason,
-    'TERMINAL_WORK_QUEUE_ENTRY');
+    reclaimedGeneration: 4, outcome: 'exhausted'}]}).blockers.includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 2, outcome: 'exhausted'}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 2, previousGeneration: 1}]}).reason,
@@ -752,8 +751,8 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1901}]}).reason,
     'HOSTED_QUEUE_CLOCK_SKEW');
-  assert.equal(check({sequence: 1, archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).reason,
-    'TERMINAL_WORK_QUEUE_ENTRY');
+  assert.equal(check({sequence: 1, archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).blockers
+    .includes('TERMINAL_WORK_QUEUE_ENTRY'), true);
   assert.equal(check({sequence: 1, archivedTerminal: [{workId: '8:issue:214', status: 'completed'}]}).reason,
     'HOSTED_REPOSITORY_MISMATCH');
   assert.equal(check({entries: [queueEntry({status: 'requeued'})],
@@ -868,6 +867,22 @@ test('hosted gate requires independent human repository approver and preserves e
   const base = hostedPersistenceGateFixture();
   const approval = changes => evaluateChiefOfStaffHostedPersistenceGate({
     ...base, ownerApproval: {...base.ownerApproval, ...changes}
+  });
+
+  test('valid queue blockers accumulate with owner actions only after approval and budget validation', () => {
+    const base = hostedPersistenceGateFixture();
+    base.queueState.state = {...base.queueState.state, sequence: 1, nextGeneration: 2,
+      entries: [queueEntry({leaseExpiresAtMs: 2100})]};
+    const result = evaluateChiefOfStaffHostedPersistenceGate({...base,
+      ownerApproval: {...base.ownerApproval, approved: false},
+      budget: {...base.budget, hardStopEnforced: false}});
+    assert.equal(result.reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
+    assert.deepEqual(result.blockers, ['ACTIVE_WORK_QUEUE_ENTRY', 'HOSTED_ZERO_COST_GATE_UNVERIFIED',
+      'OWNER_LIVE_ACTIVATION_REQUIRED']);
+    assert.equal(result.ownerDecisionRequests.length, 3);
+    assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base,
+      ownerApproval: {...base.ownerApproval, approver: 'unauthorized'}}).reason, 'UNAUTHORIZED_APPROVER');
+    assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, budget: null}).reason, 'INVALID_BUDGET');
   });
   assert.equal(approval({authorizedApprovers: []}).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
   assert.equal(approval({authorizedApprovers: ['somebody-else']}).reason, 'UNAUTHORIZED_APPROVER');
