@@ -1,0 +1,41 @@
+build-test	Set up job	﻿2026-12-20T01:25:08.2196791Z Current runner version: '2.338.2'
+build-test	Set up job	2026-12-20T01:25:08.2218492Z ##[group]Runner Image Provisioner
+build-test	Set up job	2026-12-20T01:25:08.2219207Z Hosted Compute Agent
+build-test	Set up job	2026-12-20T01:25:08.2219784Z Version: 20261207.648
+build-test	Set up job	2026-12-20T01:25:08.2220349Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+build-test	Set up job	2026-12-20T01:25:08.2221001Z Build Date: 2026-12-07T12:11:09Z
+build-test	Set up job	2026-12-20T01:25:08.2221852Z Worker ID: {9c6298f2-75da-4261-b947-ae8b78077562}
+build-test	Set up job	2026-12-20T01:25:08.2222437Z Region: eastus2
+build-test	Set up job	2026-12-20T01:25:08.2222968Z Cloud: Azure
+build-test	Set up job	2026-12-20T01:25:08.2223436Z ##[endgroup]
+build-test	Set up job	2026-12-20T01:25:08.2224668Z ##[group]Operating System
+build-test	Set up job	2026-12-20T01:25:08.2225234Z Ubuntu
+build-test	Set up job	2026-12-20T01:25:08.2225681Z 26.04.1
+build-test	Set up job	2026-12-20T01:25:08.2226153Z LTS
+build-test	Set up job	2026-12-20T01:25:08.2226656Z ##[endgroup]
+build-test	Set up job	2026-12-20T01:25:08.2227137Z ##[group]Runner Image
+build-test	Set up job	2026-12-20T01:25:08.2227674Z Image: ubuntu-26.04
+build-test	Set up job	2026-12-20T01:25:08.2228156Z Version: 20261214.36.1
+build-test	Set up job	2026-12-20T01:25:08.2229049Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+build-test	Set up job	2026-12-20T01:25:08.2230425Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+build-test	Set up job	2026-12-20T01:25:08.2231230Z ##[endgroup]
+build-test	Set up job	2026-12-20T01:25:08.2232366Z ##[group]GITHUB_TOKEN Permissions
+build-test	Set up job	2026-12-20T01:25:08.2234004Z Contents: read
+build-test	Set up job	2026-12-20T01:25:08.2234523Z Metadata: read
+build-test	Set up job	2026-12-20T01:25:08.2235068Z ##[endgroup]
+build-test	Set up job	2026-12-20T01:25:08.2236773Z Secret source: Actions
+build-test	Set up job	2026-12-20T01:25:08.2237632Z Cache mode: write
+build-test	Set up job	2026-12-20T01:25:08.2238200Z Prepare workflow directory
+build-test	Set up job	2026-12-20T01:25:08.2521765Z Prepare all required actions
+build-test	Set up job	2026-12-20T01:25:08.2614655Z Complete job name: build-test
+build-test	Require both independent validation jobs	﻿2026-12-20T01:25:08.3725100Z ##[group]Run set -euo pipefail
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.3725702Z ^[[36;1mset -euo pipefail^[[0m
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.3726162Z ^[[36;1mtest "$TEST_RESULT" = success^[[0m
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.3726765Z ^[[36;1mtest "$RUNTIME_RESULT" = success^[[0m
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.4348973Z shell: /usr/bin/bash -e {0}
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.4349731Z env:
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.4350136Z   TEST_RESULT: failure
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.4350551Z   RUNTIME_RESULT: success
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.4350956Z ##[endgroup]
+build-test	Require both independent validation jobs	2026-12-20T01:25:08.4533195Z ##[error]Process completed with exit code 1.
+build-test	Complete job	﻿2026-12-20T01:25:08.4664945Z Cleaning up orphan processes
