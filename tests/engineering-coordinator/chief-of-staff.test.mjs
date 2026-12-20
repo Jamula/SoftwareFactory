@@ -687,6 +687,8 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     conclusion: null, previousRunId: 51, previousRunAttempt: 1, previousGeneration: 1,
     reclaimedGeneration: 2, attempts: 1, maxAttempts: 3, outcome: 'requeued', reclaimedAtMs: 1900
   };
+  const historyEntry = queueEntry({status: 'requeued', generation: 3, attempts: 2,
+    claimedAtMs: 1900, executionDeadlineMs: 2900, priorRuns: [{runId: 50, runAttempt: 1}]});
   const check = changes => {
     const receipts = changes.recoveryReceipts;
     const entry = changes.entries === undefined && Array.isArray(receipts) && receipts.length === 1 &&
@@ -715,10 +717,15 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     conclusion: 'success', outcome: 'completed'}]}).reason, 'TERMINAL_WORK_QUEUE_ENTRY');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3, outcome: 'exhausted'}]}).reason,
+  assert.equal(check({nextGeneration: 5, recoveryReceipts: [{...receipt, attempts: 3, previousGeneration: 3,
+    reclaimedGeneration: 4, outcome: 'exhausted'}]}).reason,
     'TERMINAL_WORK_QUEUE_ENTRY');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 2, outcome: 'exhausted'}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 2, previousGeneration: 1}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 2, generation: 1,
+    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 3}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 2, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, repositoryId: 8}]}).reason,
     'HOSTED_REPOSITORY_MISMATCH');
@@ -751,10 +758,10 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   }
   assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 2})]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 2,
-    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 2}).ready, true);
-  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 3,
-    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 2}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 2, generation: 2,
+    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 3}).ready, true);
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 3, generation: 3,
+    priorRuns: [{runId: 50, runAttempt: 1}]})], nextGeneration: 4}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2})],
     nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: Symbol('bad')}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
@@ -764,9 +771,20 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     receipt, {...receipt, previousRunId: 52, previousGeneration: 1, reclaimedGeneration: 3}
   ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [
-    receipt, {...receipt, previousRunId: 52, previousGeneration: 3, reclaimedGeneration: 4, attempts: 2}
+    {...receipt, reclaimedAtMs: 1850}, {...receipt, previousRunId: 52, previousGeneration: 3, reclaimedGeneration: 4, attempts: 2}
   ], entries: [queueEntry({status: 'requeued', generation: 4, attempts: 2,
-    priorRuns: [{runId: 51, runAttempt: 1}], runId: 52})]}).ready, true);
+    priorRuns: [{runId: 51, runAttempt: 1}], runId: 52, claimedAtMs: 1850, leaseTtlMs: 50,
+    executionDeadlineMs: 2850})]}).ready, true);
+  assert.equal(check({nextGeneration: 6, recoveryReceipts: [
+    {...receipt, reclaimedAtMs: 1850}, {...receipt, previousRunId: 52, previousGeneration: 3,
+      reclaimedGeneration: 4, attempts: 2, reclaimedAtMs: 1800}
+  ], entries: [queueEntry({status: 'requeued', generation: 5, attempts: 3, claimedAtMs: 1900,
+    executionDeadlineMs: 2900, priorRuns: [{runId: 51, runAttempt: 1}, {runId: 52, runAttempt: 1}]})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [{...historyEntry, claimedAtMs: 1800, executionDeadlineMs: 2800}],
+    nextGeneration: 4, recoveryReceipts: [
+    {...receipt, previousRunId: 50, reclaimedGeneration: 2, reclaimedAtMs: 1850}
+  ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 5, recoveryReceipts: [
     {...receipt, reclaimedGeneration: 3},
     {...receipt, workId: '7:issue:215', previousRunId: 52, previousGeneration: 2, reclaimedGeneration: 3}
@@ -784,8 +802,6 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 1})],
     nextGeneration: 3, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
-  const historyEntry = queueEntry({status: 'requeued', generation: 3, attempts: 2,
-    priorRuns: [{runId: 50, runAttempt: 1}]});
   assert.equal(check({entries: [historyEntry], nextGeneration: 4, recoveryReceipts: [
     {...receipt, previousRunId: 52, reclaimedGeneration: 2}
   ]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');

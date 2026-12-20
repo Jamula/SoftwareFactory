@@ -545,6 +545,7 @@ function hostedQueueReceipt(receipt) {
     positive(receipt.previousRunId) && positive(receipt.previousRunAttempt) &&
     positive(receipt.previousGeneration) && positive(receipt.reclaimedGeneration) &&
     receipt.reclaimedGeneration > receipt.previousGeneration && positive(receipt.attempts) &&
+    receipt.previousGeneration >= receipt.attempts && receipt.reclaimedGeneration >= receipt.attempts + 1 &&
     positive(receipt.maxAttempts) && receipt.maxAttempts <= 5 &&
     ['requeued', 'exhausted', 'completed'].includes(receipt.outcome) &&
     ((receipt.outcome === 'completed') ===
@@ -585,7 +586,8 @@ function hostedQueueState(input, control, queue) {
     shape(item, ['workId', 'status'])).map(item => item.workId));
   let blocked = null;
   for (const entry of state.entries) {
-    if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration)
+    if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration ||
+        entry.generation < entry.attempts)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.attempts > 1 &&
         (!Array.isArray(entry.priorRuns) || entry.priorRuns.length !== entry.attempts - 1))
@@ -609,7 +611,8 @@ function hostedQueueState(input, control, queue) {
         (receipt.reclaimedGeneration < entry.generation &&
           (receipt.attempts >= entry.attempts || !entry.priorRuns ||
             entry.priorRuns[receipt.attempts - 1]?.runId !== receipt.previousRunId ||
-            entry.priorRuns[receipt.attempts - 1]?.runAttempt !== receipt.previousRunAttempt))))
+            entry.priorRuns[receipt.attempts - 1]?.runAttempt !== receipt.previousRunAttempt ||
+            !time(receipt.reclaimedAtMs) || receipt.reclaimedAtMs > entry.claimedAtMs))))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     const matching = state.recoveryReceipts.filter(receipt =>
       shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
@@ -654,7 +657,8 @@ function hostedQueueState(input, control, queue) {
   for (const receipts of receiptsByWork.values()) {
     receipts.sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
     for (let index = 1; index < receipts.length; index++) {
-      if (receipts[index].previousGeneration <= receipts[index - 1].reclaimedGeneration)
+      if (receipts[index].previousGeneration <= receipts[index - 1].reclaimedGeneration ||
+          receipts[index].reclaimedAtMs < receipts[index - 1].reclaimedAtMs)
         return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     }
   }
