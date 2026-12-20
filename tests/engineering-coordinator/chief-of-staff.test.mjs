@@ -699,9 +699,16 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'failure'}]}).ready, true);
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, conclusion: 'success'}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, outcome: 'completed'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal', conclusion: 'success'}]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal',
+    conclusion: 'success', outcome: 'completed'}]}).reason, 'TERMINAL_WORK_QUEUE_ENTRY');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3, outcome: 'exhausted'}]}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, attempts: 3, outcome: 'exhausted'}]}).reason,
+    'TERMINAL_WORK_QUEUE_ENTRY');
   assert.equal(check({nextGeneration: 2, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, repositoryId: 8}]}).reason,
     'HOSTED_REPOSITORY_MISMATCH');
@@ -723,6 +730,11 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
   assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
     nextGeneration: 3, recoveryReceipts: [{...receipt, outcome: 'completed'}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
+  for (const changes of [{targetType: 'pull_request'}, {previousRunId: 52},
+    {previousRunAttempt: 2}, {attempts: 2}]) {
+    assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2, leaseExpiresAtMs: 1800})],
+      nextGeneration: 3, recoveryReceipts: [{...receipt, ...changes}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  }
   assert.equal(check({entries: [queueEntry({status: 'requeued', generation: 2})],
     nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: Symbol('bad')}]}).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');

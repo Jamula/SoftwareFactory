@@ -536,6 +536,8 @@ function hostedQueueReceipt(receipt) {
     receipt.reclaimedGeneration > receipt.previousGeneration && positive(receipt.attempts) &&
     positive(receipt.maxAttempts) && receipt.maxAttempts <= 5 &&
     ['requeued', 'exhausted', 'completed'].includes(receipt.outcome) &&
+    ((receipt.outcome === 'completed') ===
+      (receipt.runState === 'run_terminal' && receipt.conclusion === 'success')) &&
     (receipt.outcome !== 'requeued' || receipt.attempts < receipt.maxAttempts) && time(receipt.reclaimedAtMs);
 }
 
@@ -580,6 +582,8 @@ function hostedQueueState(input, control, queue) {
       shape(receipt, hostedQueueReceiptKeys) && receipt.workId === entry.workId &&
       receipt.reclaimedGeneration === entry.generation);
     if (matching.length > 1 || matching.some(receipt => receipt.outcome !== entry.status ||
+        receipt.targetType !== entry.targetType || receipt.previousRunId !== entry.runId ||
+        receipt.previousRunAttempt !== entry.runAttempt || receipt.attempts !== entry.attempts ||
         !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
@@ -594,6 +598,7 @@ function hostedQueueState(input, control, queue) {
       return 'HOSTED_REPOSITORY_MISMATCH';
     if (receipt.reclaimedAtMs > input.nowMs || receipt.reclaimedAtMs > queue.observedAtMs)
       return 'HOSTED_QUEUE_CLOCK_SKEW';
+    if (terminalClaimStatuses.has(receipt.outcome)) blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
   }
   for (const archived of state.archivedTerminal ?? []) {
     if (!shape(archived, ['workId', 'status']) || !token(archived.workId, 160) ||

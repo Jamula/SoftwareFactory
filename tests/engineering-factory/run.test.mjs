@@ -360,7 +360,7 @@ test('runner prepares hosted-persistence evidence receipts without activating li
  assert.equal(stdinGetterCalls,0);
  assert.equal(await run(['--inventory','--input-stdin'],{env:{},write:()=>{},fail:()=>{}}),2);
  const now=Date.now();
- const executableInput={...large,nowMs:now,
+ const executableInput={...large,nowMs:now,maxAgeMs:60000,
   controlPlane:{...large.controlPlane,observedAtMs:now-100},
   queueState:{...large.queueState,observedAtMs:now-100,state:{...large.queueState.state,
    entries:large.queueState.state.entries.map(entry=>({...entry,claimedAtMs:now-200,
