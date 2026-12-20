@@ -973,12 +973,27 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(3, [work(0, {status: 'requeued', generation: 2})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+    ...base.queueState.state, sequence: 3, nextGeneration: 3, entries: [work(0, {status: 'requeued', generation: 1})]
+  }}}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
     ...base.queueState.state, sequence: 1, nextGeneration: 1000000, entries: [work(0)]
   }}}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const predecessor = (generation, changes = {}) => ({
     generation, harness: null, agentLogin: null, expiresAtMs: 1800, nonTerminal: true,
     reclaimedBotClaim: false, ...changes
   });
+  const bot = {harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', reclaimedBotClaim: true};
+  const externalEntry = work(1, {status: 'requeued', generation: 42, claimedAtMs: 1100,
+    leaseExpiresAtMs: 1100, executionDeadlineMs: 2100, harness: 'copilot-cloud-agent',
+    agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(40, {...bot, expiresAtMs: 1100})});
+  const externalReceipt = receipt(1, 41, 42, {runState: 'launch_failed', reclaimedAtMs: 1150});
+  assert.equal(check(3, [externalEntry], [externalReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const human = {...externalEntry, generation: 43, attempts: 2, runId: 53, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, agentLogin: 'human-owner',
+    priorRuns: [{runId: 52, runAttempt: 1}], predecessorOwnership: predecessor(40,
+      {harness: 'copilot-cloud-agent', agentLogin: 'human-owner', reclaimedBotClaim: false})};
+  assert.equal(check(3, [human], [receipt(1, 42, 43, {previousRunId: 53, attempts: 2,
+    runState: 'launch_failed'})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(3, [work(0, {status: 'requeued', generation: 2,
     predecessorOwnership: predecessor(1)})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(5, [work(0, {status: 'requeued', generation: 2}),
@@ -989,7 +1004,7 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   const predecessorRetry = work(1, {status: 'requeued', generation: 3, attempts: 2,
     claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
     priorRuns: [{runId: 50, runAttempt: 1}], predecessorOwnership: predecessor(2)});
-  assert.equal(check(3, [predecessorRetry]).ready, true);
+  assert.equal(check(3, [predecessorRetry]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {nonTerminal: false})}]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(3, [{...predecessorRetry, predecessorOwnership: predecessor(2, {expiresAtMs: 1901})}]).reason,
@@ -1006,7 +1021,7 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   const recoveredRetry = {...predecessorRetry, generation: 4, runId: 53,
     predecessorOwnership: predecessor(2)};
   const recoveredReceipt = receipt(1, 3, 4, {previousRunId: 53, attempts: 2, runState: 'launch_failed'});
-  assert.equal(check(4, [recoveredRetry], [recoveredReceipt]).ready, true);
+  assert.equal(check(4, [recoveredRetry], [predecessorReceipt, recoveredReceipt]).ready, true);
   assert.equal(check(4, [{...recoveredRetry, predecessorOwnership: predecessor(3)}], [recoveredReceipt]).reason,
     'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(4, [{...recoveredRetry, attempts: 3,
@@ -1294,15 +1309,12 @@ test('hosted queue preserves multiple evicted members of one producer recovery b
   const base = hostedPersistenceGateFixture();
   const entries = Array.from({length: 250}, (_, index) => queueEntry({
     workId: `7:issue:${214 + index}`, issueNumber: 214 + index, generation: index + 1,
-    claimedAtMs: 1000, leaseTtlMs: 10000, leaseExpiresAtMs: 11000, maxExecutionMs: 20000, executionDeadlineMs: 21000
+    claimedAtMs: 1000, leaseTtlMs: 100, leaseExpiresAtMs: 1100, maxExecutionMs: 10000, executionDeadlineMs: 11000
   }));
   const refStore = createInMemoryWorkQueueRefStore({
     ...base.queueState.state, sequence: 250, nextGeneration: 251, entries
   });
-  const bulk = await reconcileWorkQueueRunStates({refStore, nowMs: 1100, observedRuns: entries.map(entry => ({
-    workId: entry.workId, runId: entry.runId, runAttempt: entry.runAttempt,
-    leaseGeneration: entry.generation, runState: 'launch_failed'
-  }))});
+  const bulk = await reconcileWorkQueueRunStates({refStore, nowMs: 1200, observedRuns: []});
   assert.equal(bulk.ok, true);
   assert.equal(refStore.readRef().state.sequence, 251);
   const config = {schemaVersion: 1, project: {key: 'sample', repository: base.repository, defaultBranch: 'main'},
@@ -1310,7 +1322,7 @@ test('hosted queue preserves multiple evicted members of one producer recovery b
     limits: {maxConcurrentLanes: 2, leaseMs: 1000, maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 10},
     adapters: {workTracker: 'mock', engineeringAgent: 'mock', state: 'sqlite'},
     lanes: [{id: 'coordinator', owners: ['tools/engineering-coordinator'], prompt: 'docs/coord.md'}]};
-  for (const [index, runId, nowMs] of [[249, 52, 1200], [248, 53, 1300]]) {
+  for (const [index, runId, nowMs] of [[249, 52, 1300], [248, 53, 1400]]) {
     const retry = await claimWorkQueueLease({refStore, config, nowMs, candidate: {
       targetType: 'issue', repository: base.repository, repositoryId: base.repositoryId, issueNumber: 214 + index,
       lane: 'coordinator', ownedPaths: ['tools/engineering-coordinator/chief-of-staff.mjs'],

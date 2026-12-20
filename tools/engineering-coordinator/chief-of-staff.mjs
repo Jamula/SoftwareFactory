@@ -560,6 +560,9 @@ function hostedQueueReceipt(receipt) {
     (receipt.outcome !== 'exhausted' || receipt.attempts >= receipt.maxAttempts) && time(receipt.reclaimedAtMs);
 }
 
+const authorizedBotPredecessor = value => value !== undefined && value.harness !== null &&
+  typeof value.harness === 'string' && value.agentLogin === 'copilot-swe-agent[bot]';
+
 function hostedQueueSequenceMinimum(entries, receipts, archived) {
   let claims = 0;
   let unreceipted = 0;
@@ -573,9 +576,12 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
     receiptWork.set(receipt.workId, Math.max(receiptWork.get(receipt.workId) ?? 0, receipt.attempts));
     const current = entries.find(entry => entry.workId === receipt.workId &&
       entry.generation === receipt.reclaimedGeneration);
+    const botWork = entries.some(entry => entry.workId === receipt.workId && entry.attempts > 1 &&
+      (entry.agentLogin === 'copilot-swe-agent[bot]' || authorizedBotPredecessor(entry.predecessorOwnership)));
     claimCandidates.push({workId: receipt.workId, generation: receipt.previousGeneration,
       claimedAtMs: current?.claimedAtMs, recoveredAtMs: receipt.reclaimedAtMs,
-      predecessor: current?.predecessorOwnership, attempts: current?.attempts ?? receipt.attempts});
+      predecessor: current?.predecessorOwnership, attempts: current?.attempts ?? receipt.attempts,
+      externalGap: botWork && receipt.attempts === 1});
     generations.add(receipt.previousGeneration);
     generations.add(receipt.reclaimedGeneration);
   }
@@ -595,14 +601,13 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
       generations.add(predecessor.generation);
       if (fence) {
         if (fence.previousGeneration < currentClaim) prior.add(fence.previousGeneration);
-        if (typeof predecessor.harness === 'string' && typeof predecessor.agentLogin === 'string')
+        if (authorizedBotPredecessor(predecessor))
           claimCandidates.push({workId: entry.workId, generation: fence.previousGeneration,
             recoveredAtMs: fence.reclaimedAtMs, externalGap: true});
       } else {
         prior.add(predecessor.generation);
         claimCandidates.push({workId: entry.workId, generation: predecessor.generation,
-          recoveredAtMs: entry.claimedAtMs, externalGap: typeof predecessor.harness === 'string' &&
-            typeof predecessor.agentLogin === 'string'});
+          recoveredAtMs: entry.claimedAtMs, externalGap: authorizedBotPredecessor(predecessor)});
       }
     }
     priorClaims.set(entry.workId, prior);
@@ -641,7 +646,11 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
           entry.generation <= knownCount + entry.attempts - 1 ||
           (entry.predecessorOwnership?.reclaimedBotClaim === true &&
             entry.predecessorOwnership.generation + 1 === entry.generation) ||
-          entry.leaseExpiresAtMs !== boundary.reclaimedAtMs) break;
+          entry.leaseExpiresAtMs > boundary.reclaimedAtMs ||
+          (entry.leaseExpiresAtMs !== boundary.reclaimedAtMs &&
+            (boundary.runState !== 'lease_expired' || !ordered.some((receipt, index) => index > 0 &&
+              receipt.reclaimedGeneration === boundary.reclaimedGeneration + 1 &&
+              receipt.reclaimedAtMs === boundary.reclaimedAtMs)))) break;
       evicted.add(entry);
       generation--;
     }
@@ -654,7 +663,7 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
         (candidate.externalGap === true && items.at(-1).reclaimedGeneration < candidate.generation &&
           ![...generations].some(generation => generation > items.at(-1).reclaimedGeneration &&
             generation < candidate.generation)) ||
-        (typeof candidate.predecessor?.harness === 'string' && typeof candidate.predecessor?.agentLogin === 'string' &&
+        (authorizedBotPredecessor(candidate.predecessor) &&
           candidate.predecessor?.generation !== undefined &&
           (candidate.predecessor.reclaimedBotClaim === true || candidate.attempts > 1) &&
           candidate.predecessor.generation + 1 === candidate.generation &&
@@ -751,6 +760,12 @@ function hostedQueueState(input, control, queue) {
     }
     if (entry.predecessorOwnership !== undefined) {
       const predecessor = entry.predecessorOwnership;
+      const matching = state.recoveryReceipts.find(receipt => shape(receipt, hostedQueueReceiptKeys) &&
+        receipt.workId === entry.workId && receipt.reclaimedGeneration === entry.generation);
+      const claimGeneration = matching?.previousGeneration ?? entry.generation;
+      if (predecessor.reclaimedBotClaim === true &&
+          (predecessor.agentLogin !== 'copilot-swe-agent[bot]' || predecessor.generation + 1 !== claimGeneration))
+        return 'INVALID_HOSTED_QUEUE_EVIDENCE';
       if (predecessors.has(predecessor.generation) && predecessors.get(predecessor.generation) !== entry.workId)
         return 'HOSTED_QUEUE_GENERATION_CONFLICT';
       predecessors.set(predecessor.generation, entry.workId);
@@ -866,13 +881,19 @@ function hostedQueueState(input, control, queue) {
   const knownGenerations = new Set(generations.keys());
   const external = [...predecessors.keys()].filter(generation => state.entries.some(entry =>
     entry.predecessorOwnership?.generation === generation &&
-    typeof entry.predecessorOwnership.harness === 'string' && typeof entry.predecessorOwnership.agentLogin === 'string'));
+    authorizedBotPredecessor(entry.predecessorOwnership) &&
+    (entry.predecessorOwnership.reclaimedBotClaim === true || state.recoveryReceipts.some(receipt =>
+      receipt.workId === entry.workId && receipt.reclaimedGeneration === generation) ||
+      (entry.attempts > 1 && entry.agentLogin === 'copilot-swe-agent[bot]' &&
+        typeof entry.harness === 'string'))));
   for (const entry of state.entries) {
-    if (typeof entry.predecessorOwnership?.harness !== 'string' ||
-        typeof entry.predecessorOwnership?.agentLogin !== 'string') continue;
+    if (!authorizedBotPredecessor(entry.predecessorOwnership)) continue;
     const fence = state.recoveryReceipts.find(receipt => receipt.workId === entry.workId &&
       receipt.reclaimedGeneration === entry.predecessorOwnership.generation);
     if (fence) external.push(fence.previousGeneration);
+    if (entry.attempts > 1) for (const receipt of state.recoveryReceipts) {
+      if (receipt.workId === entry.workId && receipt.attempts === 1) external.push(receipt.previousGeneration);
+    }
   }
   const maxKnown = Math.max(0, ...knownGenerations);
   if (state.nextGeneration !== maxKnown + 1 && state.nextGeneration !== 1 &&
@@ -881,7 +902,19 @@ function hostedQueueState(input, control, queue) {
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   const orderedKnown = [...knownGenerations].sort((a, b) => a - b);
   let previous = 0;
-  let priorBudget = state.entries.reduce((total, entry) => total + entry.attempts - 1, 0);
+  let priorBudget = 0;
+  for (const entry of state.entries) {
+    const matching = state.recoveryReceipts.find(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    const currentClaim = matching?.previousGeneration ?? entry.generation;
+    const known = new Set(state.recoveryReceipts.filter(receipt => receipt.workId === entry.workId &&
+      receipt.previousGeneration < currentClaim).map(receipt => receipt.previousGeneration));
+    if (entry.predecessorOwnership?.generation < currentClaim &&
+        !state.recoveryReceipts.some(receipt => receipt.workId === entry.workId &&
+          receipt.reclaimedGeneration === entry.predecessorOwnership.generation))
+      known.add(entry.predecessorOwnership.generation);
+    priorBudget += Math.max(0, entry.attempts - 1 - known.size);
+  }
   for (const [workId, receipts] of receiptsByWork) {
     if (!seen.has(workId)) priorBudget += Math.max(...receipts.map(receipt => receipt.attempts)) - 1;
   }
@@ -893,7 +926,10 @@ function hostedQueueState(input, control, queue) {
   }
   for (const generation of orderedKnown) {
     const gap = generation - previous - 1;
-    if (gap > 0 && !external.some(value => value >= previous && value <= generation) &&
+    if (gap > 0 && previous === 0 && external.length > 0 &&
+        state.sequence > hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? []))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (gap > 0 && !external.some(value => value > previous && value <= generation) &&
         (state.archivedTerminal?.length ?? 0) === 0) {
       if (gap > priorBudget) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
       priorBudget -= gap;
