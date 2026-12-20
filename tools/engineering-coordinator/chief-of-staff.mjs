@@ -126,7 +126,8 @@ const hostedQueueConclusions = new Set([
 const hostedQueueDecisions = new Map([
   ['ACTIVE_WORK_QUEUE_ENTRY', 'Owner must stop or settle the active work-queue lease before hosted proof entry'],
   ['EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY', 'Owner must reconcile the expired work-queue lease before hosted proof entry'],
-  ['TERMINAL_WORK_QUEUE_ENTRY', 'Owner must resolve terminal work-queue evidence before hosted proof entry']
+  ['TERMINAL_WORK_QUEUE_ENTRY', 'Owner must resolve terminal work-queue evidence before hosted proof entry'],
+  ['HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED', 'Owner must reconcile evicted recovery provenance before hosted proof entry']
 ]);
 const hostedProofKeys = [
   'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
@@ -594,6 +595,9 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
       generations.add(predecessor.generation);
       if (fence) {
         if (fence.previousGeneration < currentClaim) prior.add(fence.previousGeneration);
+        if (typeof predecessor.harness === 'string' && typeof predecessor.agentLogin === 'string')
+          claimCandidates.push({workId: entry.workId, generation: fence.previousGeneration,
+            recoveredAtMs: fence.reclaimedAtMs, externalGap: true});
       } else {
         prior.add(predecessor.generation);
         claimCandidates.push({workId: entry.workId, generation: predecessor.generation,
@@ -634,7 +638,9 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
     for (const entry of missingEntries.filter(item => item.generation < boundary.reclaimedGeneration)
       .sort((a, b) => b.generation - a.generation)) {
       if (entry.generation !== generation || entry.status === 'cancelled' || entry.workId === boundary.workId ||
-          entry.generation <= knownCount + entry.attempts - 1) break;
+          entry.generation <= knownCount + entry.attempts - 1 ||
+          (entry.predecessorOwnership?.reclaimedBotClaim === true &&
+            entry.predecessorOwnership.generation + 1 === entry.generation)) break;
       evicted.add(entry);
       generation--;
     }
@@ -678,6 +684,17 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
   return claims + unreceipted + batches.length - claimBatches.size;
 }
 
+function hostedQueueEvictionUncertain(entries, receipts) {
+  if (receipts.length !== 250) return false;
+  const boundary = Math.min(...receipts.map(receipt => receipt.reclaimedGeneration));
+  const missing = entries.filter(entry => entry.status !== 'leased' && entry.status !== 'cancelled' &&
+    entry.generation < boundary && !receipts.some(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation) &&
+    !(entry.predecessorOwnership?.reclaimedBotClaim === true &&
+      entry.predecessorOwnership.generation + 1 === entry.generation)).sort((a, b) => b.generation - a.generation);
+  return missing.some((entry, index) => entry.generation !== boundary - index - 1);
+}
+
 function hostedQueueState(input, control, queue) {
   if (!shape(queue, hostedQueueKeys) || queue.evidenceSource !== 'github-work-queue-state' ||
       !positive(queue.repositoryId) || !repoName(queue.repository) || queue.ref !== control.ref ||
@@ -707,7 +724,7 @@ function hostedQueueState(input, control, queue) {
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   const seen = new Set();
   const generations = new Map();
-  const retryPredecessors = new Map();
+  const predecessors = new Map();
   const receiptGenerations = new Set();
   const previousGenerations = new Set();
   const receiptRuns = new Set();
@@ -730,9 +747,12 @@ function hostedQueueState(input, control, queue) {
       if (predecessor.nonTerminal !== true || predecessor.expiresAtMs > entry.claimedAtMs ||
           predecessor.generation < entry.attempts - 1)
         return 'INVALID_HOSTED_QUEUE_EVIDENCE';
-      if (retryPredecessors.has(predecessor.generation) && retryPredecessors.get(predecessor.generation) !== entry.workId)
+    }
+    if (entry.predecessorOwnership !== undefined) {
+      const predecessor = entry.predecessorOwnership;
+      if (predecessors.has(predecessor.generation) && predecessors.get(predecessor.generation) !== entry.workId)
         return 'HOSTED_QUEUE_GENERATION_CONFLICT';
-      retryPredecessors.set(predecessor.generation, entry.workId);
+      predecessors.set(predecessor.generation, entry.workId);
     }
     if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
       return 'HOSTED_REPOSITORY_MISMATCH';
@@ -795,7 +815,7 @@ function hostedQueueState(input, control, queue) {
     else if (entry.status === 'leased') queueBlockers.add('ACTIVE_WORK_QUEUE_ENTRY');
     else if (terminalClaimStatuses.has(entry.status)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
-  for (const [generation, workId] of retryPredecessors) {
+  for (const [generation, workId] of predecessors) {
     if (generations.has(generation) && generations.get(generation) !== workId)
       return 'HOSTED_QUEUE_GENERATION_CONFLICT';
     generations.set(generation, workId);
@@ -824,6 +844,36 @@ function hostedQueueState(input, control, queue) {
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (terminalClaimStatuses.has(receipt.outcome)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
+  const knownClaims = new Map();
+  for (const entry of state.entries) {
+    const matching = state.recoveryReceipts.find(receipt => receipt.workId === entry.workId &&
+      receipt.reclaimedGeneration === entry.generation);
+    const generation = matching?.previousGeneration ?? entry.generation;
+    knownClaims.set(generation, entry.claimedAtMs);
+  }
+  let previousTime = 0;
+  for (const [, claimedAtMs] of [...knownClaims].sort((a, b) => a[0] - b[0])) {
+    if (claimedAtMs < previousTime) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    previousTime = claimedAtMs;
+  }
+  const knownGenerations = new Set(generations.keys());
+  const external = [...predecessors.keys()].filter(generation => state.entries.some(entry =>
+    entry.predecessorOwnership?.generation === generation && entry.predecessorOwnership.reclaimedBotClaim === true));
+  const maxKnown = Math.max(0, ...knownGenerations);
+  if (state.nextGeneration !== maxKnown + 1 && state.nextGeneration !== 1 &&
+      state.nextGeneration - 1 > state.sequence)
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  const orderedKnown = [...knownGenerations].sort((a, b) => a - b);
+  let previous = 0;
+  for (const generation of orderedKnown) {
+    if (generation - previous > 1 && !external.some(value => value >= previous && value <= generation) &&
+        (state.archivedTerminal?.length ?? 0) === 0 &&
+        !(generation <= state.entries.length || (previous > 0 && generation - 1 <= state.entries.length)) &&
+        !state.entries.some(entry => entry.attempts > 1 && entry.generation >= generation) &&
+        !state.recoveryReceipts.some(receipt => receipt.attempts > 1 && receipt.previousGeneration >= generation))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    previous = generation;
+  }
   for (const receipts of receiptsByWork.values()) {
     receipts.sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
     for (let index = 1; index < receipts.length; index++) {
@@ -843,8 +893,10 @@ function hostedQueueState(input, control, queue) {
     seen.add(archived.workId);
     queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
-  if (state.sequence < hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? []))
-    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (state.sequence < hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? [])) {
+    if (!hostedQueueEvictionUncertain(state.entries, state.recoveryReceipts)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
+  }
   return queueBlockers.size === 0 ? null : (queueBlockers.size === 1 ? [...queueBlockers][0] : [...queueBlockers]);
 }
 

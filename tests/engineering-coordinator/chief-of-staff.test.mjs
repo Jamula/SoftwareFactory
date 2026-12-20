@@ -960,12 +960,29 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     receipt(1, 42, 43, {previousRunId: 53, attempts: 2, runState: 'launch_failed'})];
   assert.equal(check(4, [current, ordinaryJump], ordinaryReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(5, [current, ordinaryJump], ordinaryReceipts).ready, true);
+  assert.equal(check(2, [work(0, {generation: 1, claimedAtMs: 1900, leaseExpiresAtMs: 2000,
+    executionDeadlineMs: 2900}), work(1, {generation: 2, claimedAtMs: 1800, leaseExpiresAtMs: 1900,
+    executionDeadlineMs: 2800})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 3, claimedAtMs: 1900,
+    leaseExpiresAtMs: 1900, executionDeadlineMs: 2900}),
+    work(1, {status: 'requeued', generation: 4, claimedAtMs: 1800, leaseExpiresAtMs: 1800,
+      executionDeadlineMs: 2800})], [receipt(0, 1, 3), receipt(1, 2, 4)]).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(3, [work(0, {status: 'requeued', generation: 2})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, queueState: {...base.queueState, state: {
+    ...base.queueState.state, sequence: 1, nextGeneration: 1000000, entries: [work(0)]
+  }}}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const predecessor = (generation, changes = {}) => ({
     generation, harness: null, agentLogin: null, expiresAtMs: 1800, nonTerminal: true,
     reclaimedBotClaim: false, ...changes
   });
   assert.equal(check(3, [work(0, {status: 'requeued', generation: 2,
     predecessorOwnership: predecessor(1)})]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check(5, [work(0, {status: 'requeued', generation: 2}),
+    work(1, {status: 'requeued', generation: 3, harness: 'copilot-cloud-agent',
+      agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(2,
+        {harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', reclaimedBotClaim: true})})]).reason,
+    'HOSTED_QUEUE_GENERATION_CONFLICT');
   const predecessorRetry = work(1, {status: 'requeued', generation: 3, attempts: 2,
     claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900,
     priorRuns: [{runId: 50, runAttempt: 1}], predecessorOwnership: predecessor(2)});
@@ -1026,8 +1043,9 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(check(250, recoveredEntries, largeReceipts).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check(251, recoveredEntries, largeReceipts).ready, true);
   assert.equal(check(251, recoveredEntries, largeReceipts.slice(0, 249)).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
-  assert.equal(check(252, recoveredEntries, largeReceipts.slice(0, 249)).ready, true);
-  const capped = Array.from({length: 248}, (_, index) => receipt(1000 + index, 1000 + index * 2, 1001 + index * 2,
+  const partial = check(252, recoveredEntries, largeReceipts.slice(0, 249));
+  assert.equal(partial.ready, true, JSON.stringify(partial));
+  const capped = Array.from({length: 248}, (_, index) => receipt(1000 + index, 8 + index * 2, 9 + index * 2,
     {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1800}));
   const cappedRetry = work(1, {status: 'requeued', generation: 7, attempts: 2, runId: 53, claimedAtMs: 1900,
     leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, priorRuns: [{runId: 52, runAttempt: 1}]});
@@ -1037,6 +1055,10 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
   assert.equal(check(1000, [current, cappedRetry], cappedReceipts).reason, 'HOSTED_PERSISTENCE_GATE_BLOCKED');
   const cappedResult = check(500, [current, cappedRetry], cappedReceipts);
   assert.deepEqual(cappedResult.blockers, ['TERMINAL_WORK_QUEUE_ENTRY'], JSON.stringify(cappedResult));
+  const uncertainReceipts = [cappedReceipts[1], ...capped, receipt(1248, 504, 505,
+    {runState: 'run_terminal', conclusion: 'success', outcome: 'completed', reclaimedAtMs: 1800})];
+  assert.equal(check(502, [current, cappedRetry], uncertainReceipts).blockers
+    .includes('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED'), true);
 });
 
 test('hosted queue preserves producer claim-time fencing after claimant recovery and retry', async () => {
@@ -1186,6 +1208,25 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(refStore.readRef().state.sequence, 4);
   assert.equal(gate().ready, true);
   assert.equal(gate(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const externalTrace = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
+      labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {repositoryId: base.repositoryId, issueNumber: 215, generation: 40,
+      harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', expiresAtMs: 1100}});
+  assert.equal(externalTrace.ok, true);
+  assert.equal((await recover(externalTrace.lease, 1150)).ok, true);
+  const externalNext = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 53), nowMs: 1300,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: [], labels: [], openLinkedPullRequests: []}});
+  assert.equal(externalNext.ok, true);
+  assert.equal((await recover(externalNext.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 5);
+  assert.equal(gate().ready, true);
+  assert.equal(gate(4).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
 test('hosted queue accounts for a retained receipt boundary after producer recovery eviction', async () => {
