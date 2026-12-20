@@ -714,7 +714,8 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
           (value.claimedAtMs === item.renewedAtMs && generation <= item.generation))
         precedingClaimGenerations.add(generation);
       for (const receipt of receipts) if (receipt.workId === value.workId &&
-          receipt.reclaimedGeneration < generation && receipt.reclaimedAtMs < item.renewedAtMs)
+          receipt.reclaimedGeneration < generation &&
+          (receipt.reclaimedAtMs < item.renewedAtMs || receipt.previousGeneration < item.generation))
         precedingClaimGenerations.add(receipt.previousGeneration);
     }
     const precedingClaims = precedingClaimGenerations.size;
@@ -733,9 +734,21 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
     }
     const shared = recoveryBatches.filter(batch => entries.some(value =>
       value.claimedAtMs === batch.at(-1).reclaimedAtMs &&
-      claimGeneration(value) === batch.at(-1).reclaimedGeneration + 1 &&
+      (claimGeneration(value) === batch.at(-1).reclaimedGeneration + 1 ||
+        (value.predecessorOwnership?.reclaimedBotClaim === true &&
+          value.predecessorOwnership.generation >= batch.at(-1).reclaimedGeneration &&
+          claimGeneration(value) > value.predecessorOwnership.generation)) &&
       batch.every(receipt => receipt.workId !== value.workId && receipt.runState === 'lease_expired'))).length;
     const precedingRecoveries = recoveryBatches.length - shared;
+    const laterReceipts = receipts.filter(receipt => receipt.reclaimedAtMs > item.renewedAtMs)
+      .sort((a, b) => a.reclaimedGeneration - b.reclaimedGeneration);
+    const laterBatches = [];
+    for (const receipt of laterReceipts) {
+      const last = laterBatches.at(-1);
+      if (last && last.at(-1).reclaimedAtMs === receipt.reclaimedAtMs &&
+          last.at(-1).reclaimedGeneration + 1 === receipt.reclaimedGeneration) last.push(receipt);
+      else laterBatches.push([receipt]);
+    }
     const priorRenewals = evidence.filter(value => value !== item && shape(value, ['workId', 'generation', 'sequence', 'renewedAtMs']) &&
       positive(value.sequence) && value.sequence < item.sequence && time(value.renewedAtMs) &&
       value.renewedAtMs <= item.renewedAtMs).length;
@@ -747,7 +760,9 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
         item.sequence < globalLower ||
         item.renewedAtMs > entry.leaseExpiresAtMs ||
         (entry.status === 'leased' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
+        (matching?.runState === 'lease_expired' && item.renewedAtMs === entry.leaseExpiresAtMs) ||
         (entry.status !== 'leased' && item.sequence >= queue.state.sequence) ||
+        item.sequence + laterBatches.length > queue.state.sequence ||
         (matching && item.renewedAtMs > matching.reclaimedAtMs)) return null;
     if (item.sequence > globalLower && entries.some(value => value.claimedAtMs > item.renewedAtMs))
       ambiguous = true;
@@ -887,12 +902,21 @@ function hostedQueueState(input, control, queue) {
         !time(receipt.reclaimedAtMs) || entry.claimedAtMs > receipt.reclaimedAtMs ||
         entry.leaseExpiresAtMs > receipt.reclaimedAtMs ||
         (receipt.runState === 'lease_expired' &&
-          receipt.reclaimedAtMs < entry.claimedAtMs + entry.leaseTtlMs)))
+          (receipt.reclaimedAtMs < entry.claimedAtMs + entry.leaseTtlMs ||
+            entry.leaseExpiresAtMs < Math.min(entry.executionDeadlineMs, entry.claimedAtMs + entry.leaseTtlMs)))))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
       queueBlockers.add('EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY');
     else if (entry.status === 'leased') queueBlockers.add('ACTIVE_WORK_QUEUE_ENTRY');
     else if (terminalClaimStatuses.has(entry.status)) queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
+  }
+  for (let index = 0; index < state.entries.length; index++) for (let other = index + 1; other < state.entries.length; other++) {
+    const left = state.entries[index];
+    const right = state.entries[other];
+    const overlap = left.lane === right.lane || left.ownedPaths.some(a => right.ownedPaths.some(b =>
+      a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)));
+    if (overlap && left.claimedAtMs < right.leaseExpiresAtMs && right.claimedAtMs < left.leaseExpiresAtMs)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   }
   for (const [generation, workId] of predecessors) {
     if (generations.has(generation) && generations.get(generation) !== workId)

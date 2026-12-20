@@ -323,8 +323,8 @@ test('runner prepares hosted-persistence evidence receipts without activating li
  const entries=Array.from({length:250},(_,index)=>{
   const issueNumber=214+index;
   return {workId:`1471342715:issue:${issueNumber}`,targetType:'issue',repository:'Jamula/SoftwareFactory',
-   repositoryId:1471342715,issueNumber,pullNumber:null,headSha:null,lane:'coordinator',
-   ownedPaths:Array.from({length:8},(_,path)=>`src/${path}-${'a'.repeat(145)}.mjs`),status:'requeued',
+   repositoryId:1471342715,issueNumber,pullNumber:null,headSha:null,lane:`lane-${index}`,
+   ownedPaths:Array.from({length:8},(_,path)=>`src/${index}-${path}-${'a'.repeat(145)}.mjs`),status:'requeued',
    generation:index+1,attempts:1,maxAttempts:3,workerId:'worker-1',runId:51,runAttempt:1,
    claimedAtMs:1800,leaseTtlMs:100,leaseExpiresAtMs:1900,maxExecutionMs:1000,executionDeadlineMs:2800};
  });
