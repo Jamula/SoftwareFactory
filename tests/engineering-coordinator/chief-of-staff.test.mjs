@@ -975,7 +975,7 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
 
 test('hosted queue preserves producer claim-time fencing after claimant recovery and retry', async () => {
   const base = hostedPersistenceGateFixture();
-  const refStore = createInMemoryWorkQueueRefStore();
+  let refStore = createInMemoryWorkQueueRefStore();
   const config = {
     schemaVersion: 1, project: {key: 'sample', repository: base.repository, defaultBranch: 'main'},
     execution: {enabled: true, mode: 'shadow', stop: false},
@@ -1021,6 +1021,43 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(refStore.readRef().state.sequence, 5);
   assert.equal(gate().ready, true);
   assert.equal(gate(4).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const first = await claim(1, 52, 1100);
+  assert.equal(first.ok, true);
+  assert.equal(first.lease.generation, 3);
+  const receiptFreeRetry = await claim(1, 53, 1300);
+  assert.equal(receiptFreeRetry.ok, true);
+  assert.equal(receiptFreeRetry.lease.generation, 4);
+  assert.equal(refStore.readRef().state.recoveryReceipts.length, 1);
+  assert.equal((await recover(receiptFreeRetry.lease, 1350)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 4);
+  assert.equal(gate().ready, true);
+  assert.equal(gate(3).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+
+  refStore = createInMemoryWorkQueueRefStore();
+  assert.equal((await claim(0, 51, 1000)).ok, true);
+  const external = await claimWorkQueueLease({refStore, config, candidate: candidate(1, 52), nowMs: 1100,
+    harness: 'copilot-cloud-agent',
+    githubIssue: {number: 215, state: 'open', assignees: ['copilot-swe-agent[bot]'],
+      labels: ['in-progress'], openLinkedPullRequests: []},
+    expiredBotLease: {repositoryId: base.repositoryId, issueNumber: 215, generation: 40,
+      harness: 'copilot-cloud-agent', agentLogin: 'copilot-swe-agent[bot]', expiresAtMs: 1100}});
+  assert.equal(external.ok, true);
+  assert.equal(external.lease.generation, 41);
+  assert.equal(external.lease.predecessorOwnership.reclaimedBotClaim, true);
+  assert.equal((await recover(external.lease, 1150)).ok, true);
+  assert.equal(refStore.readRef().state.sequence, 3);
+  assert.equal(gate().ready, true);
+  assert.equal(gate(2).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const snapshot = refStore.readRef();
+  const unapproved = {...snapshot.state, entries: snapshot.state.entries.map(entry => entry.issueNumber === 215
+    ? {...entry, predecessorOwnership: {...entry.predecessorOwnership, reclaimedBotClaim: false}} : entry)};
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: snapshot.oid},
+    queueState: {...base.queueState, refOid: snapshot.oid, state: unapproved}}).reason,
+  'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
 test('hosted queue accounts for a retained receipt boundary after producer recovery eviction', async () => {

@@ -566,21 +566,40 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
   const receiptWork = new Map();
   const claimCandidates = [];
   const missingEntries = [];
+  const generations = new Set();
   for (const receipt of receipts) {
     receiptWork.set(receipt.workId, Math.max(receiptWork.get(receipt.workId) ?? 0, receipt.attempts));
     const current = entries.find(entry => entry.workId === receipt.workId &&
       entry.generation === receipt.reclaimedGeneration);
     claimCandidates.push({workId: receipt.workId, generation: receipt.previousGeneration,
-      claimedAtMs: current?.claimedAtMs, recoveredAtMs: receipt.reclaimedAtMs});
+      claimedAtMs: current?.claimedAtMs, recoveredAtMs: receipt.reclaimedAtMs,
+      predecessor: current?.predecessorOwnership});
+    generations.add(receipt.previousGeneration);
+    generations.add(receipt.reclaimedGeneration);
   }
   for (const entry of entries) {
     claims += entry.attempts;
     knownWork.add(entry.workId);
+    generations.add(entry.generation);
     const matching = receipts.some(receipt => receipt.workId === entry.workId &&
       receipt.reclaimedGeneration === entry.generation && receipt.outcome === entry.status);
     if (!matching) {
-      claimCandidates.push({workId: entry.workId, generation: entry.generation, claimedAtMs: entry.claimedAtMs});
+      claimCandidates.push({workId: entry.workId, generation: entry.generation, claimedAtMs: entry.claimedAtMs,
+        predecessor: entry.predecessorOwnership});
       if (entry.status !== 'leased') missingEntries.push(entry);
+    }
+  }
+  if (receipts.length < 250 && archived.length === 0) {
+    for (const entry of entries) {
+      if (entry.attempts === 1) continue;
+      const matching = receipts.find(receipt => receipt.workId === entry.workId &&
+        receipt.reclaimedGeneration === entry.generation);
+      let generation = matching?.previousGeneration ?? entry.generation;
+      for (let index = 1; index < entry.attempts; index++) {
+        generation--;
+        if (generation < 1 || generations.has(generation)) break;
+        claimCandidates.push({workId: entry.workId, generation, recoveredAtMs: entry.claimedAtMs});
+      }
     }
   }
   for (const item of archived) {
@@ -613,7 +632,10 @@ function hostedQueueSequenceMinimum(entries, receipts, archived) {
   // Claim-time expiry fences other work before allocating the new claim generation in the same CAS.
   const claimBatches = new Set();
   for (const candidate of claimCandidates) {
-    const batch = batches.find(items => items.at(-1).reclaimedGeneration + 1 === candidate.generation &&
+    const batch = batches.find(items => (items.at(-1).reclaimedGeneration + 1 === candidate.generation ||
+        (candidate.predecessor?.reclaimedBotClaim === true &&
+          candidate.predecessor.generation + 1 === candidate.generation &&
+          candidate.predecessor.generation >= items.at(-1).reclaimedGeneration)) &&
       (candidate.claimedAtMs === undefined || items.at(-1).reclaimedAtMs === candidate.claimedAtMs) &&
       (candidate.recoveredAtMs === undefined || items.at(-1).reclaimedAtMs <= candidate.recoveredAtMs) &&
       items.every(receipt => receipt.workId !== candidate.workId && receipt.runState === 'lease_expired'));
