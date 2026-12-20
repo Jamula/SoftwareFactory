@@ -1464,6 +1464,7 @@ function lockTriggersMatchFrontmatter(frontmatterTriggers, lockTriggers) {
   const normalizedInputs = Object.fromEntries(
     Object.entries(lockInputs).filter(([key]) => key !== 'aw_context'));
   if (Object.keys(normalizedInputs).length === 0) {
+    if (Object.keys(expectedInputs).length !== 0) return false;
     delete normalizedFrontmatterDispatch.inputs;
     const normalizedDispatch = {...lockDispatch};
     delete normalizedDispatch.inputs;

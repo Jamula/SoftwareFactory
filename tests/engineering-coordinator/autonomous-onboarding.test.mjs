@@ -2722,6 +2722,12 @@ test('onboarding verifier normalizes compiler-only input for bare workflow_dispa
   );
   assert.notEqual(bareMarkdown, markdownSource);
   assert.notEqual(bareLock, lockYamlSource);
+  const missingDeclaredInputs = verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: bareLock
+  });
+  assert.equal(missingDeclaredInputs.valid, false);
+  assert.equal(missingDeclaredInputs.reason, 'TRIGGER_PARITY_MISMATCH');
   const rehashedLock = bareLock.replace(
     /"frontmatter_hash":"[a-f0-9]{64}"/,
     `"frontmatter_hash":"${computeFrontmatterSha256(bareMarkdown)}"`
