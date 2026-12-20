@@ -142,8 +142,10 @@ a batch later than their own recovery; receipt-free retries can retain an
 unoccupied prior claim generation across other work, including in a full
 receipt window, and validated external predecessor jumps retain their fencing
 provenance; ordinary predecessor claims can only share adjacent generations.
-A full receipt window can account for an adjacent evicted recovery at its
-boundary. Missing receipts otherwise cannot establish batching.
+A full receipt window with an older non-cancelled entry missing its recovery
+receipt returns `HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED`; adjacency at
+the retention boundary does not prove a shared update. Missing receipts
+otherwise cannot establish batching.
 Persisted retry predecessors must be nonterminal and expired at the retry;
 their generations cannot belong to other work, and retained requeued retry
 ceilings cannot increase. A predecessor must agree with the latest retained
@@ -164,7 +166,10 @@ never turns a satisfied gate into live authorization: `accepted` remains
 `false`, `liveActivation` remains `false`, and
 `hostedPersistenceVerified` remains `false`. A `ready: true` result means only
 that supplied preflight metadata is internally complete; it does not perform or
-independently attest the two-run proof. Run the bounded JSON-evidence check with:
+independently attest the two-run proof. The default command emits the full
+JSON result, including `ownerDecisionRequests`; `--receipt` emits only a
+sanitized telemetry summary (stage, outcome and reason), not that action list.
+Run the bounded JSON-evidence check with:
 
 ```sh
 FACTORY_INPUT_JSON='<sanitized metadata-only evidence JSON>' \

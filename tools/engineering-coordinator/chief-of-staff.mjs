@@ -777,10 +777,15 @@ function hostedQueueState(input, control, queue) {
   if (!fresh(queue.observedAtMs, input.nowMs, input.maxAgeMs))
     return 'STALE_HOSTED_QUEUE_EVIDENCE';
   const state = queue.state;
-  if (!control.refPresent && state === null) return null;
+  if (!control.refPresent && state === null) {
+    if (Object.hasOwn(queue, 'renewalEvidence') &&
+        (!dense(queue.renewalEvidence, 250) || queue.renewalEvidence.length !== 0))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    return null;
+  }
   if (!optionalShape(state, hostedQueueStateKeys, ['archivedTerminal', 'renewalEvidence']) ||
       state.schemaVersion !== 1 || !['v3', 'v4'].includes(state.protocol) ||
-      !time(state.sequence) || !positive(state.nextGeneration) ||
+      !time(state.sequence) || state.sequence >= Number.MAX_SAFE_INTEGER || !positive(state.nextGeneration) ||
       !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
       (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)) ||
       state.sequence < state.recoveryReceipts.length ||

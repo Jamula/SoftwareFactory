@@ -690,6 +690,12 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
   assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
     ...absent, queueState: {...absent.queueState, state: null}
   }).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...absent, queueState: {...absent.queueState, state: null, renewalEvidence: []}
+  }).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...absent, queueState: {...absent.queueState, state: null, renewalEvidence: [{}]}
+  }).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({state: null}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
@@ -724,6 +730,8 @@ test('hosted gate validates complete queue generation, protocol, recovery receip
     {entries: [queueEntry()], nextGeneration: 1}, {recoveryReceipts: [{}]}, {archivedTerminal: [{}]}]) {
     assert.equal(check(changes).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   }
+  assert.equal(check({sequence: Number.MAX_SAFE_INTEGER, nextGeneration: 2}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({protocol: 'v4'}).ready, true);
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [receipt]}).ready, true);
   assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, runState: 'run_terminal'}]}).reason,
