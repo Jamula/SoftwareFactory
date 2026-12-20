@@ -112,8 +112,17 @@ const hostedPersistenceGateKeys = [
   'ownerApproval', 'budget'
 ];
 const hostedQueueKeys = [
-  'evidenceSource', 'repositoryId', 'repository', 'ref', 'refOid', 'observedAtMs', 'entries'
+  'evidenceSource', 'repositoryId', 'repository', 'ref', 'refOid', 'observedAtMs', 'state'
 ];
+const hostedQueueStateKeys = ['schemaVersion', 'protocol', 'sequence', 'nextGeneration', 'entries', 'recoveryReceipts'];
+const hostedQueueReceiptKeys = [
+  'workId', 'repositoryId', 'targetType', 'runState', 'conclusion', 'previousRunId', 'previousRunAttempt',
+  'previousGeneration', 'reclaimedGeneration', 'attempts', 'maxAttempts', 'outcome', 'reclaimedAtMs'
+];
+const hostedQueueRunStates = new Set(['launch_failed', 'worker_terminated', 'run_terminal', 'run_missing', 'lease_expired']);
+const hostedQueueConclusions = new Set([
+  'success', 'failure', 'neutral', 'cancelled', 'skipped', 'timed_out', 'action_required', 'stale', 'startup_failure'
+]);
 const hostedProofKeys = [
   'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
   'defaultBranchRef', 'headSha', 'nowMs', 'maxAgeMs', 'minSequence', 'minGeneration',
@@ -516,22 +525,44 @@ function hostedWriterMatches(control, approval) {
     control.writerCapabilities.every(cap => approval.writerCapabilities.includes(cap));
 }
 
+function hostedQueueReceipt(receipt) {
+  return shape(receipt, hostedQueueReceiptKeys) && token(receipt.workId, 160) &&
+    positive(receipt.repositoryId) && ['issue', 'pull_request'].includes(receipt.targetType) &&
+    hostedQueueRunStates.has(receipt.runState) &&
+    (receipt.conclusion === null || hostedQueueConclusions.has(receipt.conclusion)) &&
+    positive(receipt.previousRunId) && positive(receipt.previousRunAttempt) &&
+    positive(receipt.previousGeneration) && positive(receipt.reclaimedGeneration) &&
+    receipt.reclaimedGeneration > receipt.previousGeneration && positive(receipt.attempts) &&
+    positive(receipt.maxAttempts) && receipt.maxAttempts <= 5 &&
+    ['requeued', 'exhausted', 'completed'].includes(receipt.outcome) && time(receipt.reclaimedAtMs);
+}
+
 function hostedQueueState(input, control, queue) {
   if (!shape(queue, hostedQueueKeys) || queue.evidenceSource !== 'github-work-queue-state' ||
       !positive(queue.repositoryId) || !repoName(queue.repository) || queue.ref !== control.ref ||
       (control.refPresent ? !objectId(queue.refOid) : queue.refOid !== null) ||
-      !time(queue.observedAtMs) || !dense(queue.entries))
+      !time(queue.observedAtMs))
     return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   if (queue.repositoryId !== input.repositoryId || queue.repository !== input.repository)
     return 'HOSTED_REPOSITORY_MISMATCH';
   if (queue.refOid !== control.refOid) return 'HOSTED_QUEUE_REF_MISMATCH';
   if (!fresh(queue.observedAtMs, input.nowMs, input.maxAgeMs))
     return 'STALE_HOSTED_QUEUE_EVIDENCE';
-  if (!control.refPresent && queue.entries.length > 0) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  const state = queue.state;
+  if (!optionalShape(state, hostedQueueStateKeys, ['archivedTerminal']) ||
+      state.schemaVersion !== 1 || !['v3', 'v4'].includes(state.protocol) ||
+      !time(state.sequence) || !positive(state.nextGeneration) ||
+      !dense(state.entries, 250) || !dense(state.recoveryReceipts, 250) ||
+      (Object.hasOwn(state, 'archivedTerminal') && !dense(state.archivedTerminal, 2000)))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (!control.refPresent && (state.sequence !== 0 || state.nextGeneration !== 1 ||
+      state.entries.length > 0 || state.recoveryReceipts.length > 0 || (state.archivedTerminal?.length ?? 0) > 0))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
   const seen = new Set();
   let blocked = null;
-  for (const entry of queue.entries) {
-    if (!isValidWorkQueueLeaseEntry(entry)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  for (const entry of state.entries) {
+    if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
       return 'HOSTED_REPOSITORY_MISMATCH';
     if (seen.has(entry.workId) || entry.leaseExpiresAtMs < entry.claimedAtMs)
@@ -539,10 +570,28 @@ function hostedQueueState(input, control, queue) {
     seen.add(entry.workId);
     if (entry.claimedAtMs > input.nowMs || entry.claimedAtMs > queue.observedAtMs)
       return 'HOSTED_QUEUE_CLOCK_SKEW';
+    if (entry.status === 'requeued' &&
+        (entry.leaseExpiresAtMs > queue.observedAtMs || entry.attempts >= entry.maxAttempts))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
       blocked ??= 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY';
     else if (entry.status === 'leased') blocked ??= 'ACTIVE_WORK_QUEUE_ENTRY';
     else if (terminalClaimStatuses.has(entry.status)) blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
+  }
+  for (const receipt of state.recoveryReceipts) {
+    if (!hostedQueueReceipt(receipt) || receipt.reclaimedGeneration >= state.nextGeneration)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (receipt.repositoryId !== input.repositoryId || !receipt.workId.startsWith(`${input.repositoryId}:`))
+      return 'HOSTED_REPOSITORY_MISMATCH';
+    if (receipt.reclaimedAtMs > input.nowMs || receipt.reclaimedAtMs > queue.observedAtMs)
+      return 'HOSTED_QUEUE_CLOCK_SKEW';
+  }
+  for (const archived of state.archivedTerminal ?? []) {
+    if (!shape(archived, ['workId', 'status']) || !token(archived.workId, 160) ||
+        !terminalClaimStatuses.has(archived.status) || seen.has(archived.workId))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (!archived.workId.startsWith(`${input.repositoryId}:`)) return 'HOSTED_REPOSITORY_MISMATCH';
+    seen.add(archived.workId);
   }
   return blocked;
 }
@@ -609,9 +658,9 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
       !hostedWriterShape(approval) ||
       !time(approval.approvedAtMs))
     return fail('INVALID_HOSTED_OWNER_APPROVAL');
-  if (approval.repositoryId !== input.repositoryId || approval.repository !== input.repository ||
-      approval.headSha !== input.headSha)
+  if (approval.repositoryId !== input.repositoryId || approval.repository !== input.repository)
     return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (approval.headSha !== input.headSha) return fail('HOSTED_OWNER_APPROVAL_HEAD_MISMATCH');
   const topApprovers = Object.hasOwn(input, 'authorizedApprovers');
   const approvalApprovers = Object.hasOwn(approval, 'authorizedApprovers');
   if (topApprovers && approvalApprovers) return fail('INVALID_HOSTED_OWNER_APPROVAL');

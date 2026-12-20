@@ -206,7 +206,7 @@ const hostedPersistenceGateFixture = () => ({
     ref: 'refs/heads/work-queue',
     refOid: '8'.repeat(40),
     observedAtMs: 1900,
-    entries: []
+    state: {schemaVersion: 1, protocol: 'v3', sequence: 0, nextGeneration: 1, entries: [], recoveryReceipts: []}
   },
   ownerApproval: {
     evidenceSource: 'github-owner-decision',
@@ -614,15 +614,32 @@ test('hosted gate binds writer identity and exact ref-scoped capabilities to app
 
 test('hosted gate validates fresh bound queue evidence and blocks active, terminal, expired and malformed records', () => {
   const base = hostedPersistenceGateFixture();
-  const check = (queue, control = {}) => evaluateChiefOfStaffHostedPersistenceGate({
-    ...base, queueState: {...base.queueState, ...queue},
-    controlPlane: {...base.controlPlane, ...control}
-  });
+  const check = (queue, control = {}) => {
+    const {entries, ...other} = queue;
+    return evaluateChiefOfStaffHostedPersistenceGate({
+      ...base, queueState: {...base.queueState, ...other,
+        ...(entries === undefined ? {} : {state: {...base.queueState.state, entries, nextGeneration: 2}})},
+      controlPlane: {...base.controlPlane, ...control}
+    });
+  };
   assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100})]}).reason, 'ACTIVE_WORK_QUEUE_ENTRY');
   assert.equal(check({entries: [queueEntry()]}).reason, 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY');
   for (const status of ['completed', 'cancelled', 'exhausted'])
     assert.equal(check({entries: [queueEntry({status})]}).reason, 'TERMINAL_WORK_QUEUE_ENTRY');
   assert.equal(check({entries: [queueEntry({status: 'requeued'})]}).ready, true);
+  assert.equal(check({entries: [queueEntry({status: 'requeued', leaseExpiresAtMs: 1901})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued', attempts: 3})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: Array.from({length: 129}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued'
+  }))}).ready, true);
+  assert.equal(check({entries: Array.from({length: 250}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued'
+  }))}).ready, true);
+  assert.equal(check({entries: Array.from({length: 251}, (_, index) => queueEntry({
+    workId: `7:issue:${214 + index}`, issueNumber: 214 + index, status: 'requeued'
+  }))}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({status: 'unknown'})]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100}), {}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(check({entries: [queueEntry({repositoryId: 8, workId: '8:issue:214'})]}).reason,
@@ -656,6 +673,38 @@ test('hosted gate validates fresh bound queue evidence and blocks active, termin
   assert.equal(evaluateChiefOfStaffHostedPersistenceGate(absent).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
 });
 
+test('hosted gate validates complete queue generation, protocol, recovery receipts and archived repository isolation', () => {
+  const base = hostedPersistenceGateFixture();
+  const state = base.queueState.state;
+  const receipt = {
+    workId: '7:issue:214', repositoryId: 7, targetType: 'issue', runState: 'lease_expired',
+    conclusion: null, previousRunId: 51, previousRunAttempt: 1, previousGeneration: 1,
+    reclaimedGeneration: 2, attempts: 1, maxAttempts: 3, outcome: 'requeued', reclaimedAtMs: 1800
+  };
+  const check = changes => evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, queueState: {...base.queueState, state: {...state, ...changes}}
+  });
+  for (const changes of [{schemaVersion: 2}, {protocol: 'v5'}, {sequence: -1}, {nextGeneration: 0},
+    {entries: [queueEntry()], nextGeneration: 1}, {recoveryReceipts: [{}]}, {archivedTerminal: [{}]}]) {
+    assert.equal(check(changes).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  }
+  assert.equal(check({protocol: 'v4'}).ready, true);
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [receipt]}).ready, true);
+  assert.equal(check({nextGeneration: 2, recoveryReceipts: [receipt]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, repositoryId: 8}]}).reason,
+    'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, workId: '8:issue:214'}]}).reason,
+    'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({nextGeneration: 3, recoveryReceipts: [{...receipt, reclaimedAtMs: 1901}]}).reason,
+    'HOSTED_QUEUE_CLOCK_SKEW');
+  assert.equal(check({archivedTerminal: [{workId: '7:issue:214', status: 'completed'}]}).ready, true);
+  assert.equal(check({archivedTerminal: [{workId: '8:issue:214', status: 'completed'}]}).reason,
+    'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({entries: [queueEntry({status: 'requeued'})],
+    archivedTerminal: [{workId: '7:issue:214', status: 'completed'}], nextGeneration: 2}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+});
+
 test('hosted gate requires independent human repository approver and preserves explicit budget and slot failures', () => {
   const base = hostedPersistenceGateFixture();
   const approval = changes => evaluateChiefOfStaffHostedPersistenceGate({
@@ -672,6 +721,9 @@ test('hosted gate requires independent human repository approver and preserves e
     'INVALID_HOSTED_OWNER_APPROVAL');
   assert.equal(approval({requester: 'github-actions'}).ready, true);
   assert.equal(approval({requester: null}).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(approval({repositoryId: 8}).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(approval({repository: 'another/repo'}).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(approval({headSha: altHead}).reason, 'HOSTED_OWNER_APPROVAL_HEAD_MISMATCH');
   assert.equal(approval({approver: 'REPO-OWNER'}).ready, true);
   const {authorizedApprovers, ...withoutApprovers} = base.ownerApproval;
   assert.equal(evaluateChiefOfStaffHostedPersistenceGate({

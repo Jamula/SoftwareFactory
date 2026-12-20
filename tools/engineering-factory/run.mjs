@@ -33,7 +33,7 @@ const commandSpecs=new Map([
   ['--evaluate-squash',{stage:'merge-shadow',tag:'evaluate-squash',syntheticOnly:false}],
   ['--verify-admission',{stage:'dispatch',tag:'verify-admission',syntheticOnly:false}],
   ['--verify-m01-readiness',{stage:'acceptance',tag:'verify-m01-readiness',syntheticOnly:false}],
-  ['--verify-hosted-persistence',{stage:'acceptance',tag:'verify-hosted-persistence',syntheticOnly:false}]
+  ['--verify-hosted-persistence',{stage:'evaluate',tag:'verify-hosted-persistence',syntheticOnly:false}]
 ]);
 
 const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness|--verify-hosted-persistence] [--receipt]';
@@ -84,6 +84,7 @@ const HOSTED_TELEMETRY_REASON_MAP=new Map([
   ['HOSTED_QUEUE_CLOCK_SKEW','CLOCK_SKEW_REJECTED'],
   ['HOSTED_REPOSITORY_MISMATCH','PROVENANCE_MISMATCH'],
   ['HOSTED_CONTROL_PLANE_HEAD_MISMATCH','HEAD_OR_BASE_MISMATCH'],
+  ['HOSTED_OWNER_APPROVAL_HEAD_MISMATCH','HEAD_OR_BASE_MISMATCH'],
   ['HOSTED_QUEUE_REF_MISMATCH','PROVENANCE_MISMATCH'],
   ['HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH','PROTECTIONS_UNVERIFIED'],
   ['HOSTED_WRITER_MISMATCH','PROVENANCE_MISMATCH'],
@@ -542,7 +543,7 @@ function telemetryResultFor(command,result) {
     if(result.ready===true) return hostedSuccess(result)
       ?{shadow:true,state:'shadow-reviewed'}
       :{shadow:true,state:'blocked',reason:'EVIDENCE_UNKNOWN'};
-    if(['EVIDENCE_UNKNOWN','PROVENANCE_MISMATCH','RESPONSE_LIMIT','READ_FAILED'].includes(result.reason))
+    if(['EVIDENCE_UNKNOWN','PROVENANCE_MISMATCH','RESPONSE_LIMIT','READ_FAILED','CLOCK_UNAVAILABLE'].includes(result.reason))
       return result;
     if(result.ready===false&&typeof result.reason==='string') {
       const mapped=HOSTED_TELEMETRY_REASON_MAP.get(result.reason);
@@ -800,7 +801,14 @@ export async function run(args,options={}) {
             (repoBinding.repository===null||repoBinding.branch===null))||
            (plainJsonObject(parsedInput)&&hostedBindingMismatch(parsedInput,repoBinding)))
           return hostedPersistenceDenied('HOSTED_REPOSITORY_MISMATCH');
-        const result=await verifyHostedPersistence(parsedInput);
+        const nowMs=safeClock(clock);
+        if(nowMs===null) return hostedPersistenceDenied('CLOCK_UNAVAILABLE');
+        if(plainJsonObject(parsedInput)&&Object.hasOwn(parsedInput,'nowMs')&&
+           (!Number.isSafeInteger(parsedInput.nowMs)||parsedInput.nowMs<0))
+          return hostedPersistenceDenied('INVALID_HOSTED_PERSISTENCE_GATE');
+        const evaluationInput=plainJsonObject(parsedInput)&&Object.hasOwn(parsedInput,'nowMs')
+          ?{...parsedInput,nowMs}:parsedInput;
+        const result=await verifyHostedPersistence(evaluationInput);
         if(!plainJsonObject(result)) return hostedPersistenceDenied('EVIDENCE_UNKNOWN');
         if(result.ready===true&&!hostedSuccess(result))
           return hostedPersistenceDenied('INVALID_HOSTED_PERSISTENCE_GATE');
@@ -822,7 +830,7 @@ export async function run(args,options={}) {
       result,payload,exitCode,write,writeReceipt,receiptId,quota,cost,humanTouches,correlation
     });
   } catch {
-    if(parsed.command==='--verify-hosted-persistence'&&!wantsReceipt) {
+    if(parsed.command==='--verify-hosted-persistence'&&!parsed.emitReceipt) {
       try {write(JSON.stringify(hostedPersistenceDenied('READ_FAILED')));} catch {}
     }
     if(wantsReceipt) {

@@ -118,13 +118,18 @@ empty approver list, but cannot satisfy the gate.
 
 Supply `queueState` at the top level (or, exclusively, in `controlPlane`) as
 `{evidenceSource: "github-work-queue-state", repositoryId, repository, ref,
-refOid, observedAtMs, entries}`. It must bind to the same repository, ref and
-OID as the control plane and carry a fresh observation. An absent ref requires
-`refOid: null` and `entries: []`; a present ref requires its non-null OID and
-the bounded work-queue lease-entry array (empty is ready). Entries use the
+refOid, observedAtMs, state}`. It must bind to the same repository, ref and
+OID as the control plane and carry a fresh observation. `state` is the complete
+persisted queue record: `schemaVersion`, `protocol` (`v3` or `v4`),
+`sequence`, `nextGeneration`, `entries` (up to 250), `recoveryReceipts`
+(up to 250), and optional `archivedTerminal` (up to 2000). An absent ref
+requires `refOid: null`, empty collections, `sequence: 0`, and
+`nextGeneration: 1`; a present ref requires its non-null OID. Entries use the
 existing work-queue CAS contract: malformed, duplicate, cross-repository,
 future-dated, leased/active, expired-unrecovered, and terminal entries fail
-closed; a `requeued` record is nonterminal and recovered. The snapshot is
+closed; a `requeued` record must have an expiry no later than the snapshot and
+attempts below its maximum. Recovery receipts and archived work IDs must stay
+in the same repository; generation fences must be valid. The snapshot is
 caller-supplied read-only metadata, not an independent GitHub attestation.
 The budget must provide valid numeric limits and a fresh observation; two
 sequential runs require funding for both, but only one available execution slot.
@@ -145,7 +150,10 @@ The command performs no network or GitHub mutation. It reports missing ref
 provisioning, protection, retention, writer, broker readiness, stop/rollback,
 owner-scope approval, supported-host verification, and included-capacity
 evidence as explicit `ownerDecisionRequests`. `--receipt` emits a sanitized
-local receipt unless the command runs from a verified GitHub-hosted runner.
+local `evaluate` receipt (not acceptance) unless the command runs from a
+verified GitHub-hosted runner. The CLI evaluates freshness using its own
+validated clock, not the input's `nowMs`, so replayed evidence cannot become
+fresh by advancing that payload field.
 The `persistEnabled` flag is informational only: `false` is valid for the
 preflight, and a separate owner authorization remains necessary for activation.
 
