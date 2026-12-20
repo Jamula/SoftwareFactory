@@ -1300,6 +1300,12 @@ test('hosted queue preserves producer claim-time fencing after claimant recovery
   assert.equal(gateRenewals(renewalEvidence).ready, true);
   assert.equal(gateRenewals([renewalEvidence[0], renewalEvidence[0]]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   assert.equal(gateRenewals([{...renewalEvidence[0], generation: 42}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(gateRenewals([{...renewalEvidence[0], sequence: 1}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(gateRenewals([{...renewalEvidence[0], sequence: 4}]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base,
+    controlPlane: {...base.controlPlane, refOid: renewalSnapshot.oid},
+    queueState: {...base.queueState, refOid: renewalSnapshot.oid, observedAtMs: 2000,
+      state: {...renewalSnapshot.state, sequence: 3}, renewalEvidence}}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
 });
 
 test('hosted queue accounts for a retained receipt boundary after producer recovery eviction', async () => {

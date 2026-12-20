@@ -720,7 +720,7 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
   const counts = new Map();
   for (const item of evidence) {
     if (!shape(item, ['workId', 'generation', 'sequence', 'renewedAtMs']) ||
-        !token(item.workId, 160) || !positive(item.generation) || !positive(item.sequence) ||
+        !token(item.workId, 160) || !positive(item.generation) || !positive(item.sequence) || item.sequence < 2 ||
         !time(item.renewedAtMs) || item.sequence > queue.state.sequence || item.renewedAtMs > nowMs ||
         item.renewedAtMs > queue.observedAtMs || sequences.has(item.sequence)) return null;
     const entry = entries.find(value => value.workId === item.workId);
@@ -729,7 +729,7 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
       receipt.reclaimedGeneration === entry.generation);
     if (item.generation !== (matching?.previousGeneration ?? entry.generation) ||
         item.renewedAtMs < entry.claimedAtMs ||
-        (matching && item.renewedAtMs > matching.reclaimedAtMs)) return null;
+        (matching && (item.renewedAtMs > matching.reclaimedAtMs || item.sequence >= queue.state.sequence))) return null;
     sequences.add(item.sequence);
     counts.set(item.workId, (counts.get(item.workId) ?? 0) + 1);
   }
@@ -914,6 +914,7 @@ function hostedQueueState(input, control, queue) {
   const knownGenerations = new Set(generations.keys());
   const renewals = hostedQueueRenewals(queue, state.entries, state.recoveryReceipts, input.nowMs);
   if (renewals === null) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  const explicitRenewals = Object.hasOwn(queue, 'renewalEvidence') || Object.hasOwn(state, 'renewalEvidence');
   let minimum;
   const getMinimum = () => minimum ??= hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts,
     state.archivedTerminal ?? []);
@@ -994,8 +995,9 @@ function hostedQueueState(input, control, queue) {
     seen.add(archived.workId);
     queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
-  if (state.sequence < getMinimum()) {
-    if (!hostedQueueEvictionUncertain(state.entries, state.recoveryReceipts)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (state.sequence < getMinimum() + (explicitRenewals ? renewals : 0)) {
+    if (state.sequence >= getMinimum() || !hostedQueueEvictionUncertain(state.entries, state.recoveryReceipts))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
   }
   return queueBlockers.size === 0 ? null : (queueBlockers.size === 1 ? [...queueBlockers][0] : [...queueBlockers]);
