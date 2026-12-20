@@ -189,12 +189,24 @@ const hostedPersistenceGateFixture = () => ({
     nonForceCasVerified: true,
     retentionDays: 30,
     writerSource: 'owner-approved-broker',
+    writerId: 'broker-214',
+    writerRef: 'refs/heads/work-queue',
+    writerCapabilities: ['read', 'write-non-force'],
     leastPrivilegeVerified: true,
     githubHostedExecutionVerified: true,
-    persistEnabled: true,
+    persistEnabled: false,
     brokerConfigured: true,
     stopVerified: true,
     rollbackVerified: true
+  },
+  queueState: {
+    evidenceSource: 'github-work-queue-state',
+    repositoryId: 7,
+    repository: 'example-org/sample-repo',
+    ref: 'refs/heads/work-queue',
+    refOid: '8'.repeat(40),
+    observedAtMs: 1900,
+    entries: []
   },
   ownerApproval: {
     evidenceSource: 'github-owner-decision',
@@ -207,9 +219,23 @@ const hostedPersistenceGateFixture = () => ({
     revoked: false,
     approver: 'repo-owner',
     actorType: 'human',
-    approvedAtMs: 1800
+    approvedAtMs: 1800,
+    requester: 'proof-requester',
+    writerId: 'broker-214',
+    writerRef: 'refs/heads/work-queue',
+    writerCapabilities: ['write-non-force', 'read'],
+    authorizedApprovers: ['repo-owner']
   },
   budget: {...validBudget(), observedAtMs: 1900}
+});
+
+const queueEntry = (overrides = {}) => ({
+  workId: '7:issue:214', targetType: 'issue', repository: 'example-org/sample-repo',
+  repositoryId: 7, issueNumber: 214, pullNumber: null, headSha: null, lane: 'coordinator',
+  ownedPaths: ['tools/engineering-coordinator/chief-of-staff.mjs'], status: 'leased',
+  generation: 1, attempts: 1, maxAttempts: 3, workerId: 'worker-1', runId: 51, runAttempt: 1,
+  claimedAtMs: 1800, leaseTtlMs: 100, leaseExpiresAtMs: 1900,
+  maxExecutionMs: 1000, executionDeadlineMs: 2800, ...overrides
 });
 
 const validBudget = () => ({
@@ -456,6 +482,8 @@ test('hosted persistence gate binds exact repository, head, owner approval, and 
   assert.equal(result.requiredHostedRuns, 2);
   assert.deepEqual(result.blockers, []);
   assert.deepEqual(result.ownerDecisionRequests, []);
+  assert.equal(result.persistEnabled, undefined);
+  assert.equal(base.controlPlane.persistEnabled, false);
 });
 
 test('hosted persistence gate reports every current owner action instead of claiming readiness', () => {
@@ -469,6 +497,9 @@ test('hosted persistence gate reports every current owner action instead of clai
     nonForceCasVerified: false,
     retentionDays: 0,
     writerSource: 'unconfigured',
+    writerId: null,
+    writerRef: null,
+    writerCapabilities: [],
     leastPrivilegeVerified: false,
     githubHostedExecutionVerified: false,
     persistEnabled: false,
@@ -476,13 +507,19 @@ test('hosted persistence gate reports every current owner action instead of clai
     stopVerified: false,
     rollbackVerified: false
   };
+  base.queueState = {...base.queueState, refOid: null};
   base.ownerApproval = {
     ...base.ownerApproval,
     approvalId: 0,
     approved: false,
     approver: null,
     actorType: null,
-    approvedAtMs: 0
+    approvedAtMs: 0,
+    requester: null,
+    writerId: null,
+    writerRef: null,
+    writerCapabilities: [],
+    authorizedApprovers: []
   };
   base.budget = {...base.budget, remaining: 1, reserved: 0, unitsPerRun: 1};
 
@@ -527,6 +564,13 @@ test('hosted persistence gate fails closed on malformed, stale, conflicting, or 
     ...base, controlPlane: {...base.controlPlane, ref: 'refs/heads/main'}
   }).reason, 'INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
   assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, defaultBranchRef: 'refs/heads/work-queue',
+    controlPlane: {...base.controlPlane, defaultBranchRef: 'refs/heads/work-queue'}
+  }).reason, 'HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, defaultBranchRef: 'refs/heads/work-queue'}
+  }).reason, 'HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
     ...base, controlPlane: {...base.controlPlane, refPresent: false}
   }).reason, 'INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
   assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
@@ -544,6 +588,117 @@ test('hosted persistence gate fails closed on malformed, stale, conflicting, or 
   assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
     ...base, ownerApproval: {...base.ownerApproval, revoked: true}
   }).blockers.includes('OWNER_LIVE_ACTIVATION_REQUIRED'), true);
+});
+
+test('hosted gate binds writer identity and exact ref-scoped capabilities to approval', () => {
+  const base = hostedPersistenceGateFixture();
+  const check = (control, approval) => evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, controlPlane: {...base.controlPlane, ...control},
+    ownerApproval: {...base.ownerApproval, ...approval}
+  });
+  for (const change of [
+    {writerId: 'different-broker'}, {writerRef: 'refs/heads/other'},
+    {writerCapabilities: ['read']}, {writerCapabilities: ['read', 'admin']},
+    {writerCapabilities: ['read', 'read']}
+  ]) {
+    assert.equal(check({}, change).reason, change.writerCapabilities?.includes('admin') ||
+      change.writerCapabilities?.length === 2 && change.writerCapabilities[0] === change.writerCapabilities[1]
+      ? 'INVALID_HOSTED_OWNER_APPROVAL' : 'HOSTED_WRITER_MISMATCH');
+  }
+  assert.equal(check({writerId: null}, {}).reason, 'HOSTED_WRITER_MISMATCH');
+  assert.equal(check({writerRef: 'refs/heads/other'}, {}).reason, 'HOSTED_WRITER_MISMATCH');
+  assert.equal(check({writerCapabilities: ['read']}, {}).reason, 'HOSTED_WRITER_MISMATCH');
+  assert.equal(check({writerCapabilities: ['read', 'write-non-force']},
+    {writerCapabilities: ['write-non-force', 'read']}).ready, true);
+});
+
+test('hosted gate validates fresh bound queue evidence and blocks active, terminal, expired and malformed records', () => {
+  const base = hostedPersistenceGateFixture();
+  const check = (queue, control = {}) => evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, queueState: {...base.queueState, ...queue},
+    controlPlane: {...base.controlPlane, ...control}
+  });
+  assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100})]}).reason, 'ACTIVE_WORK_QUEUE_ENTRY');
+  assert.equal(check({entries: [queueEntry()]}).reason, 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY');
+  for (const status of ['completed', 'cancelled', 'exhausted'])
+    assert.equal(check({entries: [queueEntry({status})]}).reason, 'TERMINAL_WORK_QUEUE_ENTRY');
+  assert.equal(check({entries: [queueEntry({status: 'requeued'})]}).ready, true);
+  assert.equal(check({entries: [queueEntry({status: 'unknown'})]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 2100}), {}]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({repositoryId: 8, workId: '8:issue:214'})]}).reason,
+    'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({entries: [queueEntry({repository: 'another/repo'})]}).reason, 'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal(check({entries: [queueEntry({
+    claimedAtMs: 1901, leaseExpiresAtMs: 2100, executionDeadlineMs: 2901
+  })]}).reason, 'HOSTED_QUEUE_CLOCK_SKEW');
+  assert.equal(check({entries: [queueEntry({leaseExpiresAtMs: 1799})]}).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry({status: 'requeued'}), queueEntry({status: 'requeued'})]}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  for (const field of ['repositoryId', 'repository', 'ref', 'refOid', 'observedAtMs']) {
+    const values = {repositoryId: 8, repository: 'another/repo', ref: 'refs/heads/other',
+      refOid: '9'.repeat(40), observedAtMs: 999};
+    assert.notEqual(check({[field]: values[field]}).ready, true);
+  }
+  assert.equal(check({observedAtMs: 999}).reason, 'STALE_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(check({entries: [queueEntry()]}, {refPresent: false, refOid: null}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const nested = {...base.controlPlane, queueState: base.queueState};
+  const {queueState, ...withoutQueue} = base;
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...withoutQueue, controlPlane: nested}).ready, true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({...base, controlPlane: nested}).reason,
+    'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate(withoutQueue).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, queueState: {...base.queueState, refOid: null}
+  }).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const absent = {...base, controlPlane: {...base.controlPlane, refPresent: false, refOid: null},
+    queueState: {...base.queueState, refOid: null}};
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate(absent).blockers.includes('PROTECTED_WORK_QUEUE_REF_MISSING'), true);
+});
+
+test('hosted gate requires independent human repository approver and preserves explicit budget and slot failures', () => {
+  const base = hostedPersistenceGateFixture();
+  const approval = changes => evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: {...base.ownerApproval, ...changes}
+  });
+  assert.equal(approval({authorizedApprovers: []}).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(approval({authorizedApprovers: ['somebody-else']}).reason, 'UNAUTHORIZED_APPROVER');
+  assert.equal(approval({approver: 'proof-requester', authorizedApprovers: ['proof-requester']}).reason,
+    'SELF_APPROVAL_FORBIDDEN');
+  assert.equal(approval({approver: 'repo-owner[bot]', authorizedApprovers: ['repo-owner']}).reason,
+    'BOT_APPROVER_FORBIDDEN');
+  assert.equal(approval({approver: 'github-actions'}).reason, 'BOT_APPROVER_FORBIDDEN');
+  assert.equal(approval({approver: 'github-actions', authorizedApprovers: ['github-actions']}).reason,
+    'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(approval({requester: 'github-actions'}).ready, true);
+  assert.equal(approval({requester: null}).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  assert.equal(approval({approver: 'REPO-OWNER'}).ready, true);
+  const {authorizedApprovers, ...withoutApprovers} = base.ownerApproval;
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, ownerApproval: withoutApprovers, authorizedApprovers
+  }).ready, true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, authorizedApprovers
+  }).reason, 'INVALID_HOSTED_OWNER_APPROVAL');
+  for (const budget of [null, {}, {...base.budget, remaining: -1}, {...base.budget, maxActive: 0},
+    {...base.budget, active: 5}, {...base.budget, reserved: 21}, {...base.budget, unitsPerRun: 0},
+    {...base.budget, hardStopEnforced: 'true'}]) {
+    const result = evaluateChiefOfStaffHostedPersistenceGate({...base, budget});
+    assert.equal(result.reason, 'INVALID_BUDGET');
+    assert.equal(result.evidenceValidated, undefined);
+  }
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, observedAtMs: 999}
+  }).reason, 'STALE_BUDGET');
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, active: 0, maxActive: 1, remaining: 8, reserved: 2, unitsPerRun: 3}
+  }).ready, true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, active: 1, maxActive: 1}
+  }).blockers.includes('HOSTED_EXECUTION_CAPACITY_UNAVAILABLE'), true);
+  assert.equal(evaluateChiefOfStaffHostedPersistenceGate({
+    ...base, budget: {...base.budget, remaining: 7, reserved: 2, unitsPerRun: 3}
+  }).blockers.includes('INSUFFICIENT_INCLUDED_CAPACITY'), true);
 });
 
 test('createChiefOfStaffHandoff fails closed on malformed inputs, untrusted writers, and bad references', () => {

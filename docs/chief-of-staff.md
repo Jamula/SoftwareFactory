@@ -100,9 +100,34 @@ read-only evidence for the prerequisites of one `synthetic-two-run-
 reconstruction-recovery` proof. It binds the repository numeric ID and name,
 trusted default-branch ref and exact head, fresh control-plane observation,
 work-queue object/ref/ruleset identity, bounded retention, least-privilege
-broker claim, GitHub-hosted execution, bounded activation, visible stop and
-rollback controls, exact-scope human owner approval, and included-only `$0`
-capacity for both distinct runs.
+broker identity and capabilities, GitHub-hosted execution, broker readiness
+without enabling persistence, visible stop and rollback controls, exact-scope
+independent human owner approval, and included-only `$0` capacity for both
+distinct runs. The work-queue ref must be distinct from the default branch.
+
+The control-plane and owner approval each carry `writerId`, `writerRef` and
+`writerCapabilities`. A configured writer must identify the exact
+`refs/heads/work-queue` ref and have precisely `read` and `write-non-force`;
+the approval must match the same identity, ref and capabilities (ordering does
+not matter). The owner approval also carries `requester` and
+`authorizedApprovers` (which may instead be supplied at the top level); the
+approver must be an authorized, non-bot human distinct from the requester.
+Null writer fields and an empty capability list are valid only for an
+unconfigured writer; an unapproved decision can have null identities and an
+empty approver list, but cannot satisfy the gate.
+
+Supply `queueState` at the top level (or, exclusively, in `controlPlane`) as
+`{evidenceSource: "github-work-queue-state", repositoryId, repository, ref,
+refOid, observedAtMs, entries}`. It must bind to the same repository, ref and
+OID as the control plane and carry a fresh observation. An absent ref requires
+`refOid: null` and `entries: []`; a present ref requires its non-null OID and
+the bounded work-queue lease-entry array (empty is ready). Entries use the
+existing work-queue CAS contract: malformed, duplicate, cross-repository,
+future-dated, leased/active, expired-unrecovered, and terminal entries fail
+closed; a `requeued` record is nonterminal and recovered. The snapshot is
+caller-supplied read-only metadata, not an independent GitHub attestation.
+The budget must provide valid numeric limits and a fresh observation; two
+sequential runs require funding for both, but only one available execution slot.
 
 The output reports every current owner action in one deterministic receipt. It
 never turns a satisfied gate into live authorization: `accepted` remains
@@ -117,10 +142,12 @@ FACTORY_INPUT_JSON='<sanitized metadata-only evidence JSON>' \
 ```
 
 The command performs no network or GitHub mutation. It reports missing ref
-provisioning, protection, retention, writer, activation, stop/rollback,
+provisioning, protection, retention, writer, broker readiness, stop/rollback,
 owner-scope approval, supported-host verification, and included-capacity
 evidence as explicit `ownerDecisionRequests`. `--receipt` emits a sanitized
 local receipt unless the command runs from a verified GitHub-hosted runner.
+The `persistEnabled` flag is informational only: `false` is valid for the
+preflight, and a separate owner authorization remains necessary for activation.
 
 ### 4. GitHub-hosted replay evidence (`verifyChiefOfStaffHostedResumeEvidence`)
 

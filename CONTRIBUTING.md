@@ -57,8 +57,9 @@ node tools/engineering-factory/run.mjs \
 
 Every CLI mode bounds input payloads (`<= 262,144` UTF-8 bytes), rejects proxies/getters/non-plain prototypes, verifies repository identity (`1471342715` for `Jamula/SoftwareFactory`), and emits a sanitized execution receipt when `--receipt` is supplied without mutating GitHub.
 `--verify-hosted-persistence` additionally validates owner-gate metadata for a
-two-run hosted coordinator proof. It never provisions or activates the ref,
-writer, variables, billing controls, or workflow.
+two-run hosted coordinator proof, including exact writer approval and a fresh
+work-queue snapshot. It never provisions or activates the ref, writer,
+variables, billing controls, or workflow; persistence may remain disabled.
 
 ## Chronicle retrospective rules (non-negotiable)
 

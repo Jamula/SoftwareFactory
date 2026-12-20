@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 import {PROTECTED_CONTROL_PLANE_PREFIXES} from '../engineering-factory/automode-enqueuer.mjs';
+import {isValidWorkQueueLeaseEntry} from './work-queue-cas.mjs';
 
 export const CHIEF_OF_STAFF_CONTRACT_VERSION = 1;
 export const EXPLORATORY_FORECAST_MIN_SAMPLES = 5;
@@ -95,18 +96,23 @@ const hostedOutcomeKeys = [
 const hostedControlPlaneKeys = [
   'evidenceSource', 'repositoryId', 'repository', 'defaultBranchRef', 'headSha',
   'observedAtMs', 'ref', 'refPresent', 'refOid', 'rulesetId', 'protected',
-  'nonForceCasVerified', 'retentionDays', 'writerSource', 'leastPrivilegeVerified',
+  'nonForceCasVerified', 'retentionDays', 'writerSource', 'writerId', 'writerRef',
+  'writerCapabilities', 'leastPrivilegeVerified',
   'githubHostedExecutionVerified', 'persistEnabled', 'brokerConfigured',
   'stopVerified', 'rollbackVerified'
 ];
 const hostedOwnerApprovalKeys = [
   'evidenceSource', 'repositoryId', 'repository', 'approvalId', 'scope',
-  'headSha', 'approved', 'revoked', 'approver', 'actorType', 'approvedAtMs'
+  'headSha', 'approved', 'revoked', 'approver', 'actorType', 'approvedAtMs',
+  'requester', 'writerId', 'writerRef', 'writerCapabilities'
 ];
 const hostedPersistenceGateKeys = [
   'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
   'defaultBranchRef', 'headSha', 'nowMs', 'maxAgeMs', 'controlPlane',
   'ownerApproval', 'budget'
+];
+const hostedQueueKeys = [
+  'evidenceSource', 'repositoryId', 'repository', 'ref', 'refOid', 'observedAtMs', 'entries'
 ];
 const hostedProofKeys = [
   'schemaVersion', 'repositoryId', 'repository', 'authorizedRepositoryIds',
@@ -129,6 +135,8 @@ const token = (value, max = 80) => typeof value === 'string' && value.length > 0
   value.length <= max && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value);
 const login = value => typeof value === 'string' && !value.includes('..') &&
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,38}(?:\[bot\])?$/.test(value);
+const botLogin = value => /\[bot\]$|^(?:github-actions|copilot-swe-agent|copilot-pull-request-reviewer|anthropic-code-agent|openai-code-agent|chatgpt-codex-connector)$/i.test(value);
+const writerId = value => token(value) || login(value);
 const laneId = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value);
 const repoName = value => typeof value === 'string' && value.length <= 200 &&
   !value.includes('..') && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value);
@@ -171,6 +179,19 @@ const shape = (value, keys) => {
     return descriptor && descriptor.enumerable && Object.hasOwn(descriptor, 'value');
   });
 };
+const optionalShape = (value, keys, optional = []) => {
+  if (value === null || typeof value !== 'object' || types.isProxy(value) ||
+      Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  return Reflect.ownKeys(value).every(key => typeof key === 'string' &&
+    (keys.includes(key) || optional.includes(key))) && keys.every(key => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return descriptor && descriptor.enumerable && Object.hasOwn(descriptor, 'value');
+    }) && optional.every(key => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return !descriptor || (descriptor.enumerable && Object.hasOwn(descriptor, 'value'));
+    });
+};
+const optionalValue = (value, key) => Object.getOwnPropertyDescriptor(value, key)?.value;
 const dense = (value, max = 128) => {
   if (types.isProxy(value) || !Array.isArray(value) ||
       Object.getPrototypeOf(value) !== Array.prototype || value.length > max ||
@@ -464,8 +485,8 @@ function validateHostedRun(run, resume, nowMs, maxAgeMs) {
   return null;
 }
 
-export function evaluateChiefOfStaffHostedPersistenceGate(input) {
-  const fail = reason => Object.freeze({
+export function hostedPersistenceDenied(reason) {
+  return Object.freeze({
     shadow: true,
     accepted: false,
     ready: false,
@@ -479,8 +500,57 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
     independentGitHubAttestationRequired: true,
     ownerDecisionRequests: Object.freeze([])
   });
+}
 
-  if (!shape(input, hostedPersistenceGateKeys) ||
+function hostedWriterShape(writer) {
+  return (writer.writerId === null || writerId(writer.writerId)) &&
+    (writer.writerRef === null || gitRef(writer.writerRef)) &&
+    dense(writer.writerCapabilities, 2) &&
+    writer.writerCapabilities.every(cap => cap === 'read' || cap === 'write-non-force') &&
+    new Set(writer.writerCapabilities).size === writer.writerCapabilities.length;
+}
+
+function hostedWriterMatches(control, approval) {
+  return control.writerId === approval.writerId && control.writerRef === approval.writerRef &&
+    control.writerCapabilities.length === approval.writerCapabilities.length &&
+    control.writerCapabilities.every(cap => approval.writerCapabilities.includes(cap));
+}
+
+function hostedQueueState(input, control, queue) {
+  if (!shape(queue, hostedQueueKeys) || queue.evidenceSource !== 'github-work-queue-state' ||
+      !positive(queue.repositoryId) || !repoName(queue.repository) || queue.ref !== control.ref ||
+      (control.refPresent ? !objectId(queue.refOid) : queue.refOid !== null) ||
+      !time(queue.observedAtMs) || !dense(queue.entries))
+    return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  if (queue.repositoryId !== input.repositoryId || queue.repository !== input.repository)
+    return 'HOSTED_REPOSITORY_MISMATCH';
+  if (queue.refOid !== control.refOid) return 'HOSTED_QUEUE_REF_MISMATCH';
+  if (!fresh(queue.observedAtMs, input.nowMs, input.maxAgeMs))
+    return 'STALE_HOSTED_QUEUE_EVIDENCE';
+  if (!control.refPresent && queue.entries.length > 0) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+  const seen = new Set();
+  let blocked = null;
+  for (const entry of queue.entries) {
+    if (!isValidWorkQueueLeaseEntry(entry)) return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
+      return 'HOSTED_REPOSITORY_MISMATCH';
+    if (seen.has(entry.workId) || entry.leaseExpiresAtMs < entry.claimedAtMs)
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    seen.add(entry.workId);
+    if (entry.claimedAtMs > input.nowMs || entry.claimedAtMs > queue.observedAtMs)
+      return 'HOSTED_QUEUE_CLOCK_SKEW';
+    if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
+      blocked ??= 'EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY';
+    else if (entry.status === 'leased') blocked ??= 'ACTIVE_WORK_QUEUE_ENTRY';
+    else if (terminalClaimStatuses.has(entry.status)) blocked ??= 'TERMINAL_WORK_QUEUE_ENTRY';
+  }
+  return blocked;
+}
+
+export function evaluateChiefOfStaffHostedPersistenceGate(input) {
+  const fail = hostedPersistenceDenied;
+
+  if (!optionalShape(input, hostedPersistenceGateKeys, ['queueState', 'authorizedApprovers']) ||
       input.schemaVersion !== CHIEF_OF_STAFF_CONTRACT_VERSION ||
       !positive(input.repositoryId) || !repoName(input.repository) ||
       !gitRef(input.defaultBranchRef) || !objectId(input.headSha) ||
@@ -491,7 +561,7 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
   if (authError) return fail(authError);
 
   const control = input.controlPlane;
-  if (!shape(control, hostedControlPlaneKeys) ||
+  if (!optionalShape(control, hostedControlPlaneKeys, ['queueState']) ||
       control.evidenceSource !== 'github-read-only-control-plane' ||
       !positive(control.repositoryId) || !repoName(control.repository) ||
       !gitRef(control.defaultBranchRef) || !objectId(control.headSha) ||
@@ -503,6 +573,7 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
       typeof control.protected !== 'boolean' ||
       typeof control.nonForceCasVerified !== 'boolean' ||
       !['owner-approved-broker', 'unconfigured'].includes(control.writerSource) ||
+      !hostedWriterShape(control) ||
       typeof control.leastPrivilegeVerified !== 'boolean' ||
       typeof control.githubHostedExecutionVerified !== 'boolean' ||
       typeof control.persistEnabled !== 'boolean' ||
@@ -512,13 +583,21 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
     return fail('INVALID_HOSTED_CONTROL_PLANE_EVIDENCE');
   if (control.repositoryId !== input.repositoryId || control.repository !== input.repository)
     return fail('HOSTED_REPOSITORY_MISMATCH');
+  if (control.ref === input.defaultBranchRef || control.ref === control.defaultBranchRef)
+    return fail('HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH');
   if (control.defaultBranchRef !== input.defaultBranchRef || control.headSha !== input.headSha)
     return fail('HOSTED_CONTROL_PLANE_HEAD_MISMATCH');
   if (!fresh(control.observedAtMs, input.nowMs, input.maxAgeMs))
     return fail('STALE_HOSTED_CONTROL_PLANE');
 
+  const topQueue = Object.hasOwn(input, 'queueState');
+  const controlQueue = Object.hasOwn(control, 'queueState');
+  if (topQueue && controlQueue) return fail('INVALID_HOSTED_QUEUE_EVIDENCE');
+  const queueError = hostedQueueState(input, control, topQueue ? input.queueState : optionalValue(control, 'queueState'));
+  if (queueError) return fail(queueError);
+
   const approval = input.ownerApproval;
-  if (!shape(approval, hostedOwnerApprovalKeys) ||
+  if (!optionalShape(approval, hostedOwnerApprovalKeys, ['authorizedApprovers']) ||
       approval.evidenceSource !== 'github-owner-decision' ||
       !time(approval.approvalId) || !positive(approval.repositoryId) ||
       !repoName(approval.repository) || approval.scope !== HOSTED_PERSISTENCE_PROOF_SCOPE ||
@@ -526,17 +605,51 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
       typeof approval.revoked !== 'boolean' ||
       (approval.approver !== null && !login(approval.approver)) ||
       (approval.actorType !== null && approval.actorType !== 'human') ||
+      (approval.requester !== null && !login(approval.requester)) ||
+      !hostedWriterShape(approval) ||
       !time(approval.approvedAtMs))
     return fail('INVALID_HOSTED_OWNER_APPROVAL');
   if (approval.repositoryId !== input.repositoryId || approval.repository !== input.repository ||
       approval.headSha !== input.headSha)
     return fail('HOSTED_REPOSITORY_MISMATCH');
+  const topApprovers = Object.hasOwn(input, 'authorizedApprovers');
+  const approvalApprovers = Object.hasOwn(approval, 'authorizedApprovers');
+  if (topApprovers && approvalApprovers) return fail('INVALID_HOSTED_OWNER_APPROVAL');
+  const approvers = topApprovers ? input.authorizedApprovers : optionalValue(approval, 'authorizedApprovers');
+  if (approvers !== undefined && (!dense(approvers, 32) || !approvers.every(login) ||
+      approvers.some(botLogin) || new Set(approvers.map(item => item.toLowerCase())).size !== approvers.length))
+    return fail('INVALID_HOSTED_OWNER_APPROVAL');
   if (approval.approvedAtMs > input.nowMs)
     return fail('FUTURE_HOSTED_OWNER_APPROVAL');
   if (approval.approved &&
       (!positive(approval.approvedAtMs) ||
        !fresh(approval.approvedAtMs, input.nowMs, input.maxAgeMs)))
     return fail('STALE_HOSTED_OWNER_APPROVAL');
+  if (approval.approved && !approval.revoked) {
+    if (approval.approver === null || approval.actorType !== 'human' || approval.requester === null ||
+        approvers === undefined || approvers.length === 0)
+      return fail('INVALID_HOSTED_OWNER_APPROVAL');
+    if (botLogin(approval.approver)) return fail('BOT_APPROVER_FORBIDDEN');
+    if (!approvers.some(item => item.toLowerCase() === approval.approver.toLowerCase()))
+      return fail('UNAUTHORIZED_APPROVER');
+    if (approval.approver.toLowerCase() === approval.requester.toLowerCase())
+      return fail('SELF_APPROVAL_FORBIDDEN');
+    if (control.writerSource === 'owner-approved-broker' &&
+        (control.writerId === null || control.writerRef !== control.ref ||
+          control.writerCapabilities.length !== 2 || approval.writerId === null ||
+          !hostedWriterMatches(control, approval)))
+      return fail('HOSTED_WRITER_MISMATCH');
+  }
+
+  if (!shape(input.budget, budgetKeys) ||
+      !['includedOnly', 'overageDisabled', 'authorityVerified', 'hardStopEnforced'].every(key =>
+        typeof input.budget[key] === 'boolean') ||
+      !time(input.budget.observedAtMs) || !time(input.budget.paidUsageMicros) ||
+      !['remaining', 'reserved', 'active', 'maxActive', 'unitsPerRun'].every(key => time(input.budget[key])) ||
+      input.budget.unitsPerRun === 0 || input.budget.maxActive === 0 ||
+      input.budget.active > input.budget.maxActive || input.budget.reserved > input.budget.remaining)
+    return fail('INVALID_BUDGET');
+  if (!fresh(input.budget.observedAtMs, input.nowMs, input.maxAgeMs)) return fail('STALE_BUDGET');
 
   const blockers = [];
   const block = (code, actionRequired) => blockers.push(
@@ -557,26 +670,33 @@ export function evaluateChiefOfStaffHostedPersistenceGate(input) {
   if (control.retentionDays === 0)
     block('WORK_QUEUE_RETENTION_UNVERIFIED',
       'Owner must approve and evidence bounded retention for the work-queue ref');
-  if (control.writerSource !== 'owner-approved-broker' || !control.leastPrivilegeVerified)
+  if (control.writerSource !== 'owner-approved-broker' || !control.leastPrivilegeVerified ||
+      control.writerId === null || control.writerRef !== control.ref || control.writerCapabilities.length !== 2)
     block('DURABLE_CAS_WRITER_UNVERIFIED',
       'Owner must provision a separately approved least-privilege ref-scoped writer');
-  if (!control.persistEnabled || !control.brokerConfigured)
+  if (!control.brokerConfigured)
     block('PERSISTENCE_ACTIVATION_UNVERIFIED',
-      'Owner must activate the bounded proof and configure the approved broker path');
+      'Owner must configure the approved broker path; activation requires separate authorization');
   if (!control.stopVerified || !control.rollbackVerified)
     block('HOSTED_STOP_ROLLBACK_UNVERIFIED',
       'Owner must verify visible stop and rollback controls for the bounded proof');
 
   const budget = evaluateBudget(input.budget, input.nowMs, input.maxAgeMs);
-  if (budget.reason)
+  if (budget.reason) {
     block('HOSTED_ZERO_COST_GATE_UNVERIFIED',
       'Owner must evidence included-only capacity and an enforced provider-level $0 overage hard-stop');
-  else if (budget.available < 2)
-    block('INSUFFICIENT_INCLUDED_CAPACITY',
-      'Owner must reserve verified included capacity for both distinct hosted runs');
+  } else {
+    if (Math.floor((input.budget.remaining - input.budget.reserved) / input.budget.unitsPerRun) < 2)
+      block('INSUFFICIENT_INCLUDED_CAPACITY',
+        'Owner must reserve verified included capacity for both distinct hosted runs');
+    if (input.budget.maxActive - input.budget.active < 1)
+      block('HOSTED_EXECUTION_CAPACITY_UNAVAILABLE',
+        'Owner must reserve one available sequential hosted execution slot');
+  }
 
   if (!approval.approved || approval.revoked || approval.approvalId === 0 ||
-      approval.approver === null || approval.actorType !== 'human') {
+      approval.approver === null || approval.actorType !== 'human' || approval.requester === null ||
+      approvers === undefined || approvers.length === 0) {
     block('OWNER_LIVE_ACTIVATION_REQUIRED',
       'Owner must approve this exact repository, head, scope, writer, and two-run synthetic proof');
   }

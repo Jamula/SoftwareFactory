@@ -127,13 +127,18 @@ test('runner prepares hosted-persistence evidence receipts without activating li
    nonForceCasVerified:true,
    retentionDays:30,
    writerSource:'owner-approved-broker',
+   writerId:'broker-214',
+   writerRef:'refs/heads/work-queue',
+   writerCapabilities:['read','write-non-force'],
    leastPrivilegeVerified:true,
    githubHostedExecutionVerified:true,
-   persistEnabled:true,
+   persistEnabled:false,
    brokerConfigured:true,
    stopVerified:true,
    rollbackVerified:true
   },
+  queueState:{evidenceSource:'github-work-queue-state',repositoryId:1471342715,repository:'Jamula/SoftwareFactory',
+   ref:'refs/heads/work-queue',refOid:'b'.repeat(40),observedAtMs:1900,entries:[]},
   ownerApproval:{
    evidenceSource:'github-owner-decision',
    repositoryId:1471342715,
@@ -145,7 +150,12 @@ test('runner prepares hosted-persistence evidence receipts without activating li
    revoked:false,
    approver:'repo-owner',
    actorType:'human',
-   approvedAtMs:1800
+   approvedAtMs:1800,
+   requester:'proof-requester',
+   writerId:'broker-214',
+   writerRef:'refs/heads/work-queue',
+   writerCapabilities:['write-non-force','read'],
+   authorizedApprovers:['repo-owner']
   },
   budget:{
    includedOnly:true,overageDisabled:true,authorityVerified:true,hardStopEnforced:true,
@@ -170,7 +180,8 @@ test('runner prepares hosted-persistence evidence receipts without activating li
  assert.equal(receiptOut[0].reason,'NONE');
 
  assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
-  input:{...input,controlPlane:{...input.controlPlane,refPresent:false,refOid:null}},
+  input:{...input,controlPlane:{...input.controlPlane,refPresent:false,refOid:null},
+   queueState:{...input.queueState,refOid:null}},
   clock:()=>2001,env:{},write:v=>blockedOut.push(JSON.parse(v))
  }),0);
  assert.equal(blockedOut[0].outcome,'blocked');
@@ -182,6 +193,95 @@ test('runner prepares hosted-persistence evidence receipts without activating li
   write:v=>mismatchOut.push(JSON.parse(v))
  }),0);
  assert.equal(mismatchOut[0].reason,'HOSTED_REPOSITORY_MISMATCH');
+ const expectedFlags={shadow:true,accepted:false,ready:false,liveActivation:false,liveDispatch:false,
+  liveMerge:false,credentialsProvisioned:false,externalCallsMade:false,hostedPersistenceVerified:false,
+  independentGitHubAttestationRequired:true};
+ for(const value of [mismatchOut[0]]) {
+  for(const [key,flag] of Object.entries(expectedFlags)) assert.equal(value[key],flag);
+ }
+ for(const change of [
+  {repository:'Other/Repo'}, {defaultBranchRef:'refs/heads/release'},
+  {controlPlane:{...input.controlPlane,repository:'Other/Repo'}},
+  {controlPlane:{...input.controlPlane,defaultBranchRef:'refs/heads/release'}},
+  {ownerApproval:{...input.ownerApproval,repository:'Other/Repo'}},
+  {queueState:{...input.queueState,repository:'Other/Repo'}}
+ ]) {
+  const output=[];
+  assert.equal(await run(['--verify-hosted-persistence'],{input:{...input,...change},
+   verifyHostedPersistence:()=>assert.fail('must not evaluate mismatched binding'),
+   write:v=>output.push(JSON.parse(v))}),0);
+  assert.equal(output[0].reason,'HOSTED_REPOSITORY_MISMATCH');
+  for(const [key,flag] of Object.entries(expectedFlags)) assert.equal(output[0][key],flag);
+ }
+ const generic=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
+  env:{FACTORY_INPUT_JSON:'{'},clock:()=>2001,write:v=>generic.push(JSON.parse(v))
+ }),1);
+ assert.equal(generic[0].reason,'INVALID_EVIDENCE');
+ const invalid=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{
+  input,verifyHostedPersistence:()=>({ready:true,reason:'HOSTED_PERSISTENCE_GATE_SATISFIED'}),
+  env:{},clock:()=>2001,write:v=>invalid.push(JSON.parse(v))
+ }),0);
+ assert.equal(invalid[0].reason,'INVALID_EVIDENCE');
+ assert.equal(invalid[0].outcome,'blocked');
+ for(const [reason,expected] of [
+  ['STALE_HOSTED_CONTROL_PLANE','STALE'],['INVALID_HOSTED_QUEUE_EVIDENCE','INVALID_EVIDENCE'],
+  ['STALE_BUDGET','STALE'],['INVALID_BUDGET','INVALID_EVIDENCE'],
+  ['HOSTED_REPOSITORY_MISMATCH','SECURITY'],['SELF_APPROVAL_FORBIDDEN','REVIEW'],
+  ['ACTIVE_WORK_QUEUE_ENTRY','LEASE'],['READ_FAILED','RUNTIME']
+ ]) {
+  const out=[];
+  assert.equal(await run(['--verify-hosted-persistence','--receipt'],{input,
+   verifyHostedPersistence:()=>({ready:false,reason}),env:{},clock:()=>2001,write:v=>out.push(JSON.parse(v))}),0);
+  assert.equal(out[0].reason,expected);
+  assert.equal(out[0].outcome,reason==='READ_FAILED'?'failed':'blocked');
+ }
+ const nonplain=[],failures=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:()=>null,
+  env:{},write:v=>nonplain.push(JSON.parse(v))}),0);
+ assert.equal(nonplain[0].reason,'EVIDENCE_UNKNOWN');
+ const unknown=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:()=>({ready:false,reason:'UNRECOGNIZED'}),
+  env:{},write:v=>unknown.push(JSON.parse(v))}),0);
+ assert.equal(unknown[0].reason,'UNRECOGNIZED');
+ const genericHook=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{input,
+  verifyHostedPersistence:()=>({ready:false,reason:'READ_FAILED',liveActivation:true,ownerDecisionRequests:[{code:'test'}]}),
+  env:{},write:v=>genericHook.push(JSON.parse(v))}),0);
+ for(const [key,flag] of Object.entries(expectedFlags)) assert.equal(genericHook[0][key],flag);
+ assert.deepEqual(genericHook[0].ownerDecisionRequests,[{code:'test'}]);
+ assert.equal(await run(['--verify-hosted-persistence'],{input,verifyHostedPersistence:()=>{throw Error('private');},
+  env:{},write:v=>nonplain.push(JSON.parse(v)),fail:v=>failures.push(v)}),1);
+ assert.deepEqual(failures,['FACTORY_RUN_FAILED']);
+ assert.equal(nonplain[1].reason,'READ_FAILED');
+ for(const [key,flag] of Object.entries(expectedFlags)) assert.equal(nonplain[1][key],flag);
+ const thrownReceipt=[];
+ assert.equal(await run(['--verify-hosted-persistence','--receipt'],{input,
+  verifyHostedPersistence:()=>{throw Error('private');},env:{},clock:()=>2001,
+  write:v=>thrownReceipt.push(JSON.parse(v)),fail:()=>{}}),1);
+ assert.equal(thrownReceipt[0].outcome,'failed');
+ assert.equal(thrownReceipt[0].reason,'RUNTIME');
+ const consumer=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{
+  repositoryId:8,repository:'Other/Repo',input:{...input,repositoryId:8},
+  verifyHostedPersistence:()=>assert.fail('consumer branch must be trusted'),
+  write:v=>consumer.push(JSON.parse(v))
+ }),0);
+ assert.equal(consumer[0].reason,'HOSTED_REPOSITORY_MISMATCH');
+ const trustedConsumer=[];
+ assert.equal(await run(['--verify-hosted-persistence'],{
+  repositoryId:8,repository:'Other/Repo',branch:'release',env:{},
+  input:{repositoryId:8,repository:'Other/Repo',defaultBranchRef:'refs/heads/release'},
+  verifyHostedPersistence:()=>({ready:false,reason:'HOSTED_PERSISTENCE_GATE_BLOCKED',blockers:[]}),
+  write:v=>trustedConsumer.push(JSON.parse(v))
+ }),0);
+ assert.equal(trustedConsumer[0].reason,'HOSTED_PERSISTENCE_GATE_BLOCKED');
+ let getterCalls=0;
+ const options={input,env:{},write:()=>{},verifyHostedPersistence:undefined};
+ Object.defineProperty(options,'verifyHostedPersistence',{enumerable:true,get(){getterCalls++;throw Error('getter');}});
+ assert.equal(await run(['--verify-hosted-persistence'],options),1);
+ assert.equal(getterCalls,0);
 });
 
 test('runner sanitizes command failures through its fixed error channel',async()=>{

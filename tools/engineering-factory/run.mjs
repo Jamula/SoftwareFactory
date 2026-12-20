@@ -9,7 +9,7 @@ import {DEFAULT_FACTORY_SCOPE,guardedSquashEvidence} from './protected-squash.mj
 import {evaluateCloudAgentAdmission} from './cloud-agent-admission.mjs';
 import {verifyM01AutonomousExit} from './pilot-readiness.mjs';
 import {telemetrySummary,createExecutionReceipt} from './telemetry.mjs';
-import {evaluateChiefOfStaffHostedPersistenceGate} from '../engineering-coordinator/chief-of-staff.mjs';
+import {evaluateChiefOfStaffHostedPersistenceGate,hostedPersistenceDenied} from '../engineering-coordinator/chief-of-staff.mjs';
 
 export {telemetrySummary};
 export const DEFAULT_REPOSITORY='Jamula/SoftwareFactory';
@@ -68,6 +68,47 @@ const M01_TELEMETRY_REASON_MAP=new Map([
   ['SAFETY_OR_COST_UNKNOWN','BUDGET_UNKNOWN'],
   ['TIMING_OR_SCENARIO_UNKNOWN','EVIDENCE_UNKNOWN'],
   ['SCENARIO_MISSING','ACCEPTANCE_INCOMPLETE']
+]);
+const HOSTED_TELEMETRY_REASON_MAP=new Map([
+  ['INVALID_HOSTED_PERSISTENCE_GATE','EVIDENCE_UNKNOWN'],
+  ['INVALID_HOSTED_CONTROL_PLANE_EVIDENCE','EVIDENCE_UNKNOWN'],
+  ['INVALID_HOSTED_OWNER_APPROVAL','EVIDENCE_UNKNOWN'],
+  ['INVALID_HOSTED_QUEUE_EVIDENCE','EVIDENCE_UNKNOWN'],
+  ['INVALID_AUTHORIZATION_SCOPE','EVIDENCE_UNKNOWN'],
+  ['INVALID_BUDGET','INVALID_EVIDENCE'],
+  ['STALE_HOSTED_CONTROL_PLANE','STALE_EVIDENCE'],
+  ['STALE_HOSTED_OWNER_APPROVAL','STALE_EVIDENCE'],
+  ['STALE_HOSTED_QUEUE_EVIDENCE','STALE_EVIDENCE'],
+  ['STALE_BUDGET','STALE_EVIDENCE'],
+  ['FUTURE_HOSTED_OWNER_APPROVAL','EVIDENCE_UNKNOWN'],
+  ['HOSTED_QUEUE_CLOCK_SKEW','CLOCK_SKEW_REJECTED'],
+  ['HOSTED_REPOSITORY_MISMATCH','PROVENANCE_MISMATCH'],
+  ['HOSTED_CONTROL_PLANE_HEAD_MISMATCH','HEAD_OR_BASE_MISMATCH'],
+  ['HOSTED_QUEUE_REF_MISMATCH','PROVENANCE_MISMATCH'],
+  ['HOSTED_WORK_QUEUE_REF_DEFAULT_BRANCH','PROTECTIONS_UNVERIFIED'],
+  ['HOSTED_WRITER_MISMATCH','PROVENANCE_MISMATCH'],
+  ['UNAUTHORIZED_REPOSITORY','UNAUTHORIZED_REPOSITORY'],
+  ['UNAUTHORIZED_APPROVER','UNAUTHORIZED_REVIEWER'],
+  ['BOT_APPROVER_FORBIDDEN','UNAUTHORIZED_REVIEWER'],
+  ['SELF_APPROVAL_FORBIDDEN','SELF_APPROVAL_FORBIDDEN'],
+  ['ACTIVE_WORK_QUEUE_ENTRY','LEASE_HELD'],
+  ['EXPIRED_UNRECOVERED_WORK_QUEUE_ENTRY','LEASE_EXPIRED'],
+  ['TERMINAL_WORK_QUEUE_ENTRY','WORK_ALREADY_COMPLETED'],
+  ['HOSTED_PERSISTENCE_GATE_BLOCKED','PERMISSION_BOUNDARY_BLOCKED']
+]);
+const HOSTED_BLOCKER_TELEMETRY_REASON_MAP=new Map([
+  ['INSUFFICIENT_INCLUDED_CAPACITY','CAPACITY_EXHAUSTED'],
+  ['HOSTED_EXECUTION_CAPACITY_UNAVAILABLE','CAPACITY_EXHAUSTED'],
+  ['HOSTED_ZERO_COST_GATE_UNVERIFIED','BUDGET_UNKNOWN'],
+  ['SUPPORTED_HOSTED_EXECUTION_UNVERIFIED','ENVIRONMENT_UNVERIFIED'],
+  ['PROTECTED_WORK_QUEUE_REF_MISSING','PROTECTIONS_UNVERIFIED'],
+  ['WORK_QUEUE_REF_PROTECTION_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['WORK_QUEUE_NON_FORCE_CAS_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['WORK_QUEUE_RETENTION_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['DURABLE_CAS_WRITER_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['PERSISTENCE_ACTIVATION_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['HOSTED_STOP_ROLLBACK_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
+  ['OWNER_LIVE_ACTIVATION_REQUIRED','SEPARATE_AUTHORIZATION_REQUIRED']
 ]);
 
 const positiveInt=n=>Number.isSafeInteger(n)&&n>0;
@@ -346,6 +387,40 @@ function hasMismatchedStringField(value,key,expected) {
   return expected!==null&&plainJsonObject(value)&&Object.hasOwn(value,key)&&value[key]!==expected;
 }
 
+function hostedBindingMismatch(input,binding) {
+  const consumer=binding.repositoryId!==DEFAULT_REPOSITORY_ID;
+  if((consumer&&(binding.repository===null||binding.branch===null))||
+     !resolveTrustedScope({
+       repositoryId:binding.repositoryId,repository:binding.repository??DEFAULT_REPOSITORY,
+       branch:binding.branch??(consumer?null:DEFAULT_BRANCH),workflowPath:DEFAULT_WORKFLOW_PATH
+     })) return true;
+  const expectedRepository=binding.repository??DEFAULT_REPOSITORY;
+  const expectedRef=`refs/heads/${binding.branch??DEFAULT_BRANCH}`;
+  const queue=plainJsonObject(input.queueState)?input.queueState:
+    (plainJsonObject(input.controlPlane)&&plainJsonObject(input.controlPlane.queueState)?input.controlPlane.queueState:null);
+  return [input,input.controlPlane,input.ownerApproval,queue].some(value=>
+    hasMismatchedRepoId(value,binding.repositoryId)||
+    hasMismatchedStringField(value,'repository',expectedRepository))||
+    [input,input.controlPlane].some(value=>hasMismatchedStringField(value,'defaultBranchRef',expectedRef));
+}
+
+function hostedSuccess(result) {
+  return result.ready===true&&result.reason==='HOSTED_PERSISTENCE_GATE_SATISFIED'&&
+    result.shadow===true&&result.accepted===false&&result.liveActivation===false&&
+    result.liveDispatch===false&&result.liveMerge===false&&result.credentialsProvisioned===false&&
+    result.externalCallsMade===false&&result.hostedPersistenceVerified===false&&
+    result.independentGitHubAttestationRequired===true;
+}
+
+function normalizeHostedDenial(result) {
+  const reason=typeof result.reason==='string'&&result.reason.length>0?result.reason:'EVIDENCE_UNKNOWN';
+  const {ownerDecisionRequests,...flags}=hostedPersistenceDenied(reason);
+  return {
+    ...flags,...result,...flags,
+    ownerDecisionRequests:Array.isArray(result.ownerDecisionRequests)?result.ownerDecisionRequests:ownerDecisionRequests
+  };
+}
+
 export function evaluateProtectedSquash(input,bindingOrRepoId=DEFAULT_REPOSITORY_ID,evaluator=guardedSquashEvidence) {
   const blockedSquash=reason=>({shadow:true,liveMerge:false,dependentWorkAllowed:false,reason});
   const binding=typeof bindingOrRepoId==='number'
@@ -464,9 +539,20 @@ function telemetryResultFor(command,result) {
     }
   }
   if(command==='--verify-hosted-persistence'&&plainJsonObject(result)) {
-    return result.ready===true
+    if(result.ready===true) return hostedSuccess(result)
       ?{shadow:true,state:'shadow-reviewed'}
-      :{shadow:true,state:'blocked',reason:'PERMISSION_BOUNDARY_BLOCKED'};
+      :{shadow:true,state:'blocked',reason:'EVIDENCE_UNKNOWN'};
+    if(['EVIDENCE_UNKNOWN','PROVENANCE_MISMATCH','RESPONSE_LIMIT','READ_FAILED'].includes(result.reason))
+      return result;
+    if(result.ready===false&&typeof result.reason==='string') {
+      const mapped=HOSTED_TELEMETRY_REASON_MAP.get(result.reason);
+      if(result.reason==='HOSTED_PERSISTENCE_GATE_BLOCKED') {
+        const blockers=Array.isArray(result.blockers)?result.blockers:[];
+        const blocker=blockers.find(code=>HOSTED_BLOCKER_TELEMETRY_REASON_MAP.has(code));
+        return {shadow:true,state:'blocked',reason:HOSTED_BLOCKER_TELEMETRY_REASON_MAP.get(blocker)??mapped??'EVIDENCE_UNKNOWN'};
+      }
+      return {shadow:true,state:'blocked',reason:mapped??'EVIDENCE_UNKNOWN'};
+    }
   }
   return result;
 }
@@ -542,7 +628,6 @@ export async function run(args,options={}) {
     evaluateSquash=guardedSquashEvidence,
     verifyAdmission=evaluateCloudAgentAdmission,
     verifyM01Readiness=verifyM01AutonomousExit,
-    verifyHostedPersistence=evaluateChiefOfStaffHostedPersistenceGate,
     env=process.env,
     observe=(_stage,work)=>work(),
     clock=Date.now,
@@ -553,6 +638,9 @@ export async function run(args,options={}) {
     humanTouches=null,
     correlation=null
   }=options;
+  const hostedHook=Object.getOwnPropertyDescriptor(options,'verifyHostedPersistence');
+  const verifyHostedPersistence=hostedHook&&Object.hasOwn(hostedHook,'value')&&hostedHook.value!==undefined
+    ?hostedHook.value:evaluateChiefOfStaffHostedPersistenceGate;
   const parsed=parseArgs(args);
   if(!parsed) {
     fail(USAGE_TEXT);
@@ -562,9 +650,12 @@ export async function run(args,options={}) {
   const wantsReceipt=parsed.emitReceipt||typeof writeReceipt==='function';
   const startedAt=wantsReceipt?safeClock(clock):null;
   let effectiveRepositoryId=DEFAULT_REPOSITORY_ID;
+  const genericBlocked=reason=>parsed.command==='--verify-hosted-persistence'
+    ?{...hostedPersistenceDenied(reason),state:'blocked'}
+    :{shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason};
   try {
     if(hasBadOptionGetter||(options.request!==undefined&&typeof options.request!=='function')) {
-      const blocked={shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason:'EVIDENCE_UNKNOWN'};
+      const blocked=genericBlocked('EVIDENCE_UNKNOWN');
       await observedResult(observe,spec.stage,parsed.command,async()=>blocked);
       return emitCompletedRun({
         parsed,wantsReceipt,env,spec,repositoryId:null,startedAt,clock,
@@ -573,7 +664,7 @@ export async function run(args,options={}) {
     }
     const repoBinding=resolveRepositoryBinding(options,env,spec);
     if(!repoBinding.ok) {
-      const blocked={shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason:'PROVENANCE_MISMATCH'};
+      const blocked=genericBlocked('PROVENANCE_MISMATCH');
       await observedResult(observe,spec.stage,parsed.command,async()=>blocked);
       return emitCompletedRun({
         parsed,wantsReceipt,env,spec,repositoryId:null,startedAt,clock,
@@ -583,7 +674,7 @@ export async function run(args,options={}) {
     effectiveRepositoryId=repoBinding.repositoryId;
     const inputCheck=parseBoundedInput(options.input,env);
     if(!inputCheck.ok) {
-      const blocked={shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason:inputCheck.reason};
+      const blocked=genericBlocked(inputCheck.reason);
       await observedResult(observe,spec.stage,parsed.command,async()=>blocked);
       return emitCompletedRun({
         parsed,wantsReceipt,env,spec,repositoryId:effectiveRepositoryId,startedAt,clock,
@@ -705,16 +796,18 @@ export async function run(args,options={}) {
         return verifyM01Readiness(parsedInput);
       },
       '--verify-hosted-persistence':async()=>{
-        if(plainJsonObject(parsedInput)&&(
-           hasMismatchedRepoId(parsedInput,effectiveRepositoryId)||
-           hasMismatchedRepoId(parsedInput.controlPlane,effectiveRepositoryId)||
-           hasMismatchedRepoId(parsedInput.ownerApproval,effectiveRepositoryId))) {
-          return {
-            shadow:true,accepted:false,ready:false,liveActivation:false,liveDispatch:false,
-            liveMerge:false,reason:'HOSTED_REPOSITORY_MISMATCH',ownerDecisionRequests:[]
-          };
-        }
-        return verifyHostedPersistence(parsedInput);
+        if((repoBinding.repositoryId!==DEFAULT_REPOSITORY_ID&&
+            (repoBinding.repository===null||repoBinding.branch===null))||
+           (plainJsonObject(parsedInput)&&hostedBindingMismatch(parsedInput,repoBinding)))
+          return hostedPersistenceDenied('HOSTED_REPOSITORY_MISMATCH');
+        const result=await verifyHostedPersistence(parsedInput);
+        if(!plainJsonObject(result)) return hostedPersistenceDenied('EVIDENCE_UNKNOWN');
+        if(result.ready===true&&!hostedSuccess(result))
+          return hostedPersistenceDenied('INVALID_HOSTED_PERSISTENCE_GATE');
+        if(result.ready===false||result.state==='blocked'||result.reconciled===false)
+          return normalizeHostedDenial(result);
+        if(result.ready!==true) return hostedPersistenceDenied('EVIDENCE_UNKNOWN');
+        return result;
       }
     };
     const result=await observedResult(observe,spec.stage,parsed.command,handlers[parsed.command]);
@@ -729,6 +822,9 @@ export async function run(args,options={}) {
       result,payload,exitCode,write,writeReceipt,receiptId,quota,cost,humanTouches,correlation
     });
   } catch {
+    if(parsed.command==='--verify-hosted-persistence'&&!wantsReceipt) {
+      try {write(JSON.stringify(hostedPersistenceDenied('READ_FAILED')));} catch {}
+    }
     if(wantsReceipt) {
       const finishedAt=safeClock(clock);
       const receipt=buildStageReceipt({
