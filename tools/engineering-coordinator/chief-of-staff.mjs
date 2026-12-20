@@ -931,7 +931,8 @@ function hostedQueueState(input, control, queue) {
   }
   for (const generation of orderedKnown) {
     const gap = generation - previous - 1;
-    if (gap > 0 && previous === 0 && external.length > 0 &&
+    if (gap > 0 && external.some(value => value > previous && value <= generation) &&
+        (state.archivedTerminal?.length ?? 0) === 0 &&
         state.sequence > hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts, state.archivedTerminal ?? []) +
           hostedQueueRenewalEvidence(state.entries))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';

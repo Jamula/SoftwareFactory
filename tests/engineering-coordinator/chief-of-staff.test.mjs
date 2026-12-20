@@ -988,6 +988,14 @@ test('hosted queue sequence covers validated claims and only receipt-backed atom
     agentLogin: 'copilot-swe-agent[bot]', predecessorOwnership: predecessor(40, {...bot, expiresAtMs: 1100})});
   const externalReceipt = receipt(1, 41, 42, {runState: 'launch_failed', reclaimedAtMs: 1150});
   assert.equal(check(3, [externalEntry], [externalReceipt]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
+  const aRecovery = receipt(0, 1, 2, {runState: 'launch_failed', reclaimedAtMs: 1800});
+  const bRecovery = receipt(1, 41, 42, {runState: 'launch_failed', reclaimedAtMs: 1900});
+  const a = work(0, {status: 'requeued', generation: 2, claimedAtMs: 1700,
+    leaseExpiresAtMs: 1800, executionDeadlineMs: 2700});
+  const b = {...externalEntry, claimedAtMs: 1900, leaseExpiresAtMs: 1900, executionDeadlineMs: 2900};
+  const c = work(2, {generation: 3, claimedAtMs: 1850, leaseExpiresAtMs: 2100, executionDeadlineMs: 2850});
+  assert.equal(check(5, [a, b, c], [aRecovery, bRecovery]).blockers.includes('ACTIVE_WORK_QUEUE_ENTRY'), true);
+  assert.equal(check(5, [a, b], [aRecovery, bRecovery]).reason, 'INVALID_HOSTED_QUEUE_EVIDENCE');
   const human = {...externalEntry, generation: 43, attempts: 2, runId: 53, claimedAtMs: 1900,
     leaseExpiresAtMs: 1900, executionDeadlineMs: 2900, agentLogin: 'human-owner',
     priorRuns: [{runId: 52, runAttempt: 1}], predecessorOwnership: predecessor(40,
