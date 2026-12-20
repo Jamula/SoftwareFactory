@@ -729,7 +729,9 @@ function hostedQueueRenewals(queue, entries, receipts, nowMs) {
       receipt.reclaimedGeneration === entry.generation);
     if (item.generation !== (matching?.previousGeneration ?? entry.generation) ||
         item.renewedAtMs < entry.claimedAtMs ||
-        (matching && (item.renewedAtMs > matching.reclaimedAtMs || item.sequence >= queue.state.sequence))) return null;
+        item.renewedAtMs >= entry.executionDeadlineMs ||
+        (entry.status !== 'leased' && item.sequence >= queue.state.sequence) ||
+        (matching && item.renewedAtMs > matching.reclaimedAtMs)) return null;
     sequences.add(item.sequence);
     counts.set(item.workId, (counts.get(item.workId) ?? 0) + 1);
   }
@@ -767,6 +769,7 @@ function hostedQueueState(input, control, queue) {
   const seen = new Set();
   const generations = new Map();
   const predecessors = new Map();
+  const externalPredecessors = new Set();
   const receiptGenerations = new Set();
   const previousGenerations = new Set();
   const receiptRuns = new Set();
@@ -799,9 +802,13 @@ function hostedQueueState(input, control, queue) {
           (predecessor.agentLogin !== 'copilot-swe-agent[bot]' ||
             (entry.attempts === 1 && predecessor.generation + 1 !== claimGeneration)))
         return 'INVALID_HOSTED_QUEUE_EVIDENCE';
-      if (predecessors.has(predecessor.generation) && predecessors.get(predecessor.generation) !== entry.workId)
-        return 'HOSTED_QUEUE_GENERATION_CONFLICT';
-      predecessors.set(predecessor.generation, entry.workId);
+      if (entry.attempts === 1 && predecessor.reclaimedBotClaim === true) {
+        externalPredecessors.add(predecessor.generation);
+      } else {
+        if (predecessors.has(predecessor.generation) && predecessors.get(predecessor.generation) !== entry.workId)
+          return 'HOSTED_QUEUE_GENERATION_CONFLICT';
+        predecessors.set(predecessor.generation, entry.workId);
+      }
     }
     if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
       return 'HOSTED_REPOSITORY_MISMATCH';
@@ -918,7 +925,7 @@ function hostedQueueState(input, control, queue) {
   let minimum;
   const getMinimum = () => minimum ??= hostedQueueSequenceMinimum(state.entries, state.recoveryReceipts,
     state.archivedTerminal ?? []);
-  const external = [...predecessors.keys()].filter(generation => state.entries.some(entry =>
+  const external = [...externalPredecessors, ...predecessors.keys()].filter(generation => state.entries.some(entry =>
     entry.predecessorOwnership?.generation === generation &&
     authorizedBotPredecessor(entry.predecessorOwnership) &&
     (entry.predecessorOwnership.reclaimedBotClaim === true || state.recoveryReceipts.some(receipt =>
@@ -995,7 +1002,9 @@ function hostedQueueState(input, control, queue) {
     seen.add(archived.workId);
     queueBlockers.add('TERMINAL_WORK_QUEUE_ENTRY');
   }
-  if (state.sequence < getMinimum() + (explicitRenewals ? renewals : 0)) {
+  const renewalLowerBound = explicitRenewals ? renewals : hostedQueueRenewalEvidence(
+    state.entries.filter(entry => entry.status !== 'leased'));
+  if (state.sequence < getMinimum() + renewalLowerBound) {
     if (state.sequence >= getMinimum() || !hostedQueueEvictionUncertain(state.entries, state.recoveryReceipts))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     queueBlockers.add('HOSTED_QUEUE_RECOVERY_PROVENANCE_UNVERIFIED');
