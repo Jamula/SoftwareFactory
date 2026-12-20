@@ -538,7 +538,8 @@ function hostedQueueReceipt(receipt) {
     ['requeued', 'exhausted', 'completed'].includes(receipt.outcome) &&
     ((receipt.outcome === 'completed') ===
       (receipt.runState === 'run_terminal' && receipt.conclusion === 'success')) &&
-    (receipt.outcome !== 'requeued' || receipt.attempts < receipt.maxAttempts) && time(receipt.reclaimedAtMs);
+    (receipt.outcome !== 'requeued' || receipt.attempts < receipt.maxAttempts) &&
+    (receipt.outcome !== 'exhausted' || receipt.attempts >= receipt.maxAttempts) && time(receipt.reclaimedAtMs);
 }
 
 function hostedQueueState(input, control, queue) {
@@ -568,6 +569,9 @@ function hostedQueueState(input, control, queue) {
   for (const entry of state.entries) {
     if (!isValidWorkQueueLeaseEntry(entry) || entry.generation >= state.nextGeneration)
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
+    if (entry.attempts > 1 &&
+        (!Array.isArray(entry.priorRuns) || entry.priorRuns.length !== entry.attempts - 1))
+      return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.repositoryId !== input.repositoryId || entry.repository !== input.repository)
       return 'HOSTED_REPOSITORY_MISMATCH';
     if (seen.has(entry.workId) || entry.leaseExpiresAtMs < entry.claimedAtMs)
@@ -584,6 +588,7 @@ function hostedQueueState(input, control, queue) {
     if (matching.length > 1 || matching.some(receipt => receipt.outcome !== entry.status ||
         receipt.targetType !== entry.targetType || receipt.previousRunId !== entry.runId ||
         receipt.previousRunAttempt !== entry.runAttempt || receipt.attempts !== entry.attempts ||
+        (entry.status === 'requeued' && receipt.maxAttempts !== entry.maxAttempts) ||
         !time(receipt.reclaimedAtMs) || entry.leaseExpiresAtMs > receipt.reclaimedAtMs))
       return 'INVALID_HOSTED_QUEUE_EVIDENCE';
     if (entry.status === 'leased' && entry.leaseExpiresAtMs <= input.nowMs)
