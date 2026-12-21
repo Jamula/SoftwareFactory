@@ -89,24 +89,62 @@ test('three-level tokens select exact, minor and major routes without generic fa
   assert.equal(evaluateIssueIntake(issue({title: 'M01.02.01x work'}), [intake]).milestone.reason, 'INVALID_ISSUE_MILESTONE_TOKEN');
 });
 
-test('invalid issue readiness bodies fail closed before any shared or issue writes, including fresh and closed evidence', async () => {
+test('invalid issue readiness bodies stay write-free, are recorded, and do not block backlog progress', async () => {
   const invalidBody = `${body}\u202e`;
   for (const state of ['open', 'closed']) {
     const invalid = issue({state, body: invalidBody});
     assert.deepEqual(evaluateIssueIntake(invalid, milestones), {number: 1, state: 'invalid', reason: 'INVALID_ISSUE_READINESS_INPUT'});
-    const fixture = fakeApi({items: [invalid]});
-    await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: fixture.api}), /INVALID_ISSUE_READINESS_INPUT/);
+    const fixture = fakeApi({items: [invalid, issue({number: 2, title: 'M01 explicit'})]});
+    const skipped = await runIssueIntake({repository, repositoryId, backlog: true, batchSize: 1, api: fixture.api});
+    assert.deepEqual(skipped.results, [{number: 1, state: 'invalid', reason: 'INVALID_ISSUE_READINESS_INPUT'}]);
+    assert.equal(skipped.nextCursor, 'cursor-1');
+    assert.equal(skipped.hasNextPage, true);
     assert.deepEqual(fixture.writes, []);
+    const single = fakeApi({items: [invalid]});
+    await assert.rejects(runIssueIntake({repository, repositoryId, backlog: false, issueNumber: 1, api: single.api}), /INVALID_ISSUE_READINESS_INPUT/);
+    assert.deepEqual(single.writes, []);
   }
-  const fresh = fakeApi({items: [issue({title: 'M01 explicit'}), issue({number: 2})]});
+  const fresh = fakeApi({items: [issue({title: 'M01 explicit'}), issue({number: 2}), issue({number: 3, title: 'M02 explicit'})]});
   const get = fresh.api.get;
   fresh.api.get = async path => {
     const result = await get(path);
     if (path.endsWith('/issues/2')) result.body = invalidBody;
     return result;
   };
-  await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: fresh.api}), /INVALID_ISSUE_READINESS_INPUT/);
-  assert.deepEqual(fresh.writes, []);
+  const mixed = await runIssueIntake({repository, repositoryId, backlog: true, batchSize: 2, api: fresh.api});
+  assert.equal(mixed.hasNextPage, true);
+  assert.equal(mixed.nextCursor, 'cursor-2');
+  assert.equal(mixed.results[0].number, 1);
+  assert.equal(mixed.results[0].state, 'ready');
+  assert.deepEqual(mixed.results[1], {number: 2, state: 'invalid', reason: 'INVALID_ISSUE_READINESS_INPUT'});
+  assert.equal(fresh.writes.some(item => item.path.includes('/issues/2')), false);
+  assert.equal(fresh.writes.some(item => item.method === 'patch' && item.path.endsWith('/issues/1')), true);
+  const rest = await runIssueIntake({repository, repositoryId, backlog: true, batchSize: 2, backlogCursor: mixed.nextCursor, api: fresh.api});
+  assert.equal(rest.hasNextPage, false);
+  assert.equal(rest.nextCursor, null);
+  assert.equal(rest.results[0].number, 3);
+  assert.equal(fresh.writes.some(item => item.path.includes('/issues/2')), false);
+  const late = fakeApi({items: [issue({title: 'M01 explicit'}), issue({number: 2, title: 'M02 explicit'})]});
+  const lateGet = late.api.get;
+  let lateReads = 0;
+  late.api.get = async path => {
+    const result = await lateGet(path);
+    if (path.endsWith('/issues/1') && ++lateReads === 3) result.body = invalidBody;
+    return result;
+  };
+  const lateResult = await runIssueIntake({repository, repositoryId, backlog: true, api: late.api});
+  assert.deepEqual(lateResult.results[0], {number: 1, state: 'invalid', reason: 'INVALID_ISSUE_READINESS_INPUT'});
+  assert.equal(lateResult.results[1].number, 2);
+  assert.equal(late.writes.some(item => item.path.includes('/issues/1')), false);
+  const failed = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const failedGet = failed.api.get;
+  let failedReads = 0;
+  failed.api.get = async path => {
+    if (path.endsWith('/issues/1') && ++failedReads === 1) throw Object.assign(new Error('boom'), {status: 500});
+    return failedGet(path);
+  };
+  await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: failed.api}), /boom/);
+  assert.deepEqual(failed.writes, []);
 });
 
 test('validates repository-scoped cursor artifacts and selects only trusted default-branch workflow runs', async () => {
@@ -352,8 +390,18 @@ test('backlog refreshes existing milestones and re-evaluates readiness labels fr
 test('runner rejects invalid, stale and pull-request refreshes before writes, including already-milestoned issues', async () => {
   const assigned = milestone(99, 'Human assignment');
   const options = {repository, repositoryId, backlog: true};
+  const invalidRefresh = fakeApi({items: [issue({number: 1, milestone: assigned}), issue({number: 2, title: 'M01 explicit'})]});
+  const invalidGet = invalidRefresh.api.get;
+  invalidRefresh.api.get = async path => {
+    const value = await invalidGet(path);
+    if (path.endsWith('/issues/1')) delete value.labels;
+    return value;
+  };
+  const skipped = await runIssueIntake({...options, api: invalidRefresh.api});
+  assert.deepEqual(skipped.results[0], {number: 1, state: 'invalid', reason: 'INVALID_ISSUE_INTAKE_INPUT'});
+  assert.equal(skipped.results[1].number, 2);
+  assert.equal(invalidRefresh.writes.some(item => item.path.includes('/issues/1')), false);
   for (const [change, reason] of [
-    [value => { delete value.labels; }, /INVALID_ISSUE_INTAKE_INPUT/],
     [value => { value.repository_url = 'https://api.github.com/repos/other/repo'; }, /ISSUE_REPOSITORY_MISMATCH/],
     [value => { value.pull_request = {}; }, /NOT_AN_ISSUE/]
   ]) {
@@ -395,8 +443,13 @@ test('runner rejects invalid, mismatched, duplicate and stale evidence before un
   await assert.rejects(runIssueIntake({...options, api: wrong.api}), /ISSUE_REPOSITORY_MISMATCH/);
   const duplicate = fakeApi({items: [issue(), issue()]});
   await assert.rejects(runIssueIntake({...options, api: duplicate.api}), /DUPLICATE_ISSUE/);
-  const invalid = fakeApi({items: [issue({body: undefined})]});
-  await assert.rejects(runIssueIntake({...options, api: invalid.api}), /INVALID_ISSUE_INTAKE_INPUT/);
+  const invalid = fakeApi({items: [issue({body: undefined}), issue({number: 2, title: 'M01 explicit'})]});
+  const skippedInvalid = await runIssueIntake({...options, api: invalid.api});
+  assert.deepEqual(skippedInvalid.results[0], {number: 1, state: 'invalid', reason: 'INVALID_ISSUE_INTAKE_INPUT'});
+  assert.equal(skippedInvalid.results[1].number, 2);
+  assert.equal(skippedInvalid.hasNextPage, false);
+  assert.equal(skippedInvalid.nextCursor, null);
+  assert.equal(invalid.writes.some(item => item.path.includes('/issues/1')), false);
   const inventory = fakeApi({items: [issue()], inventory: [milestones[0], {...milestones[0], title: 'Duplicate'}]});
   await assert.rejects(runIssueIntake({...options, api: inventory.api}), /INVALID_MILESTONE_INVENTORY/);
   const badLabels = fakeApi({items: [issue()], labels: [label('same'), label('SAME')]});
@@ -429,7 +482,9 @@ test('runner rejects invalid, mismatched, duplicate and stale evidence before un
     if (path.endsWith('/issues/1')) delete result.labels;
     return result;
   };
-  await assert.rejects(runIssueIntake({...options, api: invalidFresh.api}), /INVALID_ISSUE_INTAKE_INPUT/);
+  const skippedFresh = await runIssueIntake({...options, api: invalidFresh.api});
+  assert.deepEqual(skippedFresh.results, [{number: 1, state: 'invalid', reason: 'INVALID_ISSUE_INTAKE_INPUT'}]);
+  assert.equal(invalidFresh.writes.some(item => item.path.includes('/issues/1')), false);
   assert.deepEqual(fixture.writes, []);
   const stale = fakeApi({items: [issue({title: 'M01 explicit'})]});
   const get = stale.api.get;

@@ -452,18 +452,24 @@ async function inventory(api, root) {
 }
 
 async function latestPlan(api, root, repository, number, milestones, initial) {
-  const issue = await api.get(issuePath(root, number));
-  if (!issueIdentity(issue, repository, number)) throw new Error('ISSUE_REPOSITORY_MISMATCH');
-  if (isIssueIntakePullRequest(issue)) throw new Error('NOT_AN_ISSUE');
-  const preliminary = evaluateIssueIntake(issue, milestones);
-  if (preliminary.state === 'invalid') throw new Error(preliminary.reason);
+  const readPlan = async () => {
+    const issue = await api.get(issuePath(root, number));
+    if (!issueIdentity(issue, repository, number)) throw new Error('ISSUE_REPOSITORY_MISMATCH');
+    if (isIssueIntakePullRequest(issue)) throw new Error('NOT_AN_ISSUE');
+    const plan = evaluateIssueIntake(issue, milestones);
+    if (plan.state === 'invalid') throw new Error(plan.reason);
+    return plan;
+  };
+  const preliminary = await readPlan();
+  let plan = preliminary;
   if (preliminary.state !== 'closed' && (['assign', 'create'].includes(preliminary.milestone.action) ||
       (preliminary.milestone.action === 'none' && ['assign', 'create'].includes(initial.milestone.action)))) {
     milestones = await inventory(api, root);
+    plan = await readPlan();
   }
-  const plan = evaluateIssueIntake(issue, milestones);
-  if (plan.state === 'invalid') throw new Error(plan.reason);
-  if (changedRoute(initial, plan)) throw new Error('STALE_ISSUE_MILESTONE');
+  if (changedRoute(initial, preliminary) || changedRoute(initial, plan) || changedRoute(preliminary, plan)) {
+    throw new Error('STALE_ISSUE_MILESTONE');
+  }
   return plan;
 }
 
@@ -499,8 +505,37 @@ export async function runIssueIntake(options) {
   const root = `repos/${repository}`;
   const results = [];
   let hasNextPage = true;
-  const receipt = (nextCursor, limited = false) => ({repository, repositoryId, issueCount: results.length, results,
-    ...(backlog ? {nextCursor, hasNextPage, ...(limited ? {rateLimited: true} : {})} : {})});
+  const receipt = (nextCursor, limited = false) => {
+    const completed = results.filter(Boolean);
+    return {repository, repositoryId, issueCount: completed.length, results: completed,
+      ...(backlog ? {nextCursor, hasNextPage, ...(limited ? {rateLimited: true} : {})} : {})};
+  };
+  const invalidResult = (number, reason) => ({number, state: 'invalid', reason});
+  const issueNumberFrom = value => {
+    if (value === null || typeof value !== 'object' || types.isProxy(value)) return undefined;
+    const descriptor = own(value, 'number');
+    const number = descriptor?.enumerable === true && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+    return id(number) ? number : undefined;
+  };
+  const refresh = async (initial, milestones) => {
+    let apiError;
+    const capture = async action => {
+      try {
+        return await action();
+      } catch (error) {
+        apiError = error;
+        throw error;
+      }
+    };
+    const refreshApi = {get: path => capture(() => api.get(path)), list: path => capture(() => api.list(path))};
+    try {
+      return await latestPlan(refreshApi, root, repository, initial.number, milestones, initial);
+    } catch (error) {
+      if (backlog && error !== apiError && (error?.message === 'INVALID_ISSUE_INTAKE_INPUT' ||
+          error?.message === 'INVALID_ISSUE_READINESS_INPUT')) return invalidResult(initial.number, error.message);
+      throw error;
+    }
+  };
   try {
     if (!repositoryIdentity(await api.get(root), repository, repositoryId)) throw new Error('REPOSITORY_IDENTITY_MISMATCH');
     const milestones = await inventory(api, root);
@@ -516,17 +551,30 @@ export async function runIssueIntake(options) {
     } else rawIssues = [await api.get(issuePath(root, issueNumber))];
     const issues = rawIssues.filter(issue => !isIssueIntakePullRequest(issue));
     if (issueNumber !== undefined && issues.length !== 1) throw new Error('NOT_AN_ISSUE');
-    if (issues.some(issue => !issueIdentity(issue, repository, issueNumber))) throw new Error('ISSUE_REPOSITORY_MISMATCH');
-    if (new Set(issues.map(issue => data(issue, 'number'))).size !== issues.length) throw new Error('DUPLICATE_ISSUE');
-    const plans = issues.map(issue => ({issue, plan: evaluateIssueIntake(issue, milestones)}));
-    const invalid = plans.find(({plan}) => plan.state === 'invalid');
-    if (invalid) throw new Error(invalid.plan.reason);
+    for (const issue of issues) {
+      const number = issueNumberFrom(issue);
+      if (number === undefined) throw new Error(backlog ? 'INVALID_ISSUE_INVENTORY' : 'ISSUE_REPOSITORY_MISMATCH');
+      if (!issueIdentity(issue, repository, issueNumber)) throw new Error('ISSUE_REPOSITORY_MISMATCH');
+    }
+    if (new Set(issues.map(issue => issueNumberFrom(issue))).size !== issues.length) throw new Error('DUPLICATE_ISSUE');
+    const plans = issues.map(issue => {
+      const number = issueNumberFrom(issue);
+      const plan = evaluateIssueIntake(issue, milestones);
+      return {plan: plan.state === 'invalid' ? invalidResult(number, plan.reason) : plan};
+    });
     const freshPlans = [];
-    for (const {plan: initial} of plans) {
-      freshPlans.push(await latestPlan(api, root, repository, initial.number, milestones, initial));
+    for (const [index, {plan: initial}] of plans.entries()) {
+      if (initial.state === 'invalid') {
+        if (!backlog) throw new Error(initial.reason);
+        results[index] = initial;
+        continue;
+      }
+      const plan = await refresh(initial, milestones);
+      if (plan.state === 'invalid') results[index] = plan;
+      else freshPlans[index] = plan;
     }
     const labels = parseLabels(await api.list(`${root}/labels?per_page=100`));
-    const needed = new Set(freshPlans.map(plan => plan.label).filter(Boolean));
+    const needed = new Set(freshPlans.filter(plan => plan.label).map(plan => plan.label));
     for (const target of [...needed].sort()) {
       if (!labels.has(target)) {
         await ensureLabel(api, root, labels, target);
@@ -538,8 +586,10 @@ export async function runIssueIntake(options) {
     }
     for (let index = 0; index < plans.length; index++) {
       const initial = plans[index].plan;
-      let plan = await latestPlan(api, root, repository, initial.number, milestones, initial);
+      if (!freshPlans[index]) continue;
+      let plan = await refresh(initial, milestones);
       for (let attempt = 0; attempt < 4; attempt++) {
+        if (plan.state === 'invalid') break;
         let sharedWrite = false;
         if (plan.milestone.action === 'create' && intake === null) {
           intake = await ensureMilestone(api, root);
@@ -552,7 +602,11 @@ export async function runIssueIntake(options) {
           }
         }
         if (!sharedWrite) break;
-        plan = await latestPlan(api, root, repository, initial.number, milestones, initial);
+        plan = await refresh(initial, milestones);
+      }
+      if (plan.state === 'invalid') {
+        results[index] = plan;
+        continue;
       }
       if (plan.milestone.action === 'assign' || plan.milestone.action === 'create') {
         const current = plan.milestone.action === 'create' ? intake.number : plan.milestone.milestone.number;
@@ -564,9 +618,9 @@ export async function runIssueIntake(options) {
       for (const label of plan.labelActions.remove) {
         await allowed(() => api.delete(`${issuePath(root, plan.number)}/labels/${encode(label)}`), [404]);
       }
-      results.push({number: plan.number, state: plan.state, label: plan.label, reasons: plan.reasons,
+      results[index] = {number: plan.number, state: plan.state, label: plan.label, reasons: plan.reasons,
         milestone: plan.milestone.action === 'create' ? {action: 'create', number: intake.number} :
-          {action: plan.milestone.action, ...(plan.milestone.milestone?.number ? {number: plan.milestone.milestone.number} : {})}});
+          {action: plan.milestone.action, ...(plan.milestone.milestone?.number ? {number: plan.milestone.milestone.number} : {})}};
     }
     return receipt(hasNextPage ? endCursor : null);
   } catch (error) {
