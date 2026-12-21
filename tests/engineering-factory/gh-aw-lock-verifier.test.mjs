@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile, spawnSync} from 'node:child_process';
-import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {dirname, join, resolve} from 'node:path';
 import test from 'node:test';
@@ -3087,6 +3087,9 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
   const persistScript = scriptFrom(
     /name: Persist journal snapshot to refs\/heads\/work-queue via non-force CAS[\s\S]*?run: \|\n((?: {10}.*\n)+)/
   );
+  const surfaceScript = scriptFrom(
+    /name: Surface shadow evaluation outcome after checkpoint persistence[\s\S]*?run: \|\n((?: {10}.*\n)+)/
+  );
   assert.equal(
     computeNormalizedScriptSha256(evalScript),
     PINNED_FACTORY_GHAW_EVALUATE_RUN_SHA256
@@ -3244,6 +3247,9 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
         'name: "main", protected: true, commit: {sha: mainSha}});',
       '  if (url.startsWith(apiBase + "/issues?")) return json([]);',
       '  if (url.startsWith(apiBase + "/pulls?")) return json([]);',
+      '  if (url === apiBase + "/issues/5" && ' +
+        'process.env.FACTORY_TEST_ISSUE_RATE_LIMIT === "true") ' +
+        'return new Response("rate limit", {status: 429});',
       '  if (url === apiBase + "/issues/5") return json({' +
         'number: 5, state: "open", repository_url: apiBase});',
       '  return new Response("unexpected url: " + url, {status: 404});',
@@ -3302,7 +3308,7 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
         },
         encoding: 'utf8'
       });
-      return {run, outputPath};
+      return {run, outputPath, runnerDir};
     };
 
     const smoke = runEval(join(tmpDir, 'smoke'), {
@@ -3331,6 +3337,17 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
     );
     assert.notEqual(zeroSnapshot.run.status, 0);
 
+    const zeroCursor = runEval(
+      join(tmpDir, 'zero-cursor'),
+      {},
+      runnerDir => writeFileSync(
+        join(runnerDir, 'factory-recovery-cursor.json'),
+        '',
+        'utf8'
+      )
+    );
+    assert.notEqual(zeroCursor.run.status, 0);
+
     const invalidCursor = runEval(
       join(tmpDir, 'invalid-cursor'),
       {},
@@ -3353,11 +3370,21 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
     );
     assert.notEqual(oversizedCursor.run.status, 0);
 
-    const runnerOne = join(tmpDir, 'runner-one');
-    const firstEval = runEval(runnerOne);
-    assert.equal(firstEval.run.status, 0, firstEval.run.stderr);
-    assert.match(firstEval.run.stdout, /"reconciled":true/);
-    assert.match(firstEval.run.stdout, /"reason":"SHADOW_RECONCILED"/);
+    const blockedEval = runEval(
+      join(tmpDir, 'blocked-no-checkpoint'),
+      {GITHUB_SHA: 'b'.repeat(40)}
+    );
+    assert.notEqual(blockedEval.run.status, 0);
+    assert.match(blockedEval.run.stdout, /"reason":"TRUST_UNKNOWN"/);
+    assert.equal(existsSync(join(
+      blockedEval.runnerDir,
+      'factory-work-queue-handoff.json'
+    )), false);
+    const blockedOutputs = parseOutputs(
+      readFileSync(blockedEval.outputPath, 'utf8')
+    );
+    assert.equal(blockedOutputs.evaluation_completed, 'false');
+    assert.equal(blockedOutputs.handoff_sha256, undefined);
 
     const scanOutput = join(tmpDir, 'scan-output.txt');
     writeFileSync(scanOutput, '', 'utf8');
@@ -3375,14 +3402,16 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
     const workQueueOid = () =>
       gitOk(originDir, ['--git-dir', originDir, 'rev-parse', 'refs/heads/work-queue']);
     const runPersist = async ({
+      evaluation,
       persistEnabled = false,
       workQueueBrokerUrl = ''
     } = {}) => {
-      const outputs = parseOutputs(readFileSync(firstEval.outputPath, 'utf8'));
+      assert.ok(evaluation);
+      const outputs = parseOutputs(readFileSync(evaluation.outputPath, 'utf8'));
       const persistRunner = mkdtempSync(join(tmpDir, 'persist-'));
       mkdirSync(join(persistRunner, 'factory-handoff'), {recursive: true});
       copyFileSync(
-        join(runnerOne, 'factory-work-queue-handoff.json'),
+        join(evaluation.runnerDir, 'factory-work-queue-handoff.json'),
         join(
           persistRunner,
           'factory-handoff',
@@ -3415,8 +3444,15 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
         };
       }
     };
+
+    const runnerOne = join(tmpDir, 'runner-one');
+    const firstEval = runEval(runnerOne);
+    assert.equal(firstEval.run.status, 0, firstEval.run.stderr);
+    assert.match(firstEval.run.stdout, /"reconciled":true/);
+    assert.match(firstEval.run.stdout, /"reason":"SHADOW_RECONCILED"/);
+
     const initialWorkQueueOid = workQueueOid();
-    const stagedPersist = await runPersist();
+    const stagedPersist = await runPersist({evaluation: firstEval});
     assert.equal(stagedPersist.status, 0, stagedPersist.stderr);
     assert.match(stagedPersist.stdout, /"staged":true/);
     assert.match(stagedPersist.stdout, /"reason":"CAS_CANDIDATE_STAGED"/);
@@ -3439,7 +3475,10 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
     });
     assert.match(stagedCandidate.expectedTreeOid, /^[a-f0-9]{40}$/);
 
-    const missingBrokerPersist = await runPersist({persistEnabled: true});
+    const missingBrokerPersist = await runPersist({
+      evaluation: firstEval,
+      persistEnabled: true
+    });
     assert.notEqual(missingBrokerPersist.status, 0);
     assert.match(
       `${missingBrokerPersist.stdout}\n${missingBrokerPersist.stderr}`,
@@ -3448,6 +3487,7 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
     assert.equal(workQueueOid(), initialWorkQueueOid);
 
     const firstPersist = await runPersist({
+      evaluation: firstEval,
       persistEnabled: true,
       workQueueBrokerUrl: brokerUrl
     });
@@ -3468,6 +3508,7 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
     );
 
     const stalePersist = await runPersist({
+      evaluation: firstEval,
       persistEnabled: true,
       workQueueBrokerUrl: brokerUrl
     });
@@ -3482,6 +3523,88 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
     assert.doesNotMatch(freshReplay.run.stdout, /"reconciled":true/);
     assert.match(freshReplay.run.stdout, /"reconciled":false/);
     assert.match(freshReplay.run.stdout, /"reason":"DUPLICATE_DELIVERY"/);
+
+    const retryRunId = 'retry-checkpoint-1';
+    const blockedWithCheckpoint = runEval(
+      join(tmpDir, 'blocked-with-checkpoint'),
+      {
+        FACTORY_TEST_ISSUE_RATE_LIMIT: 'true',
+        GITHUB_RUN_ID: retryRunId
+      }
+    );
+    assert.equal(blockedWithCheckpoint.run.status, 0, blockedWithCheckpoint.run.stderr);
+    assert.match(blockedWithCheckpoint.run.stdout, /"reconciled":false/);
+    assert.match(blockedWithCheckpoint.run.stdout, /"reason":"EVIDENCE_UNKNOWN"/);
+    const checkpointOutputs = parseOutputs(
+      readFileSync(blockedWithCheckpoint.outputPath, 'utf8')
+    );
+    assert.equal(checkpointOutputs.evaluation_completed, 'false');
+    assert.equal(checkpointOutputs.evaluation_reason, 'EVIDENCE_UNKNOWN');
+    assert.match(checkpointOutputs.handoff_sha256, /^[a-f0-9]{64}$/);
+    const checkpointHandoff = JSON.parse(readFileSync(join(
+      blockedWithCheckpoint.runnerDir,
+      'factory-work-queue-handoff.json'
+    ), 'utf8'));
+    const checkpointRetry = checkpointHandoff.snapshot.entries.find(
+      entry => entry.deliveryId === retryRunId
+    );
+    assert.ok(checkpointRetry);
+    assert.equal(checkpointRetry.completed, false);
+    assert.ok(Number.isSafeInteger(checkpointRetry.retryAfter));
+
+    const retryPersist = await runPersist({
+      evaluation: blockedWithCheckpoint,
+      persistEnabled: true,
+      workQueueBrokerUrl: brokerUrl
+    });
+    assert.equal(retryPersist.status, 0, retryPersist.stderr);
+    const persistedRetrySnapshot = JSON.parse(gitOk(originDir, [
+      '--git-dir', originDir, 'show',
+      'refs/heads/work-queue:state/event-journal-snapshot.json'
+    ]));
+    const persistedRetry = persistedRetrySnapshot.entries.find(
+      entry => entry.deliveryId === retryRunId
+    );
+    assert.ok(persistedRetry);
+    assert.equal(persistedRetry.completed, false);
+    assert.equal(persistedRetry.retryAfter, checkpointRetry.retryAfter);
+
+    const surfaceFailure = spawnSync('bash', ['-c', surfaceScript], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        FACTORY_EVALUATION_COMPLETED:
+          checkpointOutputs.evaluation_completed,
+        FACTORY_EVALUATION_REASON: checkpointOutputs.evaluation_reason
+      },
+      encoding: 'utf8'
+    });
+    assert.notEqual(surfaceFailure.status, 0);
+    assert.match(
+      `${surfaceFailure.stdout}\n${surfaceFailure.stderr}`,
+      /blocked after verified checkpoint persistence: EVIDENCE_UNKNOWN/
+    );
+
+    const freshRetry = runEval(
+      join(tmpDir, 'fresh-retry-runner'),
+      {
+        FACTORY_TEST_ISSUE_RATE_LIMIT: 'true',
+        GITHUB_RUN_ID: retryRunId
+      }
+    );
+    assert.equal(freshRetry.run.status, 0, freshRetry.run.stderr);
+    assert.match(freshRetry.run.stdout, /"reconciled":false/);
+    assert.match(freshRetry.run.stdout, /"reason":"CLAIM_PENDING"/);
+    const freshRetryHandoff = JSON.parse(readFileSync(join(
+      freshRetry.runnerDir,
+      'factory-work-queue-handoff.json'
+    ), 'utf8'));
+    const restoredRetry = freshRetryHandoff.snapshot.entries.find(
+      entry => entry.deliveryId === retryRunId
+    );
+    assert.ok(restoredRetry);
+    assert.equal(restoredRetry.completed, false);
+    assert.equal(restoredRetry.retryAfter, persistedRetry.retryAfter);
   } finally {
     if (brokerServer !== null) {
       await new Promise(resolveClose => brokerServer.close(resolveClose));
