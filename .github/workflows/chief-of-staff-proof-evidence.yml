@@ -1,0 +1,108 @@
+name: Chief-of-staff proof evidence checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Read-only check to run
+        required: true
+        type: choice
+        options:
+          - preflight
+          - recovery
+      evidence_json:
+        description: Compact, sanitized metadata JSON only; never include credentials or private data
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chief-of-staff-proof-evidence
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      vars.FACTORY_HOSTED_PROOF_CHECK_HEAD != '' &&
+      vars.FACTORY_HOSTED_PROOF_CHECK_HEAD == github.sha &&
+      github.sha == github.workflow_sha &&
+      github.repository == 'Jamula/SoftwareFactory' &&
+      github.repository_id == '1471342715' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Bind the case-sensitive opt-in to protected main
+        env:
+          EXPECTED_HEAD: ${{ vars.FACTORY_HOSTED_PROOF_CHECK_HEAD }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ||
+                "$EXPECTED_HEAD" != "$GITHUB_SHA" ||
+                "$GITHUB_SHA" != "$GITHUB_WORKFLOW_SHA" ||
+                "$GITHUB_REPOSITORY" != Jamula/SoftwareFactory ||
+                "$GITHUB_REPOSITORY_ID" != 1471342715 ||
+                "$GITHUB_REF" != refs/heads/main ||
+                "$GITHUB_REF_PROTECTED" != true ||
+                "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                "$GITHUB_WORKFLOW_REF" != Jamula/SoftwareFactory/.github/workflows/chief-of-staff-proof-evidence.yml@refs/heads/main ]]; then
+            echo "::error::Expected the opted-in exact revision of the protected main workflow"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Jamula/SoftwareFactory
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Validate captured evidence without activation or attestation
+        run: |
+          set -euo pipefail
+          if ! checkout_head="$(git rev-parse HEAD)" ||
+             ! current_main="$(git ls-remote --exit-code origin refs/heads/main)" ||
+             [[ "$checkout_head" != "$GITHUB_SHA" || "$current_main" != "$GITHUB_SHA"$'\trefs/heads/main' ]]; then
+            echo "::error::Protected main moved or could not be verified"
+            exit 1
+          fi
+          node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import {MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES, run} from './tools/engineering-factory/run.mjs';
+
+          let operation, raw, input;
+          try {
+            const {inputs} = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+            ({operation, evidence_json: raw} = inputs);
+            if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES) {
+              throw new Error('Invalid evidence size');
+            }
+            input = JSON.parse(raw);
+          } catch {
+            console.error('::error::Invalid or oversized workflow evidence input');
+            process.exit(1);
+          }
+
+          const proof = operation === 'recovery' ? input?.hostedResumeEvidence : input;
+          if (!['preflight', 'recovery'].includes(operation) || proof?.headSha !== process.env.GITHUB_SHA ||
+              (operation === 'recovery' && proof?.store?.ref !== 'refs/heads/work-queue')) {
+            console.error('::error::Evidence does not match the requested check, exact main revision, or proof ref');
+            process.exit(1);
+          }
+
+          const command = operation === 'preflight' ? '--verify-hosted-persistence' : '--verify-hosted-recovery';
+          let receipt;
+          const code = await run([command, '--receipt'], {input: raw, write: value => {
+            receipt = JSON.parse(value);
+            console.log(value);
+          }});
+          // Emitting a valid receipt does not mean the evidence was eligible.
+          if (code !== 0 || receipt?.valid !== true || receipt?.outcome !== 'eligible') {
+            console.error('::error::Read-only proof evidence check did not pass');
+            process.exitCode = 1;
+          }
+          NODE
