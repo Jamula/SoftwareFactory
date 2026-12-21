@@ -199,7 +199,8 @@ verified GitHub-hosted runner. The CLI evaluates freshness using its own
 validated clock, not the input's `nowMs`, so replayed evidence cannot become
 fresh by advancing that payload field.
 The hosted-persistence CLI accepts up to `4,194,304` UTF-8 bytes for complete
-supported snapshots; other commands retain their `262,144`-byte bound.
+supported snapshots; the hosted resume and recovery commands share that bound.
+Other commands retain their `262,144`-byte bound.
 The `persistEnabled` flag is informational only: `false` is valid for the
 preflight, and a separate owner authorization remains necessary for activation.
 
@@ -229,6 +230,19 @@ created outside the write run or after the commit's recorded second, untrusted
 writer bindings, and any recorded dispatch, merge, credential, telemetry-export,
 or nonzero-paid outcome.
 
+Run the pure verifier against captured sanitized JSON without network access:
+
+```sh
+node tools/engineering-factory/run.mjs --verify-hosted-resume --input-stdin --receipt
+```
+
+The CLI binds the caller's repository and default-branch ref before invoking
+the evaluator, rejects cross-repository nested run/store/record metadata, and
+uses its validated clock instead of a supplied `nowMs`. The default raw output
+includes `ownerDecisionRequests`; `--receipt` emits only a sanitized `evaluate`
+receipt. A locally valid replay reports `eligible` without proving acceptance
+of live persistence.
+
 ### 5. Synthetic stop/recovery receipt (`createChiefOfStaffRecoveryReceipt`)
 
 Composes the hosted replay verifier (which in turn invokes
@@ -254,6 +268,16 @@ failures.
 synthetic receipt. `syntheticReceiptValidated: true` means only that the supplied
 metadata is internally consistent; independent GitHub attestation and the
 separate owner activation gate are still required.
+
+```sh
+node tools/engineering-factory/run.mjs --verify-hosted-recovery --input-stdin --receipt
+```
+
+This CLI command validates the same captured replay plus two synthetic
+stop/restart records, binds both records to the same repository and runs, and
+uses the validated clock for the nested proof. A valid synthetic receipt emits
+an `eligible` sanitized evaluation; it never authorizes or performs recovery,
+activation, dispatch, or merge.
 
 ### 6. Bounded multi-item coordination (`coordinateChiefOfStaff`)
 

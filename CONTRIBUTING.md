@@ -51,7 +51,7 @@ rm -rf .local coverage-evidence.json cobertura-coverage.xml
 node tools/engineering-factory/run.mjs \
   [--smoke | --inventory | --reconcile-pull | --reconcile-issue | --reconcile-event | \
    --plan-lanes | --evaluate-squash | --verify-admission | --verify-m01-readiness | \
-   --verify-hosted-persistence] \
+   --verify-hosted-persistence | --verify-hosted-resume | --verify-hosted-recovery] \
   [--receipt]
 ```
 
@@ -61,7 +61,11 @@ two-run hosted coordinator proof, including exact writer approval and a fresh
 complete work-queue snapshot. It uses the runner's validated clock and emits
 an `evaluate` receipt, not acceptance. It never provisions or activates the
 ref, writer, variables, billing controls, or workflow; persistence may remain
-disabled. Use `--input-stdin` for large snapshots instead of setting
+disabled. `--verify-hosted-resume` validates captured two-run GitHub-hosted
+resume metadata; `--verify-hosted-recovery` validates captured synthetic
+stop/restart records. Both use the same hosted input bound, validated clock and
+read-only receipt behavior; neither attests a hosted run or authorizes live
+activation. Use `--input-stdin` for large hosted evidence instead of setting
 `FACTORY_INPUT_JSON`, which can exceed the operating-system environment limit.
 
 ## Chronicle retrospective rules (non-negotiable)

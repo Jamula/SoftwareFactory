@@ -7,6 +7,40 @@ import {run,runCliIfDirect,MAX_INPUT_UTF8_BYTES,MAX_HOSTED_PERSISTENCE_INPUT_UTF
 import {createSignals,receiptStageRows} from '../../tools/engineering-factory/telemetry.mjs';
 import {aggregateStage} from '../../tools/engineering-factory/stage-aggregate.mjs';
 import {plan} from '../../tools/engineering-factory/shadow-runtime.mjs';
+import {createChiefOfStaffHandoff} from '../../tools/engineering-coordinator/chief-of-staff.mjs';
+
+function hostedProofFixture(now=1000,maxAge=200) {
+ const repositoryId=1471342715,repository='Jamula/SoftwareFactory',headSha='a'.repeat(40);
+ const ref='refs/heads/work-queue',preWriteOid='8'.repeat(40),postWriteOid='9'.repeat(40);
+ const reference={kind:'priority',id:1,source:'issue',sourceId:214,digest:'b'.repeat(64)};
+ const handoff=createChiefOfStaffHandoff({repositoryId,repository,headSha,sequence:4,generation:2,
+  createdAtMs:now-50,maxAgeMs:maxAge,writer:{source:'trusted-default-branch-workflow',
+   workflowRunId:5001,runAttempt:1,actorType:'github-actions'},references:[reference]}).handoff;
+ const run={evidenceSource:'github-actions-run',repositoryId,repository,host:'github-hosted',
+  workflowPath:'.github/workflows/chief-of-staff.yml',runAttempt:1,sourceRef:'refs/heads/main',
+  headSha,actorType:'github-actions',conclusion:'success'};
+ const proof={schemaVersion:1,repositoryId,repository,authorizedRepositoryIds:[repositoryId],
+  defaultBranchRef:'refs/heads/main',headSha,nowMs:now,maxAgeMs:maxAge,minSequence:4,minGeneration:2,
+  writeRun:{...run,workflowRunId:5001,startedAtMs:now-70,completedAtMs:now-45},
+  resumeRun:{...run,workflowRunId:5002,startedAtMs:now-40,completedAtMs:now-10,
+   fetchedRecordOid:postWriteOid,fetchedAtMs:now-30},
+  store:{evidenceSource:'github-protected-ref',repositoryId,repository,ref,rulesetId:28054442,
+   protected:true,nonForceCasVerified:true,retentionDays:30,leastPrivilegeVerified:true,preWriteOid,postWriteOid},
+  record:{evidenceSource:'github-ref-object',repositoryId,repository,ref,objectId:postWriteOid,
+   committedAtMs:now-48,handoff},
+  observations:[{...reference,repositoryId,observedAtMs:now-25,state:'current'}],nonAuthoritativeHints:[],
+  outcomes:{liveDispatchOccurred:false,liveMergeOccurred:false,credentialsProvisioned:false,
+   telemetryExportOccurred:false,paidUsageMicros:0}};
+ const recovery={schemaVersion:1,repositoryId,repository,hostedResumeEvidence:proof,runRecords:[
+  {workflowRunId:5001,runAttempt:1,repositoryId,repository,workerId:'worker-write',workId:'issue-214',
+   idempotencyKey:'chief-214-recovery',leaseGeneration:2,leaseAcquiredAtMs:now-65,leaseExpiresAtMs:now-40,
+   transition:'stopped',transitionAtMs:now-45,stopRequested:true,casUpdate:true,forceUpdate:false},
+  {workflowRunId:5002,runAttempt:1,repositoryId,repository,workerId:'worker-resume',workId:'issue-214',
+   idempotencyKey:'chief-214-recovery',leaseGeneration:3,leaseAcquiredAtMs:now-30,leaseExpiresAtMs:now+60000,
+   transition:'restarted',transitionAtMs:now-30,stopRequested:false,casUpdate:true,forceUpdate:false}
+ ]};
+ return {proof,recovery};
+}
 
 test('runner exposes sanitized optional telemetry for available command stages',async()=>{
  const measurements=[],spans=[];
@@ -402,6 +436,109 @@ test('runner prepares hosted-persistence evidence receipts without activating li
  Object.defineProperty(badClock,'clock',{get(){clockGetterCalls++;throw Error('clock getter');}});
  assert.equal(await run(['--verify-hosted-persistence'],badClock),1);
  assert.equal(clockGetterCalls,0);
+});
+
+test('hosted resume and recovery CLI commands validate evidence without attesting or activating it',async()=>{
+ const {proof,recovery}=hostedProofFixture();
+ const opts={env:{},clock:()=>1001};
+ const invoke=async(command,input,extra={})=>{
+  const output=[];
+  const code=await run(command,{...opts,input,...extra,write:value=>output.push(JSON.parse(value))});
+  return {code,value:output[0]};
+ };
+ const raw=await invoke(['--verify-hosted-resume'],proof);
+ assert.equal(raw.code,0);
+ assert.equal(raw.value.reason,'HOSTED_RESUME_EVIDENCE_VALID');
+ assert.equal(raw.value.accepted,true);
+ assert.equal(raw.value.hostedResumeEvidenceValidated,true);
+ assert.equal(raw.value.hostedPersistenceVerified,false);
+ assert.equal(raw.value.independentGitHubAttestationRequired,true);
+ assert.equal(raw.value.liveDispatch,false);
+ assert.equal(raw.value.liveMerge,false);
+ const receipt=await invoke(['--verify-hosted-resume','--receipt'],proof);
+ assert.equal(receipt.value.stage,'evaluate');
+ assert.equal(receipt.value.outcome,'eligible');
+ assert.equal(receipt.value.reason,'NONE');
+ assert.equal(receipt.value.valid,true);
+ assert.equal(JSON.stringify(receipt.value).includes('ownerDecisionRequests'),false);
+ const synthetic=await invoke(['--verify-hosted-recovery'],recovery);
+ assert.equal(synthetic.code,0);
+ assert.equal(synthetic.value.reason,'SYNTHETIC_RECOVERY_RECEIPT_VALID');
+ assert.equal(synthetic.value.accepted,false);
+ assert.equal(synthetic.value.syntheticReceiptValidated,true);
+ assert.equal(synthetic.value.hostedResumeEvidenceValidated,true);
+ assert.equal(synthetic.value.hostedPersistenceVerified,false);
+ assert.equal(synthetic.value.fencedLeaseGeneration,2);
+ assert.equal(synthetic.value.recoveredLeaseGeneration,3);
+ assert.equal((await invoke(['--verify-hosted-recovery','--receipt'],recovery)).value.outcome,'eligible');
+ assert.equal((await invoke(['--verify-hosted-resume','--receipt'],{...proof,nowMs:'invalid'})).code,0);
+ assert.equal((await invoke(['--verify-hosted-resume'],{...proof,nowMs:'invalid'})).value.reason,'INVALID_HOSTED_PROOF_INPUT');
+ assert.equal((await invoke(['--verify-hosted-recovery'],{...recovery,hostedResumeEvidence:{...proof,nowMs:'invalid'}})).value.reason,
+  'INVALID_HOSTED_PROOF_INPUT');
+ assert.equal((await invoke(['--verify-hosted-resume'],undefined)).value.reason,'INVALID_HOSTED_PROOF_INPUT');
+ assert.equal((await invoke(['--verify-hosted-recovery'],{...recovery,hostedResumeEvidence:null})).value.reason,
+  'INVALID_RECOVERY_RECEIPT_INPUT');
+ for(const command of ['--verify-hosted-resume','--verify-hosted-recovery']) {
+  const input=command==='--verify-hosted-resume'?proof:recovery;
+  assert.equal((await invoke([command],input,{clock:()=>NaN})).value.reason,'CLOCK_UNAVAILABLE');
+  assert.equal((await invoke([command],input,{repositoryId:8,repository:'Other/Repo',branch:'main'})).value.reason,
+   'HOSTED_REPOSITORY_MISMATCH');
+  assert.equal((await invoke([command],input,{input:undefined,env:{FACTORY_INPUT_JSON:'{'}})).code,1);
+  assert.equal((await invoke([command,'--input-stdin'],undefined,{stdin:Readable.from([JSON.stringify(input)])})).code,0);
+  assert.equal((await invoke([command,'--input-stdin'],undefined,{stdin:Readable.from([Buffer.from([255])])})).value.reason,
+   'EVIDENCE_UNKNOWN');
+  assert.equal((await invoke([command,'--input-stdin'],undefined,{stdin:Readable.from([' '.repeat(MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES+1)])})).value.reason,
+   'RESPONSE_LIMIT');
+ }
+ assert.equal((await invoke(['--verify-hosted-resume'],{...proof,record:{...proof.record,repositoryId:8}})).value.reason,
+  'HOSTED_REPOSITORY_MISMATCH');
+ assert.equal((await invoke(['--verify-hosted-recovery'],{...recovery,runRecords:recovery.runRecords.map((run,index)=>
+  index===0?{...run,repository:'Other/Repo'}:run)})).value.reason,'HOSTED_REPOSITORY_MISMATCH');
+ assert.equal((await invoke(['--verify-hosted-resume','--receipt'],{...proof,store:{...proof.store,protected:false}})).value.reason,
+  'SECURITY');
+ assert.equal((await invoke(['--verify-hosted-recovery','--receipt'],{...recovery,runRecords:recovery.runRecords.map((run,index)=>
+  index===1?{...run,workerId:recovery.runRecords[0].workerId}:run)})).value.reason,'LEASE');
+ assert.equal((await invoke(['--verify-hosted-recovery'],{...recovery,runRecords:recovery.runRecords.map((run,index)=>
+  index===1?{...run,leaseExpiresAtMs:1000}:run)})).value.reason,'STALE_RECOVERY_LEASE');
+ const stale=await invoke(['--verify-hosted-resume'],proof,{clock:()=>1600});
+ assert.equal(stale.value.reason,'STALE_HOSTED_RUN');
+ const recoveryStale=await invoke(['--verify-hosted-recovery'],recovery,{clock:()=>1600});
+ assert.equal(recoveryStale.value.reason,'STALE_HOSTED_RUN');
+ const changed=await invoke(['--verify-hosted-resume'],{...proof,nowMs:900},{verifyHostedResume:input=>{
+  assert.equal(input.nowMs,1001);
+  return {shadow:true,accepted:false,reason:'HOSTED_RECORD_MISSING',hostedBlockers:[],private:'must stay private'};
+ }});
+ assert.equal(changed.value.reason,'HOSTED_RECORD_MISSING');
+ assert.equal(JSON.stringify(changed.value).includes('must stay private'),false);
+ const recoveryHook=await invoke(['--verify-hosted-recovery'],recovery,{verifyHostedRecovery:input=>{
+  assert.equal(input.hostedResumeEvidence.nowMs,1001);
+  return null;
+ }});
+ assert.equal(recoveryHook.value.reason,'EVIDENCE_UNKNOWN');
+ assert.equal((await invoke(['--verify-hosted-resume'],proof,{verifyHostedResume:()=>({accepted:true,reason:'HOSTED_RESUME_EVIDENCE_VALID'})})).value.reason,
+  'EVIDENCE_UNKNOWN');
+ let getterCalls=0;
+ for(const [command,hook] of [['--verify-hosted-resume','verifyHostedResume'],['--verify-hosted-recovery','verifyHostedRecovery']]) {
+  const options={env:{},write:()=>{},fail:()=>{}};
+  Object.defineProperty(options,hook,{get(){getterCalls++;throw Error('getter');}});
+  assert.equal(await run([command],options),1);
+ }
+ assert.equal(getterCalls,0);
+ const failed=await invoke(['--verify-hosted-recovery'],recovery,{verifyHostedRecovery:()=>{throw Error('private');},fail:()=>{}});
+ assert.equal(failed.code,1);
+ assert.equal(failed.value.reason,'READ_FAILED');
+ assert.equal(failed.value.syntheticReceiptValidated,false);
+ const failedReceipt=await invoke(['--verify-hosted-resume','--receipt'],proof,{
+  verifyHostedResume:()=>{throw Error('private');},fail:()=>{}});
+ assert.equal(failedReceipt.value.outcome,'failed');
+ assert.equal(failedReceipt.value.reason,'RUNTIME');
+ const childEnv=Object.fromEntries(Object.entries(process.env).filter(([key])=>
+  !key.startsWith('FACTORY_')&&!key.startsWith('GITHUB_')));
+ const child=spawnSync(process.execPath,['tools/engineering-factory/run.mjs','--verify-hosted-recovery',
+  '--input-stdin','--receipt'],{input:JSON.stringify(hostedProofFixture(Date.now(),60000).recovery),encoding:'utf8',
+  env:{...childEnv,GITHUB_ACTIONS:'false'},maxBuffer:1024*1024,timeout:15000});
+ assert.equal(child.status,0,child.stderr||child.error?.message);
+ assert.equal(JSON.parse(child.stdout).outcome,'eligible',child.stdout);
 });
 
 test('runner sanitizes command failures through its fixed error channel',async()=>{
