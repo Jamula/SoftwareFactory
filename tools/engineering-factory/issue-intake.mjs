@@ -7,14 +7,31 @@ export const ISSUE_INTAKE_LABELS = Object.freeze({
   readyToStart: 'ready-to-start'
 });
 export const ISSUE_INTAKE_MILESTONE = 'Intake';
-const INTAKE_DESCRIPTION = 'Unclassified issues awaiting milestone routing. Managed by SoftwareFactory issue intake.';
+const INTAKE_DESCRIPTION = [
+  'Unclassified issues awaiting milestone routing. Managed by SoftwareFactory issue intake.',
+  '',
+  '### Entry Criteria',
+  '- An open issue has no explicit milestone route and is awaiting maintainer classification.',
+  '',
+  '### Exit Criteria',
+  '- The maintainer assigns an appropriate open milestone or closes the issue with a recorded disposition.',
+  '',
+  '### What Success Looks Like',
+  '- Every classified issue has a documented milestone or closure, with no unreviewed Intake backlog.'
+].join('\n');
 const labelDefinitions = Object.freeze({
   [ISSUE_INTAKE_LABELS.needsClarification]: {color: 'd93f0b', description: 'Missing an open milestone or substantive issue readiness criteria.'},
   [ISSUE_INTAKE_LABELS.readyToStart]: {color: '0e8a16', description: 'Open milestone and substantive issue criteria; not execution authorization.'}
 });
 const repoPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const milestoneToken = /^(?:M(\d{2})(?:\.(\d{2}))?)(?=$|[\s:\-\u2013\u2014])/i;
-const issueToken = /^\s*(?:\[\s*)?M(\d{2})(?:\.(\d{2}))?(?=$|[\s\]:\-\u2013\u2014])/i;
+const milestoneToken = /^(?:M(\d{2})(?:\.(\d{2}))?(?:\.(\d{2}))?)(?=$|[\s:\-\u2013\u2014])/i;
+const issueToken = /^\s*(?:\[\s*)?M(\d{2})(?:\.(\d{2}))?(?:\.(\d{2}))?(?=$|[\s\]:\-\u2013\u2014])/i;
+const explicitToken = /^\s*(?:\[\s*)?M(?:\d|[.])/i;
+const cursorText = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 &&
+  !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+const defaultBatchSize = 25;
+const maxBatchSize = 50;
+const artifactName = 'softwarefactory-issue-intake-cursor';
 const own = (value, key) => Object.getOwnPropertyDescriptor(value, key);
 const data = (value, key) => {
   const descriptor = own(value, key);
@@ -98,17 +115,18 @@ function routeMilestone(issue, milestones) {
   if (issue.milestone !== null) return {action: 'preserve', milestone: issue.milestone};
   const open = milestones.filter(item => item.state === 'open');
   const token = issueToken.exec(issue.title);
+  if (!token && explicitToken.test(issue.title)) return {action: 'none', reason: 'INVALID_ISSUE_MILESTONE_TOKEN'};
   if (token) {
     const major = token[1];
     const minor = token[2];
-    const exact = open.filter(item => {
-      const match = milestoneToken.exec(item.title);
-      return match && match[1] === major && (match[2] ?? null) === (minor ?? null);
-    });
-    const matches = exact.length > 0 || !minor ? exact : open.filter(item => {
-      const match = milestoneToken.exec(item.title);
-      return match && match[1] === major && match[2] === undefined;
-    });
+    const patch = token[3];
+    const routes = open.map(item => ({item, match: milestoneToken.exec(item.title)}));
+    const matching = (level, value) => routes.filter(({match}) => match && match[1] === major &&
+      (match[2] ?? null) === (level >= 2 ? value : null) &&
+      (match[3] ?? null) === (level >= 3 ? patch : null)).map(({item}) => item);
+    const exact = matching(patch ? 3 : minor ? 2 : 1, minor);
+    const matches = exact.length > 0 ? exact : patch ? matching(2, minor) : [];
+    if (matches.length === 0 && minor) matches.push(...matching(1));
     if (matches.length > 1) return {action: 'none', reason: 'AMBIGUOUS_MILESTONE'};
     if (matches.length === 1) return {action: 'assign', milestone: matches[0]};
     return {action: 'none', reason: 'MILESTONE_ROUTE_NOT_FOUND'};
@@ -138,6 +156,8 @@ export function evaluateIssueIntake(issue, milestones) {
   if (record === null) return {state: 'invalid', reason: 'INVALID_ISSUE_INTAKE_INPUT'};
   const number = record.number;
   if (record.state === 'closed') {
+    const readiness = evaluateIssueReadiness({...record, milestone: record.milestone});
+    if (readiness.reason === 'INVALID_ISSUE_READINESS_INPUT') return {number, state: 'invalid', reason: readiness.reason};
     return {number, state: 'closed', label: null, reasons: [], milestone: {action: 'none'},
       labelActions: labelActions(record.labels, null)};
   }
@@ -147,6 +167,9 @@ export function evaluateIssueIntake(issue, milestones) {
     ? {title: route.milestone.title, state: route.milestone.state}
     : route.milestone ?? null;
   const readiness = evaluateIssueReadiness({...record, milestone: plannedMilestone});
+  if (readiness.reason === 'INVALID_ISSUE_READINESS_INPUT') {
+    return {number, state: 'invalid', reason: readiness.reason};
+  }
   for (const reason of readiness.reasons) {
     if (reason !== 'MISSING_MILESTONE' || !route.reason) reasons.push(reason);
   }
@@ -157,11 +180,97 @@ export function evaluateIssueIntake(issue, milestones) {
 }
 
 const apiFailure = (error, fallback = 'GITHUB_API_FAILURE') => {
-  const match = /\(HTTP ([0-9]{3})\)/.exec(String(error?.stderr ?? ''));
+  const text = [error?.stderr, error?.message].filter(Boolean).join(' ');
+  const match = /\(HTTP ([0-9]{3})\)/.exec(text);
   const status = match ? Number(match[1]) : error?.status;
-  return {status, reason: status === 403 ? 'GITHUB_PERMISSION_DENIED' :
-    status === 429 ? 'GITHUB_RATE_LIMITED' : fallback};
+  const limited = status === 429 || (status === 403 && /rate[\s_-]*limit|abuse detection|x-ratelimit-remaining:\s*0\b/i.test(text));
+  return {status, reason: limited ? 'GITHUB_RATE_LIMITED' : status === 403 ? 'GITHUB_PERMISSION_DENIED' : fallback};
 };
+
+const rateLimited = error => apiFailure(error).reason === 'GITHUB_RATE_LIMITED' ||
+  error?.message === 'GITHUB_RATE_LIMITED';
+
+export function parseIssueIntakeCursor(value, repository, repositoryId) {
+  if (!plain(value) || Reflect.ownKeys(value).length !== 4 || !['schemaVersion', 'repository', 'repositoryId', 'cursor']
+    .every(field => Object.hasOwn(value, field)) || data(value, 'schemaVersion') !== 1 ||
+    !validIssueIntakeRepository(repository) || data(value, 'repository') !== repository ||
+    !id(repositoryId) || data(value, 'repositoryId') !== repositoryId) return undefined;
+  const cursor = data(value, 'cursor');
+  return cursor === null || cursorText(cursor) ? cursor : undefined;
+}
+
+export function selectIssueIntakeArtifact(value, repositoryId) {
+  if (!plain(value) || !id(repositoryId) || !array(data(value, 'artifacts'))) return null;
+  let selected = null;
+  for (const artifact of data(value, 'artifacts')) {
+    if (!plain(artifact) || !id(data(artifact, 'id')) || data(artifact, 'name') !== artifactName ||
+        data(artifact, 'expired') !== false) continue;
+    const run = data(artifact, 'workflow_run');
+    const timestamp = data(artifact, 'created_at');
+    if (!plain(run) || data(run, 'repository_id') !== repositoryId ||
+        (Object.hasOwn(run, 'head_repository_id') && data(run, 'head_repository_id') !== repositoryId) ||
+        typeof timestamp !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(timestamp) ||
+        !Number.isFinite(Date.parse(timestamp))) continue;
+    const created = Date.parse(timestamp);
+    if (selected === null || created > selected.created || (created === selected.created && data(artifact, 'id') > selected.id)) {
+      selected = {id: data(artifact, 'id'), created};
+    }
+  }
+  return selected?.id ?? null;
+}
+
+function graphPage(value, repository, cursor, size) {
+  if (!plain(value)) throw new Error('GITHUB_INVALID_RESPONSE');
+  const errors = data(value, 'errors');
+  if (errors !== undefined) {
+    if (array(errors) && errors.length > 0 && errors.every(error => plain(error) &&
+      (data(error, 'type') === 'RATE_LIMITED' || /rate[\s_-]*limit|abuse detection/i.test(data(error, 'message') ?? '')))) {
+      throw Object.assign(new Error('GITHUB_RATE_LIMITED'), {status: 429});
+    }
+    throw new Error('GITHUB_INVALID_RESPONSE');
+  }
+  const root = data(value, 'data');
+  const repo = plain(root) ? data(root, 'repository') : null;
+  const connection = plain(repo) ? data(repo, 'issues') : null;
+  const nodes = plain(connection) ? data(connection, 'nodes') : null;
+  const info = plain(connection) ? data(connection, 'pageInfo') : null;
+  if (!array(nodes) || nodes.length > size || !plain(info) || typeof data(info, 'hasNextPage') !== 'boolean') {
+    throw new Error('GITHUB_INVALID_RESPONSE');
+  }
+  const hasNextPage = data(info, 'hasNextPage');
+  const endCursor = data(info, 'endCursor');
+  if ((hasNextPage && (!cursorText(endCursor) || endCursor === cursor || nodes.length === 0)) ||
+      (endCursor !== null && !cursorText(endCursor)) || (endCursor === null && nodes.length !== 0) ||
+      (nodes.length === 0 && endCursor !== null && endCursor !== cursor) ||
+      (hasNextPage === false && endCursor === cursor && cursor !== null && nodes.length !== 0)) throw new Error('GITHUB_INVALID_RESPONSE');
+  const items = nodes.map(node => {
+    if (!plain(node) || !id(data(node, 'number')) || !name(data(node, 'title')) ||
+        !['OPEN', 'CLOSED'].includes(data(node, 'state')) || !Object.hasOwn(node, 'body') ||
+        (data(node, 'body') !== null && typeof data(node, 'body') !== 'string')) throw new Error('GITHUB_INVALID_RESPONSE');
+    const labels = data(node, 'labels');
+    const labelNodes = plain(labels) ? data(labels, 'nodes') : null;
+    const labelInfo = plain(labels) ? data(labels, 'pageInfo') : null;
+    if (!array(labelNodes) || labelNodes.length > 100 || !plain(labelInfo) || data(labelInfo, 'hasNextPage') !== false) {
+      throw new Error('GITHUB_INVALID_RESPONSE');
+    }
+    const normalizedLabels = labelNodes.map(item => {
+      if (!plain(item) || !labelName(data(item, 'name'))) throw new Error('GITHUB_INVALID_RESPONSE');
+      return {name: data(item, 'name')};
+    });
+    if (!Object.hasOwn(node, 'milestone')) throw new Error('GITHUB_INVALID_RESPONSE');
+    const rawMilestone = data(node, 'milestone');
+    let assigned = null;
+    if (rawMilestone !== null) {
+      if (!plain(rawMilestone) || !['OPEN', 'CLOSED'].includes(data(rawMilestone, 'state'))) throw new Error('GITHUB_INVALID_RESPONSE');
+      assigned = milestone({number: data(rawMilestone, 'number'), title: data(rawMilestone, 'title'), state: data(rawMilestone, 'state').toLowerCase()});
+      if (assigned === null) throw new Error('GITHUB_INVALID_RESPONSE');
+    }
+    return {number: data(node, 'number'), title: data(node, 'title'), state: data(node, 'state').toLowerCase(),
+      body: data(node, 'body'), milestone: assigned, labels: normalizedLabels,
+      repository_url: `https://api.github.com/repos/${repository}`};
+  });
+  return {items, endCursor, hasNextPage};
+}
 
 export function createIssueIntakeGitHubClient(execute = execFileSync) {
   const call = (args, input) => {
@@ -185,6 +294,16 @@ export function createIssueIntakeGitHubClient(execute = execFileSync) {
         throw new Error('GITHUB_INVALID_RESPONSE');
       }
       return pages.flat();
+    },
+    page: (repository, cursor, size) => {
+      const [owner, name] = repository.split('/');
+      const query = `query($owner:String!,$name:String!,$cursor:String,$size:Int!){
+        repository(owner:$owner,name:$name){issues(first:$size,after:$cursor,states:[OPEN],orderBy:{field:CREATED_AT,direction:ASC}){
+          nodes{number title state body milestone{number title state} labels(first:100){nodes{name} pageInfo{hasNextPage}}}
+          pageInfo{endCursor hasNextPage}
+        }}}`;
+      return graphPage(call(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
+        '-F', `size=${size}`, ...(cursor === null ? [] : ['-f', `cursor=${cursor}`])]), repository, cursor, size);
     },
     post: (path, input) => call(['--method', 'POST', path, '--input', '-'], input),
     patch: (path, input) => call(['--method', 'PATCH', path, '--input', '-'], input),
@@ -260,72 +379,145 @@ async function ensureMilestone(api, root) {
   }
 }
 
+function changedRoute(initial, current) {
+  const prior = initial.milestone;
+  const next = current.milestone;
+  if (current.state === 'closed' || !['assign', 'create'].includes(prior.action) ||
+      !['assign', 'create', 'none'].includes(next.action)) return false;
+  if (next.action === 'none') return true;
+  if (prior.action === 'create' && next.action === 'assign') {
+    return key(next.milestone.title) !== key(ISSUE_INTAKE_MILESTONE);
+  }
+  return prior.action !== next.action ||
+    (prior.action === 'assign' && prior.milestone.number !== next.milestone.number);
+}
+
+async function inventory(api, root) {
+  const result = parseIssueIntakeMilestones(await api.list(`${root}/milestones?state=all&per_page=100`));
+  if (result === null) throw new Error('INVALID_MILESTONE_INVENTORY');
+  return result;
+}
+
+async function latestPlan(api, root, repository, number, milestones, initial) {
+  const issue = await api.get(issuePath(root, number));
+  if (!issueIdentity(issue, repository, number)) throw new Error('ISSUE_REPOSITORY_MISMATCH');
+  if (isIssueIntakePullRequest(issue)) throw new Error('NOT_AN_ISSUE');
+  const preliminary = evaluateIssueIntake(issue, milestones);
+  if (preliminary.state === 'invalid') throw new Error(preliminary.reason);
+  if (preliminary.state !== 'closed' && (['assign', 'create'].includes(preliminary.milestone.action) ||
+      (preliminary.milestone.action === 'none' && ['assign', 'create'].includes(initial.milestone.action)))) {
+    milestones = await inventory(api, root);
+  }
+  const plan = evaluateIssueIntake(issue, milestones);
+  if (plan.state === 'invalid') throw new Error(plan.reason);
+  if (changedRoute(initial, plan)) throw new Error('STALE_ISSUE_MILESTONE');
+  return plan;
+}
+
+function page(value, size) {
+  if (!plain(value) || !array(data(value, 'items')) || data(value, 'items').length > size ||
+      typeof data(value, 'hasNextPage') !== 'boolean' || (data(value, 'endCursor') !== null &&
+      !cursorText(data(value, 'endCursor'))) || (data(value, 'hasNextPage') &&
+      (!cursorText(data(value, 'endCursor')) || data(value, 'items').length === 0))) return null;
+  return {items: data(value, 'items'), endCursor: data(value, 'endCursor'), hasNextPage: data(value, 'hasNextPage')};
+}
+
 export async function runIssueIntake(options) {
   if (!plain(options) || !validIssueIntakeRepository(data(options, 'repository')) ||
       !id(data(options, 'repositoryId')) || !plain(data(options, 'api')) ||
       typeof data(options, 'backlog') !== 'boolean' ||
       !['get', 'list', 'post', 'patch', 'delete'].every(method => typeof data(data(options, 'api'), method) === 'function') ||
+      (data(options, 'backlog') && typeof data(data(options, 'api'), 'page') !== 'function') ||
       (data(options, 'issueNumber') !== undefined && !id(data(options, 'issueNumber'))) ||
       (data(options, 'issueNumber') !== undefined && data(options, 'backlog')) ||
-      (data(options, 'issueNumber') === undefined && !data(options, 'backlog'))) {
+      (data(options, 'issueNumber') === undefined && !data(options, 'backlog')) ||
+      (data(options, 'backlogCursor') !== undefined && (!data(options, 'backlog') || !cursorText(data(options, 'backlogCursor')))) ||
+      (data(options, 'batchSize') !== undefined && (!Number.isInteger(data(options, 'batchSize')) ||
+        data(options, 'batchSize') < 1 || data(options, 'batchSize') > maxBatchSize))) {
     throw new Error('INVALID_ISSUE_INTAKE_REQUEST');
   }
   const api = data(options, 'api');
   const repository = data(options, 'repository');
   const repositoryId = data(options, 'repositoryId');
   const issueNumber = data(options, 'issueNumber');
+  const backlog = data(options, 'backlog');
+  const cursor = data(options, 'backlogCursor') ?? null;
+  const size = data(options, 'batchSize') ?? defaultBatchSize;
   const root = `repos/${repository}`;
-  if (!repositoryIdentity(await api.get(root), repository, repositoryId)) throw new Error('REPOSITORY_IDENTITY_MISMATCH');
-  const rawMilestones = await api.list(`${root}/milestones?state=all&per_page=100`);
-  const milestones = parseIssueIntakeMilestones(rawMilestones);
-  if (milestones === null) throw new Error('INVALID_MILESTONE_INVENTORY');
-  const rawIssues = issueNumber === undefined
-    ? await api.list(`${root}/issues?state=open&per_page=100`)
-    : [await api.get(issuePath(root, issueNumber))];
-  if (!array(rawIssues)) throw new Error('INVALID_ISSUE_INVENTORY');
-  const issues = rawIssues.filter(issue => !isIssueIntakePullRequest(issue));
-  if (issueNumber !== undefined && issues.length !== 1) throw new Error('NOT_AN_ISSUE');
-  if (issues.some(issue => !issueIdentity(issue, repository, issueNumber))) throw new Error('ISSUE_REPOSITORY_MISMATCH');
-  if (new Set(issues.map(issue => data(issue, 'number'))).size !== issues.length) throw new Error('DUPLICATE_ISSUE');
-  const plans = issues.map(issue => ({issue, plan: evaluateIssueIntake(issue, milestones)}));
-  if (plans.some(({plan}) => plan.state === 'invalid')) throw new Error('INVALID_ISSUE_INTAKE_INPUT');
-  const freshPlans = [];
-  for (const {plan: initial} of plans) {
-    const issue = await api.get(issuePath(root, initial.number));
-    if (!issueIdentity(issue, repository, initial.number)) throw new Error('ISSUE_REPOSITORY_MISMATCH');
-    if (isIssueIntakePullRequest(issue)) throw new Error('NOT_AN_ISSUE');
-    const plan = evaluateIssueIntake(issue, milestones);
-    if (plan.state === 'invalid') throw new Error('INVALID_ISSUE_INTAKE_INPUT');
-    const action = initial.milestone.action;
-    const freshAction = plan.milestone.action;
-    if (['assign', 'create'].includes(action) && ['assign', 'create'].includes(freshAction) &&
-        (action !== freshAction || (action === 'assign' &&
-          initial.milestone.milestone.number !== plan.milestone.milestone.number))) {
-      throw new Error('STALE_ISSUE_MILESTONE');
-    }
-    freshPlans.push(plan);
-  }
-  const labels = parseLabels(await api.list(`${root}/labels?per_page=100`));
-  const needed = new Set(freshPlans.map(plan => plan.label).filter(Boolean));
-  for (const target of [...needed].sort()) await ensureLabel(api, root, labels, target);
-  let intake = null;
-  if (freshPlans.some(plan => plan.milestone.action === 'create')) intake = await ensureMilestone(api, root);
   const results = [];
-  for (const plan of freshPlans) {
-    const action = plan.milestone.action;
-    if (action === 'assign' || action === 'create') {
-      const current = action === 'create' ? intake.number : plan.milestone.milestone.number;
-      await api.patch(issuePath(root, plan.number), {milestone: current});
+  let hasNextPage = true;
+  const receipt = (nextCursor, limited = false) => ({repository, repositoryId, issueCount: results.length, results,
+    ...(backlog ? {nextCursor, hasNextPage, ...(limited ? {rateLimited: true} : {})} : {})});
+  try {
+    if (!repositoryIdentity(await api.get(root), repository, repositoryId)) throw new Error('REPOSITORY_IDENTITY_MISMATCH');
+    const milestones = await inventory(api, root);
+    let rawIssues;
+    let endCursor = null;
+    if (backlog) {
+      const response = page(await api.page(repository, cursor, size), size);
+      if (response === null) throw new Error('INVALID_ISSUE_INVENTORY');
+      rawIssues = response.items;
+      endCursor = response.endCursor;
+      hasNextPage = response.hasNextPage;
+      if (endCursor === cursor && cursor !== null && rawIssues.length > 0) throw new Error('INVALID_ISSUE_INVENTORY');
+    } else rawIssues = [await api.get(issuePath(root, issueNumber))];
+    const issues = rawIssues.filter(issue => !isIssueIntakePullRequest(issue));
+    if (issueNumber !== undefined && issues.length !== 1) throw new Error('NOT_AN_ISSUE');
+    if (issues.some(issue => !issueIdentity(issue, repository, issueNumber))) throw new Error('ISSUE_REPOSITORY_MISMATCH');
+    if (new Set(issues.map(issue => data(issue, 'number'))).size !== issues.length) throw new Error('DUPLICATE_ISSUE');
+    const plans = issues.map(issue => ({issue, plan: evaluateIssueIntake(issue, milestones)}));
+    const invalid = plans.find(({plan}) => plan.state === 'invalid');
+    if (invalid) throw new Error(invalid.plan.reason);
+    const freshPlans = [];
+    for (const {plan: initial} of plans) {
+      freshPlans.push(await latestPlan(api, root, repository, initial.number, milestones, initial));
     }
-    if (plan.labelActions.add.length > 0) {
-      await api.post(`${issuePath(root, plan.number)}/labels`, {labels: plan.labelActions.add.map(label => labels.get(label))});
+    const labels = parseLabels(await api.list(`${root}/labels?per_page=100`));
+    const needed = new Set(freshPlans.map(plan => plan.label).filter(Boolean));
+    for (const target of [...needed].sort()) {
+      if (!labels.has(target)) {
+        await ensureLabel(api, root, labels, target);
+      }
     }
-    for (const label of plan.labelActions.remove) {
-      await allowed(() => api.delete(`${issuePath(root, plan.number)}/labels/${encode(label)}`), [404]);
+    let intake = null;
+    if (freshPlans.some(plan => plan.milestone.action === 'create')) {
+      intake = await ensureMilestone(api, root);
     }
-    results.push({number: plan.number, state: plan.state, label: plan.label, reasons: plan.reasons,
-      milestone: plan.milestone.action === 'create' ? {action: 'create', number: intake.number} :
-        {action: plan.milestone.action, ...(plan.milestone.milestone?.number ? {number: plan.milestone.milestone.number} : {})}});
+    for (let index = 0; index < plans.length; index++) {
+      const initial = plans[index].plan;
+      let plan = await latestPlan(api, root, repository, initial.number, milestones, initial);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        let sharedWrite = false;
+        if (plan.milestone.action === 'create' && intake === null) {
+          intake = await ensureMilestone(api, root);
+          sharedWrite = true;
+        }
+        for (const target of plan.labelActions.add) {
+          if (!labels.has(target)) {
+            await ensureLabel(api, root, labels, target);
+            sharedWrite = true;
+          }
+        }
+        if (!sharedWrite) break;
+        plan = await latestPlan(api, root, repository, initial.number, milestones, initial);
+      }
+      if (plan.milestone.action === 'assign' || plan.milestone.action === 'create') {
+        const current = plan.milestone.action === 'create' ? intake.number : plan.milestone.milestone.number;
+        await api.patch(issuePath(root, plan.number), {milestone: current});
+      }
+      if (plan.labelActions.add.length > 0) {
+        await api.post(`${issuePath(root, plan.number)}/labels`, {labels: plan.labelActions.add.map(label => labels.get(label))});
+      }
+      for (const label of plan.labelActions.remove) {
+        await allowed(() => api.delete(`${issuePath(root, plan.number)}/labels/${encode(label)}`), [404]);
+      }
+      results.push({number: plan.number, state: plan.state, label: plan.label, reasons: plan.reasons,
+        milestone: plan.milestone.action === 'create' ? {action: 'create', number: intake.number} :
+          {action: plan.milestone.action, ...(plan.milestone.milestone?.number ? {number: plan.milestone.milestone.number} : {})}});
+    }
+    return receipt(hasNextPage ? endCursor : null);
+  } catch (error) {
+    if (backlog && rateLimited(error)) return receipt(cursor, true);
+    throw error;
   }
-  return {repository, repositoryId, issueCount: results.length, results};
 }

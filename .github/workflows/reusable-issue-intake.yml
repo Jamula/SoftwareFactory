@@ -8,15 +8,20 @@ on:
         required: true
         type: string
       issue_number:
-        description: Optional positive issue number; empty means backlog for manual or scheduled callers.
+        description: Optional positive issue number; empty means a bounded backlog batch for manual or scheduled callers.
         required: false
         default: ''
         type: string
       backlog:
-        description: Reconcile all open issues instead of a single issue.
+        description: Reconcile a bounded batch of open issues instead of a single issue.
         required: false
         default: false
         type: boolean
+      cursor:
+        description: Optional backlog-only cursor; empty resumes the last saved sweep.
+        required: false
+        default: ''
+        type: string
       enabled:
         description: Explicit caller opt-in for issue labels and milestone assignment.
         required: false
@@ -29,12 +34,13 @@ permissions:
 jobs:
   intake:
     name: intake
-    if: inputs.enabled && (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    if: inputs.enabled && vars.FACTORY_KILL_SWITCH != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       issues: write
+      actions: read
     steps:
       - name: Verify immutable factory workflow and bounded inputs
         shell: bash
@@ -44,11 +50,16 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           BACKLOG: ${{ inputs.backlog }}
+          CURSOR: ${{ inputs.cursor }}
         run: |
           set -euo pipefail
           [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
           test "$WORKFLOW_REPOSITORY" = "Jamula/SoftwareFactory"
           test "$WORKFLOW_SHA" = "$FACTORY_REF"
+          if [[ -n "$CURSOR" && "$BACKLOG" != "true" ]]; then
+            echo 'INVALID_ISSUE_INTAKE_CURSOR_MODE' >&2
+            exit 1
+          fi
           if [[ -n "$ISSUE_NUMBER" ]]; then
             [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]{0,15}$ ]]
             test "$BACKLOG" = "false"
@@ -69,7 +80,44 @@ jobs:
           node-version: '26.13.1'
           package-manager-cache: false
 
+      - name: Restore backlog cursor
+        if: inputs.backlog
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTAKE_REPOSITORY: ${{ github.repository }}
+          INTAKE_REPOSITORY_ID: ${{ github.repository_id }}
+          INTAKE_CURSOR: ${{ inputs.cursor }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INTAKE_CURSOR" ]]; then
+            printf '%s' "$INTAKE_CURSOR" > "$RUNNER_TEMP/intake-cursor"
+            exit 0
+          fi
+          node --input-type=module -e '
+            import {execFileSync} from "node:child_process";
+            import {selectIssueIntakeArtifact} from "./tools/engineering-factory/issue-intake.mjs";
+            const repository = process.env.INTAKE_REPOSITORY;
+            const value = JSON.parse(execFileSync("gh", ["api", `repos/${repository}/actions/artifacts?name=softwarefactory-issue-intake-cursor&per_page=100`], {encoding:"utf8"}));
+            const id = selectIssueIntakeArtifact(value, Number(process.env.INTAKE_REPOSITORY_ID));
+            if (id !== null) process.stdout.write(String(id));
+          ' > "$RUNNER_TEMP/intake-artifact-id"
+          ARTIFACT_ID="$(cat "$RUNNER_TEMP/intake-artifact-id")"
+          if [[ -n "$ARTIFACT_ID" ]]; then
+            gh api "repos/$INTAKE_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/intake-cursor.zip"
+            unzip -p "$RUNNER_TEMP/intake-cursor.zip" cursor.json > "$RUNNER_TEMP/intake-cursor.json"
+            node --input-type=module -e '
+              import {readFileSync} from "node:fs";
+              import {parseIssueIntakeCursor} from "./tools/engineering-factory/issue-intake.mjs";
+              const value = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/intake-cursor.json`, "utf8"));
+              const cursor = parseIssueIntakeCursor(value, process.env.INTAKE_REPOSITORY, Number(process.env.INTAKE_REPOSITORY_ID));
+              if (cursor === undefined) throw new Error("INVALID_ISSUE_INTAKE_CURSOR");
+              if (cursor !== null) process.stdout.write(cursor);
+            ' > "$RUNNER_TEMP/intake-cursor"
+          fi
+
       - name: Reconcile issue intake with repository-scoped GitHub metadata
+        id: reconcile
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,16 +130,37 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$FACTORY_REF"
           node --input-type=module -e '
-            import {createIssueIntakeGitHubClient, runIssueIntake} from "./tools/engineering-factory/issue-intake.mjs";
+            import {appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync} from "node:fs";
+            import {createIssueIntakeGitHubClient, runIssueIntake, parseIssueIntakeCursor} from "./tools/engineering-factory/issue-intake.mjs";
             const number = process.env.INTAKE_ISSUE_NUMBER;
+            const backlog = process.env.INTAKE_BACKLOG === "true";
+            const cursorPath = `${process.env.RUNNER_TEMP}/intake-cursor`;
+            const cursor = backlog && existsSync(cursorPath) ? readFileSync(cursorPath, "utf8") : "";
             const result = await runIssueIntake({
               repository: process.env.INTAKE_REPOSITORY,
               repositoryId: Number(process.env.INTAKE_REPOSITORY_ID),
-              backlog: process.env.INTAKE_BACKLOG === "true",
+              backlog,
+              ...(cursor ? {backlogCursor: cursor} : {}),
               ...(number ? {issueNumber: Number(number)} : {}),
               api: createIssueIntakeGitHubClient()
             });
             console.log(JSON.stringify(result));
+            if (backlog) {
+              const checkpoint = {schemaVersion:1, repository:result.repository, repositoryId:result.repositoryId, cursor:result.nextCursor};
+              if (parseIssueIntakeCursor(checkpoint, result.repository, result.repositoryId) === undefined) throw new Error("INVALID_ISSUE_INTAKE_CURSOR");
+              mkdirSync(`${process.env.RUNNER_TEMP}/intake-checkpoint`, {recursive:true});
+              writeFileSync(`${process.env.RUNNER_TEMP}/intake-checkpoint/cursor.json`, JSON.stringify(checkpoint));
+              appendFileSync(process.env.GITHUB_OUTPUT, "checkpoint=true\n");
+            }
           '
         # The checked-out evaluator is the only code executed; consumer source is never checked out.
         # Issue titles and bodies are never interpolated into this shell.
+
+      - name: Save backlog cursor
+        if: inputs.backlog && steps.reconcile.outputs.checkpoint == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: softwarefactory-issue-intake-cursor
+          path: ${{ runner.temp }}/intake-checkpoint/cursor.json
+          if-no-files-found: error
+          retention-days: 7

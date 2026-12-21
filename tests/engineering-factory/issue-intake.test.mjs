@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {parse} from 'yaml';
+import {auditOnboardingIssuesAndMilestones} from '../../tools/engineering-factory/consumer-onboarding.mjs';
 import {
   ISSUE_INTAKE_LABELS,
   createIssueIntakeGitHubClient,
   evaluateIssueIntake,
   isIssueIntakePullRequest,
+  parseIssueIntakeCursor,
   parseIssueIntakeMilestones,
   runIssueIntake,
+  selectIssueIntakeArtifact,
   validIssueIntakeRepository
 } from '../../tools/engineering-factory/issue-intake.mjs';
 
@@ -69,6 +72,73 @@ test('uses an open Intake fallback, never reopens a closed Intake, and reports s
     {add: [], remove: ['ready-to-start']});
 });
 
+test('three-level tokens select exact, minor and major routes without generic fallback and reject malformed explicit tokens', () => {
+  const major = milestone(2, 'M01 — Autonomous');
+  const minor = milestone(12, 'M01.02 — Specific');
+  const exact = milestone(13, 'M01.02.01 — Exact');
+  const intake = milestone(20, 'Intake');
+  const title = '[M01.02.01 P0] Work';
+  assert.equal(evaluateIssueIntake(issue({title}), [major, minor, exact, intake]).milestone.milestone.number, 13);
+  assert.equal(evaluateIssueIntake(issue({title}), [major, minor, intake]).milestone.milestone.number, 12);
+  assert.equal(evaluateIssueIntake(issue({title}), [major, intake]).milestone.milestone.number, 2);
+  expected(evaluateIssueIntake(issue({title}), [intake]), 'needs-clarification', ['MILESTONE_ROUTE_NOT_FOUND']);
+  expected(evaluateIssueIntake(issue({title}), [milestone(21, 'M01.02.01 duplicate'), exact]), 'needs-clarification', ['AMBIGUOUS_MILESTONE']);
+  for (const malformed of ['M01.02.01.02 work', 'M01.02.x work', 'M01.2 work', 'M1 work', 'M01.02.001 work']) {
+    expected(evaluateIssueIntake(issue({title: malformed}), [intake]), 'needs-clarification', ['INVALID_ISSUE_MILESTONE_TOKEN']);
+  }
+  assert.equal(evaluateIssueIntake(issue({title: 'M01.02.01x work'}), [intake]).milestone.reason, 'INVALID_ISSUE_MILESTONE_TOKEN');
+});
+
+test('invalid issue readiness bodies fail closed before any shared or issue writes, including fresh and closed evidence', async () => {
+  const invalidBody = `${body}\u202e`;
+  for (const state of ['open', 'closed']) {
+    const invalid = issue({state, body: invalidBody});
+    assert.deepEqual(evaluateIssueIntake(invalid, milestones), {number: 1, state: 'invalid', reason: 'INVALID_ISSUE_READINESS_INPUT'});
+    const fixture = fakeApi({items: [invalid]});
+    await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: fixture.api}), /INVALID_ISSUE_READINESS_INPUT/);
+    assert.deepEqual(fixture.writes, []);
+  }
+  const fresh = fakeApi({items: [issue({title: 'M01 explicit'}), issue({number: 2})]});
+  const get = fresh.api.get;
+  fresh.api.get = async path => {
+    const result = await get(path);
+    if (path.endsWith('/issues/2')) result.body = invalidBody;
+    return result;
+  };
+  await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: fresh.api}), /INVALID_ISSUE_READINESS_INPUT/);
+  assert.deepEqual(fresh.writes, []);
+});
+
+test('validates repository-scoped cursor artifacts and selects only the latest nonexpired matching artifact', () => {
+  const cursor = {schemaVersion: 1, repository, repositoryId, cursor: 'opaque-1'};
+  assert.equal(parseIssueIntakeCursor(cursor, repository, repositoryId), 'opaque-1');
+  assert.equal(parseIssueIntakeCursor({...cursor, cursor: null}, repository, repositoryId), null);
+  let calls = 0;
+  const getter = Object.defineProperty({...cursor}, 'cursor', {enumerable: true, get() { calls++; return 'bad'; }});
+  const proxy = new Proxy({}, {getPrototypeOf() { calls++; throw Error('trap'); }});
+  for (const value of [getter, proxy, null, [], {...cursor, extra: true}, {...cursor, schemaVersion: 2}, {...cursor, repository: 'other/repo'},
+    {...cursor, repositoryId: 124}, {...cursor, cursor: ''}, {...cursor, cursor: 'bad\ncursor'}, {...cursor, cursor: 'x'.repeat(4097)}]) {
+    assert.equal(parseIssueIntakeCursor(value, repository, repositoryId), undefined);
+  }
+  assert.equal(parseIssueIntakeCursor(cursor, 'bad', repositoryId), undefined);
+  assert.equal(parseIssueIntakeCursor(cursor, repository, 0), undefined);
+  assert.equal(calls, 0);
+  const artifact = (id, created, changes = {}) => ({id, name: 'softwarefactory-issue-intake-cursor', expired: false,
+    created_at: created, workflow_run: {repository_id: repositoryId, head_repository_id: repositoryId}, ...changes});
+  const earlier = artifact(10, '2026-12-19T00:00:00Z');
+  const latest = artifact(11, '2026-12-20T00:00:00Z');
+  const tie = artifact(12, '2026-12-20T00:00:00Z');
+  assert.equal(selectIssueIntakeArtifact({artifacts: [earlier, latest, tie]}, repositoryId), 12);
+  assert.equal(selectIssueIntakeArtifact({artifacts: [artifact(2, 'bad'), artifact(3, '2026-12-20T00:00:00Z', {expired: true}),
+    artifact(4, '2026-12-20T00:00:00Z', {name: 'different'}), artifact(5, '2026-12-20T00:00:00Z', {workflow_run: {repository_id: 999}}),
+    artifact(6, '2026-12-20T00:00:00Z', {workflow_run: {repository_id: repositoryId, head_repository_id: 999}}),
+    artifact(7, '2026-12-20T00:00:00Z', {workflow_run: null}), null]}, repositoryId), null);
+  for (const value of [null, {}, {artifacts: {}}, {artifacts: [artifact(0, '2026-12-20T00:00:00Z')]}]) {
+    assert.equal(selectIssueIntakeArtifact(value, repositoryId), null);
+  }
+  assert.equal(selectIssueIntakeArtifact({artifacts: [latest]}, 0), null);
+});
+
 test('rejects malformed and getter/proxy inventories, milestones, labels and issue metadata without executing them', () => {
   assert.equal(validIssueIntakeRepository('example/consumer'), true);
   for (const value of ['', 'example/../consumer', 'example/.', 'a', 'a/b\n', 'https://example/a']) assert.equal(validIssueIntakeRepository(value), false);
@@ -120,6 +190,15 @@ function fakeApi({items = [], inventory = milestones, labels = [], repo = {id: r
       if (path.includes('/labels')) return structuredClone(store.labels);
       throw Error(path);
     },
+    async page(repository, cursor, size) {
+      const items = await this.list(`repos/${repository}/issues?state=open&per_page=100`);
+      if (!Array.isArray(items)) return {items, endCursor: null, hasNextPage: false};
+      const start = cursor === null ? 0 : Number(cursor.slice('cursor-'.length));
+      if (cursor !== null && (!cursor.startsWith('cursor-') || !Number.isSafeInteger(start) || start < 0)) throw Error('invalid fake cursor');
+      const selected = items.slice(start, start + size);
+      const hasNextPage = start + selected.length < items.length;
+      return {items: selected, endCursor: selected.length ? `cursor-${start + selected.length}` : null, hasNextPage};
+    },
     async post(path, input) {
       writes.push({method: 'post', path, input});
       if (path.endsWith('/milestones')) {
@@ -163,6 +242,10 @@ test('runner creates Intake and both labels lazily, applies only readiness label
   assert.deepEqual(first.results.map(item => item.milestone.number), [50, 2]);
   assert.deepEqual(fixture.writes.map(item => item.method), ['post', 'post', 'patch', 'post', 'patch', 'post', 'delete']);
   assert.deepEqual(fixture.writes[0], {method: 'post', path: `repos/${repository}/labels`, input: {name: 'ready-to-start', color: '0e8a16', description: 'Open milestone and substantive issue criteria; not execution authorization.'}});
+  const creation = fixture.writes.find(item => item.path.endsWith('/milestones'));
+  assert.deepEqual(auditOnboardingIssuesAndMilestones({inventoryComplete: true, milestones: [{number: 50, title: 'Intake', state: 'open', description: creation.input.description}], issues: []}).summary,
+    {totalOpenMilestones: 1, readyOpenMilestones: 1, nonCompliantOpenMilestones: 0, closedMilestonesSkipped: 0, totalOpenIssues: 0, readyOpenIssues: 0, nonCompliantOpenIssues: 0, closedIssuesSkipped: 0});
+  for (const heading of ['Entry Criteria', 'Exit Criteria', 'What Success Looks Like']) assert.ok(creation.input.description.includes(`### ${heading}\n- `));
   assert.equal(fixture.store.items[1].labels.some(item => item.name === 'human'), true);
   assert.deepEqual(fixture.writes.filter(item => item.method === 'patch').map(item => item.input), [{milestone: 50}, {milestone: 2}]);
   fixture.writes.length = 0;
@@ -190,7 +273,10 @@ test('runner handles single issues, closed issues, pull requests and rechecks mi
   let reads = 0;
   raced.api.get = async path => {
     const result = await original(path);
-    if (path.endsWith('/issues/7') && ++reads === 2) result.milestone = milestone(99, 'Human assignment');
+    if (path.endsWith('/issues/7') && ++reads === 2) {
+      raced.store.items[0].milestone = milestone(99, 'Human assignment');
+      result.milestone = raced.store.items[0].milestone;
+    }
     return result;
   };
   const race = await runIssueIntake({...options, issueNumber: 7, api: raced.api});
@@ -235,7 +321,7 @@ test('backlog refreshes existing milestones and re-evaluates readiness labels fr
   assert.deepEqual(fixture.store.items[0].labels, [label('human'), label('needs-clarification')]);
   assert.deepEqual(fixture.store.items[1].labels, [label('ready-to-start')]);
   assert.deepEqual(fixture.store.items[3].labels, [label('needs-clarity'), label('needs-clarification'), label('human')]);
-  assert.equal(fixture.reads.filter(path => path.includes('/issues/')).length, 4);
+  assert.equal(fixture.reads.filter(path => path.includes('/issues/')).length, 8);
   fixture.writes.length = 0;
   const rerun = await runIssueIntake(options);
   assert.deepEqual(rerun, result);
@@ -392,7 +478,10 @@ test('runner recovers only label/milestone creation races and idempotent removal
   let getCount = 0;
   newLabel.api.get = async path => {
     const result = await originalGet(path);
-    if (path.endsWith('/issues/1') && ++getCount === 1) result.body = null;
+    if (path.endsWith('/issues/1') && ++getCount === 1) {
+      newLabel.store.items[0].body = null;
+      result.body = null;
+    }
     return result;
   };
   const changed = await runIssueIntake({repository, repositoryId, backlog: true, api: newLabel.api});
@@ -403,6 +492,195 @@ test('runner recovers only label/milestone creation races and idempotent removal
   assert.equal((await runIssueIntake({repository, repositoryId, backlog: true, api: removal.api})).results[0].state, 'closed');
   removal.api.delete = () => { throw Object.assign(new Error('denied'), {status: 403}); };
   await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: removal.api}), /denied/);
+});
+
+test('backlog pagination is bounded, resumable, and rejects malformed page and cursor evidence', async () => {
+  const fixture = fakeApi({items: [issue({title: 'M01 explicit'}), issue({number: 2, title: 'M01 explicit'}), issue({number: 3, title: 'M01 explicit'})]});
+  const options = {repository, repositoryId, backlog: true, api: fixture.api, batchSize: 1};
+  const first = await runIssueIntake(options);
+  assert.deepEqual([first.issueCount, first.nextCursor, first.hasNextPage], [1, 'cursor-1', true]);
+  const second = await runIssueIntake({...options, backlogCursor: first.nextCursor});
+  assert.deepEqual([second.issueCount, second.nextCursor, second.hasNextPage], [1, 'cursor-2', true]);
+  const third = await runIssueIntake({...options, backlogCursor: second.nextCursor});
+  assert.deepEqual([third.issueCount, third.nextCursor, third.hasNextPage], [1, null, false]);
+  assert.deepEqual(fixture.writes.filter(item => item.method === 'patch').map(item => item.path), [
+    `repos/${repository}/issues/1`, `repos/${repository}/issues/2`, `repos/${repository}/issues/3`]);
+  for (const change of [{batchSize: 0}, {batchSize: 51}, {batchSize: 1.5}, {backlogCursor: ''}, {backlogCursor: null}, {backlog: false, issueNumber: 1, backlogCursor: 'cursor-1'}]) {
+    await assert.rejects(runIssueIntake({...options, ...change}), /INVALID_ISSUE_INTAKE_REQUEST/);
+  }
+  const noPage = fakeApi({items: [issue()]});
+  delete noPage.api.page;
+  await assert.rejects(runIssueIntake({...options, api: noPage.api}), /INVALID_ISSUE_INTAKE_REQUEST/);
+  for (const invalid of [null, {items: {}, hasNextPage: false, endCursor: null}, {items: [issue(), issue()], hasNextPage: false, endCursor: null},
+    {items: [issue()], hasNextPage: true, endCursor: null}, {items: [], hasNextPage: true, endCursor: 'bad'},
+    {items: [issue()], hasNextPage: false, endCursor: 1}, {items: [issue()], hasNextPage: 'false', endCursor: null}]) {
+    const malformed = fakeApi();
+    malformed.api.page = async () => invalid;
+    await assert.rejects(runIssueIntake({...options, api: malformed.api}), /INVALID_ISSUE_INVENTORY/);
+  }
+  const same = fakeApi();
+  same.api.page = async () => ({items: [issue()], endCursor: 'cursor-1', hasNextPage: false});
+  await assert.rejects(runIssueIntake({...options, backlogCursor: 'cursor-1', api: same.api}), /INVALID_ISSUE_INVENTORY/);
+});
+
+test('runner refreshes milestone evidence for unassigned issues and preserves human assignments after shared writes', async () => {
+  const options = {repository, repositoryId, backlog: true};
+  for (const inventory of [[{...milestones[0], state: 'closed'}, milestones[1]],
+    [milestones[1]], [milestones[0], milestone(20, 'M01: Duplicate')]]) {
+    const fixture = fakeApi({items: [issue({title: 'M01 explicit'})]});
+    const get = fixture.api.get;
+    fixture.api.get = async path => {
+      const result = await get(path);
+      if (path.endsWith('/issues/1')) fixture.store.inventory = inventory;
+      return result;
+    };
+    await assert.rejects(runIssueIntake({...options, api: fixture.api}), /STALE_ISSUE_MILESTONE/);
+    assert.deepEqual(fixture.writes, []);
+  }
+  const fixture = fakeApi({items: [issue({title: 'M01 explicit'}), issue({number: 2, title: 'M01 explicit'})]});
+  const post = fixture.api.post;
+  const get = fixture.api.get;
+  fixture.api.post = async (path, input) => {
+    const result = await post(path, input);
+    if (path === `repos/${repository}/labels`) fixture.store.items[0].milestone = milestone(99, 'Human assignment');
+    return result;
+  };
+  fixture.api.get = async path => {
+    const result = await get(path);
+    if (path.endsWith('/issues/2')) fixture.store.inventory = [{...milestones[0], title: 'M01: Updated'}, milestones[1]];
+    return result;
+  };
+  const result = await runIssueIntake({...options, api: fixture.api});
+  assert.deepEqual(result.results.map(item => item.milestone), [{action: 'preserve', number: 99}, {action: 'assign', number: 2}]);
+  assert.equal(fixture.writes.some(item => item.method === 'patch' && item.path.endsWith('/1')), false);
+  assert.ok(fixture.reads.filter(path => path.includes('/milestones')).length >= 3);
+  const closed = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const getClosed = closed.api.get;
+  closed.api.get = async path => {
+    const result = await getClosed(path);
+    if (path.endsWith('/issues/1')) result.state = 'closed';
+    return result;
+  };
+  assert.equal((await runIssueIntake({...options, api: closed.api})).results[0].state, 'closed');
+});
+
+test('final fresh plans can create a newly needed Intake or readiness label after shared creation', async () => {
+  const options = {repository, repositoryId, backlog: true};
+  const fixture = fakeApi({items: [issue({title: 'M09 explicit'})]});
+  const post = fixture.api.post;
+  fixture.api.post = async (path, input) => {
+    const result = await post(path, input);
+    if (path === `repos/${repository}/labels`) fixture.store.items[0].title = 'Unclassified issue';
+    return result;
+  };
+  const result = await runIssueIntake({...options, api: fixture.api});
+  assert.deepEqual(result.results[0].milestone, {action: 'assign', number: 50});
+  assert.ok(fixture.writes.some(item => item.path.endsWith('/milestones')));
+  const label = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const labelPost = label.api.post;
+  label.api.post = async (path, input) => {
+    const result = await labelPost(path, input);
+    if (path === `repos/${repository}/labels`) label.store.items[0].body = null;
+    return result;
+  };
+  const changed = await runIssueIntake({...options, api: label.api});
+  assert.equal(changed.results[0].label, 'needs-clarification');
+  assert.deepEqual(label.writes.filter(item => item.path === `repos/${repository}/labels`).map(item => item.input.name), ['ready-to-start', 'needs-clarification']);
+});
+
+test('re-reads the issue after a newly needed label is created before applying milestone writes', async () => {
+  const fixture = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const post = fixture.api.post;
+  fixture.api.post = async (path, input) => {
+    const result = await post(path, input);
+    if (path === `repos/${repository}/labels` && input.name === 'ready-to-start') {
+      fixture.store.items[0].body = null;
+    }
+    if (path === `repos/${repository}/labels` && input.name === 'needs-clarification') {
+      fixture.store.items[0].milestone = milestone(99, 'Maintainer assignment');
+    }
+    return result;
+  };
+  const result = await runIssueIntake({repository, repositoryId, backlog: true, api: fixture.api});
+  assert.deepEqual(result.results[0].milestone, {action: 'preserve', number: 99});
+  assert.equal(result.results[0].label, 'needs-clarification');
+  assert.equal(fixture.writes.some(item => item.method === 'patch'), false);
+});
+
+test('backlog rate limits preserve the current cursor and completed results, and generic 403 remains a failure', async () => {
+  const options = {repository, repositoryId, backlog: true, backlogCursor: 'cursor-1', batchSize: 1};
+  const fail = (status, message) => Object.assign(new Error(message), {status});
+  for (const error of [fail(429, 'too many'), fail(403, 'API rate limit exceeded'), fail(403, 'secondary rate limit'), fail(403, 'abuse detection')]) {
+    const fixture = fakeApi();
+    fixture.api.page = async () => { throw error; };
+    assert.deepEqual(await runIssueIntake({...options, api: fixture.api}), {repository, repositoryId, issueCount: 0, results: [],
+      nextCursor: 'cursor-1', hasNextPage: true, rateLimited: true});
+  }
+  const fixture = fakeApi({items: [issue({title: 'M01 explicit'}), issue({number: 2, title: 'M01 explicit'}), issue({number: 3, title: 'M01 explicit'})]});
+  const patch = fixture.api.patch;
+  fixture.api.patch = async (path, input) => {
+    if (path.endsWith('/issues/2')) throw fail(429, 'rate');
+    return patch(path, input);
+  };
+  const partial = await runIssueIntake({...options, backlogCursor: undefined, batchSize: 3, api: fixture.api});
+  assert.deepEqual([partial.issueCount, partial.nextCursor, partial.hasNextPage, partial.rateLimited], [1, null, false, true]);
+  assert.deepEqual(partial.results.map(item => item.number), [1]);
+  fixture.api.patch = patch;
+  const retry = await runIssueIntake({...options, backlogCursor: undefined, batchSize: 3, api: fixture.api});
+  assert.deepEqual([retry.issueCount, retry.nextCursor, retry.hasNextPage], [3, null, false]);
+  assert.equal(retry.rateLimited, undefined);
+  const denied = fakeApi();
+  denied.api.page = async () => { throw fail(403, 'Resource not accessible by integration'); };
+  await assert.rejects(runIssueIntake({...options, api: denied.api}), /Resource not accessible/);
+  const single = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  single.api.patch = async () => { throw fail(429, 'rate'); };
+  await assert.rejects(runIssueIntake({repository, repositoryId, backlog: false, issueNumber: 1, api: single.api}), /rate/);
+});
+
+test('GraphQL adapter normalizes bounded issues and rejects label pagination and malformed evidence', () => {
+  const graphNode = (number = 1) => ({number, title: 'M01 explicit', state: 'OPEN', body,
+    milestone: {number: 2, title: 'M01', state: 'OPEN'}, labels: {nodes: [{name: 'human'}], pageInfo: {hasNextPage: false}}});
+  const graph = (nodes = [graphNode()], endCursor = 'next', hasNextPage = true) => ({
+    data: {repository: {issues: {nodes, pageInfo: {endCursor, hasNextPage}}}}
+  });
+  const calls = [];
+  const adapter = value => createIssueIntakeGitHubClient((command, args) => {
+    calls.push({command, args});
+    return JSON.stringify(value);
+  });
+  assert.deepEqual(adapter(graph()).page(repository, null, 25), {items: [{...issue({title: 'M01 explicit', milestone: milestone(2, 'M01'), labels: [label('human')]})}],
+    endCursor: 'next', hasNextPage: true});
+  assert.ok(calls[0].args.some(arg => arg.includes('states:[OPEN]')));
+  assert.ok(calls[0].args.some(arg => arg.includes('orderBy:{field:CREATED_AT,direction:ASC}')));
+  assert.ok(calls[0].args.includes('size=25'));
+  assert.equal(calls[0].args.some(arg => arg.startsWith('cursor=')), false);
+  assert.deepEqual(adapter(graph([], null, false)).page(repository, 'old', 25), {items: [], endCursor: null, hasNextPage: false});
+  assert.ok(calls[1].args.includes('cursor=old'));
+  assert.throws(() => adapter(graph([graphNode()], 'same', true)).page(repository, 'same', 25), /GITHUB_INVALID_RESPONSE/);
+  assert.throws(() => adapter(graph([graphNode()], 'next', true)).page(repository, null, 0), /GITHUB_INVALID_RESPONSE/);
+  assert.throws(() => adapter(graph([], 'bad', false)).page(repository, null, 25), /GITHUB_INVALID_RESPONSE/);
+  assert.throws(() => adapter(graph([graphNode()], null, false)).page(repository, null, 25), /GITHUB_INVALID_RESPONSE/);
+  assert.throws(() => adapter(graph([], 'next', true)).page(repository, null, 25), /GITHUB_INVALID_RESPONSE/);
+  assert.throws(() => adapter(graph([graphNode()], 'next', false)).page(repository, 'next', 25), /GITHUB_INVALID_RESPONSE/);
+  assert.throws(() => adapter(graph([graphNode()], 'next', 'true')).page(repository, null, 25), /GITHUB_INVALID_RESPONSE/);
+  const truncated = graphNode();
+  truncated.labels.pageInfo.hasNextPage = true;
+  assert.throws(() => adapter(graph([truncated])).page(repository, null, 25), /GITHUB_INVALID_RESPONSE/);
+  for (const change of [node => { node.labels = null; }, node => { node.labels.nodes = [null]; }, node => { node.labels.nodes = Array.from({length: 101}, () => label('x')); },
+    node => { delete node.milestone; }, node => { node.milestone = {number: 2, title: 'M01', state: 'UNKNOWN'}; },
+    node => { node.milestone = {number: 0, title: 'M01', state: 'OPEN'}; }, node => { delete node.body; }, node => { node.state = 'UNKNOWN'; }]) {
+    const node = graphNode();
+    change(node);
+    assert.throws(() => adapter(graph([node])).page(repository, null, 25), /GITHUB_INVALID_RESPONSE/);
+  }
+  for (const value of [null, {}, {data: {repository: null}}, {errors: [{type: 'FORBIDDEN'}]}, {errors: []}]) {
+    assert.throws(() => adapter(value).page(repository, null, 25), /GITHUB_INVALID_RESPONSE/);
+  }
+  assert.throws(() => adapter({errors: [{type: 'RATE_LIMITED'}]}).page(repository, null, 25), /GITHUB_RATE_LIMITED/);
+  assert.throws(() => adapter({errors: [{message: 'secondary rate limit'}]}).page(repository, null, 25), /GITHUB_RATE_LIMITED/);
+  const noMilestone = graphNode();
+  noMilestone.milestone = null;
+  assert.equal(adapter(graph([noMilestone])).page(repository, null, 25).items[0].milestone, null);
 });
 
 test('GitHub adapter safely passes JSON and paginates, with sanitized failures', () => {
@@ -422,6 +700,8 @@ test('GitHub adapter safely passes JSON and paginates, with sanitized failures',
   assert.throws(() => createIssueIntakeGitHubClient(() => '[]').list('x'), /GITHUB_INVALID_RESPONSE/);
   assert.throws(() => createIssueIntakeGitHubClient(() => { throw {stderr: 'gh: Forbidden (HTTP 403)'}; }).get('x'), /GITHUB_PERMISSION_DENIED/);
   assert.throws(() => createIssueIntakeGitHubClient(() => { throw {stderr: 'gh: Rate (HTTP 429)'}; }).get('x'), /GITHUB_RATE_LIMITED/);
+  assert.throws(() => createIssueIntakeGitHubClient(() => { throw {stderr: 'gh: API rate limit exceeded (HTTP 403)'}; }).get('x'), /GITHUB_RATE_LIMITED/);
+  assert.throws(() => createIssueIntakeGitHubClient(() => { throw {stderr: 'gh: x-ratelimit-remaining: 0 (HTTP 403)'}; }).get('x'), /GITHUB_RATE_LIMITED/);
   assert.throws(() => createIssueIntakeGitHubClient(() => { throw Error('network'); }).get('x'), /GITHUB_API_FAILURE/);
 });
 
@@ -439,7 +719,7 @@ test('factory and consumer workflow callers share bounded triggers and safe perm
   assert.equal(caller.jobs.intake.uses, './.github/workflows/reusable-issue-intake.yml');
   assert.equal(consumer.jobs.intake.uses, 'Jamula/SoftwareFactory/.github/workflows/reusable-issue-intake.yml@REPLACE_WITH_REVIEWED_FULL_SHA');
   assert.equal(consumer.jobs.intake.with.factory_ref, 'REPLACE_WITH_REVIEWED_FULL_SHA');
-  assert.deepEqual(caller.jobs.intake.permissions, {contents: 'read', issues: 'write'});
+  assert.deepEqual(caller.jobs.intake.permissions, {contents: 'read', issues: 'write', actions: 'read'});
   assert.deepEqual(consumer.jobs.intake.permissions, caller.jobs.intake.permissions);
   assert.deepEqual(reusable.jobs.intake.permissions, caller.jobs.intake.permissions);
   assert.equal(reusable.on.workflow_call.inputs.enabled.default, false);

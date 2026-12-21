@@ -11,7 +11,11 @@ on:
   workflow_dispatch:
     inputs:
       issue_number:
-        description: Optional issue number; empty reconciles all open issues.
+        description: Optional issue number; empty reconciles a bounded backlog batch.
+        required: false
+        type: string
+      cursor:
+        description: Optional backlog-only cursor; empty resumes the last saved sweep.
         required: false
         type: string
 
@@ -25,13 +29,15 @@ concurrency:
 
 jobs:
   intake:
-    if: (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && vars.FACTORY_ISSUE_INTAKE_ENABLED != 'false'
+    if: (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && vars.FACTORY_ISSUE_INTAKE_ENABLED == 'true' && vars.FACTORY_KILL_SWITCH != 'true'
     uses: Jamula/SoftwareFactory/.github/workflows/reusable-issue-intake.yml@REPLACE_WITH_REVIEWED_FULL_SHA
     permissions:
       contents: read
       issues: write
+      actions: read
     with:
       factory_ref: REPLACE_WITH_REVIEWED_FULL_SHA
       issue_number: ${{ github.event.issue.number || inputs.issue_number || '' }}
       backlog: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.issue_number) }}
+      cursor: ${{ inputs.cursor || '' }}
       enabled: true

@@ -153,19 +153,38 @@ not imply that the caller has been installed or activated. Replace both
 `REPLACE_WITH_REVIEWED_FULL_SHA` occurrences with the **same reviewed 40-hex
 commit** containing `.github/workflows/reusable-issue-intake.yml`; do not use a
 branch, tag, or a historical pin that predates it. The caller grants only
-`contents: read` and `issues: write`; the shared job checks out only pinned
-SoftwareFactory code, never consumer source. No credentials or paid services
-are introduced. To stop future mutations independently, set the caller
-repository's Actions variable `FACTORY_ISSUE_INTAKE_ENABLED=false` or revert its
-one-file caller PR. A stopped caller does not undo prior issue metadata.
+`contents: read`, `issues: write`, and `actions: read` (for backlog artifact
+discovery/download); the shared job checks out only pinned SoftwareFactory
+code, never consumer source. No credentials or paid services are introduced.
+Installation is **disabled at rest**: in the caller repository's Actions
+variables, explicitly set `FACTORY_ISSUE_INTAKE_ENABLED=true` to enable issue
+metadata writes; unset or `false` leaves intake disabled. To pause future
+mutations independently, set `FACTORY_ISSUE_INTAKE_ENABLED=false` or set the
+caller repository's global `FACTORY_KILL_SWITCH=true`; the latter also blocks
+the reusable job. The switch is set in each caller repository independently;
+setting it in SoftwareFactory does not pause other consumers. Revert the
+one-file caller PR to remove it entirely. A stopped caller does not undo prior
+issue metadata; inspect/cancel any in-flight run if an immediate stop is
+required.
 
 The workflow reconciles new/edited/reopened/closed/milestoned/demilestoned/
 labeled/unlabeled issues; a six-hour schedule and manual empty-number dispatch
-reconcile all open backlog issues. Pull requests are ignored. It applies exactly
-one of `needs-clarification` and `ready-to-start`, creates labels lazily and
-preserves unrelated labels, body text, issue state, assignees and existing
-milestones (including closed milestones). It never closes issues or dispatches
-work. `ready-to-start` means an open milestone and substantive `Entry Criteria`,
+reconcile a bounded batch of open backlog issues, not an unbounded sweep:
+GraphQL pages default to 25 entries (hard cap 50). The workflow resumes the last
+saved sweep when the manual `cursor` input is empty; an explicit cursor is
+backlog-only and overrides the saved checkpoint. The repository-scoped
+artifact `softwarefactory-issue-intake-cursor` contains `cursor.json`, is
+retained for seven days, and allows subsequent scheduled or manual batches to
+resume. It binds the checkpoint to the repository name/ID; without a saved
+checkpoint (or when a completed sweep saved a null cursor) the sweep starts
+from the beginning. HTTP `429` or an explicit rate-limit `403` stops the
+backlog batch with `rateLimited: true` and preserves the current cursor and
+successful results; rerun or wait for the next scheduled tick to resume from
+that checkpoint. Pull requests are ignored. It applies exactly one of
+`needs-clarification` and `ready-to-start`, creates labels lazily and preserves
+unrelated labels, body text, issue state, assignees and existing milestones
+(including closed milestones). It never closes issues or dispatches work.
+`ready-to-start` means an open milestone and substantive `Entry Criteria`,
 `Exit Criteria` / `Acceptance Criteria`, and `What Success Looks Like` /
 `Success Metrics`; it is **not** execution authorization, dependency/claim
 verification or `ready-to-execute`. The separate triage `needs-clarity` label
