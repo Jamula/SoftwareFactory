@@ -12,6 +12,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Engineering standards](engineering-standards.md) | All contributors / operators | Mandatory `98%/95%` coverage, exact-head independent review, Squash Merge Queue gates, velocity SLOs, and Chronicle retrospective rules |
 | [Delivery lifecycle](delivery-lifecycle.md) | Maintainers | End-to-end event-to-acceptance state machine from `gh-aw` ingress to verified `main` |
 | [Copilot delivery protocol](copilot-delivery-instructions.md) | All repositories / owners | Portable issue-to-acceptance instructions for safe follow-through, blockers, and evidence |
+| [SoftwareFactory checkpoint skill](../.github/skills/softwarefactory-checkpoint/SKILL.md) | Owners / maintainers | On-demand progress review, roadmap and issue reconciliation, quality and CI repair, and evidence-backed retrospective |
 | [60-day Copilot session retrospective](copilot-session-learnings.md) | Owners / maintainers | Scope, recurring PR/issue closure gaps, evidence, and cross-repository sharing guidance |
 | [Policy guide](policy.md) | Security reviewers | Closed v1 policy schema, caller-supplied vs. verified provenance, and fail-closed decision rules |
 | [Threat model](threat-model.md) | Security reviewers | Trust boundaries, privilege separation, and negative-path security invariants |
