@@ -20,6 +20,44 @@ See [consumer onboarding](consumer-onboarding.md) and the
 [cloud-agent issue readiness gate](cloud-agent-admission.md) for the underlying
 contracts.
 
+## Remaining proof and ownership
+
+The [remaining-work plan](roadmap.md#consumers-and-travel-onboarding) separates
+three decisions. [#193](https://github.com/Jamula/SoftwareFactory/issues/193)
+owns the portable package, current immutable pins, upgrade/rollback and
+historical governance reconciliation. [#230](https://github.com/Jamula/SoftwareFactory/issues/230)
+owns the separately authorized hosted Stage 0/1 proof on one ready target.
+[#11](https://github.com/Jamula/SoftwareFactory/issues/11) owns Spellbook's first
+Stage 2 acceptance. A package test, disabled wiring merge, or denied discovery
+must not be counted in the next stage.
+
+Before any hosted proof, agree the target, exact owner authorization, scope
+and [acceptance cases](acceptance-test-plan.md#consumer-onboarding-and-rollout).
+Read complete issue/milestone, check, ruleset, ownership and existing-path
+metadata for one authorized repository. Measure end-to-end wall time, not
+just the evidence freshness window: at most `300000` ms for Stage 0 and
+`900000` ms for Stage 1 generation once prerequisites are verified. If an
+existing policy/caller would be overwritten or a gate is missing, keep the
+result blocked and preserve the finding without changing the consumer.
+The output is a review-only disabled wiring plan. Stage 2 still requires
+consolidated M01 acceptance, separately approved target scope and the ordered
+consumer receipts; the Stage 0/1 authorization cannot grant it.
+
+### Travel onboarding design
+
+[#316](https://github.com/Jamula/SoftwareFactory/issues/316) uses the same
+contract on `Jamula/Travel`; it does not add a Travel-specific orchestrator.
+An initial metadata read is not a deterministic Stage 0 receipt. Start by
+agreeing on native Travel milestones, approved work, and the .NET check and
+coverage contract. Verify both the requested `95/95` floor and any stricter
+effective gate without assuming a coverage rule creates a working producer.
+Propose only disabled, SHA-pinned, Travel-owned wiring after discovery passes.
+Follow the [Travel test cases](acceptance-test-plan.md#travel-onboarding) for
+receipt, rollback, and privacy boundaries. Keep real travel records, booking
+identifiers, and reservation systems outside fixtures, logs and automation.
+Travel's release and learning permissions are separate from onboarding and
+delivery approval.
+
 ## State machine
 
 | State | Entry | Exit |
