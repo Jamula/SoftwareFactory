@@ -1557,11 +1557,13 @@ function lockTriggersMatchFrontmatter(
 
 function normalizeCompiledCondition(condition) {
   if (typeof condition !== 'string') return null;
-  if ((condition.includes('${{') || condition.includes('}}')) &&
-      (!condition.startsWith('${{') || !condition.endsWith('}}'))) {
+  // Folded YAML scalars can add a final newline outside expression delimiters.
+  const trimmed = condition.trim();
+  if ((trimmed.includes('${{') || trimmed.includes('}}')) &&
+      (!trimmed.startsWith('${{') || !trimmed.endsWith('}}'))) {
     return null;
   }
-  const normalized = condition.trim().replace(/\s+/g, ' ');
+  const normalized = trimmed.replace(/\s+/g, ' ');
   if (normalized.includes('${{') || normalized.includes('}}')) {
     if (!normalized.startsWith('${{') || !normalized.endsWith('}}') ||
         parseIfExpression(normalized) === null) {

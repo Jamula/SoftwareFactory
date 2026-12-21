@@ -272,6 +272,100 @@ test('verifies tracked factory-orchestrator pair and exact github/gh-aw v1.4.8 c
   );
 });
 
+test('accepts compiler condition chomping without allowing text outside expression markers', () => {
+  const markdownSource = readFileSync(
+    resolve(repoRoot, '.github/workflows/factory-orchestrator.md'), 'utf8');
+  const lockYamlSource = readFileSync(
+    resolve(repoRoot, '.github/workflows/factory-orchestrator.lock.yml'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const assertVerdicts = (source, expected) => {
+    assert.equal(verifyGhAwWorkflowLock({markdownSource, lockYamlSource: source}).reason,
+      expected === 'valid' ? 'GHAW_LOCK_VERIFIED' : expected);
+    assert.equal(verifyEventTriggerMatrix(source).reason,
+      expected === 'valid' ? 'EVENT_TRIGGER_MATRIX_VERIFIED' : expected);
+  };
+  for (const job of ['evaluate', 'safe-outputs-persist-journal']) {
+    const jobHeader = new RegExp(`(\\n  ${job}:\\n[\\s\\S]*?\\n    if: )>(?=\\n)`);
+    const conditionPattern = new RegExp(`\\n  ${job}:\\n[\\s\\S]*?\\n    if: >\\n      ([^\\n]+)`);
+    const condition = lockYamlSource.match(conditionPattern)[1];
+    for (const style of ['>', '>-', '|', '|-']) {
+      const styled = lockYamlSource.replace(jobHeader, `$1${style}`);
+      if (style !== '>') assert.notEqual(styled, lockYamlSource, `${job} ${style} changes the source`);
+      assertVerdicts(styled, 'valid');
+    }
+    for (const replacement of [
+      `leading ${condition}`,
+      `${condition} trailing`,
+      condition.replace('${{', '${ {'),
+      condition.replace('}}', '} }'),
+      '${{ vars.FACTORY_GHAW_ENABLED + }}',
+      '${{ vars.FACTORY_GHAW_ENABLED }} ${{ true }}'
+    ]) {
+      const invalid = lockYamlSource.replace(condition, replacement);
+      assert.notEqual(invalid, lockYamlSource, `${job} ${replacement}`);
+      assertVerdicts(invalid, 'FACTORY_RUNTIME_ISOLATION_INVALID');
+    }
+  }
+});
+
+test('rejects malformed strict YAML structures and preserves literal-left guard comparisons', () => {
+  const fixture = buildFixture();
+  const verdict = lockYamlSource => verifyGhAwWorkflowLock({
+    markdownSource: fixture.markdownSource,
+    lockYamlSource
+  });
+  const base = fixture.lockYamlSource;
+  for (const [from, to] of [
+    ['name: Synthetic orchestrator', '"bad\\xkey": invalid'],
+    ['name: Synthetic orchestrator', "'bad'key': invalid"],
+    ['name: Synthetic orchestrator', 'name: Synthetic orchestrator '],
+    ['name: Synthetic orchestrator', 'name: Synthetic orchestrator\n---'],
+    ['      - name: Dry-run output\n        run: echo "noop"',
+      '      - name: Dry-run output\n        run: echo "noop"\n      -'],
+    ['      - name: Dry-run output\n        run: echo "noop"',
+      '      - name: Dry-run output\n        run: echo "noop"\n      - nested:\n        nested: duplicate'],
+    ['        run: |', '        run: |3'],
+    ['        run: |', '        run: |0'],
+    ['      - name: Dry-run output\n        run: echo "noop"',
+      '      - name: Dry-run output\n        run: echo "noop"\n      - key: [broken'],
+    ['      - name: Dry-run output\n        run: echo "noop"',
+      '      - name: Dry-run output\n        run: echo "noop"\n      - key: "unterminated'],
+    ['      - name: Dry-run output\n        run: echo "noop"',
+      '      - name: Dry-run output\n        run: echo "noop"\n      - nested:\n          inner: value\n       bad_indent: true']
+  ]) {
+    const invalid = base.replace(from, to);
+    assert.notEqual(invalid, base);
+    assert.equal(verdict(invalid).reason, 'INVALID_LOCK_YAML', to);
+    assert.equal(verifyEventTriggerMatrix(invalid).reason, 'INVALID_LOCK_YAML', to);
+  }
+
+  for (const [from, to] of [
+    ['        run: |', '        run: |2'],
+    ['        run: |', '        run: |-2'],
+    ['      - name: Dry-run output\n        run: echo "noop"',
+      '      - name: Dry-run output\n        run: echo "noop"\n      - nested:\n      - name: More']
+  ]) {
+    const valid = base.replace(from, to);
+    assert.notEqual(valid, base);
+    assert.equal(verdict(valid).valid, true, `${to}: ${verdict(valid).reason}`);
+  }
+
+  const reverse = buildFixture({
+    frontmatterIf: "\"'true' == vars.FACTORY_GHAW_ENABLED && !endsWith(github.actor, '[bot]')\"",
+    evaluateIf: "${{ 'true' == vars.FACTORY_GHAW_ENABLED && !endsWith(github.actor, '[bot]') }}"
+  });
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource: reverse.markdownSource,
+    lockYamlSource: reverse.lockYamlSource
+  }).valid, true);
+
+  const badTrigger = base.replace('  workflow_dispatch:', '  workflow_dispatch:\n    unexpected: true');
+  assert.equal(verdict(badTrigger).reason, 'INVALID_EVENT_TRIGGER_CONFIG');
+  assert.equal(verifyEventTriggerMatrix(badTrigger, {
+    requireRecoverySchedule: false, allowPartialTriggers: true
+  }).reason, 'INVALID_EVENT_TRIGGER_CONFIG');
+});
+
 test('normalizes CRLF frontmatter to identical SHA-256 and rejects malformed frontmatter', () => {
   const lf = '---\nname: "demo"\nlist: [a, \'it\'\'s\', 42, true, false]\nempty_arr: []\nempty_obj: {}\n---\n# Title\n';
   const crlf = lf.replace(/\n/g, '\r\n');

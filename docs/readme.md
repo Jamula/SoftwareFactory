@@ -11,6 +11,8 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | [Roadmap v2](roadmap.md) | Owners / contributors | `M01` foundations (`10/10` issues closed; live exit still `0/3` recorded cycles), `M02` `.NET 11` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
 | [Engineering standards](engineering-standards.md) | All contributors / operators | Mandatory `98%/95%` coverage, exact-head independent review, Squash Merge Queue gates, velocity SLOs, and Chronicle retrospective rules |
 | [Delivery lifecycle](delivery-lifecycle.md) | Maintainers | End-to-end event-to-acceptance state machine from `gh-aw` ingress to verified `main` |
+| [Copilot delivery protocol](copilot-delivery-instructions.md) | All repositories / owners | Portable issue-to-acceptance instructions for safe follow-through, blockers, and evidence |
+| [60-day Copilot session retrospective](copilot-session-learnings.md) | Owners / maintainers | Scope, recurring PR/issue closure gaps, evidence, and cross-repository sharing guidance |
 | [Policy guide](policy.md) | Security reviewers | Closed v1 policy schema, caller-supplied vs. verified provenance, and fail-closed decision rules |
 | [Threat model](threat-model.md) | Security reviewers | Trust boundaries, privilege separation, and negative-path security invariants |
 | [Operations](operations.md) | Operators | Unified CLI diagnostics, kill switches, anti-rogue circuit breakers, `$0` billing hard-stops, and rollback |
