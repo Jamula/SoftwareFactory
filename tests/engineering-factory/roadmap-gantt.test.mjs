@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateRenderedSvg } from '../../scripts/render-doc-diagrams.mjs';
 import { renderRoadmapGantt } from '../../scripts/render-roadmap-gantt.mjs';
 import { collectRoadmapGantt } from '../../scripts/refresh-roadmap-gantt.mjs';
@@ -206,6 +206,158 @@ const issue = (number, state, milestone) => ({
 });
 const collect = (read) => collectRoadmapGantt('2026-12-21', read);
 
+function refreshCli(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'softwarefactory-roadmap-refresh-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'docs', 'images'), { recursive: true });
+  const snapshot = join(cwd, 'docs', 'roadmap-gantt.json');
+  const svg = join(cwd, 'docs', 'images', 'roadmap-gantt.svg');
+  const stub = join(cwd, 'offline-gh.mjs');
+  const input = join(cwd, 'gh-pages.json');
+  const responses = {
+    milestones: page('milestones', [{ number: 2, state: 'OPEN' }]),
+    issues: page('issues', [issue(1, 'OPEN', 2), issue(3, 'CLOSED', null), issue(9, 'OPEN', null)])
+  };
+  writeFileSync(stub, `
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { resolve } from 'node:path';
+    const config = JSON.parse(fs.readFileSync(process.env.ROADMAP_TEST_INPUT, 'utf8'));
+    const RealDate = Date;
+    globalThis.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : ['2030-01-02T00:00:00Z'])); }
+    };
+    childProcess.execFileSync = (command, args) => {
+      assert.equal(command, 'gh');
+      assert.deepEqual(args.slice(0, 5), ['api', '--hostname', 'github.com', 'graphql', '-f']);
+      const connection = args[5].includes('milestones(first:') ? 'milestones' : 'issues';
+      if (config.fail === connection) throw new Error('offline API failure');
+      return JSON.stringify(config.responses[connection]);
+    };
+    if (config.noWrite) {
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (path, ...args) => {
+        assert.ok(!['docs/roadmap-gantt.json', 'docs/images/roadmap-gantt.svg']
+          .some((artifact) => resolve(artifact) === resolve(path)), 'unexpected artifact write');
+        return write(path, ...args);
+      };
+    }
+    syncBuiltinESMExports();
+  `);
+  const cli = fileURLToPath(new URL('../../scripts/refresh-roadmap-gantt.mjs', import.meta.url));
+  const run = (args = [], options = {}) => {
+    writeFileSync(input, JSON.stringify({ responses, ...options }));
+    return spawnSync(process.execPath, ['--import', pathToFileURL(stub).href, cli, ...args], {
+      cwd, encoding: 'utf8', env: { ...process.env, ROADMAP_TEST_INPUT: input }
+    });
+  };
+  const artifacts = () => [snapshot, svg].map((path) => existsSync(path) ? readFileSync(path) : null);
+  const seed = (asOf = '2000-01-01') => {
+    const data = collectRoadmapGantt(asOf, (connection) => responses[connection]);
+    writeFileSync(snapshot, `${JSON.stringify(data, null, 2)}\n`);
+    writeFileSync(svg, renderRoadmapGantt(data));
+    return data;
+  };
+  return { snapshot, svg, responses, run, artifacts, seed };
+}
+
+test('refresh CLI generates paired metadata artifacts and preserves an unchanged date', (t) => {
+  const cli = refreshCli(t);
+  const generated = cli.run();
+  assert.equal(generated.status, 0, generated.stderr);
+  const snapshot = JSON.parse(readFileSync(cli.snapshot, 'utf8'));
+  assert.equal(snapshot.asOf, '2030-01-02');
+  assert.deepEqual(snapshot.issues, [
+    { number: 1, state: 'open', milestoneNumber: 2 },
+    { number: 3, state: 'closed', milestoneNumber: null },
+    { number: 9, state: 'open', milestoneNumber: null }
+  ]);
+  assert.equal(readFileSync(cli.svg, 'utf8'), renderRoadmapGantt(snapshot));
+  assert.equal(validateRenderedSvg(readFileSync(cli.svg, 'utf8'), 'roadmap-gantt').valid, true);
+
+  cli.seed();
+  const historical = cli.artifacts();
+  const unchanged = cli.run();
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.deepEqual(cli.artifacts(), historical);
+  const current = cli.run(['--check'], { noWrite: true });
+  assert.equal(current.status, 0, current.stderr);
+  assert.deepEqual(cli.artifacts(), historical);
+
+  cli.responses.issues = page('issues', [issue(1, 'CLOSED', 2)]);
+  const changed = cli.run();
+  assert.equal(changed.status, 0, changed.stderr);
+  const refreshed = JSON.parse(readFileSync(cli.snapshot, 'utf8'));
+  assert.equal(refreshed.asOf, '2030-01-02');
+  assert.deepEqual(refreshed.issues, [{ number: 1, state: 'closed', milestoneNumber: 2 }]);
+  assert.equal(readFileSync(cli.svg, 'utf8'), renderRoadmapGantt(refreshed));
+});
+
+test('refresh CLI detects missing and stale artifacts without writing either artifact', (t) => {
+  const cli = refreshCli(t);
+  const cases = [
+    ['missing snapshot', () => rmSync(cli.snapshot), /ROADMAP_GANTT_MISSING_SNAPSHOT/],
+    ['missing SVG', () => rmSync(cli.svg), /ROADMAP_GANTT_STALE/],
+    ['stale SVG', () => writeFileSync(cli.svg, 'stale SVG\n'), /ROADMAP_GANTT_STALE/],
+    ['stale inventory', () => {
+      const snapshot = JSON.parse(readFileSync(cli.snapshot, 'utf8'));
+      snapshot.issues[0].state = 'closed';
+      writeFileSync(cli.snapshot, `${JSON.stringify(snapshot, null, 2)}\n`);
+      writeFileSync(cli.svg, renderRoadmapGantt(snapshot));
+    }, /ROADMAP_GANTT_STALE/]
+  ];
+  for (const [name, change, reason] of cases) {
+    cli.seed();
+    change();
+    const before = cli.artifacts();
+    const result = cli.run(['--check'], { noWrite: true });
+    assert.equal(result.status, 1, `${name}: ${result.stderr}`);
+    assert.match(result.stderr, reason, name);
+    assert.deepEqual(cli.artifacts(), before, name);
+  }
+});
+
+test('refresh CLI fails closed on failed collection without creating or changing either artifact', (t) => {
+  const cli = refreshCli(t);
+  for (const args of [[], ['--check']]) {
+    for (const connection of ['milestones', 'issues']) {
+      cli.seed();
+      const before = cli.artifacts();
+      const result = cli.run(args, { fail: connection, noWrite: true });
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, new RegExp(`ROADMAP_GANTT_INVENTORY: ${connection} API request failed`));
+      assert.deepEqual(cli.artifacts(), before);
+    }
+  }
+  rmSync(cli.snapshot);
+  rmSync(cli.svg);
+  const missing = cli.run([], { fail: 'issues', noWrite: true });
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(missing.stderr, /ROADMAP_GANTT_INVENTORY: issues API request failed/);
+  assert.deepEqual(cli.artifacts(), [null, null]);
+});
+
+test('refresh CLI rejects invalid arguments and malformed snapshots without writing either artifact', (t) => {
+  const cli = refreshCli(t);
+  cli.seed();
+  const before = cli.artifacts();
+  const invalid = cli.run(['--unknown'], { noWrite: true });
+  assert.equal(invalid.status, 1, invalid.stderr);
+  assert.match(invalid.stderr, /Usage: node scripts\/refresh-roadmap-gantt.mjs \[--check\]/);
+  assert.deepEqual(cli.artifacts(), before);
+
+  writeFileSync(cli.snapshot, '{invalid');
+  const malformed = cli.artifacts();
+  for (const args of [[], ['--check']]) {
+    const result = cli.run(args, { noWrite: true });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /JSON/);
+    assert.deepEqual(cli.artifacts(), malformed);
+  }
+});
+
 test('refresh enumerates both paginated inventories and reflects open, close, reopen and milestone changes', () => {
   const issues = [issue(10, 'OPEN', null), issue(8, 'CLOSED', 2), issue(4, 'OPEN', 11)];
   const milestones = [{ number: 11, state: 'OPEN' }, { number: 2, state: 'OPEN' }, { number: 14, state: 'CLOSED' }];
@@ -245,6 +397,11 @@ test('refresh rejects partial, inconsistent, cross-repository and unavailable Gi
   const milestones = page('milestones', [{ number: 2, state: 'OPEN' }]);
   const valid = page('issues', [issue(1, 'OPEN', 2)]);
   const run = (read) => collect((connection, cursor) => connection === 'milestones' ? milestones : read(cursor));
+  assert.throws(() => run(() => {
+    const malformed = structuredClone(valid);
+    delete malformed.data.repository.issues.nodes;
+    return malformed;
+  }), /malformed or changing pagination/);
   assert.throws(() => run(() => page('issues', [], 1)), /incomplete inventory/);
   assert.throws(() => run(() => page('issues', [issue(1, 'OPEN', 2), issue(1, 'OPEN', 2)])), /duplicate record/);
   assert.throws(() => run(() => page('issues', [issue(1, 'OPEN', 8)])), /missing milestone/);
