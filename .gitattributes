@@ -1,1 +1,2 @@
 .github/workflows/*.lock.yml linguist-generated=true
+/docs/evidence/m05-01-familyhub-shadow-readiness.json text eol=lf
