@@ -44,19 +44,121 @@ These diagrams describe planned capabilities and conditional dependencies, not v
 
 ## Active milestones
 
-**Current synchronization (`2026-12-16`, `main` `15196c3a8f44df36cba9c297d2d1de848a831eb8`):** all `10 / 10` original M01 foundation issues (`#4`–`#10`, `#17`, `#105`, `#118`) are closed, including owner-closed `#10`. Issue closure is not M01 exit acceptance: the recorded [`m01-08-readiness-audit.json`](evidence/m01-08-readiness-audit.json) remains `accepted: false` / `m01ExitEvidenceReady: false` with `0 / 3` unattended cycles. The live repository ruleset currently requires `0` native approving reviews, `FACTORY_GHAW_ENABLED=true`, and `FACTORY_AUTOMODE_ENABLED=true`. The outer `gh-aw` implementation still exposes only guarded shadow/smoke/lock modes; the separate Automode apply job can optionally update a branch and enqueue an already eligible pull request. Variable state and queue actions do not establish live consumer autonomy, capacity, billing, or three accepted unattended cycles.
+**Review baseline (2026-12-21, `main` `cb5b9d17680b8cfe7b258e8a5f2de349c38d92f0`):** GitHub lists 56 issues (20 open, 36 closed), 12 milestones (5 open, 7 archived), and 267 PRs (260 merged, 5 closed without merge, 2 open). All 10 original M01 foundation issues are closed, but the [cycle manifest](evidence/m01-19-cycle-receipts.json) still has `accepted: false` and `0 / 3` non-synthetic accepted cycles. Merged PRs are activity, not the accepted-work count. Historical receipts are preserved as observations of their own revisions, not current gate attestation. See [current architecture and governance observations](architecture.md#workflows-and-effective-main-protection-boundary).
 
 | ID | Outcome | Entry | Exit | ETA/confidence |
 | --- | --- | --- | --- | --- |
 | M01 | Autonomous SoftwareFactory (`github/gh-aw` outer + Copilot Cloud Agent/Automations) | Historical foundations delivered; verify current owner authorization, exact-head gates, included capacity, and operator evidence for each candidate issue | All mandatory M01 capabilities evidenced (`gh-aw` staged outputs + SoftwareFactory Protocol v3 git-ref CAS, deterministic lane/TTL/merge-queue moat, `$0` AI Credit/overage hard-stops); three actual independently accepted unattended issues, including parallel candidates and review repair; zero routine human touches, duplicate dispatch, unauthorized writes, gate bypass and incremental spend. Prove GitHub-hosted restart/stop/recovery with laptop offline. Record actual worker capacity and shortfall against 10–12 goal. | TBD; low, `0 / 3` live unattended cycles recorded |
-| M02 | Fast SoftwareFactory (`.NET 11` + Microsoft Agent Framework `1.28.0+` GA inner + Cloud Agent/Automations) | Instrumented baseline #9 and accepted autonomous pilot #10 for real performance claims. Safe independent experiments may start earlier. | Matched comparable accepted outcomes show measurable improvement with no quality/cost regression; full required CI p50 <75 s from candidate event to last required automated check; PR creation-to-merge p50 <=10 min, merge-to-verified-main <=2 min objective; report p95, cohort, missing/censored evidence, and SLO misses. Target 2× then 5× accepted throughput; 10×–25× stretch, not claimed or mandatory for initial speed acceptance. Optional workstation (#66) and deferred multi-vendor connector (#136) work do not delay acceptance. | TBD; low until actual baseline |
-| M03 | Spellbook autonomous adoption | M01 accepted, onboarding contract #13, own readiness and separate authorization | Independently pinned, policy-conformant, bounded unattended issue (#11, P0 first external consumer pilot) through verified main under Spellbook's stronger app/platform gates, two-agent cap until verified scaling, independent rollback; stop/rollback, cost and independent acceptance proven, no production release. | TBD; low |
+| M02 | Fast SoftwareFactory (`.NET 11` + Microsoft Agent Framework `1.28.0+` GA inner + Cloud Agent/Automations) | Instrumented baseline #9 and consolidated M01 acceptance #261 for real performance claims. Safe independent experiments may start earlier. | Matched comparable accepted outcomes show measurable improvement with no quality/cost regression; full required CI p50 <75 s from candidate event to last required automated check; PR creation-to-merge p50 <=10 min, merge-to-verified-main <=2 min objective; report p95, cohort, missing/censored evidence, and SLO misses. Target 2× then 5× accepted throughput; 10×–25× stretch, not claimed or mandatory for initial speed acceptance. Optional workstation (#66) and deferred multi-vendor connector (#136) work do not delay acceptance. | TBD; low until actual baseline |
+| M03 | Spellbook autonomous adoption | Consolidated M01 acceptance; shared contract #13; #193 and #230 evidence; local readiness and separate authorization | Independently pinned, policy-conformant, bounded unattended issue (#11, first external consumer pilot) through verified main under Spellbook's stronger app/platform gates, two-agent cap until verified scaling, independent rollback; stop/rollback, cost and independent acceptance proven, no production release. | TBD; low |
 | M04 | FamilyTree autonomous adoption | M01 and first Spellbook pilot (#11) accepted, onboarding contract #13, own readiness and separate authorization | Same bounded unattended proof (#36) through verified main under FamilyTree's >=95%/90% or stronger local gates; stop/rollback, cost and independent acceptance proven, no private genealogy data or production deployment. | TBD; low |
-| M05 | FamilyHub autonomous adoption | M01 and first Spellbook pilot (#11) accepted, onboarding contract #13, authoritative repo, verified migration/freeze status and separate authorization | Same bounded unattended proof under FamilyHub's formal approval, strict up-to-date and production isolation requirements; stop/rollback demonstrated, no production deployment. | TBD; low |
+| M05 | FamilyHub autonomous adoption | M01, Spellbook (#11) and FamilyTree (#36) accepted; onboarding contract #13, authoritative repo, local readiness, explicit migration-freeze lift and separate authorization | Same bounded unattended proof under FamilyHub's formal approval, strict up-to-date and production isolation requirements; stop/rollback demonstrated, no production deployment. | TBD; low |
 
-M02 is not a prerequisite for consumer activation: M03 follows M01, and M04/M05 may proceed independently after M03 subject to each consumer's own authorization/readiness. Consumer preparation can overlap M01. No freeze is lifted by this plan.
+M02 is not a prerequisite for consumer activation. Offline preparation may overlap M01; acceptance is ordered M01 → M03/Spellbook → M04/FamilyTree → M05/FamilyHub. Each consumer still needs its own readiness and authorization. No freeze is lifted by this plan.
 
-## M01 — autonomous SoftwareFactory (P0)
+## Remaining work and approval order
+
+**Owner-approved planning baseline (2026-12-21).** This review approved the
+architecture, loop designs, acceptance cases and independent post-M01 Travel
+track. GitHub remains the authoritative backlog. Before coding, confirm the
+specific lane's scope and cases, then recheck current main, dependencies,
+ownership and open PRs. Planning approval is not approval to configure
+providers, dispatch, merge or activate anything.
+
+### Finish the next outcome before opening more work
+
+The next measurable outcome is [#214](https://github.com/Jamula/SoftwareFactory/issues/214):
+two independently attested GitHub-hosted runs, the second reconstructing the
+first's protected persisted handoff and demonstrating stop/restart without
+duplicate ownership. The verifier has already landed ([#320](https://github.com/Jamula/SoftwareFactory/pull/320));
+the missing work is proof on the supported host, not another validator.
+Until the approved writer, durable ref and included-only capacity can be
+verified, record the exact blocker and keep #214 open. Obtain the
+[#279](https://github.com/Jamula/SoftwareFactory/issues/279) billing and identity
+evidence in parallel without starting providers or adding another runtime.
+
+Once #214/#279 clear, use #295 to select the exact three real candidates.
+The first successful issue is **one of those three**, not a separate pilot
+or a reason to close M01. Keep optional implementation lanes out of this
+critical path. Open a PR only when it closes a named requirement or removes a
+specific blocker to the next accepted outcome; link partials without closing
+their issue. In status updates, report the received evidence or exact blocker
+first, not commits, PRs or tests as completed work.
+
+### Finish the five operating loops
+
+The [loop contracts](delivery-lifecycle.md#five-operating-loop-contracts) give each loop an independent success criterion and a verified handoff. The evidence, not the fact that a preceding job exited green, advances work.
+
+| Loop | How to finish it |
+| --- | --- |
+| Intake | Reconcile [#322](https://github.com/Jamula/SoftwareFactory/pull/322) in its existing lane; verify readiness against #227 and #295. Replay trusted events and interrupted inventory reads; measure decision latency, duplicate decisions and false admissions. Start in shadow. |
+| Code and test | Prove hosted recovery and capacity through #214/#279; then run the separately authorized #295/#259 sequence. Verify independent final-head review, coverage, merge, healthy main and stop/restart. |
+| Release and deploy | Agree repo-owned artifact, environment approval, verification and rollback criteria first. Rehearse select, verify, promote/deny and rollback against synthetic artifacts and a non-live target. Plan any real environment proof only after its owner approves it; keep production separate and out of M01 and the bounded consumer pilots. This loop is a design/acceptance gap, not an already authorized implementation issue. |
+| Monitor and evaluate | Verify trusted post-merge and release observations independently. Use #203 for KPI/SLO display, #211 for drift and #315 for comparable outcomes. Demonstrate missing/late/failing signal behavior and repo-local recovery observation before proposing any wider telemetry scope. |
+| Learn and reflect | Reuse #137 and #205 evidence contracts to prove a reviewable improvement or rollback proposal from comparable outcomes; verify revocation, redaction and no write-back. Route a proposal through intake, not directly into execution. |
+
+After review, use an existing matching GitHub issue for each implementation or
+proof lane; obtain owner agreement on new tracking only for gaps with no
+existing owner. Independent preparation can overlap. Shared control-plane
+files and protected changes still have one owner and a separate review.
+
+### M01 — prove unattended delivery on SoftwareFactory
+
+Follow the [live M01 milestone](https://github.com/Jamula/SoftwareFactory/milestone/2) and the [cohort receipt contract](evidence/unattended-cycle-receipt.md). They place hosted recovery and capacity before cohort admission, even though older prose in #261 described #214 as non-blocking. Treat the stricter order as blocking until the owner reconciles the tracker; do not make #205/#211 or the wider M02 product surface a prerequisite for the narrow hosted proof.
+
+| Order | Issue | Remaining work and required exit evidence |
+| --- | --- | --- |
+| M01.28 | [#214](https://github.com/Jamula/SoftwareFactory/issues/214) | The validators and staging path exist. Prove a protected non-force CAS handoff, reconstruction across two fresh GitHub-hosted runs, and stop/restart without duplicate ownership. Independently attest the runs and reconcile historical review evidence without rewriting it. Requires an approved writer, retention and included capacity for the proof; do not extend the local shadow store. |
+| M01.29 | [#279](https://github.com/Jamula/SoftwareFactory/issues/279) | Billing/installation owner supplies independently verifiable, sanitized evidence: repository 1471342715, exact least-privilege identity, sufficient non-estimated included capacity, and `$0` enforceable overage stops for every applicable GitHub meter. The issue's newer triage separates optional Cloudflare/OCI/Azure work; none can substitute for GitHub cohort evidence. |
+| M01.30 | [#295](https://github.com/Jamula/SoftwareFactory/issues/295) | Read-only preflight: verify current `main`, #204 gate, complete PR/claim and queue metadata, budget/stop evidence, exactly three real eligible issues and disjoint lanes. Name concurrent lanes and the review-repair/restart evidence plan. Fewer than three eligible candidates means stay blocked; do not create placeholders, claim issues or dispatch. |
+| M01.31 | [#259](https://github.com/Jamula/SoftwareFactory/issues/259) | After accepted prerequisites and separate cohort `go`, GitHub-hosted Copilot delivers those same three issues. Require overlap of disjoint lanes, review repair with exact-new-head review, and witnessed stop/restart or halt. Each receipt binds claim/run, final head, checks/coverage, review, queue and verified `main`; counts for routine interventions, duplicates, unauthorized writes, bypass and incremental billed spend are zero. |
+| M01.32 | [#261](https://github.com/Jamula/SoftwareFactory/issues/261) | Tracking only: reconcile #195/#305/#204 and the open child evidence, verify the consolidated gate with three accepted receipts, and record `accepted: true` only then. No duplicate implementation or closing PR for a partial receipt. |
+
+#214 design and #279 read-only evidence preparation can overlap if their owners and paths are disjoint. The hosted proof itself still needs its own verified capacity and permission. Resolve the observed `review_on_push` setting difference and the Automode-enabled/blocked-cohort conflict with the owner before admitting a cohort. Do not treat the current work-queue 404 as writer readiness or historical #105 billing evidence as current cohort capacity. If evidence remains unavailable, retain `accepted: false`.
+
+### M02 — finish independent speed and operability lanes
+
+Use the [live M02 milestone](https://github.com/Jamula/SoftwareFactory/milestone/11). Accept interfaces and assign non-overlapping ownership before parallelizing; do not rebuild already shipped baseline features or put an optional runtime on the autonomy path.
+
+| Issue | Remaining work and sequencing |
+| --- | --- |
+| [#197](https://github.com/Jamula/SoftwareFactory/issues/197) | Verify the shipped stdio and loopback HTTP contract; explicitly defer remote MCP or separately approve hosting, identity, `$0` capacity and remote-client evidence. |
+| [#196](https://github.com/Jamula/SoftwareFactory/issues/196) | Reconcile current-main onboarding/KPI docs, field definitions, diagrams and walkthrough. Keep live consumer and matched cohort proof with #230/#11 and #315. Do not edit the intake PR's onboarding files concurrently. |
+| [#205](https://github.com/Jamula/SoftwareFactory/issues/205) | After #196, verify the existing offline consent/quarantine path; transport, retention and telemetry export require separate owner consent and supported hosting. |
+| [#203](https://github.com/Jamula/SoftwareFactory/issues/203) | Verify deployed KPI/SLO panels against exact-source receipts after #196 and where relevant #205. Show missing, unknown or censored evidence without turning it into success. |
+| [#211](https://github.com/Jamula/SoftwareFactory/issues/211) | Preserve the shipped offline forecast/immutable baseline contract; host persistence and verify drift against comparable accepted outcomes only with an approved durable writer and consent where applicable. |
+| [#202](https://github.com/Jamula/SoftwareFactory/issues/202) | Keep the read-only board assistant disabled until identity, provenance, CSP, backend, and `$0` boundaries are approved. Reuse #203/#205 evidence, not the board as a work queue. |
+| [#278](https://github.com/Jamula/SoftwareFactory/issues/278) | Verify the default-off local/Codespaces/OCI contract after shared interfaces are stable; separately authorize any hosted activation. No fallback for the M01 cohort. |
+| [#280](https://github.com/Jamula/SoftwareFactory/issues/280) | Verify the default-off Cloudflare sandbox isolation and rollback; separately authorize any real provider call. No paid fallback or substitution for GitHub capacity. |
+| [#315](https://github.com/Jamula/SoftwareFactory/issues/315) | After M01 and accepted M02 dependencies or explicit deferrals, publish exact-source before/after evidence for at least five comparable accepted outcomes per cohort with no quality, recovery or cost regression. Historical PR timings and synthetic waves are diagnostics, not acceptance. |
+
+### Consumers and Travel onboarding
+
+Follow [M03](https://github.com/Jamula/SoftwareFactory/milestone/12), [M04](https://github.com/Jamula/SoftwareFactory/milestone/13), and [M05](https://github.com/Jamula/SoftwareFactory/milestone/14). Finish #193 portable-package pin/rollback and governance evidence, then #230 independently authorized hosted Stage 0/1 proof. After M01 and those prerequisites, verify `STAGE_2_AUTONOMOUS_ACCEPTED` on #11, then #36, then #12, each on its own repository and authorization. Spellbook and FamilyTree shadow-preparation PRs have merged; that does not count as Stage 2.
+
+[Travel #316](https://github.com/Jamula/SoftwareFactory/issues/316) is in scope as a fourth onboarding track. It has no assigned GitHub milestone yet; retain the existing issue and Travel's own product backlog, rather than duplicate either. The owner approved independent sequencing: read-only preparation can overlap M01, and Travel Stage 2 need not wait for FamilyHub. It still waits for consolidated M01, the shared onboarding contracts, Travel's own accepted Stage 0/1 and authorization, and non-conflicting included capacity. This does not reorder the M03–M05 chain.
+
+| Stage | Travel deliverable and exit evidence |
+| --- | --- |
+| Read-only discovery | Bind `Jamula/Travel` to numeric repository ID `1503684866` and its protected default-branch evidence. Review its native milestones/issues, rulesets, check producers, scope, coverage, capacity, privacy and possible caller-path conflicts. The 2026-12-21 metadata read found public `main`, zero open issues/milestones/PRs, no tracked `.csproj` or workflow paths, and no work-queue ref. It found an effective GitHub coverage rule of `98`, but no native Merge Queue rule in the read. This inventory is not an accepted Stage 0 or proof of effective CI or quota. |
+| Disabled Stage 1 | Agree a real bounded Travel backlog, .NET build/check ownership, enforce `>=95%` line and `>=95%` branch coverage of applicable production code and retain the stronger effective GitHub rule and any local gates. Require exact-head independent formal review and native Squash Merge Queue before live delivery; no weaker replacement. Propose only immutable pinned callers and Travel-owned disabled policy with one-commit rollback after #193/#230 contracts and a successful Travel Stage 0. No copied core, private trips/bookings, airline reservation or seat actions, production calls, or paid fallback. |
+| Stage 2 acceptance | After M01 and owner-approved sequencing, repeat Travel's own authority, capacity, stop, claims, checks and review verification. First prove a synthetic issue can reach a reviewable PR under Travel's policy; this is not Stage 2. Require one separately authorized non-synthetic bounded code-only issue through healthy Travel `main`, `STAGE_2_AUTONOMOUS_ACCEPTED`, observable local/sanitized telemetry, `$0` attributable incremental spend and isolated rollback. Release/deploy remains not applicable to this pilot. |
+
+Unknowns before Travel implementation: exact milestone placement, bounded
+product work to seed its backlog, approved CI/reporting design, independent
+review and queue policy, and target-scoped billing/identity evidence. Resolve
+these with Travel's owner; don't infer them from public repository access.
+
+### Decisions and conflicts before coding
+
+- **First scope:** #214 remains a hard cohort blocker as the live milestone and harness specify. The owner still needs to verify and separately approve the narrow hosted proof's identity, durable writer/ref and included capacity; #279 separately owns capacity evidence for the three real cycles.
+- **Travel sequencing:** Independent post-M01 planning is approved; no new milestone, target changes, billing evidence or live activation has been approved by that decision.
+- **Release proof:** The synthetic release/rollback rehearsal is the design target. Any real environment, rollout, rollback authority or production access requires its own scope and approval.
+- **Optional scope:** Recommend deferring remote MCP, new telemetry/assistant backends, and optional runtime activation unless explicitly approved; the owner must record exclusions before using them to satisfy #315 prerequisites.
+- **Active work:** [#322](https://github.com/Jamula/SoftwareFactory/pull/322) owns intake, caller/workflow and onboarding-doc changes; [#323](https://github.com/Jamula/SoftwareFactory/pull/323) owns contributor guidance and the docs index. Both had failing `build-test` and `test-coverage` checks at review time. Follow up in those existing PRs rather than taking their paths or counting either as a cycle. Neither PR has a native closing issue reference.
+- **Readiness:** The 19 milestone-assigned open issues carry `needs-clarity`; #316 is in plan scope but still untriaged in GitHub. Same-repository work-queue lookups for SoftwareFactory and Travel were absent, but no execution lane is cleared by this document. Re-read all queue and PR evidence at the point of admission. GitHub issue/milestone states, settings and receipts were not changed during this review.
+
+## M01 foundation — historical delivery sequence
 
 | Step | Tracking | Entry → exit |
 | --- | --- | --- |
@@ -72,7 +174,7 @@ M02 is not a prerequisite for consumer activation: M03 follows M01, and M04/M05 
 
 A bounded M01 pilot is allowed only after verified minimum readiness and separate repository-scoped live authorization; its three actual accepted cycles are M01 exit evidence, not an entry gate. No general activation follows from pilot authorization. Minimum safe bounded failure diagnosis is part of M01. M02 performance targets, `.NET 11` Microsoft Agent Framework inner-workflow migration, deferred `M02.06` multi-vendor connectors and historical dashboard polish are not M01 entry gates. Missing provider entitlement, missing or estimated AI credit accounting, or an unverified `$0` paid-usage hard stop prevents live dispatch; zero personal PATs are stored in Actions secrets, and any owner-managed settings must be configured directly in GitHub, never in chat/source/logs.
 
-## M02 — fast SoftwareFactory
+## M02 — historical speed foundation
 
 | Step | Tracking | Entry → exit |
 | --- | --- | --- |
@@ -86,29 +188,29 @@ A bounded M01 pilot is allowed only after verified minimum readiness and separat
 
 No wholesale rewrite. Profile before migrating. `M02` supersedes the earlier optional Rust execution-engine experiment with **`.NET 11` + Microsoft Agent Framework (`Microsoft.Agents.AI` & `Microsoft.Agents.AI.Workflows` `1.28.0+` GA)**—replacing Semantic Kernel and archived AutoGen (note: GitHub Models retired July 2026)—using deterministic Pregel superstep `Workflows` (`Executor`, `AddEdge<T>`, `AddFanOutEdge`, `AddFanInBarrierEdge`), cross-process JSON `CheckpointManager` (`ICheckpointStore<JsonElement>`), `Microsoft.Agents.AI.GitHub.Copilot` (`1.28.0+` GA), and native Aspire 17 `ActivitySource` (`Microsoft.Agents.AI.Workflows`) OTel spans alongside Copilot Cloud Agent and Cloud Automations worker execution. Consolidate onto `.NET 11` only with material measured end-to-end improvement, `>=98%` line / `>=95%` branch coverage, independent review and rollback; keep the pure Node deterministic evaluator (`core.mjs`, `protected-squash.mjs`, `planner.mjs`) and existing contracts authoritative until justified.
 
-## M03–M05 — independent consumers
+## M03–M05 — independent consumer gates
 
 | Step | Tracking | Entry → exit |
 | --- | --- | --- |
-| M03.01 | [#13](https://github.com/Jamula/SoftwareFactory/issues/13) | #5–#8 contracts → immutable reviewed onboarding package, policy/schema/catalog, two synthetic profiles, independent rollback; shared by all consumers. |
-| M03.02 | [#11](https://github.com/Jamula/SoftwareFactory/issues/11) | P0 first external consumer pilot: #10/#13, Jamula/Spellbook#103, scoped authorization → one accepted unattended issue; synthetic shadow denial first, retain >=97/90 app coverage or stricter, WebKit/iOS and release checks, two-agent cap, no production release. |
-| M04.01 | [#36](https://github.com/Jamula/SoftwareFactory/issues/36) | P1 second external consumer pilot: #10/#13/#11, Jamula/FamilyTree#128 and Jamula/FamilyTree#120, separately authorized → one bounded unattended accepted issue under own stronger gates, synthetic shadow denial first, no private data/deploy. |
-| M05.01 | [#12](https://github.com/Jamula/SoftwareFactory/issues/12) | #10/#13/#11, authoritative FamilyHub repo, #81 readiness, owner freeze verification and scoped authorization → one accepted unattended issue; exact-head APPROVED, copilot-review/validate, strict base freshness, production isolation. |
+| M03.01 | [#13](https://github.com/Jamula/SoftwareFactory/issues/13) | Closed shared onboarding contract: immutable reviewed pins, local policy/schema, two synthetic profiles and independent rollback. |
+| M03.03–04 | [#193](https://github.com/Jamula/SoftwareFactory/issues/193), [#230](https://github.com/Jamula/SoftwareFactory/issues/230) | Portable pin/rollback and governance, then authorized hosted Stage 0/1 evidence; no Stage 2 activation. |
+| M03.05 | [#11](https://github.com/Jamula/SoftwareFactory/issues/11) | Accepted M01/#193/#230, [Jamula/Spellbook#103](https://github.com/Jamula/Spellbook/issues/103) and scoped authorization → one accepted unattended issue; shadow denial first, retain >=97/90 app coverage or stricter, WebKit/iOS/release checks, two-agent cap, no production release. |
+| M04.01 | [#36](https://github.com/Jamula/SoftwareFactory/issues/36) | Accepted M01 and #11, [Jamula/FamilyTree#128](https://github.com/Jamula/FamilyTree/issues/128) and [Jamula/FamilyTree#120](https://github.com/Jamula/FamilyTree/issues/120), separate authorization → one bounded accepted unattended issue under own stronger gates; shadow denial first, no private data or deployment. |
+| M05.01 | [#12](https://github.com/Jamula/SoftwareFactory/issues/12) | Accepted M01, #11 and #36, authoritative FamilyHub repo, local readiness, explicit freeze lift and scoped authorization → one accepted unattended issue; formal `APPROVED`, `copilot-review`/`validate`, strict base freshness and production isolation. |
 
 Each consumer independently pins an immutable reviewed revision, owns its policy, credentials, quotas and kill switch, proves shadow denials (stale/dismissed review, wrong repo, missing quota, stop), and can roll back without affecting others. No forced adoption, shared admin token, production release or automatic update.
 
 ## Historical mapping and GitHub tracking
 
-Logical v2 IDs in issue titles and this document are authoritative for new work. GitHub's native milestone numeric identifiers are stable and separate from logical labels. Existing buckets are retained until their native titles/descriptions can be renamed in authorized GitHub settings; do not create duplicates or relabel historical PRs.
+Use current logical v2 IDs from the active GitHub milestones. Native milestone numbers are separate identifiers; do not recreate or reuse archived buckets.
 
-| v1 milestone | v2 mapping | Existing native GitHub bucket |
+| Logical milestone | Active GitHub milestone | Archived related buckets |
 | --- | --- | --- |
-| M01 foundation | Historical foundation #1 (closed) | #1 |
-| M02 core; older M03–M05 consolidated core | M01 autonomy (except #15) | #2 |
-| M06 speed, old M02.09 #15, optional M10 #66 | M02 speed (including P1 M02.07 #137 and deferred P2 M02.06 #136) | #6 |
-| M07 onboarding (#13); M08 Spellbook (#11) | M03 Spellbook/onboarding | #7 |
-| M07 FamilyTree (#36) | M04 FamilyTree | #8 |
-| M09 FamilyHub | M05 | #9 |
+| M01 | [2](https://github.com/Jamula/SoftwareFactory/milestone/2) | 1, 3, 4, 5 |
+| M02 | [11](https://github.com/Jamula/SoftwareFactory/milestone/11) | 6, 10 |
+| M03 | [12](https://github.com/Jamula/SoftwareFactory/milestone/12) | 7 (former consolidated consumers) |
+| M04 | [13](https://github.com/Jamula/SoftwareFactory/milestone/13) | 7 (former consolidated consumers) |
+| M05 | [14](https://github.com/Jamula/SoftwareFactory/milestone/14) | 7 (former consolidated consumers) |
 
 Historical PR titles, issue text and receipts retain previous IDs. Issue IDs do not change. Current issue delivery contracts supersede obsolete dates, phase names and host assumptions; historical technical evidence and safety requirements are preserved. #76 is unrelated consumer product work. No partial PR closes a milestone or parent acceptance issue.
 

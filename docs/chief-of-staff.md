@@ -367,6 +367,21 @@ hosted persistence or complete `#214` end-to-end. Every runtime output lists
 
 ### Reproducible hosted-persistence proof
 
+**Proof boundary for #214.** The current goal is one narrowly scoped
+two-run proof, not a new persistent service or a delivery cohort. Prepare and
+review the evidence requirements offline first. A separate owner decision
+must identify the repository, exact ref and least-privilege writer, retention,
+supported GitHub-hosted entry point, rollback/stop procedure and verified
+included capacity for both runs. The proof must not dispatch a coding task,
+merge a PR, or enable remote telemetry, forecasting or cross-repository learning.
+
+The read-only 2026-12-21 ref lookup also returned HTTP 404. Treat it as absent
+for backlog occupancy, not as evidence of a usable store or writer. If the
+writer/ref boundary cannot be verified, keep #214 and cohort admission
+blocked. A write with an uncertain result requires authoritative readback,
+not replay of the write. A stopped or fenced worker remains unable to settle
+work after a fresh hosted run resumes it.
+
 A synthetic serialized handoff or a restart from a local SQLite database is not
 hosted-persistence evidence. A future owner-approved verification must prove two
 distinct fresh GitHub-hosted executions from verified trusted default-branch
