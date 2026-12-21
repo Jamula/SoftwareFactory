@@ -17,8 +17,7 @@
             261,
             279,
             295,
-            325,
-            326
+            325
           ]
         }
       ]
@@ -429,7 +428,7 @@
     },
     {
       "number": 326,
-      "state": "open",
+      "state": "closed",
       "milestoneNumber": 2
     },
     {
