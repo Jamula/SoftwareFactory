@@ -56,6 +56,14 @@ These diagrams describe planned capabilities and conditional dependencies, not v
 
 M02 is not a prerequisite for consumer activation. Offline preparation may overlap M01; acceptance is ordered M01 → M03/Spellbook → M04/FamilyTree → M05/FamilyHub. Each consumer still needs its own readiness and authorization. No freeze is lifted by this plan.
 
+### Refresh the README Gantt
+
+From the repository root with the pinned Node version and authenticated GitHub CLI, run `node scripts/refresh-roadmap-gantt.mjs`, then review the diff for `docs/roadmap-gantt.json` and `docs/images/roadmap-gantt.svg` together. The collector reads issue numbers, states and milestone assignments (not titles, bodies, or comments), and milestone numbers and states. It compares two complete paginated reads and rejects incomplete or changing inventory before writing. Run `node scripts/refresh-roadmap-gantt.mjs --check` to compare with live inventory without writing, or `node scripts/render-roadmap-gantt.mjs --check` to validate the SVG against the local snapshot offline.
+
+The lanes show open issues assigned to the five active roadmap milestones. Other open issues are listed as unscheduled; the snapshot retains all issue and milestone states. Relative-day bars are illustrative sequencing, not dates, duration commitments, or proof of acceptance.
+
+The read-only **Roadmap Gantt freshness** workflow checks issue and milestone changes when enabled. Enable `FACTORY_ROADMAP_GANTT_ENABLED=true` only after verifying included Actions capacity and the repository's `$0` hard stop; clear it or use the factory kill switch to stop runs. On a stale check, regenerate locally and submit the two files through normal review. The workflow never publishes changes, and a skipped workflow does not attest freshness.
+
 ## Remaining work and approval order
 
 **Owner-approved planning baseline (2026-12-21).** This review approved the

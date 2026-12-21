@@ -1,0 +1,38 @@
+name: Roadmap Gantt freshness
+
+on:
+  issues:
+    types: [opened, closed, reopened, edited, milestoned, demilestoned, deleted, transferred]
+  milestone:
+    types: [created, closed, opened, edited, deleted]
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: roadmap-gantt-freshness
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'Jamula/SoftwareFactory' &&
+      github.repository_id == '1471342715' &&
+      github.ref == 'refs/heads/main' &&
+      vars.FACTORY_ROADMAP_GANTT_ENABLED == 'true' &&
+      vars.FACTORY_KILL_SWITCH != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Check live inventory and rendered chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/refresh-roadmap-gantt.mjs --check

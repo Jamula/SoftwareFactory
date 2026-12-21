@@ -34,17 +34,31 @@ function requireInput(condition, reason) {
 }
 
 function validateSnapshot(snapshot) {
-  requireInput(isPlainDataRecord(snapshot, ['repository', 'repositoryId', 'asOf', 'lanes', 'issues']), 'snapshot fields');
+  const fields = ['repository', 'repositoryId', 'asOf', 'lanes', 'issues'];
+  const hasMilestones = isPlainDataRecord(snapshot, [...fields, 'milestones']);
+  requireInput(hasMilestones || isPlainDataRecord(snapshot, fields), 'snapshot fields');
   requireInput(snapshot.repository === SOFTWARE_FACTORY_REPOSITORY &&
     snapshot.repositoryId === SOFTWARE_FACTORY_REPOSITORY_ID, 'repository identity');
   requireInput(validDate(snapshot.asOf), 'snapshot date');
   requireInput(array(snapshot.lanes) && array(snapshot.issues), 'lanes and issues must be arrays');
 
   const states = new Map();
+  const milestones = new Set();
+  if (hasMilestones) {
+    requireInput(array(snapshot.milestones), 'milestones must be an array');
+    for (const milestone of snapshot.milestones) {
+      requireInput(isPlainDataRecord(milestone, ['number', 'state']) &&
+        positiveInteger(milestone.number) && ['open', 'closed'].includes(milestone.state) &&
+        !milestones.has(milestone.number), 'milestone metadata');
+      milestones.add(milestone.number);
+    }
+  }
   for (const issue of snapshot.issues) {
     requireInput(isPlainDataRecord(issue, ['number', 'state', 'milestoneNumber']) &&
       positiveInteger(issue.number) && (issue.state === 'open' || issue.state === 'closed') &&
       (issue.milestoneNumber === null || positiveInteger(issue.milestoneNumber)), 'issue metadata');
+    requireInput(!hasMilestones || issue.milestoneNumber === null || milestones.has(issue.milestoneNumber),
+      'issue references a missing milestone');
     requireInput(!states.has(issue.number), `duplicate issue #${issue.number}`);
     states.set(issue.number, issue.state);
   }

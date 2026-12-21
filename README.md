@@ -80,6 +80,10 @@ See [Engineering standards](docs/engineering-standards.md) and [KPI & telemetry 
 
 See [roadmap v2](docs/roadmap.md) for complete entry/exit gates and historical milestone mapping. `M02` speed work does not block `M01` autonomy or consumer pilots.
 
+![SoftwareFactory roadmap Gantt: dated issue counts, planned milestone lanes, and unscheduled open issues](docs/images/roadmap-gantt.svg)
+
+The chart is a dated snapshot, not acceptance evidence or a live view. See the [live GitHub backlog](https://github.com/Jamula/SoftwareFactory/issues), the [freshness workflow](https://github.com/Jamula/SoftwareFactory/actions/workflows/roadmap-gantt.yml), or the [refresh instructions](docs/roadmap.md#refresh-the-readme-gantt).
+
 ## Local validation
 
 Use the CI-pinned **Node.js `26.13.1`** and **`.NET SDK 11.0.101`** toolchains:
