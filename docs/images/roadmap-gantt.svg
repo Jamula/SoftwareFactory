@@ -1,220 +1,219 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="480" height="3366" viewBox="0 0 480 3366" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="3346" viewBox="0 0 480 3346" role="img" aria-labelledby="title desc">
 <title id="title">SoftwareFactory roadmap</title>
 <desc id="desc">Relative-day work schedule grouped by roadmap lane, with GitHub issue states and unscheduled open issues.</desc>
-<rect width="480" height="3366" rx="12" fill="#f4f7fa"/>
+<rect width="480" height="3346" rx="12" fill="#f4f7fa"/>
 <g font-family="Arial, sans-serif" fill="#183047">
 <text x="20" y="36" font-size="24" font-weight="700" text-anchor="start">SoftwareFactory roadmap</text>
-<text x="20" y="59" font-size="14" font-weight="400" text-anchor="start">Issue snapshot: 2026-12-21</text>
-<text x="20" y="79" font-size="14" font-weight="400" text-anchor="start">22 open | 36 closed</text>
-<text x="20" y="109" font-size="17" font-weight="700" text-anchor="start">Work status legend</text>
-<rect x="20" y="120" width="12" height="12" rx="3" fill="#b42318"/>
-<text x="38" y="131" font-size="14" font-weight="400" text-anchor="start">Blocked</text>
-<rect x="165" y="120" width="12" height="12" rx="3" fill="#175cd3"/>
-<text x="183" y="131" font-size="14" font-weight="400" text-anchor="start">Ready</text>
-<rect x="310" y="120" width="12" height="12" rx="3" fill="#a15c07"/>
-<text x="328" y="131" font-size="14" font-weight="400" text-anchor="start">In progress</text>
-<rect x="20" y="142" width="12" height="12" rx="3" fill="#087443"/>
-<text x="38" y="153" font-size="14" font-weight="400" text-anchor="start">Verified</text>
-<rect x="165" y="142" width="12" height="12" rx="3" fill="#475467"/>
-<text x="183" y="153" font-size="14" font-weight="400" text-anchor="start">Planned</text>
-<text x="20" y="176" font-size="14" font-weight="400" text-anchor="start">GitHub issue closure does not verify work.</text>
-<text x="20" y="207" font-size="16" font-weight="700" text-anchor="start">Relative days (planning estimates)</text>
-<text x="31.00" y="231" font-size="13" font-weight="400" text-anchor="start">1</text>
-<rect x="31.00" y="236" width="1" height="7" rx="3" fill="#475467"/>
-<text x="251.00" y="231" font-size="13" font-weight="400" text-anchor="middle">11</text>
-<rect x="251.00" y="236" width="1" height="7" rx="3" fill="#475467"/>
-<text x="449.00" y="231" font-size="13" font-weight="400" text-anchor="end">20</text>
-<rect x="449.00" y="236" width="1" height="7" rx="3" fill="#475467"/>
-<rect x="20" y="243" width="440" height="2" rx="3" fill="#475467"/>
-<rect x="12" y="251" width="456" height="54" rx="3" fill="#e1eaf7"/>
-<text x="20" y="270" font-size="17" font-weight="700" text-anchor="start">M01 | SoftwareFactory</text>
-<text x="20" y="292" font-size="17" font-weight="700" text-anchor="start">first</text>
-<text x="20" y="321" font-size="16" font-weight="700" text-anchor="start">Verify repaired main and</text>
-<text x="20" y="342" font-size="16" font-weight="700" text-anchor="start">outer workflow</text>
-<text x="20" y="363" font-size="14" font-weight="400" text-anchor="start">Day 1 | In progress</text>
-<rect x="20" y="373" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="373" width="22.00" height="8" rx="3" fill="#a15c07"/>
-<text x="20" y="395" font-size="14" font-weight="400" text-anchor="start">#325 (open)</text>
-<text x="20" y="417" font-size="16" font-weight="700" text-anchor="start">Independent security</text>
-<text x="20" y="438" font-size="16" font-weight="700" text-anchor="start">disposition</text>
-<text x="20" y="459" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Blocked</text>
-<rect x="20" y="469" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="469" width="66.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="491" font-size="14" font-weight="400" text-anchor="start">#326 (open)</text>
-<text x="20" y="513" font-size="16" font-weight="700" text-anchor="start">Verify included capacity</text>
-<text x="20" y="534" font-size="16" font-weight="700" text-anchor="start">and billing stops</text>
-<text x="20" y="555" font-size="14" font-weight="400" text-anchor="start">Days 1-2 | Blocked</text>
-<rect x="20" y="565" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="565" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="587" font-size="14" font-weight="400" text-anchor="start">#279 (open)</text>
-<text x="20" y="609" font-size="16" font-weight="700" text-anchor="start">Prove fresh two-run hosted</text>
-<text x="20" y="630" font-size="16" font-weight="700" text-anchor="start">recovery</text>
-<text x="20" y="651" font-size="14" font-weight="400" text-anchor="start">Days 4-5 | Blocked</text>
-<rect x="20" y="661" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="86.00" y="661" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="683" font-size="14" font-weight="400" text-anchor="start">#214 (open)</text>
-<text x="20" y="705" font-size="16" font-weight="700" text-anchor="start">Read-only preflight: three</text>
-<text x="20" y="726" font-size="16" font-weight="700" text-anchor="start">real issues</text>
-<text x="20" y="747" font-size="14" font-weight="400" text-anchor="start">Day 6 | Blocked</text>
-<rect x="20" y="757" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="130.00" y="757" width="22.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="779" font-size="14" font-weight="400" text-anchor="start">#295 (open)</text>
-<text x="20" y="801" font-size="16" font-weight="700" text-anchor="start">Separate owner GO for the</text>
-<text x="20" y="822" font-size="16" font-weight="700" text-anchor="start">named cohort</text>
-<text x="20" y="843" font-size="14" font-weight="400" text-anchor="start">Day 7 | Blocked</text>
-<rect x="20" y="853" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="152.00" y="853" width="22.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="875" font-size="14" font-weight="400" text-anchor="start">#259 (open)</text>
-<text x="20" y="897" font-size="16" font-weight="700" text-anchor="start">Cycle A: first verified</text>
-<text x="20" y="918" font-size="16" font-weight="700" text-anchor="start">main outcome</text>
-<text x="20" y="939" font-size="14" font-weight="400" text-anchor="start">Days 8-9 | Blocked</text>
-<rect x="20" y="949" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="174.00" y="949" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="971" font-size="14" font-weight="400" text-anchor="start">#259 (open)</text>
-<text x="20" y="993" font-size="16" font-weight="700" text-anchor="start">Cycle B: overlaps A and</text>
-<text x="20" y="1014" font-size="16" font-weight="700" text-anchor="start">proves review repair</text>
-<text x="20" y="1035" font-size="14" font-weight="400" text-anchor="start">Days 8-10 | Blocked</text>
-<rect x="20" y="1045" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="174.00" y="1045" width="66.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="1067" font-size="14" font-weight="400" text-anchor="start">#259 (open)</text>
-<text x="20" y="1089" font-size="16" font-weight="700" text-anchor="start">Cycle C: reuse A slot and</text>
-<text x="20" y="1110" font-size="16" font-weight="700" text-anchor="start">prove recovery</text>
-<text x="20" y="1131" font-size="14" font-weight="400" text-anchor="start">Days 10-11 | Blocked</text>
-<rect x="20" y="1141" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="218.00" y="1141" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="1163" font-size="14" font-weight="400" text-anchor="start">#259 (open)</text>
-<text x="20" y="1185" font-size="16" font-weight="700" text-anchor="start">Accept SoftwareFactory</text>
-<text x="20" y="1206" font-size="16" font-weight="700" text-anchor="start">onboarding</text>
-<text x="20" y="1227" font-size="14" font-weight="400" text-anchor="start">Day 12 | Blocked</text>
-<rect x="20" y="1237" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="262.00" y="1237" width="22.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="1259" font-size="14" font-weight="400" text-anchor="start">#261 (open)</text>
-<rect x="12" y="1269" width="456" height="54" rx="3" fill="#e1eaf7"/>
-<text x="20" y="1288" font-size="17" font-weight="700" text-anchor="start">Independent</text>
-<text x="20" y="1310" font-size="17" font-weight="700" text-anchor="start">operating-loop prep</text>
-<text x="20" y="1339" font-size="16" font-weight="700" text-anchor="start">Intake replay and</text>
-<text x="20" y="1360" font-size="16" font-weight="700" text-anchor="start">monitor-to-repair rehearsal</text>
-<text x="20" y="1381" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
-<rect x="20" y="1391" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="1391" width="66.00" height="8" rx="3" fill="#475467"/>
-<text x="20" y="1413" font-size="14" font-weight="400" text-anchor="start">#295 (open) #326 (open)</text>
-<text x="20" y="1435" font-size="16" font-weight="700" text-anchor="start">Synthetic promotion, health</text>
-<text x="20" y="1456" font-size="16" font-weight="700" text-anchor="start">and rollback</text>
-<text x="20" y="1477" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
-<rect x="20" y="1487" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="1487" width="66.00" height="8" rx="3" fill="#475467"/>
-<text x="20" y="1512" font-size="16" font-weight="700" text-anchor="start">Learning replay and cohort</text>
-<text x="20" y="1533" font-size="16" font-weight="700" text-anchor="start">design</text>
-<text x="20" y="1554" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
-<rect x="20" y="1564" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="1564" width="66.00" height="8" rx="3" fill="#475467"/>
-<text x="20" y="1586" font-size="14" font-weight="400" text-anchor="start">#315 (open)</text>
-<rect x="12" y="1596" width="456" height="54" rx="3" fill="#e1eaf7"/>
-<text x="20" y="1615" font-size="17" font-weight="700" text-anchor="start">M02 | Speed and</text>
-<text x="20" y="1637" font-size="17" font-weight="700" text-anchor="start">operability</text>
-<text x="20" y="1666" font-size="16" font-weight="700" text-anchor="start">Verify onboarding and KPI</text>
-<text x="20" y="1687" font-size="16" font-weight="700" text-anchor="start">contract</text>
-<text x="20" y="1708" font-size="14" font-weight="400" text-anchor="start">Days 1-2 | Planned</text>
-<rect x="20" y="1718" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="1718" width="44.00" height="8" rx="3" fill="#475467"/>
-<text x="20" y="1740" font-size="14" font-weight="400" text-anchor="start">#196 (open)</text>
-<text x="20" y="1762" font-size="16" font-weight="700" text-anchor="start">MCP evidence or explicit</text>
-<text x="20" y="1783" font-size="16" font-weight="700" text-anchor="start">remote deferral</text>
-<text x="20" y="1804" font-size="14" font-weight="400" text-anchor="start">Days 1-4 | Planned</text>
-<rect x="20" y="1814" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="1814" width="88.00" height="8" rx="3" fill="#475467"/>
-<text x="20" y="1836" font-size="14" font-weight="400" text-anchor="start">#197 (open)</text>
-<text x="20" y="1858" font-size="16" font-weight="700" text-anchor="start">Consent and learning</text>
-<text x="20" y="1879" font-size="16" font-weight="700" text-anchor="start">boundary</text>
-<text x="20" y="1900" font-size="14" font-weight="400" text-anchor="start">Days 3-5 | Blocked</text>
-<rect x="20" y="1910" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="64.00" y="1910" width="66.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="1932" font-size="14" font-weight="400" text-anchor="start">#205 (open)</text>
-<text x="20" y="1954" font-size="16" font-weight="700" text-anchor="start">Optional isolated runtimes</text>
-<text x="20" y="1975" font-size="16" font-weight="700" text-anchor="start">or deferral</text>
-<text x="20" y="1996" font-size="14" font-weight="400" text-anchor="start">Days 5-7 | Blocked</text>
-<rect x="20" y="2006" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="108.00" y="2006" width="66.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2028" font-size="14" font-weight="400" text-anchor="start">#278 (open) #280 (open)</text>
-<text x="20" y="2050" font-size="16" font-weight="700" text-anchor="start">Verify Live Board KPI</text>
-<text x="20" y="2071" font-size="16" font-weight="700" text-anchor="start">evidence</text>
-<text x="20" y="2092" font-size="14" font-weight="400" text-anchor="start">Days 6-7 | Blocked</text>
-<rect x="20" y="2102" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="130.00" y="2102" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2124" font-size="14" font-weight="400" text-anchor="start">#203 (open)</text>
-<text x="20" y="2146" font-size="16" font-weight="700" text-anchor="start">Verify forecasting and</text>
-<text x="20" y="2167" font-size="16" font-weight="700" text-anchor="start">drift evidence</text>
-<text x="20" y="2188" font-size="14" font-weight="400" text-anchor="start">Days 6-8 | Blocked</text>
-<rect x="20" y="2198" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="130.00" y="2198" width="66.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2220" font-size="14" font-weight="400" text-anchor="start">#211 (open)</text>
-<text x="20" y="2242" font-size="16" font-weight="700" text-anchor="start">Read-only assistant scope</text>
-<text x="20" y="2263" font-size="16" font-weight="700" text-anchor="start">or deferral</text>
-<text x="20" y="2284" font-size="14" font-weight="400" text-anchor="start">Days 8-9 | Blocked</text>
-<rect x="20" y="2294" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="174.00" y="2294" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2316" font-size="14" font-weight="400" text-anchor="start">#202 (open)</text>
-<text x="20" y="2338" font-size="16" font-weight="700" text-anchor="start">Publish matched accepted</text>
-<text x="20" y="2359" font-size="16" font-weight="700" text-anchor="start">outcomes</text>
-<text x="20" y="2380" font-size="14" font-weight="400" text-anchor="start">Days 13-19 | Blocked</text>
-<rect x="20" y="2390" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="284.00" y="2390" width="154.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2412" font-size="14" font-weight="400" text-anchor="start">#315 (open)</text>
-<rect x="12" y="2422" width="456" height="54" rx="3" fill="#e1eaf7"/>
-<text x="20" y="2441" font-size="17" font-weight="700" text-anchor="start">M03-M05 | Ordered</text>
-<text x="20" y="2463" font-size="17" font-weight="700" text-anchor="start">external consumers</text>
-<text x="20" y="2492" font-size="16" font-weight="700" text-anchor="start">Portable pins and rollback</text>
-<text x="20" y="2513" font-size="16" font-weight="700" text-anchor="start">prep</text>
-<text x="20" y="2534" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
-<rect x="20" y="2544" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="2544" width="66.00" height="8" rx="3" fill="#475467"/>
-<text x="20" y="2566" font-size="14" font-weight="400" text-anchor="start">#193 (open)</text>
-<text x="20" y="2588" font-size="16" font-weight="700" text-anchor="start">Authorized hosted Stage 0/1</text>
-<text x="20" y="2609" font-size="16" font-weight="700" text-anchor="start">proof</text>
-<text x="20" y="2630" font-size="14" font-weight="400" text-anchor="start">Days 13-14 | Blocked</text>
-<rect x="20" y="2640" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="284.00" y="2640" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2662" font-size="14" font-weight="400" text-anchor="start">#230 (open)</text>
-<text x="20" y="2684" font-size="16" font-weight="700" text-anchor="start">Spellbook: first external</text>
-<text x="20" y="2705" font-size="16" font-weight="700" text-anchor="start">acceptance</text>
-<text x="20" y="2726" font-size="14" font-weight="400" text-anchor="start">Days 15-16 | Blocked</text>
-<rect x="20" y="2736" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="328.00" y="2736" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2758" font-size="14" font-weight="400" text-anchor="start">#11 (open)</text>
-<text x="20" y="2780" font-size="16" font-weight="700" text-anchor="start">FamilyTree: privacy-gated</text>
-<text x="20" y="2801" font-size="16" font-weight="700" text-anchor="start">acceptance</text>
-<text x="20" y="2822" font-size="14" font-weight="400" text-anchor="start">Days 17-18 | Blocked</text>
-<rect x="20" y="2832" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="372.00" y="2832" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2854" font-size="14" font-weight="400" text-anchor="start">#36 (open)</text>
-<text x="20" y="2876" font-size="16" font-weight="700" text-anchor="start">FamilyHub: freeze lift and</text>
-<text x="20" y="2897" font-size="16" font-weight="700" text-anchor="start">acceptance</text>
-<text x="20" y="2918" font-size="14" font-weight="400" text-anchor="start">Days 19-20 | Blocked</text>
-<rect x="20" y="2928" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="416.00" y="2928" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="2950" font-size="14" font-weight="400" text-anchor="start">#12 (open)</text>
-<rect x="12" y="2960" width="456" height="54" rx="3" fill="#e1eaf7"/>
-<text x="20" y="2979" font-size="17" font-weight="700" text-anchor="start">Travel | Independent</text>
-<text x="20" y="3001" font-size="17" font-weight="700" text-anchor="start">post-M01 track</text>
-<text x="20" y="3030" font-size="16" font-weight="700" text-anchor="start">Read-only backlog and</text>
-<text x="20" y="3051" font-size="16" font-weight="700" text-anchor="start">readiness prep</text>
-<text x="20" y="3072" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
-<rect x="20" y="3082" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="3082" width="66.00" height="8" rx="3" fill="#475467"/>
-<text x="20" y="3104" font-size="14" font-weight="400" text-anchor="start">#316 (open)</text>
-<text x="20" y="3126" font-size="16" font-weight="700" text-anchor="start">Travel CI, queue, privacy</text>
-<text x="20" y="3147" font-size="16" font-weight="700" text-anchor="start">and disabled wiring</text>
-<text x="20" y="3168" font-size="14" font-weight="400" text-anchor="start">Days 15-18 | Blocked</text>
-<rect x="20" y="3178" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="328.00" y="3178" width="88.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="3200" font-size="14" font-weight="400" text-anchor="start">#316 (open)</text>
-<text x="20" y="3222" font-size="16" font-weight="700" text-anchor="start">Separately authorized</text>
-<text x="20" y="3243" font-size="16" font-weight="700" text-anchor="start">Travel acceptance</text>
-<text x="20" y="3264" font-size="14" font-weight="400" text-anchor="start">Days 19-20 | Blocked</text>
-<rect x="20" y="3274" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="416.00" y="3274" width="44.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="3296" font-size="14" font-weight="400" text-anchor="start">#316 (open)</text>
-<text x="20" y="3325" font-size="17" font-weight="700" text-anchor="start">Unscheduled open issues</text>
-<text x="20" y="3347" font-size="14" font-weight="400" text-anchor="start">None.</text>
+<text x="20" y="59" font-size="14" font-weight="400" text-anchor="start">Issue snapshot: 2026-12-21 (22 open, 36 closed)</text>
+<text x="20" y="89" font-size="17" font-weight="700" text-anchor="start">Work status legend</text>
+<rect x="20" y="100" width="12" height="12" rx="3" fill="#b42318"/>
+<text x="38" y="111" font-size="14" font-weight="400" text-anchor="start">Blocked</text>
+<rect x="165" y="100" width="12" height="12" rx="3" fill="#175cd3"/>
+<text x="183" y="111" font-size="14" font-weight="400" text-anchor="start">Ready</text>
+<rect x="310" y="100" width="12" height="12" rx="3" fill="#a15c07"/>
+<text x="328" y="111" font-size="14" font-weight="400" text-anchor="start">In progress</text>
+<rect x="20" y="122" width="12" height="12" rx="3" fill="#087443"/>
+<text x="38" y="133" font-size="14" font-weight="400" text-anchor="start">Verified</text>
+<rect x="165" y="122" width="12" height="12" rx="3" fill="#475467"/>
+<text x="183" y="133" font-size="14" font-weight="400" text-anchor="start">Planned</text>
+<text x="20" y="156" font-size="14" font-weight="400" text-anchor="start">GitHub issue closure does not verify work.</text>
+<text x="20" y="187" font-size="16" font-weight="700" text-anchor="start">Relative days (planning estimates)</text>
+<text x="31.00" y="211" font-size="13" font-weight="400" text-anchor="start">1</text>
+<rect x="31.00" y="216" width="1" height="7" rx="3" fill="#475467"/>
+<text x="251.00" y="211" font-size="13" font-weight="400" text-anchor="middle">11</text>
+<rect x="251.00" y="216" width="1" height="7" rx="3" fill="#475467"/>
+<text x="449.00" y="211" font-size="13" font-weight="400" text-anchor="end">20</text>
+<rect x="449.00" y="216" width="1" height="7" rx="3" fill="#475467"/>
+<rect x="20" y="223" width="440" height="2" rx="3" fill="#475467"/>
+<rect x="12" y="231" width="456" height="54" rx="3" fill="#e1eaf7"/>
+<text x="20" y="250" font-size="17" font-weight="700" text-anchor="start">M01 | SoftwareFactory</text>
+<text x="20" y="272" font-size="17" font-weight="700" text-anchor="start">first</text>
+<text x="20" y="301" font-size="16" font-weight="700" text-anchor="start">Verify repaired main and</text>
+<text x="20" y="322" font-size="16" font-weight="700" text-anchor="start">outer workflow</text>
+<text x="20" y="343" font-size="14" font-weight="400" text-anchor="start">Day 1 | In progress</text>
+<rect x="20" y="353" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="353" width="22.00" height="8" rx="3" fill="#a15c07"/>
+<text x="20" y="375" font-size="14" font-weight="400" text-anchor="start">#325 (open)</text>
+<text x="20" y="397" font-size="16" font-weight="700" text-anchor="start">Independent security</text>
+<text x="20" y="418" font-size="16" font-weight="700" text-anchor="start">disposition</text>
+<text x="20" y="439" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Blocked</text>
+<rect x="20" y="449" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="449" width="66.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="471" font-size="14" font-weight="400" text-anchor="start">#326 (open)</text>
+<text x="20" y="493" font-size="16" font-weight="700" text-anchor="start">Verify included capacity</text>
+<text x="20" y="514" font-size="16" font-weight="700" text-anchor="start">and billing stops</text>
+<text x="20" y="535" font-size="14" font-weight="400" text-anchor="start">Days 1-2 | Blocked</text>
+<rect x="20" y="545" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="545" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="567" font-size="14" font-weight="400" text-anchor="start">#279 (open)</text>
+<text x="20" y="589" font-size="16" font-weight="700" text-anchor="start">Prove fresh two-run hosted</text>
+<text x="20" y="610" font-size="16" font-weight="700" text-anchor="start">recovery</text>
+<text x="20" y="631" font-size="14" font-weight="400" text-anchor="start">Days 4-5 | Blocked</text>
+<rect x="20" y="641" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="86.00" y="641" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="663" font-size="14" font-weight="400" text-anchor="start">#214 (open)</text>
+<text x="20" y="685" font-size="16" font-weight="700" text-anchor="start">Read-only preflight: three</text>
+<text x="20" y="706" font-size="16" font-weight="700" text-anchor="start">real issues</text>
+<text x="20" y="727" font-size="14" font-weight="400" text-anchor="start">Day 6 | Blocked</text>
+<rect x="20" y="737" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="130.00" y="737" width="22.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="759" font-size="14" font-weight="400" text-anchor="start">#295 (open)</text>
+<text x="20" y="781" font-size="16" font-weight="700" text-anchor="start">Separate owner GO for the</text>
+<text x="20" y="802" font-size="16" font-weight="700" text-anchor="start">named cohort</text>
+<text x="20" y="823" font-size="14" font-weight="400" text-anchor="start">Day 7 | Blocked</text>
+<rect x="20" y="833" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="152.00" y="833" width="22.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="855" font-size="14" font-weight="400" text-anchor="start">#259 (open)</text>
+<text x="20" y="877" font-size="16" font-weight="700" text-anchor="start">Cycle A: first verified</text>
+<text x="20" y="898" font-size="16" font-weight="700" text-anchor="start">main outcome</text>
+<text x="20" y="919" font-size="14" font-weight="400" text-anchor="start">Days 8-9 | Blocked</text>
+<rect x="20" y="929" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="174.00" y="929" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="951" font-size="14" font-weight="400" text-anchor="start">#259 (open)</text>
+<text x="20" y="973" font-size="16" font-weight="700" text-anchor="start">Cycle B: overlaps A and</text>
+<text x="20" y="994" font-size="16" font-weight="700" text-anchor="start">proves review repair</text>
+<text x="20" y="1015" font-size="14" font-weight="400" text-anchor="start">Days 8-10 | Blocked</text>
+<rect x="20" y="1025" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="174.00" y="1025" width="66.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="1047" font-size="14" font-weight="400" text-anchor="start">#259 (open)</text>
+<text x="20" y="1069" font-size="16" font-weight="700" text-anchor="start">Cycle C: reuse A slot and</text>
+<text x="20" y="1090" font-size="16" font-weight="700" text-anchor="start">prove recovery</text>
+<text x="20" y="1111" font-size="14" font-weight="400" text-anchor="start">Days 10-11 | Blocked</text>
+<rect x="20" y="1121" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="218.00" y="1121" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="1143" font-size="14" font-weight="400" text-anchor="start">#259 (open)</text>
+<text x="20" y="1165" font-size="16" font-weight="700" text-anchor="start">Accept SoftwareFactory</text>
+<text x="20" y="1186" font-size="16" font-weight="700" text-anchor="start">onboarding</text>
+<text x="20" y="1207" font-size="14" font-weight="400" text-anchor="start">Day 12 | Blocked</text>
+<rect x="20" y="1217" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="262.00" y="1217" width="22.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="1239" font-size="14" font-weight="400" text-anchor="start">#261 (open)</text>
+<rect x="12" y="1249" width="456" height="54" rx="3" fill="#e1eaf7"/>
+<text x="20" y="1268" font-size="17" font-weight="700" text-anchor="start">Independent</text>
+<text x="20" y="1290" font-size="17" font-weight="700" text-anchor="start">operating-loop prep</text>
+<text x="20" y="1319" font-size="16" font-weight="700" text-anchor="start">Intake replay and</text>
+<text x="20" y="1340" font-size="16" font-weight="700" text-anchor="start">monitor-to-repair rehearsal</text>
+<text x="20" y="1361" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
+<rect x="20" y="1371" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="1371" width="66.00" height="8" rx="3" fill="#475467"/>
+<text x="20" y="1393" font-size="14" font-weight="400" text-anchor="start">#295 (open) #326 (open)</text>
+<text x="20" y="1415" font-size="16" font-weight="700" text-anchor="start">Synthetic promotion, health</text>
+<text x="20" y="1436" font-size="16" font-weight="700" text-anchor="start">and rollback</text>
+<text x="20" y="1457" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
+<rect x="20" y="1467" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="1467" width="66.00" height="8" rx="3" fill="#475467"/>
+<text x="20" y="1492" font-size="16" font-weight="700" text-anchor="start">Learning replay and cohort</text>
+<text x="20" y="1513" font-size="16" font-weight="700" text-anchor="start">design</text>
+<text x="20" y="1534" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
+<rect x="20" y="1544" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="1544" width="66.00" height="8" rx="3" fill="#475467"/>
+<text x="20" y="1566" font-size="14" font-weight="400" text-anchor="start">#315 (open)</text>
+<rect x="12" y="1576" width="456" height="54" rx="3" fill="#e1eaf7"/>
+<text x="20" y="1595" font-size="17" font-weight="700" text-anchor="start">M02 | Speed and</text>
+<text x="20" y="1617" font-size="17" font-weight="700" text-anchor="start">operability</text>
+<text x="20" y="1646" font-size="16" font-weight="700" text-anchor="start">Verify onboarding and KPI</text>
+<text x="20" y="1667" font-size="16" font-weight="700" text-anchor="start">contract</text>
+<text x="20" y="1688" font-size="14" font-weight="400" text-anchor="start">Days 1-2 | Planned</text>
+<rect x="20" y="1698" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="1698" width="44.00" height="8" rx="3" fill="#475467"/>
+<text x="20" y="1720" font-size="14" font-weight="400" text-anchor="start">#196 (open)</text>
+<text x="20" y="1742" font-size="16" font-weight="700" text-anchor="start">MCP evidence or explicit</text>
+<text x="20" y="1763" font-size="16" font-weight="700" text-anchor="start">remote deferral</text>
+<text x="20" y="1784" font-size="14" font-weight="400" text-anchor="start">Days 1-4 | Planned</text>
+<rect x="20" y="1794" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="1794" width="88.00" height="8" rx="3" fill="#475467"/>
+<text x="20" y="1816" font-size="14" font-weight="400" text-anchor="start">#197 (open)</text>
+<text x="20" y="1838" font-size="16" font-weight="700" text-anchor="start">Consent and learning</text>
+<text x="20" y="1859" font-size="16" font-weight="700" text-anchor="start">boundary</text>
+<text x="20" y="1880" font-size="14" font-weight="400" text-anchor="start">Days 3-5 | Blocked</text>
+<rect x="20" y="1890" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="64.00" y="1890" width="66.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="1912" font-size="14" font-weight="400" text-anchor="start">#205 (open)</text>
+<text x="20" y="1934" font-size="16" font-weight="700" text-anchor="start">Optional isolated runtimes</text>
+<text x="20" y="1955" font-size="16" font-weight="700" text-anchor="start">or deferral</text>
+<text x="20" y="1976" font-size="14" font-weight="400" text-anchor="start">Days 5-7 | Blocked</text>
+<rect x="20" y="1986" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="108.00" y="1986" width="66.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2008" font-size="14" font-weight="400" text-anchor="start">#278 (open) #280 (open)</text>
+<text x="20" y="2030" font-size="16" font-weight="700" text-anchor="start">Verify Live Board KPI</text>
+<text x="20" y="2051" font-size="16" font-weight="700" text-anchor="start">evidence</text>
+<text x="20" y="2072" font-size="14" font-weight="400" text-anchor="start">Days 6-7 | Blocked</text>
+<rect x="20" y="2082" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="130.00" y="2082" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2104" font-size="14" font-weight="400" text-anchor="start">#203 (open)</text>
+<text x="20" y="2126" font-size="16" font-weight="700" text-anchor="start">Verify forecasting and</text>
+<text x="20" y="2147" font-size="16" font-weight="700" text-anchor="start">drift evidence</text>
+<text x="20" y="2168" font-size="14" font-weight="400" text-anchor="start">Days 6-8 | Blocked</text>
+<rect x="20" y="2178" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="130.00" y="2178" width="66.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2200" font-size="14" font-weight="400" text-anchor="start">#211 (open)</text>
+<text x="20" y="2222" font-size="16" font-weight="700" text-anchor="start">Read-only assistant scope</text>
+<text x="20" y="2243" font-size="16" font-weight="700" text-anchor="start">or deferral</text>
+<text x="20" y="2264" font-size="14" font-weight="400" text-anchor="start">Days 8-9 | Blocked</text>
+<rect x="20" y="2274" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="174.00" y="2274" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2296" font-size="14" font-weight="400" text-anchor="start">#202 (open)</text>
+<text x="20" y="2318" font-size="16" font-weight="700" text-anchor="start">Publish matched accepted</text>
+<text x="20" y="2339" font-size="16" font-weight="700" text-anchor="start">outcomes</text>
+<text x="20" y="2360" font-size="14" font-weight="400" text-anchor="start">Days 13-19 | Blocked</text>
+<rect x="20" y="2370" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="284.00" y="2370" width="154.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2392" font-size="14" font-weight="400" text-anchor="start">#315 (open)</text>
+<rect x="12" y="2402" width="456" height="54" rx="3" fill="#e1eaf7"/>
+<text x="20" y="2421" font-size="17" font-weight="700" text-anchor="start">M03-M05 | Ordered</text>
+<text x="20" y="2443" font-size="17" font-weight="700" text-anchor="start">external consumers</text>
+<text x="20" y="2472" font-size="16" font-weight="700" text-anchor="start">Portable pins and rollback</text>
+<text x="20" y="2493" font-size="16" font-weight="700" text-anchor="start">prep</text>
+<text x="20" y="2514" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
+<rect x="20" y="2524" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="2524" width="66.00" height="8" rx="3" fill="#475467"/>
+<text x="20" y="2546" font-size="14" font-weight="400" text-anchor="start">#193 (open)</text>
+<text x="20" y="2568" font-size="16" font-weight="700" text-anchor="start">Authorized hosted Stage 0/1</text>
+<text x="20" y="2589" font-size="16" font-weight="700" text-anchor="start">proof</text>
+<text x="20" y="2610" font-size="14" font-weight="400" text-anchor="start">Days 13-14 | Blocked</text>
+<rect x="20" y="2620" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="284.00" y="2620" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2642" font-size="14" font-weight="400" text-anchor="start">#230 (open)</text>
+<text x="20" y="2664" font-size="16" font-weight="700" text-anchor="start">Spellbook: first external</text>
+<text x="20" y="2685" font-size="16" font-weight="700" text-anchor="start">acceptance</text>
+<text x="20" y="2706" font-size="14" font-weight="400" text-anchor="start">Days 15-16 | Blocked</text>
+<rect x="20" y="2716" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="328.00" y="2716" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2738" font-size="14" font-weight="400" text-anchor="start">#11 (open)</text>
+<text x="20" y="2760" font-size="16" font-weight="700" text-anchor="start">FamilyTree: privacy-gated</text>
+<text x="20" y="2781" font-size="16" font-weight="700" text-anchor="start">acceptance</text>
+<text x="20" y="2802" font-size="14" font-weight="400" text-anchor="start">Days 17-18 | Blocked</text>
+<rect x="20" y="2812" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="372.00" y="2812" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2834" font-size="14" font-weight="400" text-anchor="start">#36 (open)</text>
+<text x="20" y="2856" font-size="16" font-weight="700" text-anchor="start">FamilyHub: freeze lift and</text>
+<text x="20" y="2877" font-size="16" font-weight="700" text-anchor="start">acceptance</text>
+<text x="20" y="2898" font-size="14" font-weight="400" text-anchor="start">Days 19-20 | Blocked</text>
+<rect x="20" y="2908" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="416.00" y="2908" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="2930" font-size="14" font-weight="400" text-anchor="start">#12 (open)</text>
+<rect x="12" y="2940" width="456" height="54" rx="3" fill="#e1eaf7"/>
+<text x="20" y="2959" font-size="17" font-weight="700" text-anchor="start">Travel | Independent</text>
+<text x="20" y="2981" font-size="17" font-weight="700" text-anchor="start">post-M01 track</text>
+<text x="20" y="3010" font-size="16" font-weight="700" text-anchor="start">Read-only backlog and</text>
+<text x="20" y="3031" font-size="16" font-weight="700" text-anchor="start">readiness prep</text>
+<text x="20" y="3052" font-size="14" font-weight="400" text-anchor="start">Days 1-3 | Planned</text>
+<rect x="20" y="3062" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="3062" width="66.00" height="8" rx="3" fill="#475467"/>
+<text x="20" y="3084" font-size="14" font-weight="400" text-anchor="start">#316 (open)</text>
+<text x="20" y="3106" font-size="16" font-weight="700" text-anchor="start">Travel CI, queue, privacy</text>
+<text x="20" y="3127" font-size="16" font-weight="700" text-anchor="start">and disabled wiring</text>
+<text x="20" y="3148" font-size="14" font-weight="400" text-anchor="start">Days 15-18 | Blocked</text>
+<rect x="20" y="3158" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="328.00" y="3158" width="88.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="3180" font-size="14" font-weight="400" text-anchor="start">#316 (open)</text>
+<text x="20" y="3202" font-size="16" font-weight="700" text-anchor="start">Separately authorized</text>
+<text x="20" y="3223" font-size="16" font-weight="700" text-anchor="start">Travel acceptance</text>
+<text x="20" y="3244" font-size="14" font-weight="400" text-anchor="start">Days 19-20 | Blocked</text>
+<rect x="20" y="3254" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="416.00" y="3254" width="44.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="3276" font-size="14" font-weight="400" text-anchor="start">#316 (open)</text>
+<text x="20" y="3305" font-size="17" font-weight="700" text-anchor="start">Unscheduled open issues</text>
+<text x="20" y="3327" font-size="14" font-weight="400" text-anchor="start">None.</text>
 </g>
 </svg>
