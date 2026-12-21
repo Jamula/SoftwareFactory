@@ -991,7 +991,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
     spec: {
       title: 'SoftwareFactory v2 • GitHub-Orchestrated Engine',
       subtitle: 'Authoritative GitHub control plane, deterministic Node 26 moat, workers, Squash Merge Queue, and SHA-pinned consumers',
-      desc: 'Five-layer architecture showing GitHub Issues and gh-aw v1.2.2+ flowing through the Node.js 26.13.1 deterministic control plane into Copilot Cloud Agent and target .NET 11 MAF execution, protected Squash Merge Queue integration, and M03-M05 consumers.',
+      desc: 'Five-layer architecture showing GitHub Issues and gh-aw v1.4.8 flowing through the Node.js 26.13.1 deterministic control plane into Copilot Cloud Agent and target .NET 11 MAF execution, protected Squash Merge Queue integration, and M03-M05 consumers.',
       bands: [
         {
           title: '1. GitHub Control Plane (Authoritative Backlog & Events)',
@@ -999,7 +999,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           columns: 2,
           items: [
             { title: 'GitHub Issues & Trusted Events', detail: 'Authoritative backlog, deliveryId, protected main events', theme: 'white' },
-            { title: 'github/gh-aw v1.2.2+ (.lock.yml)', detail: 'SHA-256 frontmatter/body lock verifier', theme: 'white' },
+            { title: 'github/gh-aw v1.4.8 (.lock.yml)', detail: 'SHA-256 frontmatter/body lock verifier', theme: 'white' },
             { title: 'safe-outputs Privilege Separation', detail: 'Read-only agent sandbox -> threat scan -> staged write jobs', theme: 'white' },
             { title: 'refs/heads/work-queue (Git-Ref CAS)', detail: 'Ruleset-protected non-force Compare-and-Swap lease store', theme: 'teal' }
           ]
@@ -1536,7 +1536,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           columns: 3,
           items: [
             { title: 'Trusted GitHub Events', detail: 'issues, pull_request_target, workflow_run, push (main), 10m schedule', theme: 'white' },
-            { title: 'factory-orchestrator.md + .lock.yml', detail: 'github/gh-aw v1.2.2+ • safe-outputs staged: true • contents: read', theme: 'white' },
+            { title: 'factory-orchestrator.md + .lock.yml', detail: 'github/gh-aw v1.4.8 • safe-outputs staged: true • read-only agent', theme: 'white' },
             { title: 'refs/heads/work-queue', detail: 'work-queue-cas.mjs non-force Git-Ref CAS (Protocol v3)', theme: 'teal' }
           ]
         },
@@ -2094,7 +2094,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           theme: 'blue',
           columns: 3,
           items: [
-            { title: 'factory-orchestrator (.md + .lock.yml)', detail: 'gh-aw v1.2.2 • safe-outputs staged: true • contents: read', theme: 'white' },
+            { title: 'factory-orchestrator (.md + .lock.yml)', detail: 'gh-aw v1.4.8 • safe-outputs staged: true • read-only agent', theme: 'white' },
             { title: 'factory-automode-enqueue.yml', detail: 'evaluate (read-only) -> apply-queue-actions (sole queue enqueue/dequeue mutator)', theme: 'teal', badge: 'QUEUE GATEKEEPER' },
             { title: 'shadow-reconcile.yml', detail: 'Default-off manual workflow_dispatch fallback (contents: read)', theme: 'white' }
           ]

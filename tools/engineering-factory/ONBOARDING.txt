@@ -3,7 +3,7 @@ SoftwareFactory v2 architecture, operator & consumer onboarding reference (0.1.0
 Status on main:
 - M01 Autonomous SoftwareFactory: 9 / 10 foundation issues closed (#4-#9, #17,
   #105, #118 closed; #10 live 3-issue unattended copilot-swe-agent[bot] proof
-  active). Outer orchestration uses pinned github/gh-aw (v1.2.2+) SHA-256
+  active). Outer orchestration uses pinned github/gh-aw (v1.4.8) SHA-256
   hash-locked .github/workflows/factory-orchestrator.lock.yml with safe-outputs
   read/write privilege separation, non-force git-ref Compare-and-Swap (CAS) on
   ruleset-protected refs/heads/work-queue (work-queue-cas.mjs), native GitHub

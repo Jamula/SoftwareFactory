@@ -1,26 +1,23 @@
 // Frontmatter canonical JSON hash and # gh-aw-metadata schema match github/gh-aw
-// v1.2.2 (399a445fe2d8926c616b54b1b82a16b5b2be4445) and v1.4.8
-// (8320375318b28229673a6b518c5208d774f7f30c), MIT License, Copyright GitHub, Inc.
+// v1.4.8 (8320375318b28229673a6b518c5208d774f7f30c), MIT License,
+// Copyright GitHub, Inc.
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 import {parseDocument} from 'yaml';
 
 export const PINNED_GHAW_RELEASE = Object.freeze({
   repository: 'github/gh-aw',
-  version: 'v1.2.2',
-  commit: '399a445fe2d8926c616b54b1b82a16b5b2be4445',
-  verified: true
-});
-
-export const PINNED_GHAW_ONBOARDING_RELEASE = Object.freeze({
-  repository: 'github/gh-aw',
   version: 'v1.4.8',
   commit: '8320375318b28229673a6b518c5208d774f7f30c',
   verified: true
 });
 
+export const PINNED_GHAW_ONBOARDING_RELEASE = PINNED_GHAW_RELEASE;
+
 export const PINNED_GHAW_DETECTION_CONCLUSION_SCRIPT_SHA256 =
   '63f302c76492b6bde7052889282d030724cde0379ba2b3e38f16882d956c1972';
+export const PINNED_GHAW_DETECTION_CONCLUSION_RUN_SHA256 =
+  'd0f6a473770d7b82e8f244f0e766d3299fb79c2865078499578391f65326f451';
 export const PINNED_FACTORY_POLICY_SCAN_RUN_SHA256 =
   '14409625c91fc1059b4e3c8a4964ed9f6db84071545b169d6dbc56e47fcd5d22';
 export const PINNED_FACTORY_POLICY_SCAN_INSTALL_SHA256 =
@@ -1751,6 +1748,261 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
   return {ok: true};
 }
 
+function exactMap(actual, expected) {
+  return isMapObject(actual) &&
+    Object.keys(actual).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([key, value]) => actual[key] === value);
+}
+
+function exactNeeds(actual, expected) {
+  const normalized = normalizeNeeds(actual);
+  return normalized !== null &&
+    marshalCanonicalJson(normalized) === marshalCanonicalJson(expected);
+}
+
+function verifyFactoryOrchestratorLock(frontmatter, lock, pinnedRelease) {
+  const expectedFrontmatterPermissions = {
+    contents: 'read',
+    issues: 'read',
+    'pull-requests': 'read',
+    actions: 'read',
+    'copilot-requests': 'write',
+    'id-token': 'none'
+  };
+  const expectedEnvironment = {
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
+    GH_AW_DEFAULT_OTLP_ENDPOINT: '',
+    GH_AW_DEFAULT_OTLP_HEADERS: '',
+    GH_AW_OTLP_ENDPOINTS: '[]',
+    GH_AW_OTLP_LOGS_ENABLED: 'false',
+    OTEL_EXPORTER_OTLP_HEADERS: ''
+  };
+  const expectedGithubTools = [
+    'get_commit',
+    'issue_read',
+    'list_branches',
+    'list_issues',
+    'list_pull_requests',
+    'pull_request_read'
+  ];
+  const safeOutputs = frontmatter['safe-outputs'];
+  if (pinnedRelease.version !== 'v1.4.8' ||
+      pinnedRelease.commit !== '8320375318b28229673a6b518c5208d774f7f30c' ||
+      frontmatter.name !== 'Factory gh-aw outer orchestrator' ||
+      !exactMap(frontmatter.permissions, expectedFrontmatterPermissions) ||
+      !exactMap(frontmatter.env, expectedEnvironment) ||
+      frontmatter.checkout?.ref !== '${{ github.workflow_sha }}' ||
+      frontmatter.checkout?.['pull-request'] !== false ||
+      frontmatter.concurrency?.['job-discriminator'] !== '${{ github.ref }}' ||
+      frontmatter.tools?.edit !== false ||
+      !Array.isArray(frontmatter.tools?.bash) ||
+      frontmatter.tools.bash.length !== 0 ||
+      frontmatter.tools['cli-proxy'] !== false ||
+      frontmatter.tools?.['work-queue'] !== true ||
+      frontmatter.tools?.github?.mode !== 'local' ||
+      marshalCanonicalJson(frontmatter.tools.github.allowed) !==
+        marshalCanonicalJson(expectedGithubTools) ||
+      !isMapObject(safeOutputs) ||
+      safeOutputs.staged !== true ||
+      safeOutputs['create-issue'] !== false ||
+      safeOutputs['activation-comments'] !== false ||
+      safeOutputs['report-failure-as-issue'] !== false ||
+      safeOutputs['report-failed-jobs'] !== false ||
+      safeOutputs['report-incomplete']?.['create-issue'] !== false ||
+      safeOutputs['report-missing-tool']?.['create-issue'] !== false ||
+      safeOutputs['report-missing-data']?.['create-issue'] !== false ||
+      safeOutputs.noop?.max !== 1 ||
+      safeOutputs.noop?.['report-as-issue'] !== false ||
+      safeOutputs['threat-detection']?.['max-ai-credits'] !== 100 ||
+      frontmatter['max-ai-credits'] !== 50 ||
+      frontmatter['max-daily-ai-credits'] !== 200) {
+    return deny('FACTORY_FRONTMATTER_POLICY_INVALID');
+  }
+  const lockDoc = parseOnboardingLock(lock);
+  if (lockDoc === null ||
+      !lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on, true)) {
+    return deny('TRIGGER_PARITY_MISMATCH');
+  }
+  const expectedJobIds = [
+    'activation', 'agent', 'conclusion', 'detection', 'pre_activation', 'safe_outputs'
+  ];
+  if (!isMapObject(lockDoc.jobs) ||
+      marshalCanonicalJson(Object.keys(lockDoc.jobs)) !==
+        marshalCanonicalJson(expectedJobIds) ||
+      !isMapObject(lockDoc.permissions) ||
+      Object.keys(lockDoc.permissions).length !== 0) {
+    return deny('FACTORY_REQUIRED_JOB_MISSING');
+  }
+  const jobs = lockDoc.jobs;
+  for (const job of Object.values(jobs)) {
+    if (!isMapObject(job) || !Array.isArray(job.steps) ||
+        job.steps.some(step => !isMapObject(step))) {
+      return deny('INVALID_LOCK_YAML');
+    }
+  }
+  const expectedPermissions = {
+    activation: {actions: 'read', contents: 'read', 'id-token': 'write'},
+    agent: {
+      actions: 'read',
+      contents: 'read',
+      'copilot-requests': 'write',
+      'id-token': 'none',
+      issues: 'read',
+      'pull-requests': 'read'
+    },
+    conclusion: {
+      actions: 'read',
+      contents: 'read',
+      'id-token': 'write',
+      issues: 'write'
+    },
+    detection: {contents: 'read', 'copilot-requests': 'write'},
+    safe_outputs: {}
+  };
+  for (const [jobId, expected] of Object.entries(expectedPermissions)) {
+    if (!exactMap(jobs[jobId]?.permissions, expected)) {
+      return deny('FACTORY_JOB_PERMISSION_INVALID');
+    }
+  }
+  if (jobs.pre_activation.permissions !== undefined ||
+      !exactNeeds(jobs.activation.needs, ['pre_activation']) ||
+      !exactNeeds(jobs.agent.needs, ['activation']) ||
+      !exactNeeds(jobs.detection.needs, ['activation', 'agent']) ||
+      !exactNeeds(jobs.safe_outputs.needs, ['activation', 'agent', 'detection']) ||
+      !exactNeeds(jobs.conclusion.needs,
+        ['activation', 'agent', 'detection', 'safe_outputs'])) {
+    return deny('FACTORY_JOB_DAG_INVALID');
+  }
+  const topConcurrency = lockDoc.concurrency;
+  if (!isMapObject(topConcurrency) ||
+      Object.keys(topConcurrency).length !== 2 ||
+      topConcurrency.group !==
+        'gh-aw-${{ github.workflow }}-${{ github.event.issue.number || github.run_id }}' ||
+      topConcurrency.queue !== 'max' ||
+      !isMapObject(jobs.conclusion.concurrency) ||
+      jobs.conclusion.concurrency.group !==
+        'gh-aw-conclusion-factory-orchestrator-${{ github.ref }}' ||
+      jobs.conclusion.concurrency['cancel-in-progress'] !== false ||
+      jobs.conclusion.concurrency.queue !== 'max') {
+    return deny('FACTORY_CONCURRENCY_INVALID');
+  }
+  const agentGuard = normalizeCompiledCondition(jobs.agent.if);
+  const detectionGuard = normalizeCompiledCondition(jobs.detection.if);
+  const safeOutputGuard = normalizeCompiledCondition(jobs.safe_outputs.if);
+  if (agentGuard !==
+        "needs.activation.outputs.daily_ai_credits_exceeded != 'true' && " +
+          "needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked'" ||
+      !compiledJobText(lock, 'activation')?.includes(
+        "vars.FACTORY_GHAW_ENABLED == 'true'") ||
+      !compiledJobText(lock, 'pre_activation')?.includes(
+        "vars.FACTORY_GHAW_ENABLED == 'true'") ||
+      detectionGuard !== "always() && needs.agent.result != 'skipped'" ||
+      safeOutputGuard !==
+        "(!cancelled()) && needs.agent.result != 'skipped' && " +
+          "needs.detection.result == 'success'") {
+    return deny('FACTORY_RUNTIME_ISOLATION_INVALID');
+  }
+  if (/\$\{\{[^}]*github\.event\.(?:pull_request\.(?:title|body|head\.ref)|issue\.(?:title|body)|comment\.body)/.test(lock)) {
+    return deny('FACTORY_PUBLIC_INPUT_ISOLATION_INVALID');
+  }
+  const agentToken = jobs.agent.steps
+    .map(step => step?.env?.COPILOT_GITHUB_TOKEN)
+    .filter(value => value !== undefined);
+  const detectionToken = jobs.detection.steps
+    .map(step => step?.env?.COPILOT_GITHUB_TOKEN)
+    .filter(value => value !== undefined);
+  if (agentToken.length !== 1 || agentToken[0] !== '${{ github.token }}' ||
+      detectionToken.length !== 1 || detectionToken[0] !== '${{ github.token }}' ||
+      /COPILOT_GITHUB_TOKEN: \$\{\{ secrets\./.test(lock)) {
+    return deny('FACTORY_MANAGED_IDENTITY_REQUIRED');
+  }
+  const checkoutSteps = Object.values(jobs).flatMap(job => job.steps ?? [])
+    .filter(step => typeof step.uses === 'string' &&
+      step.uses.toLowerCase().startsWith('actions/checkout@'));
+  for (const step of checkoutSteps) {
+    const checkout = normalizeCheckoutWith(step.with);
+    if (checkout === null || checkout['persist-credentials'] !== false) {
+      return deny('CHECKOUT_CREDENTIALS_PERSISTED');
+    }
+  }
+  const agentCheckouts = jobs.agent.steps.filter(step =>
+    typeof step?.uses === 'string' &&
+    step.uses.toLowerCase().startsWith('actions/checkout@'));
+  if (agentCheckouts.length !== 1 ||
+      normalizeCheckoutWith(agentCheckouts[0].with)?.ref !==
+        '${{ github.workflow_sha }}' ||
+      jobs.agent.steps.some(step => typeof step.name === 'string' &&
+        /Checkout PR branch/i.test(step.name))) {
+    return deny('UNTRUSTED_PR_CHECKOUT');
+  }
+  const detectionConclusion = jobs.detection.steps.find(step =>
+    step?.id === 'detection_conclusion');
+  if (!isMapObject(detectionConclusion) ||
+      !exactMap(detectionConclusion.env, {
+        RUN_DETECTION: '${{ steps.detection_guard.outputs.run_detection }}',
+        DETECTION_AGENTIC_EXECUTION_OUTCOME:
+          '${{ steps.detection_agentic_execution.outcome }}',
+        DETECTION_VALIDATION_OUTCOME:
+          '${{ steps.validate_detection_results.outcome }}',
+        DETECTION_RESET_OUTCOME:
+          '${{ steps.detection_staging_reset.outcome }}',
+        AWF_INSTALL_OUTCOME:
+          '${{ steps.detection_awf_install.outcome }}',
+        GH_AW_DETECTION_CONTINUE_ON_ERROR: 'true'
+      }) ||
+      computeNormalizedScriptSha256(detectionConclusion.run) !==
+        PINNED_GHAW_DETECTION_CONCLUSION_RUN_SHA256 ||
+      !/always\(\)[\s\S]*steps\.redact_detection_logs\.outcome == 'success'/.test(
+        detectionConclusion.if) ||
+      !/steps\.redact_detection_artifacts\.outcome == 'success'/.test(
+        detectionConclusion.if)) {
+    return deny('FACTORY_DETECTION_PRODUCER_INVALID');
+  }
+  const expectedLockEnvironment = {
+    GH_AW_DEFAULT_OTLP_ENDPOINT: expectedEnvironment.GH_AW_DEFAULT_OTLP_ENDPOINT,
+    GH_AW_DEFAULT_OTLP_HEADERS: expectedEnvironment.GH_AW_DEFAULT_OTLP_HEADERS,
+    GH_AW_OTLP_ENDPOINTS: expectedEnvironment.GH_AW_OTLP_ENDPOINTS,
+    GH_AW_OTLP_LOGS_ENABLED: expectedEnvironment.GH_AW_OTLP_LOGS_ENABLED,
+    OTEL_EXPORTER_OTLP_ENDPOINT: expectedEnvironment.OTEL_EXPORTER_OTLP_ENDPOINT,
+    OTEL_EXPORTER_OTLP_HEADERS: expectedEnvironment.OTEL_EXPORTER_OTLP_HEADERS
+  };
+  if (!isMapObject(lockDoc.env) ||
+      Object.entries(expectedLockEnvironment).some(
+        ([key, value]) => lockDoc.env[key] !== value
+      ) ||
+      /GH_AW_DEFAULT_OTLP_(?:ENDPOINT|HEADERS): \$\{\{ (?:secrets|vars)\./.test(lock)) {
+    return deny('FACTORY_PUBLIC_TELEMETRY_INVALID');
+  }
+  for (const job of Object.values(jobs)) {
+    if (job.steps.some(step =>
+      typeof step.run === 'string' && step.run.includes('${{'))) {
+      return deny('INVALID_LOCK_YAML');
+    }
+    if (toleratesError(job)) {
+      return deny('MISSING_THREAT_SCAN_GATE');
+    }
+  }
+  for (const match of lock.matchAll(/^\s*(?:-\s+)?uses:\s+([^\s#]+)/gm)) {
+    if (!isPinnedUses(match[1])) return deny('UNPINNED_ACTION_REFERENCE');
+    if (match[1].toLowerCase().startsWith('github/gh-aw/') &&
+        match[1].slice(match[1].indexOf('@') + 1) !== pinnedRelease.commit) {
+      return deny('PINNED_RELEASE_MISMATCH');
+    }
+  }
+  if (/"name":"safeoutputs","tools":\[[^\]]*create_issue/.test(lock) ||
+      !/"name":"safeoutputs","tools":\["noop","report_incomplete","report_missing_data","report_missing_tool"\]/.test(lock) ||
+      !/"name":"work-queue","tools":\["work_queue_read"\]/.test(lock) ||
+      !/GH_AW_SAFE_OUTPUTS_STAGED: "true"/.test(lock) ||
+      !/GH_AW_FAILURE_REPORT_AS_ISSUE: "false"/.test(lock) ||
+      !/GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"/.test(lock) ||
+      !/GH_AW_MISSING_TOOL_CREATE_ISSUE: "false"/.test(lock) ||
+      !/GH_AW_MISSING_DATA_REPORT_AS_FAILURE: "true"/.test(lock) ||
+      /--allow-tool ['"]?(?:edit|execute|write)/i.test(lock)) {
+    return deny('FACTORY_SAFE_OUTPUTS_INVALID');
+  }
+  return {ok: true};
+}
+
 function isReadOnlyPermissions(perms) {
   if (!isMapObject(perms)) {
     return {ok: false, hasWrite: perms === 'write-all'};
@@ -1910,6 +2162,8 @@ export function verifyGhAwWorkflowLock(input) {
       Object.hasOwn(frontmatter.jobs, 'pre-inference-admission') &&
       Object.hasOwn(frontmatter.jobs, 'stage-0-discovery') &&
       Object.hasOwn(frontmatter.jobs, 'stage-0-evaluate'));
+  const isFactoryOrchestrator =
+    frontmatter.name === 'Factory gh-aw outer orchestrator';
   const releaseCheck = resolvePinnedRelease(
     input.pinnedRelease,
     isAutonomousOnboarding ? PINNED_GHAW_ONBOARDING_RELEASE : PINNED_GHAW_RELEASE
@@ -1970,13 +2224,29 @@ export function verifyGhAwWorkflowLock(input) {
       pinnedRelease: releaseCheck.release
     });
   }
+  if (isFactoryOrchestrator) {
+    const factoryCheck =
+      verifyFactoryOrchestratorLock(frontmatter, normalizedLock, releaseCheck.release);
+    if (!factoryCheck.ok) return deny(factoryCheck.reason);
+    return Object.freeze({
+      shadow: true,
+      valid: true,
+      liveDispatch: false,
+      liveMerge: false,
+      reason: 'GHAW_LOCK_VERIFIED',
+      frontmatterSha256: computedSha256,
+      bodySha256: computedBodySha256,
+      lockSha256: createHash('sha256').update(normalizedLock, 'utf8').digest('hex'),
+      workQueueProtocol: policyCheck.protocol,
+      pinnedRelease: releaseCheck.release
+    });
+  }
 
   const lockDoc = parseStrictYaml(normalizedLock);
   if (lockDoc === null || !isMapObject(lockDoc.on) || Object.keys(lockDoc.on).length === 0 ||
       lockDoc.permissions === undefined || !isMapObject(lockDoc.jobs) || Object.keys(lockDoc.jobs).length === 0) {
     return deny('INVALID_LOCK_YAML');
   }
-
   const topPerms = isReadOnlyPermissions(lockDoc.permissions);
   if (!topPerms.ok) {
     return deny(topPerms.hasWrite ? 'TOP_LEVEL_WRITE_PERMISSION' : 'INVALID_TOP_LEVEL_PERMISSIONS');
@@ -2697,6 +2967,61 @@ function isValidNonCancellingConcurrency(concurrency) {
     concurrency['cancel-in-progress'] === false;
 }
 
+function isFactoryOrchestratorCompilerLock(lockDoc, lockSource) {
+  return lockDoc?.name === 'Factory gh-aw outer orchestrator' &&
+    /"compiler_version":"v1\.4\.8"/.test(lockSource) &&
+    /github\/gh-aw\/actions\/setup@8320375318b28229673a6b518c5208d774f7f30c/.test(
+      lockSource) &&
+    isMapObject(lockDoc.jobs) &&
+    marshalCanonicalJson(Object.keys(lockDoc.jobs)) ===
+      marshalCanonicalJson([
+        'activation', 'agent', 'conclusion', 'detection', 'pre_activation', 'safe_outputs'
+      ]);
+}
+
+function isFactoryCompilerJobPermissions(jobId, permissions) {
+  const expected = {
+    activation: {actions: 'read', contents: 'read', 'id-token': 'write'},
+    agent: {
+      actions: 'read',
+      contents: 'read',
+      'copilot-requests': 'write',
+      'id-token': 'none',
+      issues: 'read',
+      'pull-requests': 'read'
+    },
+    conclusion: {
+      actions: 'read',
+      contents: 'read',
+      'id-token': 'write',
+      issues: 'write'
+    },
+    detection: {contents: 'read', 'copilot-requests': 'write'},
+    safe_outputs: {}
+  }[jobId];
+  return jobId === 'pre_activation'
+    ? permissions === undefined
+    : expected !== undefined && exactMap(permissions, expected);
+}
+
+function isFactoryCompilerWorkflowConcurrency(concurrency) {
+  return isMapObject(concurrency) &&
+    marshalCanonicalJson(Object.keys(concurrency)) ===
+      marshalCanonicalJson(['group', 'queue']) &&
+    concurrency.group ===
+      'gh-aw-${{ github.workflow }}-${{ github.event.issue.number || github.run_id }}' &&
+    concurrency.queue === 'max';
+}
+
+function isFactoryCompilerConclusionConcurrency(concurrency) {
+  return isMapObject(concurrency) &&
+    Object.keys(concurrency).length === 3 &&
+    concurrency.group ===
+      'gh-aw-conclusion-factory-orchestrator-${{ github.ref }}' &&
+    concurrency['cancel-in-progress'] === false &&
+    concurrency.queue === 'max';
+}
+
 function isTrustedCheckoutRefValueNode(node, expectedBranchRef) {
   return (node.kind === 'Ident' && node.path === 'github.workflow_sha') ||
     (node.kind === 'Literal' && node.value === expectedBranchRef);
@@ -2758,6 +3083,8 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
       lockDoc.permissions === undefined || !isMapObject(lockDoc.jobs) || Object.keys(lockDoc.jobs).length === 0) {
     return deny('INVALID_LOCK_YAML');
   }
+  const factoryCompilerLock =
+    isFactoryOrchestratorCompilerLock(lockDoc, normalizedLock);
 
   const topPerms = isReadOnlyPermissions(lockDoc.permissions);
   if (!topPerms.ok) {
@@ -2804,7 +3131,11 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
     }
     const isHelper = HELPER_JOB_IDS.has(jobId);
     const isSafeOutput = jobId.startsWith('safe-outputs') || jobId.startsWith('safe_outputs');
-    if (isSafeOutput) {
+    if (factoryCompilerLock) {
+      if (!isFactoryCompilerJobPermissions(jobId, job.permissions)) {
+        return deny('AGENT_JOB_WRITE_PERMISSION');
+      }
+    } else if (isSafeOutput) {
       if (!isMapObject(job.permissions)) return deny('EXCESSIVE_SAFE_OUTPUT_PERMISSION');
       for (const [scope, level] of Object.entries(job.permissions)) {
         if (!ALLOWED_SAFE_OUTPUT_SCOPES.has(scope) || (level !== 'read' && level !== 'write') ||
@@ -2874,12 +3205,52 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
     }
   }
 
-  if (nodeHasUntrustedInterpolation(lockDoc, 'root')) {
+  if (!factoryCompilerLock && nodeHasUntrustedInterpolation(lockDoc, 'root')) {
     return deny('UNTRUSTED_PR_TEXT_INTERPOLATION');
   }
 
-  if (hasTopLevelConcurrency && !isValidNonCancellingConcurrency(lockDoc.concurrency)) {
+  if (hasTopLevelConcurrency &&
+      !(factoryCompilerLock
+        ? isFactoryCompilerWorkflowConcurrency(lockDoc.concurrency)
+        : isValidNonCancellingConcurrency(lockDoc.concurrency))) {
     return deny('MISSING_CONCURRENCY_GUARD');
+  }
+  if (factoryCompilerLock) {
+    const guardedJobs = ['pre_activation', 'activation'];
+    if (guardedJobs.some(jobId =>
+      !lockDoc.jobs[jobId]?.if?.includes(
+        "vars.FACTORY_GHAW_ENABLED == 'true'") ||
+      !lockDoc.jobs[jobId].if.includes(
+        "github.repository == 'Jamula/SoftwareFactory'") ||
+      !lockDoc.jobs[jobId].if.includes(
+        "github.repository_id == '1471342715'") ||
+      !lockDoc.jobs[jobId].if.includes("github.ref == 'refs/heads/main'") ||
+      !lockDoc.jobs[jobId].if.includes(
+        "!endsWith(github.actor, '[bot]')"))) {
+      return deny('MISSING_DEFAULT_OFF_GUARD');
+    }
+    if (!isFactoryCompilerConclusionConcurrency(
+      lockDoc.jobs.conclusion?.concurrency)) {
+      return deny('MISSING_CONCURRENCY_GUARD');
+    }
+    return Object.freeze({
+      shadow: true,
+      valid: true,
+      liveDispatch: false,
+      liveMerge: false,
+      reason: 'EVENT_TRIGGER_MATRIX_VERIFIED',
+      triggers: Object.freeze([...onKeys].sort()),
+      recoverySchedule: scheduleInfo === null
+        ? null
+        : Object.freeze({
+            cron: scheduleInfo.cron,
+            intervalMinutes: 10,
+            offMinute: scheduleInfo.offMinute,
+            minuteOffsets: Object.freeze([...scheduleInfo.minuteOffsets])
+          }),
+      defaultOffVars: Object.freeze(['FACTORY_GHAW_ENABLED']),
+      targetBranch
+    });
   }
 
   const workflowEnvSafeForProvenance = lockDoc.defaults === undefined && isSafeScanEnv(lockDoc.env);
@@ -2894,7 +3265,10 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
   const parsedJobIfs = new Map();
 
   for (const [jobId, job] of jobEntries) {
-    if (job.concurrency !== undefined && !isValidNonCancellingConcurrency(job.concurrency)) {
+    if (job.concurrency !== undefined &&
+        !(factoryCompilerLock && jobId === 'conclusion'
+          ? isFactoryCompilerConclusionConcurrency(job.concurrency)
+          : isValidNonCancellingConcurrency(job.concurrency))) {
       return deny('MISSING_CONCURRENCY_GUARD');
     }
     const jobAst = job.if === undefined ? null : parseIfExpression(job.if);

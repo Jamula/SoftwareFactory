@@ -27,7 +27,6 @@ import {
   simulateDurableCasLifecycle,
   validateOnboardingConsent
 } from '../../tools/engineering-coordinator/work-queue-cas.mjs';
-import {PINNED_GHAW_RELEASE} from '../../tools/engineering-factory/gh-aw-lock-verifier.mjs';
 
 const REPO = 'Jamula/SoftwareFactory';
 const REPO_ID = 1471342715;
@@ -2925,7 +2924,7 @@ test('m01-04-durable-cas-recovery.json deterministically replays protocol v3 git
   const receiptUrl = new URL('../../docs/evidence/m01-04-durable-cas-recovery.json', import.meta.url);
   const receipt = JSON.parse(readFileSync(receiptUrl, 'utf8'));
 
-  // 1. Metadata, pinned github/gh-aw v1.2.2 protocol v3 contract, and fail-closed provenance disclosures
+  // 1. Metadata, historical pinned github/gh-aw protocol v3 contract, and fail-closed provenance disclosures
   assert.equal(receipt.schemaVersion, '1.0.0');
   assert.equal(receipt.issue.number, 6);
   assert.equal(receipt.issue.milestone, 'M01.04');
@@ -2935,9 +2934,10 @@ test('m01-04-durable-cas-recovery.json deterministically replays protocol v3 git
   assert.equal(receipt.scope.evaluatedBranch, 'main');
   assert.equal(receipt.scope.evaluatedCommit, 'ec438f54088f30856c2df6ff626e894dde2a0100');
 
-  assert.equal(receipt.ghAwContract.repository, PINNED_GHAW_RELEASE.repository);
-  assert.equal(receipt.ghAwContract.version, PINNED_GHAW_RELEASE.version);
-  assert.equal(receipt.ghAwContract.commit, PINNED_GHAW_RELEASE.commit);
+  assert.equal(receipt.ghAwContract.repository, 'github/gh-aw');
+  assert.equal(receipt.ghAwContract.version, 'v1.2.2');
+  assert.equal(receipt.ghAwContract.commit,
+    '399a445fe2d8926c616b54b1b82a16b5b2be4445');
   assert.equal(receipt.ghAwContract.workQueueProtocol, 'v3');
   assert.equal(receipt.ghAwContract.protectedRef, PROTECTED_WORK_QUEUE_REF);
   assert.equal(receipt.ghAwContract.zeroGitOid, ZERO_GIT_OID);

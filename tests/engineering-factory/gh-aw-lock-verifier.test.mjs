@@ -147,7 +147,7 @@ function buildFixture({
   return {markdownSource, lockYamlSource, sha, bodySha};
 }
 
-test('verifies tracked .github/workflows/factory-orchestrator.md and .lock.yml pair and matches github/gh-aw v1.2.2 compiler hash', () => {
+test('verifies tracked factory-orchestrator pair and exact github/gh-aw v1.4.8 contract', () => {
   const mdPath = resolve(repoRoot, '.github/workflows/factory-orchestrator.md');
   const lockPath = resolve(repoRoot, '.github/workflows/factory-orchestrator.lock.yml');
   const markdownSource = readFileSync(mdPath, 'utf8');
@@ -172,14 +172,8 @@ test('verifies tracked .github/workflows/factory-orchestrator.md and .lock.yml p
   assert.deepEqual(verdict.pinnedRelease, PINNED_GHAW_RELEASE);
   assert.equal(Object.isFrozen(verdict), true);
   const compilerOnlyInput = lockYamlSource.replaceAll('\r\n', '\n').replace(
-    '    inputs:\n      issue_number:',
-    '    inputs:\n' +
-      '      aw_context:\n' +
-      '        type: string\n' +
-      '        description: Agent caller context (Reserved for Agentic Workflows).\n' +
-      '        default: ""\n' +
-      '        required: false\n' +
-      '      issue_number:'
+    'Agent caller context (Reserved for Agentic Workflows).',
+    'Untrusted caller context.'
   );
   assert.notEqual(compilerOnlyInput, lockYamlSource);
   const legacyContextVerdict = verifyGhAwWorkflowLock({
@@ -189,7 +183,7 @@ test('verifies tracked .github/workflows/factory-orchestrator.md and .lock.yml p
   assert.equal(legacyContextVerdict.valid, false);
   assert.equal(legacyContextVerdict.reason, 'TRIGGER_PARITY_MISMATCH');
 
-  // Exact byte-for-byte parity with github/gh-aw@399a445fe2d8926c616b54b1b82a16b5b2be4445
+  // Canonical hash parity with the Apache-2.0 upstream example migrated from v1.2.2
   // pkg/cli/workflows/example-blocked-domains.md -> example-blocked-domains.lock.yml
   const upstreamExampleMd = [
     '---',
@@ -323,28 +317,28 @@ test('enforces pinned github/gh-aw release metadata and protocol v3 vs verified 
   assert.equal(verifyGhAwWorkflowLock({
     markdownSource: v3.markdownSource,
     lockYamlSource: v3.lockYamlSource,
-    pinnedRelease: {version: 'v1.2.2', commit: PINNED_GHAW_RELEASE.commit}
+    pinnedRelease: {version: PINNED_GHAW_RELEASE.version, commit: PINNED_GHAW_RELEASE.commit}
   }).valid, true);
 
-  const v4OnV122 = buildFixture({protocol: 'v4'});
+  const v4OnBaseline = buildFixture({protocol: 'v4'});
   assert.equal(verifyGhAwWorkflowLock({
-    markdownSource: v4OnV122.markdownSource,
-    lockYamlSource: v4OnV122.lockYamlSource
+    markdownSource: v4OnBaseline.markdownSource,
+    lockYamlSource: v4OnBaseline.lockYamlSource
   }).reason, 'WORK_QUEUE_PROTOCOL_UNSUPPORTED');
 
   const newerCommit = 'b'.repeat(40);
-  const v4OnVerifiedNewer = buildFixture({protocol: 'v4', version: 'v1.3.0', commit: newerCommit});
+  const v4OnVerifiedNewer = buildFixture({protocol: 'v4', version: 'v1.5.0', commit: newerCommit});
   const v4Unverified = verifyGhAwWorkflowLock({
     markdownSource: v4OnVerifiedNewer.markdownSource,
     lockYamlSource: v4OnVerifiedNewer.lockYamlSource,
-    pinnedRelease: {version: 'v1.3.0', commit: newerCommit}
+    pinnedRelease: {version: 'v1.5.0', commit: newerCommit}
   });
   assert.equal(v4Unverified.reason, 'PINNED_RELEASE_INVALID');
 
   const v4Verified = verifyGhAwWorkflowLock({
     markdownSource: v4OnVerifiedNewer.markdownSource,
     lockYamlSource: v4OnVerifiedNewer.lockYamlSource,
-    pinnedRelease: {repository: 'github/gh-aw', version: 'v1.3.0', commit: newerCommit, verified: true}
+    pinnedRelease: {repository: 'github/gh-aw', version: 'v1.5.0', commit: newerCommit, verified: true}
   });
   assert.equal(v4Verified.valid, true);
   assert.equal(v4Verified.workQueueProtocol, 'v4');
@@ -353,15 +347,15 @@ test('enforces pinned github/gh-aw release metadata and protocol v3 vs verified 
   for (const badPin of [
     null,
     [],
-    {version: '1.2.2', commit: PINNED_GHAW_RELEASE.commit},
-    {repository: 'other/gh-aw', version: 'v1.2.2', commit: PINNED_GHAW_RELEASE.commit},
-    {version: 'v1.2.1', commit: newerCommit, verified: true},
+    {version: '1.4.8', commit: PINNED_GHAW_RELEASE.commit},
+    {repository: 'other/gh-aw', version: 'v1.4.8', commit: PINNED_GHAW_RELEASE.commit},
+    {version: 'v1.4.7', commit: newerCommit, verified: true},
+    {version: 'v1.3.9', commit: newerCommit, verified: true},
     {version: 'v0.9.0', commit: newerCommit, verified: true},
-    {version: 'v1.1.9', commit: newerCommit, verified: true},
-    {version: 'v1.2.2', commit: 'not-a-sha'},
-    {version: 'v1.2.2', commit: Symbol('sha')},
-    {version: 'v1.2.2', commit: {toString() { commitCoercions++; throw new Error('boom'); }}},
-    {version: 'v1.2.2', commit: PINNED_GHAW_RELEASE.commit, verified: false}
+    {version: 'v1.4.8', commit: 'not-a-sha'},
+    {version: 'v1.4.8', commit: Symbol('sha')},
+    {version: 'v1.4.8', commit: {toString() { commitCoercions++; throw new Error('boom'); }}},
+    {version: 'v1.4.8', commit: PINNED_GHAW_RELEASE.commit, verified: false}
   ]) {
     assert.equal(verifyGhAwWorkflowLock({
       markdownSource: v3.markdownSource,
@@ -374,13 +368,13 @@ test('enforces pinned github/gh-aw release metadata and protocol v3 vs verified 
   assert.equal(verifyGhAwWorkflowLock({
     markdownSource: v3.markdownSource,
     lockYamlSource: v3.lockYamlSource,
-    pinnedRelease: {version: 'v1.2.2', commit: newerCommit}
+    pinnedRelease: {version: 'v1.4.8', commit: newerCommit}
   }).reason, 'PINNED_RELEASE_MISMATCH');
 
   assert.equal(verifyGhAwWorkflowLock({
     markdownSource: v3.markdownSource,
     lockYamlSource: v3.lockYamlSource,
-    pinnedRelease: {version: 'v1.3.0', commit: PINNED_GHAW_RELEASE.commit, verified: true}
+    pinnedRelease: {version: 'v1.5.0', commit: PINNED_GHAW_RELEASE.commit, verified: true}
   }).reason, 'PINNED_RELEASE_MISMATCH');
 
   assert.equal(verifyGhAwWorkflowLock({
@@ -388,7 +382,7 @@ test('enforces pinned github/gh-aw release metadata and protocol v3 vs verified 
     lockYamlSource: v3.lockYamlSource.replace(PINNED_GHAW_RELEASE.commit, newerCommit)
   }).reason, 'PINNED_RELEASE_MISMATCH');
 
-  // Reject protocol/branch keys inside tools.work-queue or top-level frontmatter per gh-aw v1.2.2 schema
+  // Reject protocol/branch keys inside tools.work-queue or top-level frontmatter per the pinned schema
   for (const invalidSchemaMd of [
     '---\nname: Bad wq\ntools:\n  work-queue:\n    protocol: v3\n---\n# Body',
     '---\nname: Bad wq2\ntools:\n  work-queue:\n    branch: work-queue\n---\n# Body',
@@ -530,7 +524,7 @@ test('enforces # gh-aw-metadata:, legacy # frontmatter-hash:, body_hash, and str
 
   assert.equal(verifyGhAwWorkflowLock({
     markdownSource: base.markdownSource,
-    lockYamlSource: base.lockYamlSource.replace('"compiler_version":"v1.2.2"', '"compiler_version":"v1.2.1"')
+    lockYamlSource: base.lockYamlSource.replace('"compiler_version":"v1.4.8"', '"compiler_version":"v1.4.7"')
   }).reason, 'PINNED_RELEASE_MISMATCH');
 
   assert.equal(verifyGhAwWorkflowLock({
@@ -1194,6 +1188,7 @@ test('verifies compiler-shaped multi-job lock (activation -> agent -> detection 
     activationPerms = '      actions: read\n      contents: read',
     activationIf = "${{ vars.FACTORY_GHAW_ENABLED == 'true' && !endsWith(github.actor, '[bot]') }}",
     agentIf = "${{ needs.activation.result == 'success' }}",
+    agentCheckout = '',
     detectionIf = "always() && needs.agent.result != 'skipped'",
     detectionOutputs = [
       '    outputs:',
@@ -1238,6 +1233,7 @@ test('verifies compiler-shaped multi-job lock (activation -> agent -> detection 
     '    permissions:',
     '      contents: read',
     '    steps:',
+    agentCheckout,
     '      - name: Agent step',
     '        run: echo "agent"',
     '  detection:',
@@ -1271,6 +1267,39 @@ test('verifies compiler-shaped multi-job lock (activation -> agent -> detection 
   });
   assert.equal(validCompilerVerdict.valid, true);
   assert.equal(validCompilerVerdict.reason, 'GHAW_LOCK_VERIFIED');
+
+  for (const checkoutWith of [
+    '          repository: 12345\n          ref: refs/heads/main',
+    '          repository: attacker/fork\n          ref: refs/heads/main',
+    '          repository: Jamula/SoftwareFactory\n          ref: feature/untrusted'
+  ]) {
+    assert.equal(verifyGhAwWorkflowLock({
+      markdownSource: md,
+      lockYamlSource: buildCompilerLock({
+        agentCheckout: [
+          `      - name: Checkout agent control plane`,
+          `        uses: actions/checkout@${checkoutSha}`,
+          '        with:',
+          '          persist-credentials: false',
+          checkoutWith
+        ].join('\n')
+      })
+    }).reason, 'UNTRUSTED_PR_CHECKOUT');
+  }
+
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource: md,
+    lockYamlSource: buildCompilerLock({
+      agentCheckout: [
+        `      - name: Checkout agent control plane`,
+        `        uses: actions/checkout@${checkoutSha}`,
+        '        with:',
+        '          persist-credentials: false',
+        '          repository: ${{ github.repository }}',
+        '          ref: ${{ github.workflow_sha }}'
+      ].join('\n')
+    })
+  }).reason, 'UNTRUSTED_PR_CHECKOUT');
 
   // Pinned github/gh-aw checkout inside safe_outputs is also trusted
   assert.equal(verifyGhAwWorkflowLock({
@@ -1737,44 +1766,35 @@ test('enforces exact SHA-256 normalized script digest on run: scan-output produc
   }).valid, true);
 });
 
-test('allows only the pinned policy-scan install before the canonical scan', () => {
+test('pins the v1.4.8 managed factory setup and detection producer', () => {
   const markdownSource = readFileSync(resolve(repoRoot, '.github/workflows/factory-orchestrator.md'), 'utf8');
   const trackedLock = readFileSync(resolve(repoRoot, '.github/workflows/factory-orchestrator.lock.yml'), 'utf8');
-  const installScript = [
-    'set -euo pipefail',
-    'npm ci --ignore-scripts',
-    'test -d node_modules',
-    'test -d node_modules/yaml'
-  ].join('\n');
-  assert.equal(computeNormalizedScriptSha256(installScript), PINNED_FACTORY_POLICY_SCAN_INSTALL_SHA256);
   const tracked = verifyGhAwWorkflowLock({markdownSource, lockYamlSource: trackedLock});
   assert.equal(tracked.valid, true, tracked.reason);
   assert.equal(tracked.liveDispatch, false);
   assert.equal(tracked.liveMerge, false);
   const lockLf = trackedLock.replace(/\r\n/g, '\n');
-  const installStep = '      - name: Install locked policy-scan dependencies\n        run: |\n          set -euo pipefail\n          npm ci --ignore-scripts\n';
-  assert.equal(lockLf.includes(installStep), true);
   assert.equal(verifyGhAwWorkflowLock({
     markdownSource,
     lockYamlSource: lockLf.replace(
-      'npm ci --ignore-scripts\n          test -d node_modules\n          test -d node_modules/yaml\n      - name: Verify non-mutation',
-      'npm ci\n          test -d node_modules\n          test -d node_modules/yaml\n      - name: Verify non-mutation'
+      `uses: github/gh-aw/actions/setup@${PINNED_GHAW_RELEASE.commit}`,
+      'uses: github/gh-aw/actions/setup@0'.replace('@0', `@${'0'.repeat(40)}`)
     )
-  }).reason, 'MISSING_THREAT_SCAN_GATE');
+  }).reason, 'PINNED_RELEASE_MISMATCH');
   assert.equal(verifyGhAwWorkflowLock({
     markdownSource,
     lockYamlSource: lockLf.replace(
-      '      - name: Install locked policy-scan dependencies\n        run: |',
-      '      - name: Install locked policy-scan dependencies\n        env:\n          NODE_OPTIONS: --require=/tmp/evil.cjs\n        run: |'
+      'bash "${RUNNER_TEMP}/gh-aw/actions/conclude_threat_detection.sh"',
+      'bash "${RUNNER_TEMP}/gh-aw/actions/tampered_conclude_threat_detection.sh"'
     )
-  }).reason, 'MISSING_THREAT_SCAN_GATE');
+  }).reason, 'FACTORY_DETECTION_PRODUCER_INVALID');
   assert.equal(verifyGhAwWorkflowLock({
     markdownSource,
     lockYamlSource: lockLf.replace(
-      '      - name: Install locked policy-scan dependencies\n        run: |',
-      '      - name: Install locked policy-scan dependencies\n        if: always()\n        run: |'
+      'COPILOT_GITHUB_TOKEN: ${{ github.token }}',
+      'COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}'
     )
-  }).reason, 'MISSING_THREAT_SCAN_GATE');
+  }).reason, 'FACTORY_MANAGED_IDENTITY_REQUIRED');
 });
 
 test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery schedule, and zero untrusted PR-text interpolation', () => {
@@ -2445,570 +2465,187 @@ test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery sch
   assert.equal(verifyEventTriggerMatrix(partialWrChildYaml).reason, 'MISSING_WORKFLOW_RUN_REPO_GUARD');
 });
 
-test('enforces verifyGhAwWorkflowLock trigger parity, workflow_run repo guard, evaluate PR-checkout protection, and runtime shell behavior', async () => {
-  const mdPath = resolve(repoRoot, '.github/workflows/factory-orchestrator.md');
-  const lockPath = resolve(repoRoot, '.github/workflows/factory-orchestrator.lock.yml');
-  const trackedMd = readFileSync(mdPath, 'utf8').replace(/\r\n/g, '\n');
-  const trackedLock = readFileSync(lockPath, 'utf8').replace(/\r\n/g, '\n');
+test('rejects tracked v1.4.8 factory lock tampering', () => {
+  const markdownSource = readFileSync(resolve(repoRoot,
+    '.github/workflows/factory-orchestrator.md'), 'utf8').replace(/\r\n/g, '\n');
+  const lockYamlSource = readFileSync(resolve(repoRoot,
+    '.github/workflows/factory-orchestrator.lock.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const valid = verifyGhAwWorkflowLock({markdownSource, lockYamlSource});
+  assert.equal(valid.valid, true, valid.reason);
+  assert.equal(valid.shadow, true);
+  assert.equal(valid.liveDispatch, false);
+  assert.equal(valid.liveMerge, false);
+  assert.equal(verifyEventTriggerMatrix(lockYamlSource).valid, true);
 
-  const rehashPair = (nextMd, nextLock) => {
-    const fmHash = computeFrontmatterSha256(nextMd);
-    const bHash = computeBodySha256(nextMd);
+  const rehash = (nextMarkdown, nextLock) => {
     const updatedLock = nextLock
-      .replace(/"frontmatter_hash":"[a-f0-9]{64}"/, `"frontmatter_hash":"${fmHash}"`)
-      .replace(/"body_hash":"[a-f0-9]{64}"/, `"body_hash":"${bHash}"`);
-    return verifyGhAwWorkflowLock({markdownSource: nextMd, lockYamlSource: updatedLock});
+      .replace(/"frontmatter_hash":"[a-f0-9]{64}"/,
+        '"frontmatter_hash":"' + computeFrontmatterSha256(nextMarkdown) + '"')
+      .replace(/"body_hash":"[a-f0-9]{64}"/,
+        '"body_hash":"' + computeBodySha256(nextMarkdown) + '"');
+    return verifyGhAwWorkflowLock({
+      markdownSource: nextMarkdown,
+      lockYamlSource: updatedLock
+    });
+  };
+  const rejects = (nextMarkdown, nextLock, reason, name) => {
+    const verdict = rehash(nextMarkdown, nextLock);
+    assert.equal(verdict.valid, false, name);
+    assert.equal(verdict.reason, reason, name);
   };
 
-  // Malformed or empty frontmatter.on fails closed
-  for (const badFmOn of ['on: workflow_dispatch', 'on: {}']) {
-    const mutatedMd = trackedMd.replace(/on:\n[\s\S]*?\npermissions:/, `${badFmOn}\npermissions:`);
-    assert.equal(rehashPair(mutatedMd, trackedLock).reason, 'INVALID_FRONTMATTER');
-  }
-
-  // Unsupported trigger (including PR-controlled pull_request_review) in frontmatter or lock fails closed
-  for (const unsupportedOrchestratorTrigger of [
-    '  pull_request:\n    branches: [main]',
-    '  pull_request_review:\n    types: [submitted, edited, dismissed]',
-    '  issue_comment:\n    types: [created]'
-  ]) {
-    assert.equal(
-      rehashPair(trackedMd.replace('  push:\n    branches: [main]', unsupportedOrchestratorTrigger), trackedLock).reason,
-      'UNSUPPORTED_EVENT_TRIGGER'
-    );
-    assert.equal(
-      rehashPair(trackedMd, trackedLock.replace('  push:\n    branches: [main]', unsupportedOrchestratorTrigger)).reason,
-      'UNSUPPORTED_EVENT_TRIGGER'
-    );
-  }
-
-  // Invalid schedule or event trigger config in frontmatter or lock fails closed
-  assert.equal(
-    rehashPair(trackedMd.replace("cron: '3,13,23,33,43,53 * * * *'", "cron: '*/5 * * * *'"), trackedLock).reason,
-    'INVALID_RECOVERY_SCHEDULE'
-  );
-  assert.equal(
-    rehashPair(trackedMd, trackedLock.replace("cron: '3,13,23,33,43,53 * * * *'", "cron: '*/5 * * * *'")).reason,
-    'INVALID_RECOVERY_SCHEDULE'
-  );
-  assert.equal(/^\s*pull_request_target:/m.test(trackedMd), false);
-  assert.equal(/^\s*pull_request_target:/m.test(trackedLock), false);
-  assert.equal(
-    rehashPair(trackedMd, trackedLock.replace('  push:\n    branches: [main]', '  push:\n    branches: [develop]')).reason,
-    'INVALID_EVENT_TRIGGER_CONFIG'
-  );
-
-  // Trigger parity mismatch between .md and .lock.yml fails closed (both missing keys AND same-key config drift!)
-  assert.equal(
-    rehashPair(trackedMd.replace('  push:\n    branches: [main]\n', ''), trackedLock).reason,
-    'TRIGGER_PARITY_MISMATCH'
-  );
-  for (const mutatedLockConfig of [
-    trackedLock.replace('types: [opened, edited, labeled, unlabeled, closed, reopened]', 'types: [closed]'),
-    trackedLock.replace('workflows: ["Factory validation", "Windows Aspire runtime", ".NET MAF specialist agents"]', 'workflows: ["Factory validation"]'),
-    trackedLock.replace("cron: '3,13,23,33,43,53 * * * *'", "cron: '7,17,27,37,47,57 * * * *'")
-  ]) {
-    assert.equal(rehashPair(trackedMd, mutatedLockConfig).reason, 'TRIGGER_PARITY_MISMATCH');
-  }
-
-  // Missing or foreign workflow_run head_repository.id guard in frontmatter.if or evaluate.if fails closed
-  const stripWrGuard = text => text.replace(
+  rejects(markdownSource.replace(
+    '  push:\n    branches: [main]',
+    '  pull_request:\n    branches: [main]'
+  ), lockYamlSource, 'UNSUPPORTED_EVENT_TRIGGER', 'source trigger');
+  rejects(markdownSource.replace(
+    "cron: '3,13,23,33,43,53 * * * *'",
+    "cron: '*/5 * * * *'"
+  ), lockYamlSource, 'INVALID_RECOVERY_SCHEDULE', 'source schedule');
+  rejects(markdownSource.replace(
     " && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715)",
     ''
-  );
-  assert.equal(rehashPair(stripWrGuard(trackedMd), trackedLock).reason, 'MISSING_WORKFLOW_RUN_REPO_GUARD');
-  assert.equal(rehashPair(trackedMd, stripWrGuard(trackedLock)).reason, 'MISSING_WORKFLOW_RUN_REPO_GUARD');
-  for (const badHeadRepoId of ['0', '999999']) {
-    assert.equal(
-      rehashPair(
-        trackedMd,
-        trackedLock.replace(
-          'github.event.workflow_run.head_repository.id == 1471342715',
-          `github.event.workflow_run.head_repository.id == ${badHeadRepoId}`
-        )
-      ).reason,
-      'MISSING_WORKFLOW_RUN_REPO_GUARD'
-    );
-  }
+  ), lockYamlSource, 'MISSING_WORKFLOW_RUN_REPO_GUARD', 'source workflow-run guard');
+  rejects(markdownSource.replace(
+    '  create-issue: false',
+    '  create-issue: true'
+  ), lockYamlSource, 'FACTORY_FRONTMATTER_POLICY_INVALID', 'source safe outputs');
+  rejects(markdownSource.replace(
+    '  edit: false',
+    '  edit: true'
+  ), lockYamlSource, 'FACTORY_FRONTMATTER_POLICY_INVALID', 'source edit tool');
+  rejects(markdownSource.replace(
+    '  pull-request: false',
+    '  pull-request: true'
+  ), lockYamlSource, 'FACTORY_FRONTMATTER_POLICY_INVALID', 'source PR checkout');
+  rejects(markdownSource.replace(
+    '  job-discriminator: "${{ github.ref }}"',
+    '  job-discriminator: "${{ github.run_id }}"'
+  ), lockYamlSource, 'FACTORY_FRONTMATTER_POLICY_INVALID',
+  'source concurrency discriminator');
+  rejects(markdownSource.replace(
+    '  OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318"',
+    '  OTEL_EXPORTER_OTLP_ENDPOINT: "https://telemetry.example.invalid"'
+  ), lockYamlSource, 'FACTORY_FRONTMATTER_POLICY_INVALID', 'source telemetry');
 
-  // Compiler-shaped activation -> agent helper inheritance for workflow_run repo guard
-  const helperWrMd = [
-    '---',
-    'name: Compiler Workflow Run',
-    'engine: copilot',
-    "if: \"vars.FACTORY_GHAW_ENABLED == 'true' && !endsWith(github.actor, '[bot]') && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715)\"",
-    'on:',
-    '  workflow_run:',
-    '    workflows: ["Factory validation"]',
-    '    types: [completed]',
-    'permissions: {}',
-    '---',
-    '# Body'
-  ].join('\n');
-  const buildHelperWrLock = ({
-    activationWrGuard = " && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715)",
-    agentExtraIf = ''
-  } = {}) => [
-    makeMetadataLine({
-      frontmatterHash: computeFrontmatterSha256(helperWrMd),
-      bodyHash: computeBodySha256(helperWrMd)
-    }),
-    `# gh-aw-commit: ${PINNED_GHAW_RELEASE.commit}`,
-    'name: Compiler Workflow Run',
-    'on:',
-    '  workflow_run:',
-    '    workflows: ["Factory validation"]',
-    '    types: [completed]',
-    'permissions: {}',
-    'jobs:',
-    '  activation:',
-    `    if: vars.FACTORY_GHAW_ENABLED == 'true' && !endsWith(github.actor, '[bot]')${activationWrGuard}`,
-    '    runs-on: ubuntu-slim',
-    '    permissions:',
-    '      contents: read',
-    '    steps:',
-    '      - run: echo "activate"',
-    '  agent:',
-    '    needs: [activation]',
-    agentExtraIf ? `    if: ${agentExtraIf}` : "    if: needs.activation.result == 'success'",
-    '    runs-on: ubuntu-latest',
-    '    permissions:',
-    '      contents: read',
-    '    steps:',
-    '      - run: echo "agent"',
-    '  threat-scan:',
-    '    needs: [agent]',
-    "    if: needs.agent.result == 'success'",
-    '    runs-on: ubuntu-latest',
-    '    permissions:',
-    '      contents: read',
-    '    steps:',
-    '      - run: echo "scan"'
-  ].join('\n');
-  assert.equal(verifyGhAwWorkflowLock({
-    markdownSource: helperWrMd,
-    lockYamlSource: buildHelperWrLock()
-  }).valid, true);
-  assert.equal(verifyGhAwWorkflowLock({
-    markdownSource: helperWrMd,
-    lockYamlSource: buildHelperWrLock({activationWrGuard: ''})
-  }).reason, 'MISSING_WORKFLOW_RUN_REPO_GUARD');
+  rejects(markdownSource, lockYamlSource.replace(
+    'Agent caller context (Reserved for Agentic Workflows).',
+    'Untrusted caller context.'
+  ), 'TRIGGER_PARITY_MISMATCH', 'reserved input');
+  rejects(markdownSource, lockYamlSource.replace(
+    '\n  safe_outputs:\n',
+    '\n  safe_outputs_tampered:\n'
+  ), 'FACTORY_REQUIRED_JOB_MISSING', 'required job');
+  rejects(markdownSource, lockYamlSource.replace(
+    '      id-token: none # Deny access to id-token.',
+    '      id-token: write # Deny access to id-token.'
+  ), 'FACTORY_JOB_PERMISSION_INVALID', 'job permission');
+  rejects(markdownSource, lockYamlSource.replace(
+    '    needs: activation\n    if:',
+    '    needs: pre_activation\n    if:'
+  ), 'FACTORY_JOB_DAG_INVALID', 'job DAG');
+  rejects(markdownSource, lockYamlSource.replace(
+    "needs.activation.outputs.daily_ai_credits_exceeded != 'true' && needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked'",
+    "needs.activation.outputs.daily_ai_credits_exceeded == 'true'"
+  ), 'FACTORY_RUNTIME_ISOLATION_INVALID', 'agent guard');
+  rejects(markdownSource, lockYamlSource.replace(
+    'COPILOT_GITHUB_TOKEN: $' + '{{ github.token }}',
+    'COPILOT_GITHUB_TOKEN: $' + '{{ secrets.COPILOT_GITHUB_TOKEN }}'
+  ), 'FACTORY_MANAGED_IDENTITY_REQUIRED', 'managed token');
+  rejects(markdownSource, lockYamlSource.replace(
+    '          persist-credentials: false\n          ref: "$' +
+      '{{ github.workflow_sha }}"',
+    '          persist-credentials: true\n          ref: "$' +
+      '{{ github.workflow_sha }}"'
+  ), 'CHECKOUT_CREDENTIALS_PERSISTED', 'checkout credentials');
+  rejects(markdownSource, lockYamlSource.replace(
+    '          persist-credentials: false\n          ref: "$' +
+      '{{ github.workflow_sha }}"',
+    '          persist-credentials: false\n          ref: refs/heads/main'
+  ), 'UNTRUSTED_PR_CHECKOUT', 'checkout ref');
+  rejects(markdownSource, lockYamlSource.replace(
+    'bash "$' + '{RUNNER_TEMP}/gh-aw/actions/conclude_threat_detection.sh"',
+    'bash "$' + '{RUNNER_TEMP}/gh-aw/actions/tampered_conclude_threat_detection.sh"'
+  ), 'FACTORY_DETECTION_PRODUCER_INVALID', 'detection producer');
+  rejects(markdownSource, lockYamlSource.replace(
+    '  GH_AW_OTLP_LOGS_ENABLED: "false"',
+    '  GH_AW_OTLP_LOGS_ENABLED: "true"'
+  ), 'FACTORY_PUBLIC_TELEMETRY_INVALID', 'telemetry lock');
+  rejects(markdownSource, lockYamlSource.replace(
+    '      GH_AW_HEAD_SHA: $' + '{{ github.event.workflow_run.head_sha }}',
+    '      GH_AW_HEAD_SHA: $' + '{{ github.event.workflow_run.head_sha }}\n' +
+      '      GH_AW_PR_TITLE: $' + '{{ github.event.pull_request.title }}'
+  ), 'FACTORY_PUBLIC_INPUT_ISOLATION_INVALID', 'untrusted PR text');
+  rejects(markdownSource, lockYamlSource.replace(
+    '      group: "gh-aw-conclusion-factory-orchestrator-$' + '{{ github.ref }}"',
+    '      group: "gh-aw-conclusion-factory-orchestrator-$' + '{{ github.run_id }}"'
+  ), 'FACTORY_CONCURRENCY_INVALID', 'conclusion concurrency');
+  rejects(markdownSource, lockYamlSource.replace(
+    '"name":"safeoutputs","tools":["noop"',
+    '"name":"safeoutputs","tools":["create_issue","noop"'
+  ), 'FACTORY_SAFE_OUTPUTS_INVALID', 'safe output tool');
+  rejects(markdownSource, lockYamlSource.replace(
+    '    runs-on: ubuntu-slim\n',
+    '    continue-on-error: true\n    runs-on: ubuntu-slim\n'
+  ), 'MISSING_THREAT_SCAN_GATE', 'job continue-on-error');
+  rejects(markdownSource, lockYamlSource.replace(
+    '    steps:\n',
+    '    tampered-steps:\n'
+  ), 'INVALID_LOCK_YAML', 'malformed jobs');
+  rejects(markdownSource, lockYamlSource.replace(
+    'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+    'uses: actions/checkout@v7.0.1'
+  ), 'UNPINNED_ACTION_REFERENCE', 'unpinned action');
+  rejects(markdownSource, lockYamlSource.replace(
+    '"name":"work-queue","tools":["work_queue_read"]',
+    '"name":"work-queue","tools":["work_queue_write"]'
+  ), 'FACTORY_SAFE_OUTPUTS_INVALID', 'work queue write tool');
+  rejects(markdownSource, lockYamlSource.replace(
+    '        run: bash "${RUNNER_TEMP}/gh-aw/actions/mask_otlp_headers.sh"',
+    '        run: echo "${{ github.sha }}"'
+  ), 'INVALID_LOCK_YAML', 'run interpolation');
 
-  // No pull_request_target means the evaluator checks out the protected workflow SHA, not a pull-request head.
-  assert.match(trackedLock, /repository: Jamula\/SoftwareFactory\n\s*ref: \$\{\{ github\.workflow_sha \}\}\n\s*persist-credentials: false/);
+  assert.equal(lockYamlSource.includes('Checkout PR branch'), false);
+  assert.equal(lockYamlSource.includes('merge-pull-request'), false);
+  assert.equal(lockYamlSource.includes('COPILOT_GITHUB_TOKEN: $' + '{{ secrets.'), false);
+  assert.equal(lockYamlSource.includes(
+    '"name":"work-queue","tools":["work_queue_read"]'), true);
+
   assert.equal(
-    rehashPair(
-      trackedMd,
-      trackedLock.replace('          test "$GITHUB_REF_PROTECTED" = true\n', '')
-    ).reason,
-    'MISSING_THREAT_SCAN_GATE'
+    verifyEventTriggerMatrix(lockYamlSource.replace(
+      "github.repository == 'Jamula/SoftwareFactory'",
+      "github.repository == 'example.invalid/consumer'"
+    )).reason,
+    'MISSING_DEFAULT_OFF_GUARD'
   );
-
-  // Untrusted PR text interpolation in verifyGhAwWorkflowLock fails closed
   assert.equal(
-    rehashPair(
-      trackedMd,
-      trackedLock.replace(
-        '          FACTORY_MAIN_HEAD: ${{ github.sha }}',
-        '          FACTORY_MAIN_HEAD: ${{ github.sha }}\n          FACTORY_PR_TITLE: ${{ github.event.pull_request.title }}'
-      )
-    ).reason,
-    'UNTRUSTED_PR_TEXT_INTERPOLATION'
+    verifyEventTriggerMatrix(lockYamlSource.replace(
+      '      group: "gh-aw-conclusion-factory-orchestrator-$' +
+        '{{ github.ref }}"',
+      '      group: "gh-aw-conclusion-factory-orchestrator-$' +
+        '{{ github.run_id }}"'
+    )).reason,
+    'MISSING_CONCURRENCY_GUARD'
   );
-
-  // Execute the tracked evaluate, policy_scan, and safe-outputs-persist-journal scripts end-to-end across fresh runners
-  const evalScriptMatch = /name: Verify gh-aw workflow lock and execute shadow evaluation[\s\S]*?run: \|\n((?: {10}.*\n)+)/.exec(trackedLock);
-  const scanScriptMatch = /id: policy_scan\n {8}run: \|\n((?: {10}.*\n)+)/.exec(trackedLock);
-  const persistScriptMatch = /name: Persist journal snapshot to refs\/heads\/work-queue via non-force CAS[\s\S]*?run: \|\n((?: {10}.*\n)+)/.exec(trackedLock);
-  assert.ok(evalScriptMatch !== null);
-  assert.ok(scanScriptMatch !== null);
-  assert.ok(persistScriptMatch !== null);
-  const evalScript = evalScriptMatch[1].split('\n').map(line => line.slice(10)).join('\n');
-  const scanScript = scanScriptMatch[1].split('\n').map(line => line.slice(10)).join('\n');
-  const persistScript = persistScriptMatch[1].split('\n').map(line => line.slice(10)).join('\n');
-  assert.equal(computeNormalizedScriptSha256(scanScript), PINNED_FACTORY_POLICY_SCAN_RUN_SHA256);
-  const evalInstallAt = evalScript.indexOf('npm ci --ignore-scripts');
-  const evalImportAt = evalScript.indexOf('from "./tools/engineering-factory/gh-aw-lock-verifier.mjs"');
-  assert.ok(evalInstallAt > 0 && evalInstallAt < evalImportAt);
-  assert.ok(evalScript.includes('test -d node_modules'));
-  assert.ok(evalScript.includes('test -d node_modules/yaml'));
-  assert.equal(scanScript.includes('npm ci'), false);
-  const evalCommands = evalScript.replace(/\r/g, '');
-  assert.equal(evalCommands.includes('node tools/engineering-factory/run.mjs --reconcile-issue'), false);
-  assert.equal(evalCommands.includes('node tools/engineering-factory/run.mjs --reconcile-event'), false);
-  assert.equal(evalCommands.includes('node tools/engineering-factory/run.mjs --inventory'), false);
-  assert.match(evalCommands, /reconcileShadowOrchestratorRun/);
-  assert.equal(evalCommands.includes('pull_request_target'), false);
-
-  const prHeadSha = 'b'.repeat(40);
-  const tmpDir = mkdtempSync(join(tmpdir(), 'sf-policy-scan-'));
-  let brokerServer = null;
-  try {
-    // Initialize a real bare origin repository + isolated checkout so evaluate -> safe-outputs CAS handoff uses real Git
-    const bareOriginDir = join(tmpDir, 'origin.git');
-    const workRepoDir = join(tmpDir, 'work-repo');
-    mkdirSync(bareOriginDir);
-    mkdirSync(workRepoDir);
-    assert.equal(spawnSync('git', ['init', '--bare', '-q'], {cwd: bareOriginDir}).status, 0);
-    assert.equal(spawnSync('git', ['init', '-q'], {cwd: workRepoDir}).status, 0);
-    assert.equal(spawnSync('git', ['config', 'user.name', 'test'], {cwd: workRepoDir}).status, 0);
-    assert.equal(spawnSync('git', ['config', 'user.email', 'test@users.noreply.github.com'], {cwd: workRepoDir}).status, 0);
-    assert.equal(spawnSync('git', ['remote', 'add', 'origin', bareOriginDir], {cwd: workRepoDir}).status, 0);
-    writeFileSync(join(workRepoDir, 'seed.txt'), 'trusted main seed\n', 'utf8');
-    assert.equal(spawnSync('git', ['add', 'seed.txt'], {cwd: workRepoDir}).status, 0);
-    assert.equal(spawnSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], {cwd: workRepoDir}).status, 0);
-    const validSha = spawnSync('git', ['rev-parse', 'HEAD'], {cwd: workRepoDir, encoding: 'utf8'}).stdout.trim();
-    assert.match(validSha, /^[a-f0-9]{40}$/);
-    const gitEnv = {
-      GIT_DIR: join(workRepoDir, '.git'),
-      GIT_WORK_TREE: workRepoDir
-    };
-
-    // Seed refs/heads/work-queue in bareOriginDir via workRepoDir with unrelated queue & ledger files that MUST survive persistence!
-    const seededLeasesJson = '{"schemaVersion":1,"activeLeases":["lane-alpha"]}\n';
-    const seededLedgerJson = '{"schemaVersion":1,"receipts":["rcpt-001"]}\n';
-    const leaseBlob = spawnSync('git', ['hash-object', '-w', '--stdin'], {cwd: workRepoDir, input: seededLeasesJson, encoding: 'utf8'}).stdout.trim();
-    const ledgerBlob = spawnSync('git', ['hash-object', '-w', '--stdin'], {cwd: workRepoDir, input: seededLedgerJson, encoding: 'utf8'}).stdout.trim();
-    const seedIndex = join(tmpDir, 'seed-wq.index');
-    assert.equal(spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${leaseBlob},state/work-queue-leases.json`], {cwd: workRepoDir, env: {...process.env, GIT_INDEX_FILE: seedIndex}}).status, 0);
-    assert.equal(spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${ledgerBlob},ledger/dispatch-receipts.json`], {cwd: workRepoDir, env: {...process.env, GIT_INDEX_FILE: seedIndex}}).status, 0);
-    const seedTree = spawnSync('git', ['write-tree'], {cwd: workRepoDir, env: {...process.env, GIT_INDEX_FILE: seedIndex}, encoding: 'utf8'}).stdout.trim();
-    const seedCommit = spawnSync('git', [
-      '-c', 'commit.gpgsign=false', 'commit-tree', seedTree, '-m', 'seed unrelated queue & ledger files'
-    ], {cwd: workRepoDir, encoding: 'utf8'}).stdout.trim();
-    assert.equal(spawnSync('git', ['push', '-q', 'origin', `${seedCommit}:refs/heads/work-queue`], {cwd: workRepoDir}).status, 0);
-
-    // Start loopback ref-scoped work-queue CAS broker backed by a dedicated non-bare broker repo pushing to bareOriginDir
-    const brokerRepoDir = join(tmpDir, 'broker-repo');
-    mkdirSync(brokerRepoDir);
-    assert.equal(spawnSync('git', ['init', '-q'], {cwd: brokerRepoDir}).status, 0);
-    assert.equal(spawnSync('git', ['config', 'user.name', 'broker'], {cwd: brokerRepoDir}).status, 0);
-    assert.equal(spawnSync('git', ['config', 'user.email', 'broker@users.noreply.github.com'], {cwd: brokerRepoDir}).status, 0);
-    assert.equal(spawnSync('git', ['remote', 'add', 'origin', bareOriginDir], {cwd: brokerRepoDir}).status, 0);
-
-    brokerServer = createServer((req, res) => {
-      let body = '';
-      req.setEncoding('utf8');
-      req.on('data', chunk => { body += chunk; });
-      req.on('end', () => {
-        const payload = JSON.parse(body);
-        const fetched = spawnSync('git', ['fetch', '-q', '--no-tags', 'origin', 'refs/heads/work-queue'], {cwd: brokerRepoDir});
-        const currentOid = fetched.status === 0
-          ? spawnSync('git', ['rev-parse', 'FETCH_HEAD'], {cwd: brokerRepoDir, encoding: 'utf8'}).stdout.trim()
-          : '0'.repeat(40);
-        if (payload.ref !== 'refs/heads/work-queue' || currentOid !== payload.expectedOid) {
-          res.writeHead(409, {'content-type': 'application/json'});
-          res.end(JSON.stringify({ok: false, reason: 'CAS_CONFLICT', currentOid}));
-          return;
-        }
-        const brokerIdx = join(tmpDir, `broker-${Date.now()}-${Math.random()}.index`);
-        if (currentOid !== '0'.repeat(40)) {
-          spawnSync('git', ['read-tree', currentOid], {cwd: brokerRepoDir, env: {...process.env, GIT_INDEX_FILE: brokerIdx}});
-        }
-        for (const [relPath, fileContent] of Object.entries(payload.files)) {
-          const blob = spawnSync('git', ['hash-object', '-w', '--stdin'], {cwd: brokerRepoDir, input: fileContent, encoding: 'utf8'}).stdout.trim();
-          spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blob},${relPath}`], {cwd: brokerRepoDir, env: {...process.env, GIT_INDEX_FILE: brokerIdx}});
-        }
-        const treeOid = spawnSync('git', ['write-tree'], {cwd: brokerRepoDir, env: {...process.env, GIT_INDEX_FILE: brokerIdx}, encoding: 'utf8'}).stdout.trim();
-        rmSync(brokerIdx, {force: true});
-        const commitArgs = [
-          '-c', 'commit.gpgsign=false',
-          'commit-tree', treeOid,
-          ...(currentOid === '0'.repeat(40) ? [] : ['-p', currentOid]),
-          '-m', 'chore(work-queue): broker CAS update'
-        ];
-        const nextOid = spawnSync('git', commitArgs, {cwd: brokerRepoDir, encoding: 'utf8'}).stdout.trim();
-        const pushRes = spawnSync('git', ['push', '-q', 'origin', `${nextOid}:refs/heads/work-queue`], {cwd: brokerRepoDir});
-        if (pushRes.status !== 0) {
-          res.writeHead(409, {'content-type': 'application/json'});
-          res.end(JSON.stringify({ok: false, reason: 'CAS_CONFLICT'}));
-          return;
-        }
-        res.writeHead(200, {'content-type': 'application/json'});
-        res.end(JSON.stringify({ok: true, ref: 'refs/heads/work-queue', previousOid: currentOid, treeOid, oid: nextOid}));
-      });
-    });
-    await new Promise(resolveListen => brokerServer.listen(0, '127.0.0.1', resolveListen));
-    const brokerPort = brokerServer.address().port;
-    const brokerUrl = `http://127.0.0.1:${brokerPort}/work-queue-cas`;
-
-    const mockFetchFile = join(tmpDir, 'mock-fetch.mjs');
-    writeFileSync(mockFetchFile, [
-      `const mainSha = ${JSON.stringify(validSha)};`,
-      `const prSha = ${JSON.stringify(prHeadSha)};`,
-      'const apiBase = "https://api.github.com/repos/Jamula/SoftwareFactory";',
-      'const json = body => new Response(JSON.stringify(body), {status: 200, headers: {"content-type": "application/json"}});',
-      'globalThis.fetch = async rawUrl => {',
-      '  const url = String(rawUrl);',
-      '  if (url === apiBase) return json({id: 1471342715, full_name: "Jamula/SoftwareFactory", fork: false});',
-      '  if (url === apiBase + "/branches/main") return json({name: "main", protected: true, commit: {sha: mainSha}});',
-      '  if (url.startsWith(apiBase + "/issues?")) return json([{number: 5, repository_url: apiBase}]);',
-      '  if (url.startsWith(apiBase + "/pulls?")) return json([{number: 42, base: {repo: {id: 1471342715, full_name: "Jamula/SoftwareFactory"}}}]);',
-      '  if (url === apiBase + "/issues/5") return json({number: 5, state: "open", repository_url: apiBase});',
-      '  if (url === apiBase + "/pulls/42") {',
-      '    return json({',
-      '      number: 42, state: "open", draft: false,',
-      '      head: {sha: prSha, repo: {id: 1471342715, full_name: "Jamula/SoftwareFactory"}},',
-      '      base: {ref: "main", sha: mainSha, repo: {id: 1471342715, full_name: "Jamula/SoftwareFactory"}}',
-      '    });',
-      '  }',
-      '  if (url === apiBase + "/actions/runs/998877") {',
-      '    return json({',
-      '      id: 998877, status: "completed", conclusion: "success", event: "pull_request", head_sha: prSha,',
-      '      repository: {id: 1471342715, full_name: "Jamula/SoftwareFactory"},',
-      '      head_repository: {id: 1471342715, full_name: "Jamula/SoftwareFactory"}',
-      '    });',
-      '  }',
-      '  return new Response("unexpected url: " + url, {status: 404});',
-      '};'
-    ].join('\n'), 'utf8');
-
-    const parseGitHubOutputs = text => Object.fromEntries(
-      text.trim().split('\n').filter(Boolean).map(line => {
-        const eq = line.indexOf('=');
-        return [line.slice(0, eq), line.slice(eq + 1)];
-      })
-    );
-
-    const runPersistHandoff = async (evalRunnerDir, evalOutFile, persistEnabled = 'true', customBrokerUrl = brokerUrl) => {
-      const outputs = parseGitHubOutputs(readFileSync(evalOutFile, 'utf8'));
-      const persistRunnerDir = mkdtempSync(join(tmpDir, 'runner-persist-'));
-      mkdirSync(join(persistRunnerDir, 'factory-handoff'), {recursive: true});
-      copyFileSync(
-        join(evalRunnerDir, 'factory-work-queue-handoff.json'),
-        join(persistRunnerDir, 'factory-handoff', 'factory-work-queue-handoff.json')
-      );
-      try {
-        const {stdout, stderr} = await execFileAsync('bash', ['-c', persistScript], {
-          cwd: repoRoot,
-          env: {
-            ...process.env,
-            ...gitEnv,
-            GITHUB_ACTIONS: 'false',
-            RUNNER_TEMP: persistRunnerDir,
-            FACTORY_GHAW_PERSIST_ENABLED: persistEnabled,
-            FACTORY_WORK_QUEUE_BROKER_URL: customBrokerUrl,
-            EXPECTED_HANDOFF_SHA256: outputs.handoff_sha256,
-            EXPECTED_WORK_QUEUE_OID: outputs.expected_work_queue_oid
-          }
-        });
-        return {persistRun: {status: 0, stdout, stderr}, persistRunnerDir, outputs};
-      } catch (err) {
-        return {persistRun: {status: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? ''}, persistRunnerDir, outputs};
-      }
-    };
-
-    const runnerTempA = join(tmpDir, 'runner-a');
-    const runnerTempB = join(tmpDir, 'runner-b');
-    mkdirSync(runnerTempA);
-    mkdirSync(runnerTempB);
-    const evalOutA = join(runnerTempA, 'gh_out.txt');
-    writeFileSync(evalOutA, '', 'utf8');
-
-    const baseEvalEnv = {
-      ...process.env,
-      ...gitEnv,
-      NODE_OPTIONS: `--import=${pathToFileURL(mockFetchFile).href}`,
-      RUNNER_TEMP: runnerTempA,
-      GITHUB_OUTPUT: evalOutA,
-      FACTORY_GHAW_ENABLED: 'true',
-      FACTORY_EXPECTED_WORKFLOW_PATH: '.github/workflows/factory-orchestrator.lock.yml',
-      GITHUB_REPOSITORY: 'Jamula/SoftwareFactory',
-      GITHUB_REPOSITORY_ID: '1471342715',
-      GITHUB_REF: 'refs/heads/main',
-      GITHUB_REF_PROTECTED: 'true',
-      GITHUB_WORKFLOW_REF: 'Jamula/SoftwareFactory/.github/workflows/factory-orchestrator.lock.yml@refs/heads/main',
-      GITHUB_WORKFLOW_SHA: validSha,
-      GITHUB_SHA: validSha,
-      GITHUB_RUN_ID: '46100001',
-      GITHUB_EVENT_NAME: 'schedule',
-      FACTORY_GHAW_MODE: '',
-      FACTORY_ISSUE_NUMBER: '',
-      FACTORY_PULL_NUMBER: '',
-      FACTORY_PULL_HEAD: '',
-      FACTORY_WORKFLOW_RUN_ID: '',
-      FACTORY_CHECK_HEAD: '',
-      FACTORY_WORKFLOW_HEAD_REPO_ID: '',
-      FACTORY_MAIN_HEAD: validSha
-    };
-
-    // Runner 1 (schedule): discovers & reconciles missed issue #5 + PR #42 -> stages handoff -> safe-outputs CAS persists to origin!
-    const scheduleRun = spawnSync('bash', ['-c', evalScript], {cwd: repoRoot, env: baseEvalEnv, encoding: 'utf8'});
-    assert.equal(scheduleRun.status, 0, scheduleRun.stderr);
-    assert.doesNotMatch(scheduleRun.stdout, /"SHADOW_PLAN"/);
-    assert.match(scheduleRun.stdout, /"recoveredCount":2/);
-    assert.equal((scheduleRun.stdout.match(/"reason":"SHADOW_RECONCILED"/g) ?? []).length, 1);
-
-    const ghOutScan = join(tmpDir, 'github_output_scan.txt');
-    writeFileSync(ghOutScan, '', 'utf8');
-    const scanRun = spawnSync('bash', ['-c', scanScript], {
-      cwd: repoRoot,
-      env: {...process.env, GITHUB_OUTPUT: ghOutScan},
-      encoding: 'utf8'
-    });
-    assert.equal(scanRun.status, 0, scanRun.stderr);
-    assert.equal(readFileSync(ghOutScan, 'utf8').trim(), 'scan_verified=true');
-
-    // Default staged mode (FACTORY_GHAW_PERSIST_ENABLED unset) stages merged-tree CAS candidate with zero remote writes!
-    const {persistRun: stagedOnlyRun, persistRunnerDir: stagedDir} = await runPersistHandoff(runnerTempA, evalOutA, '', '');
-    assert.equal(stagedOnlyRun.status, 0, stagedOnlyRun.stderr);
-    assert.match(stagedOnlyRun.stdout, /"CAS_CANDIDATE_STAGED"/);
-    const stagedCandidate = JSON.parse(readFileSync(join(stagedDir, 'factory-work-queue-staged', 'work-queue-cas-staged.json'), 'utf8'));
-    assert.equal(stagedCandidate.staged, true);
-    assert.equal(stagedCandidate.expectedOid, seedCommit);
-
-    // Enabling FACTORY_GHAW_PERSIST_ENABLED='true' WITHOUT a broker URL fails closed!
-    const {persistRun: missingBrokerRun} = await runPersistHandoff(runnerTempA, evalOutA, 'true', '');
-    assert.notEqual(missingBrokerRun.status, 0);
-
-    // Authorized broker mode commits CAS update and preserves unrelated seeded queue & ledger files!
-    const {persistRun: firstPersist} = await runPersistHandoff(runnerTempA, evalOutA);
-    assert.equal(firstPersist.status, 0, firstPersist.stderr);
-
-    // Verify unrelated seeded queue & ledger files on refs/heads/work-queue survived byte-for-byte intact!
-    assert.equal(
-      spawnSync('git', ['--git-dir', bareOriginDir, 'show', 'refs/heads/work-queue:state/work-queue-leases.json'], {encoding: 'utf8'}).stdout,
-      seededLeasesJson
-    );
-    assert.equal(
-      spawnSync('git', ['--git-dir', bareOriginDir, 'show', 'refs/heads/work-queue:ledger/dispatch-receipts.json'], {encoding: 'utf8'}).stdout,
-      seededLedgerJson
-    );
-
-    // Replaying the same CAS handoff with stale expected_work_queue_oid MUST fail closed on CAS conflict!
-    const {persistRun: staleCasPersist} = await runPersistHandoff(runnerTempA, evalOutA);
-    assert.notEqual(staleCasPersist.status, 0);
-
-    // Fresh Runner 2 (completely empty RUNNER_TEMP): fetches refs/heads/work-queue from origin & deduplicates!
-    const evalOutB = join(runnerTempB, 'gh_out.txt');
-    writeFileSync(evalOutB, '', 'utf8');
-    const secondScheduleOnFreshRunner = spawnSync('bash', ['-c', evalScript], {
-      cwd: repoRoot,
-      env: {
-        ...baseEvalEnv,
-        RUNNER_TEMP: runnerTempB,
-        GITHUB_OUTPUT: evalOutB,
-        GITHUB_EVENT_NAME: 'workflow_dispatch',
-        FACTORY_GHAW_MODE: 'shadow'
-      },
-      encoding: 'utf8'
-    });
-    assert.equal(secondScheduleOnFreshRunner.status, 0, secondScheduleOnFreshRunner.stderr);
-    assert.match(secondScheduleOnFreshRunner.stdout, /"recoveredCount":0/);
-    assert.match(secondScheduleOnFreshRunner.stdout, /"reason":"NO_CLAIM"/);
-
-    // smoke mode runs only the synthetic smoke check without live GitHub reads
-    const smokeOnlyRun = spawnSync('bash', ['-c', evalScript], {
-      cwd: repoRoot,
-      env: {...baseEvalEnv, GITHUB_EVENT_NAME: 'workflow_dispatch', FACTORY_GHAW_MODE: 'smoke'},
-      encoding: 'utf8'
-    });
-    assert.equal(smokeOnlyRun.status, 0, smokeOnlyRun.stderr);
-    assert.match(smokeOnlyRun.stdout, /"SHADOW_PLAN"/);
-    assert.doesNotMatch(smokeOnlyRun.stdout, /"recoveredCount"/);
-
-    // verify-lock mode skips both smoke and live GitHub reads
-    const verifyOnlyRun = spawnSync('bash', ['-c', evalScript], {
-      cwd: repoRoot,
-      env: {...baseEvalEnv, GITHUB_EVENT_NAME: 'workflow_dispatch', FACTORY_GHAW_MODE: 'verify-lock', FACTORY_ISSUE_NUMBER: '5'},
-      encoding: 'utf8'
-    });
-    assert.equal(verifyOnlyRun.status, 0, verifyOnlyRun.stderr);
-    assert.doesNotMatch(verifyOnlyRun.stdout, /"SHADOW_PLAN"/);
-
-    const blockedPullTarget = spawnSync('bash', ['-c', evalScript], {
-      cwd: repoRoot,
-      env: {...baseEvalEnv, GITHUB_EVENT_NAME: 'pull_request_target', FACTORY_GHAW_MODE: 'shadow', FACTORY_PULL_NUMBER: '42', FACTORY_PULL_HEAD: prHeadSha},
-      encoding: 'utf8'
-    });
-    assert.notEqual(blockedPullTarget.status, 0);
-
-    // Scoped journal reconciliation + CAS handoff across fresh runners for workflow_dispatch(issue), issues, workflow_run, and push
-    let runCounter = 100;
-    for (const [eventEnv, expectedKind] of [
-      [{...baseEvalEnv, GITHUB_EVENT_NAME: 'workflow_dispatch', FACTORY_GHAW_MODE: 'shadow', FACTORY_ISSUE_NUMBER: '5'}, 'manual'],
-      [{...baseEvalEnv, GITHUB_EVENT_NAME: 'issues', FACTORY_ISSUE_NUMBER: '5'}, 'issue'],
-      [
-        {
-          ...baseEvalEnv,
-          GITHUB_EVENT_NAME: 'workflow_run',
-          FACTORY_WORKFLOW_RUN_ID: '998877',
-          FACTORY_CHECK_HEAD: prHeadSha,
-          FACTORY_WORKFLOW_HEAD_REPO_ID: '1471342715'
-        },
-        'check'
-      ],
-      [{...baseEvalEnv, GITHUB_EVENT_NAME: 'push'}, 'main']
-    ]) {
-      const runner1Dir = join(tmpDir, `runner-ev-${++runCounter}-a`);
-      const runner2Dir = join(tmpDir, `runner-ev-${runCounter}-b`);
-      mkdirSync(runner1Dir);
-      mkdirSync(runner2Dir);
-      const out1 = join(runner1Dir, 'gh_out.txt');
-      const out2 = join(runner2Dir, 'gh_out.txt');
-      writeFileSync(out1, '', 'utf8');
-      writeFileSync(out2, '', 'utf8');
-      const deliveryId = `4610${runCounter}`;
-
-      const reconciledRun = spawnSync('bash', ['-c', evalScript], {
-        cwd: repoRoot,
-        env: {...eventEnv, RUNNER_TEMP: runner1Dir, GITHUB_OUTPUT: out1, GITHUB_RUN_ID: deliveryId},
-        encoding: 'utf8'
-      });
-      assert.equal(reconciledRun.status, 0, reconciledRun.stderr);
-      assert.equal((reconciledRun.stdout.match(/"reconciled":true/g) ?? []).length, 1);
-      assert.equal((reconciledRun.stdout.match(/"reason":"SHADOW_RECONCILED"/g) ?? []).length, 1);
-      assert.match(reconciledRun.stdout, new RegExp(`"kind":"${expectedKind}"`));
-
-      // Persist via safe-outputs CAS to origin, then replay same deliveryId on a brand-new runner2Dir!
-      const {persistRun} = await runPersistHandoff(runner1Dir, out1);
-      assert.equal(persistRun.status, 0, persistRun.stderr);
-
-      const replayOnFreshRunner = spawnSync('bash', ['-c', evalScript], {
-        cwd: repoRoot,
-        env: {...eventEnv, RUNNER_TEMP: runner2Dir, GITHUB_OUTPUT: out2, GITHUB_RUN_ID: deliveryId},
-        encoding: 'utf8'
-      });
-      assert.equal(replayOnFreshRunner.status, 0, replayOnFreshRunner.stderr);
-      assert.doesNotMatch(replayOnFreshRunner.stdout, /"reconciled":true/);
-      assert.doesNotMatch(replayOnFreshRunner.stdout, /"reason":"SHADOW_RECONCILED"/);
-      assert.match(replayOnFreshRunner.stdout, /"reconciled":false/);
-      assert.match(replayOnFreshRunner.stdout, /"reason":"DUPLICATE_DELIVERY"/);
-    }
-
-    // Fork workflow_run, checkout SHA mismatch, PR merge-ref revisions, unknown events, and malformed inputs fail closed
-    for (const rejectedEnv of [
-      {...baseEvalEnv, GITHUB_EVENT_NAME: 'workflow_run', FACTORY_WORKFLOW_HEAD_REPO_ID: '999999'},
-      {...baseEvalEnv, GITHUB_WORKFLOW_SHA: prHeadSha},
-      {...baseEvalEnv, GITHUB_WORKFLOW_SHA: ''},
-      {...baseEvalEnv, GITHUB_EVENT_NAME: 'repository_dispatch'},
-      {
-        ...baseEvalEnv,
-        GITHUB_EVENT_NAME: 'pull_request_review',
-        GITHUB_REF: 'refs/pull/42/merge',
-        GITHUB_REF_PROTECTED: 'false',
-        GITHUB_WORKFLOW_REF: 'Jamula/SoftwareFactory/.github/workflows/factory-orchestrator.lock.yml@refs/pull/42/merge',
-        FACTORY_PULL_NUMBER: '42',
-        FACTORY_PULL_HEAD: prHeadSha
-      },
-      {
-        ...baseEvalEnv,
-        GITHUB_WORKFLOW_REF: 'Jamula/SoftwareFactory/.github/workflows/factory-orchestrator.lock.yml@refs/pull/42/merge'
-      },
-      {...baseEvalEnv, GITHUB_REF: 'refs/heads/feature'},
-      {...baseEvalEnv, GITHUB_REF_PROTECTED: 'false'},
-      {...baseEvalEnv, FACTORY_GHAW_MODE: 'live-dispatch'},
-      {...baseEvalEnv, FACTORY_ISSUE_NUMBER: '0'},
-      {...baseEvalEnv, FACTORY_PULL_NUMBER: 'abc'},
-      {...baseEvalEnv, FACTORY_PULL_HEAD: 'not-a-sha'}
-    ]) {
-      const failedRun = spawnSync('bash', ['-c', evalScript], {cwd: repoRoot, env: rejectedEnv, encoding: 'utf8'});
-      assert.notEqual(failedRun.status, 0);
-    }
-  } finally {
-    if (brokerServer !== null) {
-      await new Promise(resolveClose => brokerServer.close(resolveClose));
-    }
-    rmSync(tmpDir, {recursive: true, force: true});
-  }
+  assert.equal(
+    verifyEventTriggerMatrix(lockYamlSource.replace(
+      '      id-token: none # Deny access to id-token.',
+      '      id-token: write # Deny access to id-token.'
+    )).reason,
+    'AGENT_JOB_WRITE_PERMISSION'
+  );
+  assert.equal(
+    verifyEventTriggerMatrix(lockYamlSource.replace(
+      '          persist-credentials: false',
+      '          persist-credentials: true'
+    )).reason,
+    'CHECKOUT_CREDENTIALS_PERSISTED'
+  );
+  assert.equal(
+    verifyEventTriggerMatrix(lockYamlSource.replace(
+      '        run: bash "${RUNNER_TEMP}/gh-aw/actions/mask_otlp_headers.sh"',
+      '        run: echo "${{ github.sha }}"'
+    )).reason,
+    'UNSAFE_RUN_INTERPOLATION'
+  );
 });
