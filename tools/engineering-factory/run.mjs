@@ -9,7 +9,8 @@ import {DEFAULT_FACTORY_SCOPE,guardedSquashEvidence} from './protected-squash.mj
 import {evaluateCloudAgentAdmission} from './cloud-agent-admission.mjs';
 import {verifyM01AutonomousExit} from './pilot-readiness.mjs';
 import {telemetrySummary,createExecutionReceipt} from './telemetry.mjs';
-import {evaluateChiefOfStaffHostedPersistenceGate,hostedPersistenceDenied} from '../engineering-coordinator/chief-of-staff.mjs';
+import {evaluateChiefOfStaffHostedPersistenceGate,verifyChiefOfStaffHostedResumeEvidence,
+  createChiefOfStaffRecoveryReceipt,hostedPersistenceDenied} from '../engineering-coordinator/chief-of-staff.mjs';
 
 export {telemetrySummary};
 export const DEFAULT_REPOSITORY='Jamula/SoftwareFactory';
@@ -34,10 +35,12 @@ const commandSpecs=new Map([
   ['--evaluate-squash',{stage:'merge-shadow',tag:'evaluate-squash',syntheticOnly:false}],
   ['--verify-admission',{stage:'dispatch',tag:'verify-admission',syntheticOnly:false}],
   ['--verify-m01-readiness',{stage:'acceptance',tag:'verify-m01-readiness',syntheticOnly:false}],
-  ['--verify-hosted-persistence',{stage:'evaluate',tag:'verify-hosted-persistence',syntheticOnly:false}]
+  ['--verify-hosted-persistence',{stage:'evaluate',tag:'verify-hosted-persistence',syntheticOnly:false}],
+  ['--verify-hosted-resume',{stage:'evaluate',tag:'verify-hosted-resume',syntheticOnly:false}],
+  ['--verify-hosted-recovery',{stage:'evaluate',tag:'verify-hosted-recovery',syntheticOnly:false}]
 ]);
 
-const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness|--verify-hosted-persistence] [--receipt] [--input-stdin (hosted persistence only)]';
+const USAGE_TEXT='Usage: node tools/engineering-factory/run.mjs [--smoke|--inventory|--reconcile-pull|--reconcile-issue|--reconcile-event|--plan-lanes|--evaluate-squash|--verify-admission|--verify-m01-readiness|--verify-hosted-persistence|--verify-hosted-resume|--verify-hosted-recovery] [--receipt] [--input-stdin (hosted commands only)]';
 
 const SCOPE_KEYS=new Set(['repository','repositoryId','branch','workflowPath']);
 const RECONCILE_EVENT_INPUT_KEYS=new Set([
@@ -47,8 +50,9 @@ const PLAN_INPUT_KEYS=new Set(['config','tasks','active','policy']);
 const SQUASH_INPUT_KEYS=new Set(['intent','evidence','scope']);
 const OPTION_GUARDED_KEYS=[
   'repositoryId','repository','branch','workflowPath','scope','input','request',
-  'verifyHostedPersistence','stdin','clock'
+  'verifyHostedPersistence','verifyHostedResume','verifyHostedRecovery','stdin','clock'
 ];
+const HOSTED_COMMANDS=new Set(['--verify-hosted-persistence','--verify-hosted-resume','--verify-hosted-recovery']);
 
 const EVENT_TELEMETRY_REASON_MAP=new Map([
   ['CLAIM_PENDING','LEASE_HELD'],
@@ -117,6 +121,36 @@ const HOSTED_BLOCKER_TELEMETRY_REASON_MAP=new Map([
   ['PERSISTENCE_ACTIVATION_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
   ['HOSTED_STOP_ROLLBACK_UNVERIFIED','PROTECTIONS_UNVERIFIED'],
   ['OWNER_LIVE_ACTIVATION_REQUIRED','SEPARATE_AUTHORIZATION_REQUIRED']
+]);
+const HOSTED_PROOF_TELEMETRY_REASON_MAP=new Map([
+  ['REPOSITORY_MISMATCH','PROVENANCE_MISMATCH'],['HOSTED_REPOSITORY_MISMATCH','PROVENANCE_MISMATCH'],
+  ['HOSTED_SOURCE_UNTRUSTED','PROVENANCE_MISMATCH'],['HOSTED_HEAD_MISMATCH','HEAD_OR_BASE_MISMATCH'],
+  ['STALE_HANDOFF','STALE_EVIDENCE'],['STALE_HANDOFF_GENERATION','STALE_EVIDENCE'],
+  ['STALE_OBSERVATION','STALE_EVIDENCE'],['EVIDENCE_REVOKED','STALE_EVIDENCE'],
+  ['HANDOFF_INTEGRITY_MISMATCH','PROVENANCE_MISMATCH'],['UNTRUSTED_HANDOFF_WRITER','UNTRUSTED_PROVENANCE'],
+  ['UNTRUSTED_HINT_AUTHORITY_FORBIDDEN','UNTRUSTED_PROVENANCE'],['EVIDENCE_CONFLICT','PROVENANCE_MISMATCH'],
+  ['INVALID_CONTEXT','EVIDENCE_UNKNOWN'],['INVALID_HANDOFF','EVIDENCE_UNKNOWN'],
+  ['INVALID_REFERENCE','EVIDENCE_UNKNOWN'],['DUPLICATE_REFERENCE','EVIDENCE_UNKNOWN'],
+  ['INVALID_WRITER','EVIDENCE_UNKNOWN'],['INVALID_HINT','EVIDENCE_UNKNOWN'],
+  ['INVALID_OBSERVATION','EVIDENCE_UNKNOWN'],['DUPLICATE_OBSERVATION','EVIDENCE_UNKNOWN'],
+  ['EVIDENCE_MISSING','EVIDENCE_UNKNOWN'],
+  ['STALE_HOSTED_RUN','STALE_EVIDENCE'],
+  ['HOSTED_REF_UNVERIFIED','PROTECTIONS_UNVERIFIED'],['HOSTED_CAS_NO_CHANGE','PROTECTIONS_UNVERIFIED'],
+  ['HOSTED_RECORD_CONFLICT','PROVENANCE_MISMATCH'],['HOSTED_RECORD_MISSING','EVIDENCE_UNKNOWN'],
+  ['HOSTED_RECORD_OUT_OF_ORDER','EVIDENCE_UNKNOWN'],['HOSTED_HANDOFF_OUT_OF_ORDER','EVIDENCE_UNKNOWN'],
+  ['HOSTED_OBSERVATION_OUT_OF_ORDER','EVIDENCE_UNKNOWN'],['HOSTED_RUN_NOT_DISTINCT','EVIDENCE_UNKNOWN'],
+  ['HOSTED_UNSAFE_OUTCOME','SECURITY'],['HOSTED_GENERATION_MISMATCH','LEASE_CONFLICT'],
+  ['RECOVERY_RUN_IDENTITY_MISMATCH','PROVENANCE_MISMATCH'],['IDEMPOTENCY_CONFLICT','LEASE_CONFLICT'],
+  ['DUPLICATE_WORKER','LEASE_CONFLICT'],['STALE_LEASE_GENERATION','LEASE_CONFLICT'],
+  ['RECOVERY_CAS_UNVERIFIED','PROTECTIONS_UNVERIFIED'],['RECOVERY_LEASE_STILL_ACTIVE','LEASE_HELD'],
+  ['STALE_RECOVERY_LEASE','LEASE_EXPIRED'],['STOP_RESTART_TRANSITION_INVALID','EVIDENCE_UNKNOWN'],
+  ['STOP_RESTART_TRANSITION_OUT_OF_ORDER','EVIDENCE_UNKNOWN'],['FORCE_UPDATE_FORBIDDEN','SECURITY']
+]);
+const HOSTED_PROOF_RESULT_KEYS=new Set([
+  'reason','hostedBlockers','ownerDecisionRequests','evidenceAuthority','repositoryId','repository','headSha',
+  'ref','recordObjectId','writeWorkflowRunId','resumeWorkflowRunId','sequence','generation',
+  'reconstructedReferenceCount','workId','idempotencyKey','stoppedWorkerId','recoveredWorkerId',
+  'fencedLeaseGeneration','recoveredLeaseGeneration'
 ]);
 
 const positiveInt=n=>Number.isSafeInteger(n)&&n>0;
@@ -360,7 +394,7 @@ function parseArgs(args) {
       return null;
     }
   }
-  if(inputStdin&&command!=='--verify-hosted-persistence') return null;
+  if(inputStdin&&!HOSTED_COMMANDS.has(command)) return null;
   return {command:command??'--smoke',emitReceipt,inputStdin};
 }
 
@@ -444,6 +478,75 @@ function hostedBindingMismatch(input,binding) {
     hasMismatchedRepoId(value,binding.repositoryId)||
     hasMismatchedStringField(value,'repository',expectedRepository))||
     [input,input.controlPlane].some(value=>hasMismatchedStringField(value,'defaultBranchRef',expectedRef));
+}
+
+function hostedProofBindingMismatch(input,binding,recovery) {
+  const consumer=binding.repositoryId!==DEFAULT_REPOSITORY_ID;
+  if((consumer&&(binding.repository===null||binding.branch===null))||
+     !resolveTrustedScope({
+       repositoryId:binding.repositoryId,repository:binding.repository??DEFAULT_REPOSITORY,
+       branch:binding.branch??(consumer?null:DEFAULT_BRANCH),workflowPath:DEFAULT_WORKFLOW_PATH
+     })) return true;
+  const expectedRepository=binding.repository??DEFAULT_REPOSITORY;
+  const expectedRef=`refs/heads/${binding.branch??DEFAULT_BRANCH}`;
+  const proof=recovery&&plainJsonObject(input.hostedResumeEvidence)?input.hostedResumeEvidence:input;
+  const values=[input,proof,proof.writeRun,proof.resumeRun,proof.store,proof.record,proof.record?.handoff];
+  if(recovery&&Array.isArray(input.runRecords)) values.push(...input.runRecords);
+  return values.some(value=>hasMismatchedRepoId(value,binding.repositoryId)||
+    hasMismatchedStringField(value,'repository',expectedRepository))||
+    hasMismatchedStringField(proof,'defaultBranchRef',expectedRef);
+}
+
+function hostedProofDenial(command,reason,result={}) {
+  const {ownerDecisionRequests,...flags}=hostedPersistenceDenied(reason);
+  return {
+    ...flags,
+    ...(command==='--verify-hosted-resume'?{hostedResumeEvidenceValidated:false}:{syntheticReceiptValidated:false}),
+    ...(Array.isArray(result.hostedBlockers)?{hostedBlockers:result.hostedBlockers}:{}),
+    ownerDecisionRequests:Array.isArray(result.ownerDecisionRequests)?result.ownerDecisionRequests:ownerDecisionRequests
+  };
+}
+
+function hostedProofSuccess(command,result) {
+  const recovery=command==='--verify-hosted-recovery';
+  const valid=result.shadow===true&&result.liveDispatch===false&&result.liveMerge===false&&
+    result.credentialsProvisioned===false&&result.externalCallsMade===false&&
+    result.hostedPersistenceVerified===false&&result.independentGitHubAttestationRequired===true;
+  if(recovery) return valid&&result.accepted===false&&result.syntheticReceiptValidated===true&&
+    result.hostedResumeEvidenceValidated===true&&result.reason==='SYNTHETIC_RECOVERY_RECEIPT_VALID';
+  return valid&&result.accepted===true&&result.hostedResumeEvidenceValidated===true&&
+    result.reason==='HOSTED_RESUME_EVIDENCE_VALID';
+}
+
+async function verifyHostedProof(command,input,binding,clock,evaluator) {
+  const recovery=command==='--verify-hosted-recovery';
+  if(hostedProofBindingMismatch(plainJsonObject(input)?input:{},binding,recovery))
+    return hostedProofDenial(command,'HOSTED_REPOSITORY_MISMATCH');
+  const nowMs=safeClock(clock);
+  if(nowMs===null) return hostedProofDenial(command,'CLOCK_UNAVAILABLE');
+  if(!plainJsonObject(input)) return hostedProofDenial(command,
+    recovery?'INVALID_RECOVERY_RECEIPT_INPUT':'INVALID_HOSTED_PROOF_INPUT');
+  const proof=recovery?input.hostedResumeEvidence:input;
+  if(!plainJsonObject(proof)) return hostedProofDenial(command,
+    recovery?'INVALID_RECOVERY_RECEIPT_INPUT':'INVALID_HOSTED_PROOF_INPUT');
+  if(Object.hasOwn(proof,'nowMs')&&(!Number.isSafeInteger(proof.nowMs)||proof.nowMs<0))
+    return hostedProofDenial(command,'INVALID_HOSTED_PROOF_INPUT');
+  const evaluationInput=recovery?{...input,hostedResumeEvidence:Object.hasOwn(proof,'nowMs')?{...proof,nowMs}:proof}
+    :Object.hasOwn(proof,'nowMs')?{...proof,nowMs}:proof;
+  const result=await evaluator(evaluationInput);
+  if(!plainJsonObject(result)) return hostedProofDenial(command,'EVIDENCE_UNKNOWN');
+  if(hostedProofSuccess(command,result)) {
+    const fields=Object.fromEntries(Object.entries(result).filter(([key])=>HOSTED_PROOF_RESULT_KEYS.has(key)));
+    return {
+      ...fields,shadow:true,accepted:!recovery,liveDispatch:false,liveMerge:false,credentialsProvisioned:false,
+      externalCallsMade:false,hostedPersistenceVerified:false,independentGitHubAttestationRequired:true,
+      ...(recovery?{syntheticReceiptValidated:true,hostedResumeEvidenceValidated:true}:{hostedResumeEvidenceValidated:true})
+    };
+  }
+  if(result.accepted===true||result.syntheticReceiptValidated===true||result.hostedResumeEvidenceValidated===true)
+    return hostedProofDenial(command,'EVIDENCE_UNKNOWN');
+  if(typeof result.reason!=='string'||result.reason.length===0) return hostedProofDenial(command,'EVIDENCE_UNKNOWN');
+  return hostedProofDenial(command,result.reason,result);
 }
 
 function hostedSuccess(result) {
@@ -596,6 +699,13 @@ function telemetryResultFor(command,result) {
       return {shadow:true,state:'blocked',reason:mapped??'EVIDENCE_UNKNOWN'};
     }
   }
+  if((command==='--verify-hosted-resume'||command==='--verify-hosted-recovery')&&plainJsonObject(result)) {
+    if(hostedProofSuccess(command,result)) return {shadow:true,state:'shadow-reviewed'};
+    if(['EVIDENCE_UNKNOWN','PROVENANCE_MISMATCH','RESPONSE_LIMIT','READ_FAILED','CLOCK_UNAVAILABLE'].includes(result.reason))
+      return result;
+    const mapped=HOSTED_PROOF_TELEMETRY_REASON_MAP.get(result.reason)??HOSTED_TELEMETRY_REASON_MAP.get(result.reason);
+    return {shadow:true,state:'blocked',reason:mapped??'EVIDENCE_UNKNOWN'};
+  }
   return result;
 }
 
@@ -689,6 +799,12 @@ export async function run(args,options={}) {
   const hostedHook=Object.getOwnPropertyDescriptor(options,'verifyHostedPersistence');
   const verifyHostedPersistence=hostedHook&&Object.hasOwn(hostedHook,'value')&&hostedHook.value!==undefined
     ?hostedHook.value:evaluateChiefOfStaffHostedPersistenceGate;
+  const resumeHook=Object.getOwnPropertyDescriptor(options,'verifyHostedResume');
+  const verifyHostedResume=resumeHook&&Object.hasOwn(resumeHook,'value')&&resumeHook.value!==undefined
+    ?resumeHook.value:verifyChiefOfStaffHostedResumeEvidence;
+  const recoveryHook=Object.getOwnPropertyDescriptor(options,'verifyHostedRecovery');
+  const verifyHostedRecovery=recoveryHook&&Object.hasOwn(recoveryHook,'value')&&recoveryHook.value!==undefined
+    ?recoveryHook.value:createChiefOfStaffRecoveryReceipt;
   const parsed=parseArgs(args);
   if(!parsed) {
     fail(USAGE_TEXT);
@@ -698,8 +814,9 @@ export async function run(args,options={}) {
   const wantsReceipt=parsed.emitReceipt||typeof writeReceipt==='function';
   const startedAt=wantsReceipt?safeClock(clock):null;
   let effectiveRepositoryId=DEFAULT_REPOSITORY_ID;
-  const genericBlocked=reason=>parsed.command==='--verify-hosted-persistence'
-    ?{...hostedPersistenceDenied(reason),state:'blocked'}
+  const genericBlocked=reason=>HOSTED_COMMANDS.has(parsed.command)
+    ?{...(parsed.command==='--verify-hosted-persistence'?hostedPersistenceDenied(reason)
+      :hostedProofDenial(parsed.command,reason)),state:'blocked'}
     :{shadow:true,liveDispatch:false,liveMerge:false,state:'blocked',reason};
   try {
     if(hasBadOptionGetter||(options.request!==undefined&&typeof options.request!=='function')) {
@@ -720,7 +837,7 @@ export async function run(args,options={}) {
       });
     }
     effectiveRepositoryId=repoBinding.repositoryId;
-    const maxBytes=parsed.command==='--verify-hosted-persistence'
+    const maxBytes=HOSTED_COMMANDS.has(parsed.command)
       ?MAX_HOSTED_PERSISTENCE_INPUT_UTF8_BYTES:MAX_INPUT_UTF8_BYTES;
     let inputCheck;
     if(parsed.inputStdin) {
@@ -876,7 +993,9 @@ export async function run(args,options={}) {
           return normalizeHostedDenial(result);
         if(result.ready!==true) return hostedPersistenceDenied('EVIDENCE_UNKNOWN');
         return result;
-      }
+      },
+      '--verify-hosted-resume':async()=>verifyHostedProof(parsed.command,parsedInput,repoBinding,clock,verifyHostedResume),
+      '--verify-hosted-recovery':async()=>verifyHostedProof(parsed.command,parsedInput,repoBinding,clock,verifyHostedRecovery)
     };
     const result=await observedResult(observe,spec.stage,parsed.command,handlers[parsed.command]);
     const exitCode=parsed.command==='--smoke'
@@ -890,8 +1009,9 @@ export async function run(args,options={}) {
       result,payload,exitCode,write,writeReceipt,receiptId,quota,cost,humanTouches,correlation
     });
   } catch {
-    if(parsed.command==='--verify-hosted-persistence'&&!parsed.emitReceipt) {
-      try {write(JSON.stringify(hostedPersistenceDenied('READ_FAILED')));} catch {}
+    if(HOSTED_COMMANDS.has(parsed.command)&&!parsed.emitReceipt) {
+      try {write(JSON.stringify(parsed.command==='--verify-hosted-persistence'
+        ?hostedPersistenceDenied('READ_FAILED'):hostedProofDenial(parsed.command,'READ_FAILED')));} catch {}
     }
     if(wantsReceipt) {
       const finishedAt=safeClock(clock);
