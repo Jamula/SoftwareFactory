@@ -272,6 +272,40 @@ test('verifies tracked factory-orchestrator pair and exact github/gh-aw v1.4.8 c
   );
 });
 
+test('accepts compiler condition chomping without allowing text outside expression markers', () => {
+  const markdownSource = readFileSync(
+    resolve(repoRoot, '.github/workflows/factory-orchestrator.md'), 'utf8');
+  const lockYamlSource = readFileSync(
+    resolve(repoRoot, '.github/workflows/factory-orchestrator.lock.yml'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const assertVerdicts = (source, expected) => {
+    assert.equal(verifyGhAwWorkflowLock({markdownSource, lockYamlSource: source}).reason,
+      expected === 'valid' ? 'GHAW_LOCK_VERIFIED' : expected);
+    assert.equal(verifyEventTriggerMatrix(source).reason,
+      expected === 'valid' ? 'EVENT_TRIGGER_MATRIX_VERIFIED' : expected);
+  };
+  for (const job of ['evaluate', 'safe-outputs-persist-journal']) {
+    const jobHeader = new RegExp(`(\\n  ${job}:\\n[\\s\\S]*?\\n    if: )>(?=\\n)`);
+    const conditionPattern = new RegExp(`\\n  ${job}:\\n[\\s\\S]*?\\n    if: >\\n      ([^\\n]+)`);
+    const condition = lockYamlSource.match(conditionPattern)[1];
+    for (const style of ['>', '>-', '|', '|-']) {
+      const styled = lockYamlSource.replace(jobHeader, `$1${style}`);
+      if (style !== '>') assert.notEqual(styled, lockYamlSource, `${job} ${style} changes the source`);
+      assertVerdicts(styled, 'valid');
+    }
+    for (const replacement of [
+      `leading ${condition}`,
+      `${condition} trailing`,
+      condition.replace('${{', '${ {'),
+      condition.replace('}}', '} }')
+    ]) {
+      const invalid = lockYamlSource.replace(condition, replacement);
+      assert.notEqual(invalid, lockYamlSource, `${job} ${replacement}`);
+      assertVerdicts(invalid, 'FACTORY_RUNTIME_ISOLATION_INVALID');
+    }
+  }
+});
+
 test('normalizes CRLF frontmatter to identical SHA-256 and rejects malformed frontmatter', () => {
   const lf = '---\nname: "demo"\nlist: [a, \'it\'\'s\', 42, true, false]\nempty_arr: []\nempty_obj: {}\n---\n# Title\n';
   const crlf = lf.replace(/\n/g, '\r\n');
