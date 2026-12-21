@@ -35,7 +35,6 @@ const name = value => typeof value === 'string' && value.trim().length > 0 &&
 const labelName = value => typeof value === 'string' && value.trim().length > 0 &&
   value.length <= 80 && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 const key = value => value.trim().toLowerCase();
-const milestoneNumber = value => id(value) ? value : null;
 
 export function validIssueIntakeRepository(repository) {
   return typeof repository === 'string' && repository.length <= 200 && repoPattern.test(repository) &&
@@ -290,31 +289,34 @@ export async function runIssueIntake(options) {
   if (new Set(issues.map(issue => data(issue, 'number'))).size !== issues.length) throw new Error('DUPLICATE_ISSUE');
   const plans = issues.map(issue => ({issue, plan: evaluateIssueIntake(issue, milestones)}));
   if (plans.some(({plan}) => plan.state === 'invalid')) throw new Error('INVALID_ISSUE_INTAKE_INPUT');
+  const freshPlans = [];
+  for (const {plan: initial} of plans) {
+    const issue = await api.get(issuePath(root, initial.number));
+    if (!issueIdentity(issue, repository, initial.number)) throw new Error('ISSUE_REPOSITORY_MISMATCH');
+    if (isIssueIntakePullRequest(issue)) throw new Error('NOT_AN_ISSUE');
+    const plan = evaluateIssueIntake(issue, milestones);
+    if (plan.state === 'invalid') throw new Error('INVALID_ISSUE_INTAKE_INPUT');
+    const action = initial.milestone.action;
+    const freshAction = plan.milestone.action;
+    if (['assign', 'create'].includes(action) && ['assign', 'create'].includes(freshAction) &&
+        (action !== freshAction || (action === 'assign' &&
+          initial.milestone.milestone.number !== plan.milestone.milestone.number))) {
+      throw new Error('STALE_ISSUE_MILESTONE');
+    }
+    freshPlans.push(plan);
+  }
   const labels = parseLabels(await api.list(`${root}/labels?per_page=100`));
-  const needed = new Set(plans.map(({plan}) => plan.label).filter(Boolean));
+  const needed = new Set(freshPlans.map(plan => plan.label).filter(Boolean));
   for (const target of [...needed].sort()) await ensureLabel(api, root, labels, target);
   let intake = null;
-  if (plans.some(({plan}) => plan.milestone.action === 'create')) intake = await ensureMilestone(api, root);
+  if (freshPlans.some(plan => plan.milestone.action === 'create')) intake = await ensureMilestone(api, root);
   const results = [];
-  for (const entry of plans) {
-    let {issue, plan} = entry;
+  for (const plan of freshPlans) {
     const action = plan.milestone.action;
     if (action === 'assign' || action === 'create') {
-      const fresh = await api.get(issuePath(root, plan.number));
-      if (!issueIdentity(fresh, repository, plan.number)) throw new Error('ISSUE_REPOSITORY_MISMATCH');
-      if (isIssueIntakePullRequest(fresh)) throw new Error('NOT_AN_ISSUE');
-      issue = fresh;
-      plan = evaluateIssueIntake(issue, milestones);
-      if (plan.state === 'invalid') throw new Error('INVALID_ISSUE_INTAKE_INPUT');
-      const freshAction = plan.milestone.action;
-      if (freshAction === 'assign' || freshAction === 'create') {
-        const expected = action === 'create' ? intake?.number : entry.plan.milestone.milestone.number;
-        const current = freshAction === 'create' ? intake?.number : plan.milestone.milestone.number;
-        if (milestoneNumber(current) === null || expected !== current) throw new Error('STALE_ISSUE_MILESTONE');
-        await api.patch(issuePath(root, plan.number), {milestone: current});
-      }
+      const current = action === 'create' ? intake.number : plan.milestone.milestone.number;
+      await api.patch(issuePath(root, plan.number), {milestone: current});
     }
-    if (plan.label && !labels.has(plan.label)) await ensureLabel(api, root, labels, plan.label);
     if (plan.labelActions.add.length > 0) {
       await api.post(`${issuePath(root, plan.number)}/labels`, {labels: plan.labelActions.add.map(label => labels.get(label))});
     }
@@ -322,7 +324,7 @@ export async function runIssueIntake(options) {
       await allowed(() => api.delete(`${issuePath(root, plan.number)}/labels/${encode(label)}`), [404]);
     }
     results.push({number: plan.number, state: plan.state, label: plan.label, reasons: plan.reasons,
-      milestone: plan.milestone.action === 'create' && intake ? {action: 'create', number: intake.number} :
+      milestone: plan.milestone.action === 'create' ? {action: 'create', number: intake.number} :
         {action: plan.milestone.action, ...(plan.milestone.milestone?.number ? {number: plan.milestone.milestone.number} : {})}});
   }
   return {repository, repositoryId, issueCount: results.length, results};

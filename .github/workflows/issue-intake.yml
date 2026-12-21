@@ -18,6 +18,7 @@ permissions:
 concurrency:
   group: softwarefactory-issue-intake-${{ github.repository }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   intake:

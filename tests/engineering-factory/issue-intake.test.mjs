@@ -61,6 +61,8 @@ test('uses an open Intake fallback, never reopens a closed Intake, and reports s
   const plan = evaluateIssueIntake(issue({labels: [label('READY-TO-START'), label('human'), label('needs-clarity')]}), [...milestones, intake]);
   expected(plan, 'needs-clarification', ['TRIAGE_NEEDS_CLARITY']);
   assert.deepEqual(plan.labelActions, {add: ['needs-clarification'], remove: ['READY-TO-START']});
+  expected(evaluateIssueIntake(issue({labels: ['needs-clarity']}), [...milestones, intake]),
+    'needs-clarification', ['TRIAGE_NEEDS_CLARITY']);
   assert.deepEqual(evaluateIssueIntake(issue({labels: [label('needs-clarification'), label('ready-to-start')]}), [...milestones, intake]).labelActions,
     {add: [], remove: ['needs-clarification']});
   assert.deepEqual(evaluateIssueIntake(issue({state: 'closed', labels: [label('ready-to-start'), label('needs-clarity')]}), []).labelActions,
@@ -196,6 +198,85 @@ test('runner handles single issues, closed issues, pull requests and rechecks mi
   assert.equal(raced.writes.some(item => item.method === 'patch'), false);
 });
 
+test('backlog refreshes existing milestones and re-evaluates readiness labels from the latest issue', async () => {
+  const assigned = milestone(99, 'Human assignment');
+  const fixture = fakeApi({items: [
+    issue({number: 1, milestone: assigned, labels: [label('ready-to-start'), label('human')]}),
+    issue({number: 2, milestone: assigned, labels: [label('needs-clarification')]}),
+    issue({number: 3, milestone: assigned, labels: []}),
+    issue({number: 4, milestone: assigned, labels: [label('needs-clarification'), label('human')]})
+  ], labels: [label('ready-to-start'), label('needs-clarification')]});
+  const list = fixture.api.list;
+  let changed = false;
+  fixture.api.list = async path => {
+    const result = await list(path);
+    if (path.includes('/issues') && !changed) {
+      changed = true;
+      fixture.store.items[0].body = null;
+      fixture.store.items[1].labels = [label('ready-to-start')];
+      fixture.store.items[2].labels = [label('needs-clarity')];
+      fixture.store.items[3].labels = [label('needs-clarity'), label('needs-clarification'), label('human')];
+    }
+    return result;
+  };
+  const options = {repository, repositoryId, backlog: true, api: fixture.api};
+  const result = await runIssueIntake(options);
+  assert.deepEqual(result.results.map(item => [item.number, item.state, item.reasons, item.milestone]), [
+    [1, 'needs-clarification', ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS'], {action: 'preserve', number: 99}],
+    [2, 'ready', [], {action: 'preserve', number: 99}],
+    [3, 'needs-clarification', ['TRIAGE_NEEDS_CLARITY'], {action: 'preserve', number: 99}],
+    [4, 'needs-clarification', ['TRIAGE_NEEDS_CLARITY'], {action: 'preserve', number: 99}]
+  ]);
+  assert.deepEqual(fixture.writes, [
+    {method: 'post', path: `repos/${repository}/issues/1/labels`, input: {labels: ['needs-clarification']}},
+    {method: 'delete', path: `repos/${repository}/issues/1/labels/ready-to-start`},
+    {method: 'post', path: `repos/${repository}/issues/3/labels`, input: {labels: ['needs-clarification']}}
+  ]);
+  assert.deepEqual(fixture.store.items[0].labels, [label('human'), label('needs-clarification')]);
+  assert.deepEqual(fixture.store.items[1].labels, [label('ready-to-start')]);
+  assert.deepEqual(fixture.store.items[3].labels, [label('needs-clarity'), label('needs-clarification'), label('human')]);
+  assert.equal(fixture.reads.filter(path => path.includes('/issues/')).length, 4);
+  fixture.writes.length = 0;
+  const rerun = await runIssueIntake(options);
+  assert.deepEqual(rerun, result);
+  assert.deepEqual(fixture.writes, []);
+});
+
+test('runner rejects invalid, stale and pull-request refreshes before writes, including already-milestoned issues', async () => {
+  const assigned = milestone(99, 'Human assignment');
+  const options = {repository, repositoryId, backlog: true};
+  for (const [change, reason] of [
+    [value => { delete value.labels; }, /INVALID_ISSUE_INTAKE_INPUT/],
+    [value => { value.repository_url = 'https://api.github.com/repos/other/repo'; }, /ISSUE_REPOSITORY_MISMATCH/],
+    [value => { value.pull_request = {}; }, /NOT_AN_ISSUE/]
+  ]) {
+    const fixture = fakeApi({items: [issue({number: 1, milestone: assigned})]});
+    const get = fixture.api.get;
+    fixture.api.get = async path => {
+      const value = await get(path);
+      if (path.endsWith('/issues/1')) change(value);
+      return value;
+    };
+    await assert.rejects(runIssueIntake({...options, api: fixture.api}), reason);
+    assert.deepEqual(fixture.writes, []);
+  }
+  for (const [initial, changed] of [
+    [issue({title: 'M01 explicit'}), 'M02 changed'],
+    [issue(), 'M01 changed'],
+    [issue({title: 'M01 explicit'}), 'Unclassified issue']
+  ]) {
+    const fixture = fakeApi({items: [initial]});
+    const get = fixture.api.get;
+    fixture.api.get = async path => {
+      const value = await get(path);
+      if (path.endsWith('/issues/1')) value.title = changed;
+      return value;
+    };
+    await assert.rejects(runIssueIntake({...options, api: fixture.api}), /STALE_ISSUE_MILESTONE/);
+    assert.deepEqual(fixture.writes, []);
+  }
+});
+
 test('runner rejects invalid, mismatched, duplicate and stale evidence before unsafe writes', async () => {
   const fixture = fakeApi({items: [issue()]});
   const options = {repository, repositoryId, backlog: true, api: fixture.api};
@@ -213,6 +294,11 @@ test('runner rejects invalid, mismatched, duplicate and stale evidence before un
   await assert.rejects(runIssueIntake({...options, api: inventory.api}), /INVALID_MILESTONE_INVENTORY/);
   const badLabels = fakeApi({items: [issue()], labels: [label('same'), label('SAME')]});
   await assert.rejects(runIssueIntake({...options, api: badLabels.api}), /INVALID_LABEL_INVENTORY/);
+  for (const labels of [[null], [label('')]]) {
+    const malformed = fakeApi({items: [issue()], labels});
+    await assert.rejects(runIssueIntake({...options, api: malformed.api}), /INVALID_LABEL_INVENTORY/);
+    assert.deepEqual(malformed.writes, []);
+  }
   const nonArrayLabels = fakeApi({items: [issue()]});
   const listLabels = nonArrayLabels.api.list;
   nonArrayLabels.api.list = async path => path.includes('/labels') ? {} : listLabels(path);
@@ -348,6 +434,8 @@ test('factory and consumer workflow callers share bounded triggers and safe perm
   const consumer = parse(template);
   assert.deepEqual(caller.on.issues.types, ['opened', 'edited', 'reopened', 'closed', 'milestoned', 'demilestoned', 'labeled', 'unlabeled']);
   assert.deepEqual(caller.on.issues, consumer.on.issues);
+  assert.equal(caller.concurrency.queue, 'max');
+  assert.equal(consumer.concurrency.queue, 'max');
   assert.equal(caller.jobs.intake.uses, './.github/workflows/reusable-issue-intake.yml');
   assert.equal(consumer.jobs.intake.uses, 'Jamula/SoftwareFactory/.github/workflows/reusable-issue-intake.yml@REPLACE_WITH_REVIEWED_FULL_SHA');
   assert.equal(consumer.jobs.intake.with.factory_ref, 'REPLACE_WITH_REVIEWED_FULL_SHA');
