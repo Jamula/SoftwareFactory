@@ -109,7 +109,7 @@ test('invalid issue readiness bodies fail closed before any shared or issue writ
   assert.deepEqual(fresh.writes, []);
 });
 
-test('validates repository-scoped cursor artifacts and selects only the latest nonexpired matching artifact', () => {
+test('validates repository-scoped cursor artifacts and selects only trusted default-branch workflow runs', async () => {
   const cursor = {schemaVersion: 1, repository, repositoryId, cursor: 'opaque-1'};
   assert.equal(parseIssueIntakeCursor(cursor, repository, repositoryId), 'opaque-1');
   assert.equal(parseIssueIntakeCursor({...cursor, cursor: null}, repository, repositoryId), null);
@@ -124,19 +124,40 @@ test('validates repository-scoped cursor artifacts and selects only the latest n
   assert.equal(parseIssueIntakeCursor(cursor, repository, 0), undefined);
   assert.equal(calls, 0);
   const artifact = (id, created, changes = {}) => ({id, name: 'softwarefactory-issue-intake-cursor', expired: false,
-    created_at: created, workflow_run: {repository_id: repositoryId, head_repository_id: repositoryId}, ...changes});
+    created_at: created, workflow_run: {id, repository_id: repositoryId, head_repository_id: repositoryId}, ...changes});
   const earlier = artifact(10, '2026-12-19T00:00:00Z');
   const latest = artifact(11, '2026-12-20T00:00:00Z');
   const tie = artifact(12, '2026-12-20T00:00:00Z');
-  assert.equal(selectIssueIntakeArtifact({artifacts: [earlier, latest, tie]}, repositoryId), 12);
-  assert.equal(selectIssueIntakeArtifact({artifacts: [artifact(2, 'bad'), artifact(3, '2026-12-20T00:00:00Z', {expired: true}),
+  const current = {id: 100, workflow_id: 90, path: '.github/workflows/issue-intake.yml', repository: {id: repositoryId, full_name: repository}};
+  const trusted = (id = 11, overrides = {}) => ({...current, id, event: 'schedule', status: 'completed', conclusion: 'success',
+    head_branch: 'main', head_sha: 'a'.repeat(40), head_repository: {id: repositoryId, full_name: repository}, ...overrides});
+  const api = (artifacts, runs = {}) => ({
+    list: async () => artifacts,
+    get: async path => {
+      const id = Number(path.split('/').at(-1));
+      if (id === 100) return current;
+      if (runs[id] instanceof Error) throw runs[id];
+      return runs[id] ?? trusted(id);
+    }
+  });
+  assert.equal(await selectIssueIntakeArtifact(api([earlier, latest, tie]), repository, repositoryId, 100, 'main'), 12);
+  assert.equal(await selectIssueIntakeArtifact(api([artifact(2, 'bad'), artifact(3, '2026-12-20T00:00:00Z', {expired: true}),
     artifact(4, '2026-12-20T00:00:00Z', {name: 'different'}), artifact(5, '2026-12-20T00:00:00Z', {workflow_run: {repository_id: 999}}),
     artifact(6, '2026-12-20T00:00:00Z', {workflow_run: {repository_id: repositoryId, head_repository_id: 999}}),
-    artifact(7, '2026-12-20T00:00:00Z', {workflow_run: null}), null]}, repositoryId), null);
-  for (const value of [null, {}, {artifacts: {}}, {artifacts: [artifact(0, '2026-12-20T00:00:00Z')]}]) {
-    assert.equal(selectIssueIntakeArtifact(value, repositoryId), null);
+    artifact(7, '2026-12-20T00:00:00Z', {workflow_run: null}), null]), repository, repositoryId, 100, 'main'), null);
+  for (const value of [{}, {artifacts: {}}]) {
+    await assert.rejects(selectIssueIntakeArtifact({get: api([]).get, list: async () => value.artifacts}, repository, repositoryId, 100, 'main'), /INVALID_ISSUE_INTAKE_ARTIFACTS/);
   }
-  assert.equal(selectIssueIntakeArtifact({artifacts: [latest]}, 0), null);
+  assert.equal(await selectIssueIntakeArtifact(api([artifact(0, '2026-12-20T00:00:00Z')]), repository, repositoryId, 100, 'main'), null);
+  await assert.rejects(selectIssueIntakeArtifact(api([]), repository, 0, 100, 'main'), /INVALID_ISSUE_INTAKE_ARTIFACT_SCOPE/);
+  for (const overrides of [{workflow_id: 91}, {path: 'other'}, {head_branch: 'pr'}, {event: 'pull_request'}, {status: 'in_progress'},
+    {conclusion: 'failure'}, {head_sha: 'bad'}, {head_repository: {id: 999}}, {repository: {id: 999}}]) {
+    assert.equal(await selectIssueIntakeArtifact(api([latest, earlier], {11: trusted(11, overrides)}), repository, repositoryId, 100, 'main'), 10);
+  }
+  assert.equal(await selectIssueIntakeArtifact(api([latest, earlier], {11: Object.assign(Error('gone'), {status: 404})}), repository, repositoryId, 100, 'main'), 10);
+  await assert.rejects(selectIssueIntakeArtifact(api([latest], {11: Object.assign(Error('denied'), {status: 403})}), repository, repositoryId, 100, 'main'), /denied/);
+  await assert.rejects(selectIssueIntakeArtifact({get: async () => null, list: api([]).list}, repository, repositoryId, 100, 'main'), /INVALID_ISSUE_INTAKE_WORKFLOW/);
+  assert.equal(await selectIssueIntakeArtifact(api([latest], {11: trusted(11, {event: 'workflow_dispatch'})}), repository, repositoryId, 100, 'main'), 11);
 });
 
 test('rejects malformed and getter/proxy inventories, milestones, labels and issue metadata without executing them', () => {
@@ -678,6 +699,14 @@ test('GraphQL adapter normalizes bounded issues and rejects label pagination and
   }
   assert.throws(() => adapter({errors: [{type: 'RATE_LIMITED'}]}).page(repository, null, 25), /GITHUB_RATE_LIMITED/);
   assert.throws(() => adapter({errors: [{message: 'secondary rate limit'}]}).page(repository, null, 25), /GITHUB_RATE_LIMITED/);
+  for (const stdout of [JSON.stringify({errors: [{type: 'RATE_LIMITED'}]}), Buffer.from(JSON.stringify({errors: [{message: 'secondary rate limit'}]}))]) {
+    const thrown = Object.assign(new Error('gh: graphql failed'), {status: 1, stdout, stderr: 'GraphQL: API rate limit exceeded'});
+    assert.throws(() => createIssueIntakeGitHubClient(() => { throw thrown; }).page(repository, null, 25), /GITHUB_RATE_LIMITED/);
+  }
+  const bad = Object.assign(new Error('gh: graphql failed'), {status: 1, stdout: 'not JSON', stderr: 'gh failed'});
+  assert.throws(() => createIssueIntakeGitHubClient(() => { throw bad; }).page(repository, null, 25), /GITHUB_API_FAILURE/);
+  const forbidden = Object.assign(new Error('gh: graphql failed'), {status: 1, stdout: '{"errors":[{"type":"FORBIDDEN"}]}'});
+  assert.throws(() => createIssueIntakeGitHubClient(() => { throw forbidden; }).page(repository, null, 25), /GITHUB_INVALID_RESPONSE/);
   const noMilestone = graphNode();
   noMilestone.milestone = null;
   assert.equal(adapter(graph([noMilestone])).page(repository, null, 25).items[0].milestone, null);
@@ -692,6 +721,9 @@ test('GitHub adapter safely passes JSON and paginates, with sanitized failures',
     return '{"ok":true}';
   });
   assert.deepEqual(client.list('repos/example/consumer/issues'), [{number: 1}]);
+  const artifactClient = createIssueIntakeGitHubClient(() => '[{"artifacts":[{"id":1}]},{"artifacts":[{"id":2}]}]');
+  assert.deepEqual(artifactClient.list('repos/example/consumer/actions/artifacts?name=cursor'), [{id: 1}, {id: 2}]);
+  assert.throws(() => createIssueIntakeGitHubClient(() => '[{"artifacts":null}]').list('repos/example/consumer/actions/artifacts?name=cursor'), /GITHUB_INVALID_RESPONSE/);
   assert.deepEqual(client.get('repos/example/consumer'), {ok: true});
   assert.equal(client.patch('repos/example/consumer/issues/1', {milestone: 2}), null);
   assert.equal(calls[2].options.input, '{"milestone":2}');

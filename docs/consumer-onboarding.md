@@ -175,9 +175,12 @@ saved sweep when the manual `cursor` input is empty; an explicit cursor is
 backlog-only and overrides the saved checkpoint. The repository-scoped
 artifact `softwarefactory-issue-intake-cursor` contains `cursor.json`, is
 retained for seven days, and allows subsequent scheduled or manual batches to
-resume. It binds the checkpoint to the repository name/ID; without a saved
-checkpoint (or when a completed sweep saved a null cursor) the sweep starts
-from the beginning. HTTP `429` or an explicit rate-limit `403` stops the
+resume. It binds the checkpoint to the repository name/ID and only restores
+artifacts produced by the same intake workflow on the trusted default branch
+in a successful `schedule` or `workflow_dispatch` run. Untrusted or failed runs
+are skipped. Without a saved checkpoint (or when a completed sweep saved a
+null cursor) the sweep starts from the beginning. HTTP `429`, an explicit
+rate-limit `403`, or a structured GraphQL rate-limit error stops the
 backlog batch with `rateLimited: true` and preserves the current cursor and
 successful results; rerun or wait for the next scheduled tick to resume from
 that checkpoint. Pull requests are ignored. It applies exactly one of

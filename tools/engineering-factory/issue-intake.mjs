@@ -199,24 +199,65 @@ export function parseIssueIntakeCursor(value, repository, repositoryId) {
   return cursor === null || cursorText(cursor) ? cursor : undefined;
 }
 
-export function selectIssueIntakeArtifact(value, repositoryId) {
-  if (!plain(value) || !id(repositoryId) || !array(data(value, 'artifacts'))) return null;
-  let selected = null;
+function artifactCandidates(value, repositoryId) {
+  if (!plain(value) || !array(data(value, 'artifacts'))) throw new Error('INVALID_ISSUE_INTAKE_ARTIFACTS');
+  const candidates = [];
   for (const artifact of data(value, 'artifacts')) {
     if (!plain(artifact) || !id(data(artifact, 'id')) || data(artifact, 'name') !== artifactName ||
         data(artifact, 'expired') !== false) continue;
     const run = data(artifact, 'workflow_run');
     const timestamp = data(artifact, 'created_at');
-    if (!plain(run) || data(run, 'repository_id') !== repositoryId ||
+    if (!plain(run) || !id(data(run, 'id')) || data(run, 'repository_id') !== repositoryId ||
         (Object.hasOwn(run, 'head_repository_id') && data(run, 'head_repository_id') !== repositoryId) ||
         typeof timestamp !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(timestamp) ||
         !Number.isFinite(Date.parse(timestamp))) continue;
-    const created = Date.parse(timestamp);
-    if (selected === null || created > selected.created || (created === selected.created && data(artifact, 'id') > selected.id)) {
-      selected = {id: data(artifact, 'id'), created};
-    }
+    candidates.push({id: data(artifact, 'id'), runId: data(run, 'id'), created: Date.parse(timestamp)});
   }
-  return selected?.id ?? null;
+  return candidates.sort((a, b) => b.created - a.created || b.id - a.id);
+}
+
+function checkpointRun(value, repository, repositoryId) {
+  if (!plain(value) || !id(data(value, 'id')) || !id(data(value, 'workflow_id')) ||
+      !name(data(value, 'path')) || data(value, 'status') !== 'completed' ||
+      data(value, 'conclusion') !== 'success' ||
+      !['schedule', 'workflow_dispatch'].includes(data(value, 'event')) ||
+      !name(data(value, 'head_branch')) || typeof data(value, 'head_sha') !== 'string' ||
+      !/^[0-9a-f]{40}$/.test(data(value, 'head_sha'))) return null;
+  const repo = data(value, 'repository');
+  const headRepo = data(value, 'head_repository');
+  if (!plain(repo) || data(repo, 'id') !== repositoryId || data(repo, 'full_name') !== repository ||
+      !plain(headRepo) || data(headRepo, 'id') !== repositoryId || data(headRepo, 'full_name') !== repository) return null;
+  return value;
+}
+
+export async function selectIssueIntakeArtifact(api, repository, repositoryId, currentRunId, defaultBranch) {
+  if (!plain(api) || typeof data(api, 'get') !== 'function' || typeof data(api, 'list') !== 'function' ||
+      !validIssueIntakeRepository(repository) || !id(repositoryId) || !id(currentRunId) || !name(defaultBranch)) {
+    throw new Error('INVALID_ISSUE_INTAKE_ARTIFACT_SCOPE');
+  }
+  const root = `repos/${repository}`;
+  const current = await api.get(`${root}/actions/runs/${currentRunId}`);
+  if (!plain(current) || !id(data(current, 'workflow_id')) || !name(data(current, 'path')) ||
+      data(current, 'id') !== currentRunId || !plain(data(current, 'repository')) ||
+      data(data(current, 'repository'), 'id') !== repositoryId ||
+      data(data(current, 'repository'), 'full_name') !== repository) {
+    throw new Error('INVALID_ISSUE_INTAKE_WORKFLOW');
+  }
+  const response = await api.list(`${root}/actions/artifacts?name=${artifactName}&per_page=100`);
+  const candidates = artifactCandidates({artifacts: response}, repositoryId);
+  for (const candidate of candidates) {
+    let observed;
+    try {
+      observed = await api.get(`${root}/actions/runs/${candidate.runId}`);
+    } catch (error) {
+      if (error?.status === 404) continue;
+      throw error;
+    }
+    const run = checkpointRun(observed, repository, repositoryId);
+    if (run && data(run, 'id') === candidate.runId && data(run, 'workflow_id') === data(current, 'workflow_id') &&
+        data(run, 'path') === data(current, 'path') && data(run, 'head_branch') === defaultBranch) return candidate.id;
+  }
+  return null;
 }
 
 function graphPage(value, repository, cursor, size) {
@@ -282,6 +323,14 @@ export function createIssueIntakeGitHubClient(execute = execFileSync) {
       return output.trim() ? JSON.parse(output) : null;
     } catch (error) {
       if (error?.name === 'SyntaxError') throw Object.assign(new Error('GITHUB_INVALID_RESPONSE'), {status: 0});
+      if (args[0] === 'graphql' && (typeof error?.stdout === 'string' || Buffer.isBuffer(error?.stdout))) {
+        try {
+          const response = JSON.parse(String(error.stdout));
+          if (plain(response) && array(data(response, 'errors'))) return response;
+        } catch (parseError) {
+          if (parseError?.name !== 'SyntaxError') throw parseError;
+        }
+      }
       const failure = apiFailure(error);
       throw Object.assign(new Error(failure.reason), {status: failure.status});
     }
@@ -290,9 +339,13 @@ export function createIssueIntakeGitHubClient(execute = execFileSync) {
     get: path => call([path]),
     list: path => {
       const pages = call(['--paginate', '--slurp', path]);
-      if (!array(pages) || pages.length === 0 || !pages.every(page => array(page))) {
-        throw new Error('GITHUB_INVALID_RESPONSE');
+      if (path.includes('/actions/artifacts?')) {
+        if (!array(pages) || pages.length === 0 || !pages.every(page => plain(page) && array(data(page, 'artifacts')))) {
+          throw new Error('GITHUB_INVALID_RESPONSE');
+        }
+        return pages.flatMap(page => data(page, 'artifacts'));
       }
+      if (!array(pages) || pages.length === 0 || !pages.every(page => array(page))) throw new Error('GITHUB_INVALID_RESPONSE');
       return pages.flat();
     },
     page: (repository, cursor, size) => {
