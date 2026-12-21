@@ -1993,6 +1993,9 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
       wf.includes(`EXPECTED_WORKFLOW_PATH: Jamula/SoftwareFactory/.github/workflows/${name}`),
       `${name} must resolve only its exact reusable workflow path`
     );
+    assert.match(wf, /id: resolve_factory\n/, name);
+    assert.equal([...wf.matchAll(/JOB_WORKFLOW_SHA: \$\{\{ job\.workflow_sha \}\}/g)].length, 2, name);
+    assert.match(wf, /\[\[ "\$JOB_WORKFLOW_SHA" =~ \^\[0-9a-f\]\{40\}\$ \]\]/, name);
     assert.match(wf, /gh api "repos\/\$REPO_SLUG\/actions\/runs\/\$RUN_ID" \|/, name);
     const resolverMatch = wf.match(
       /node --input-type=module -e '\n((?: {16}.*\n)+) {14}'/
@@ -2001,11 +2004,11 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
     const resolverSource = resolverMatch[1].replace(/^ {16}/gm, '');
     const sha = '0123456789abcdef0123456789abcdef01234567';
     const expectedPath = `Jamula/SoftwareFactory/.github/workflows/${name}`;
-    const runResolver = input => {
+    const runResolver = (input, workflowOid = sha) => {
       const result = spawnSync(process.execPath, ['--input-type=module', '-e', resolverSource], {
         input: typeof input === 'string' ? input : JSON.stringify(input),
         encoding: 'utf8',
-        env: {...process.env, EXPECTED_WORKFLOW_PATH: expectedPath}
+        env: {...process.env, EXPECTED_WORKFLOW_PATH: expectedPath, JOB_WORKFLOW_SHA: workflowOid}
       });
       assert.equal(result.status, 0, `${name}: ${result.stderr}`);
       return result.stdout;
@@ -2016,6 +2019,10 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
       }),
       sha
     );
+    for (const rejectedOid of ['', 'invalid', OTHER_SHA]) {
+      assert.equal(runResolver({referenced_workflows: [{path: `${expectedPath}@${sha}`, sha}]}, rejectedOid), '',
+        `${name} must reject mismatched or missing trusted job revision ${rejectedOid}`);
+    }
     for (const rejected of [
       {
         referenced_workflows: [
@@ -2037,12 +2044,13 @@ test('verifies zero-copy reusable workflows enforce SHA pinning, read-only permi
       assert.equal(runResolver(rejected), '', `${name} must reject ${JSON.stringify(rejected)}`);
     }
     assert.match(wf, /test "\$FACTORY_REF" = "\$FACTORY_WORKFLOW_SHA"/, name);
-    assert.match(wf, /printf 'sha=%s\\n' "\$FACTORY_WORKFLOW_SHA" >> "\$GITHUB_OUTPUT"/, name);
-    assert.match(wf, /ref: \$\{\{ job\.workflow_sha \}\}/, name);
+    assert.match(wf, /test "\$JOB_WORKFLOW_SHA" = "\$FACTORY_WORKFLOW_SHA"/, name);
+    assert.match(wf, /printf 'oid=%s\\n' "\$JOB_WORKFLOW_SHA" >> "\$GITHUB_OUTPUT"/, name);
+    assert.match(wf, /ref: \$\{\{ steps\.resolve_factory\.outputs\.oid \}\}/, name);
     assert.doesNotMatch(
       wf,
-      /ref: \$\{\{ steps\.resolve_factory_ref\.outputs\.sha \}\}/,
-      `${name} must checkout the trusted called-workflow revision directly`
+      /ref: \$\{\{ (?:job\.workflow_sha|steps\.resolve_factory_ref\.outputs\.sha) \}\}/,
+      `${name} must avoid checkout refs that CodeQL mistakes for pull-request heads`
     );
     assert.doesNotMatch(wf, /ref: \$\{\{ inputs\.factory_ref \}\}/, name);
     assert.match(wf, /test "\$\(git -C softwarefactory rev-parse HEAD\)" = "\$FACTORY_REF"/, name);
