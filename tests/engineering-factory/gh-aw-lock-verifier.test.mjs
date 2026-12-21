@@ -2527,6 +2527,16 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
     '  OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318"',
     '  OTEL_EXPORTER_OTLP_ENDPOINT: "https://telemetry.example.invalid"'
   ), lockYamlSource, 'FACTORY_FRONTMATTER_POLICY_INVALID', 'source telemetry');
+  rejects(markdownSource.replace(
+    'jobs:\n  agent:\n    if: "false"',
+    'jobs:\n  agent:\n    if: "true"'
+  ), lockYamlSource, 'FACTORY_FRONTMATTER_POLICY_INVALID',
+  'source agent isolation');
+  rejects(markdownSource.replace(
+    '  cli-proxy: false\n',
+    '  cli-proxy: false\n  work-queue: true\n'
+  ), lockYamlSource, 'FACTORY_FRONTMATTER_POLICY_INVALID',
+  'source v5 queue reader');
 
   rejects(markdownSource, lockYamlSource.replace(
     'Agent caller context (Reserved for Agentic Workflows).',
@@ -2597,26 +2607,74 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
     'uses: actions/checkout@v7.0.1'
   ), 'UNPINNED_ACTION_REFERENCE', 'unpinned action');
   rejects(markdownSource, lockYamlSource.replace(
-    '"name":"work-queue","tools":["work_queue_read"]',
-    '"name":"work-queue","tools":["work_queue_write"]'
-  ), 'FACTORY_SAFE_OUTPUTS_INVALID', 'work queue write tool');
+    "!endsWith(github.actor, '[bot]') &&",
+    "(!endsWith(github.actor, '[bot]') || true) &&"
+  ), 'FACTORY_RUNTIME_ISOLATION_INVALID', 'activation OR true bypass');
   rejects(markdownSource, lockYamlSource.replace(
     '        run: bash "${RUNNER_TEMP}/gh-aw/actions/mask_otlp_headers.sh"',
     '        run: echo "${{ github.sha }}"'
-  ), 'INVALID_LOCK_YAML', 'run interpolation');
+  ), 'UNSAFE_RUN_INTERPOLATION', 'run interpolation');
+  rejects(markdownSource, lockYamlSource.replace(
+    '          GITHUB_MCP_SERVER_TOKEN: $' + '{{ secrets.GITHUB_TOKEN }}',
+    '          GITHUB_MCP_SERVER_TOKEN: $' +
+      '{{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN }}'
+  ), 'FACTORY_TOOL_CONFIG_INVALID', 'MCP token fallback');
+  rejects(markdownSource, lockYamlSource.replace(
+    '"GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_MCP_SERVER_TOKEN}"',
+    '"GITHUB_PERSONAL_ACCESS_TOKEN": "${GH_AW_GITHUB_MCP_SERVER_TOKEN}"'
+  ), 'FACTORY_TOOL_CONFIG_INVALID', 'effective MCP credential config');
+  rejects(markdownSource, lockYamlSource.replace(
+    '          persist-credentials: false\n      # --- Threat Detection ---',
+    '          persist-credentials: false\n' +
+      '          repository: attacker/fork\n' +
+      '      # --- Threat Detection ---'
+  ), 'UNTRUSTED_PR_CHECKOUT', 'detection checkout repository');
+  rejects(markdownSource, lockYamlSource.replace(
+    '          echo "run_detection=true" >> "$GITHUB_OUTPUT"',
+    '          echo "run_detection=false" >> "$GITHUB_OUTPUT"'
+  ), 'FACTORY_DETECTION_PRODUCER_INVALID', 'detection guard bypass');
+  rejects(markdownSource, lockYamlSource.replace(
+    '      - name: Verify non-mutation and protected-control-plane posture',
+    '      - name: Merge pull request\n' +
+      '        run: gh pr merge 321 --squash\n' +
+      '      - name: Verify non-mutation and protected-control-plane posture'
+  ), 'MAIN_MERGE_FORBIDDEN_IN_GHAW', 'merge step in compiled lock');
+  rejects(markdownSource, lockYamlSource.replace(
+    '# --allow-tool github(get_commit)',
+    '# --allow-all-tools'
+  ), 'FACTORY_TOOL_CONFIG_INVALID', 'allow-all CLI tool');
+  rejects(markdownSource, lockYamlSource.replace(
+    '      GH_AW_PR_HEAD_REPO: ""',
+    '      GH_AW_PR_HEAD_REPO: $' +
+      '{{ github.event.issue[\'title\'] }}'
+  ), 'FACTORY_PUBLIC_INPUT_ISOLATION_INVALID',
+  'bracketed issue title interpolation');
+  rejects(markdownSource, lockYamlSource.replace(
+    '      id-token: write # Request an OIDC token for authenticated services.',
+    '      id-token: write # Request an OIDC token for authenticated services.\n' +
+      '      issues: write'
+  ), 'FACTORY_JOB_PERMISSION_INVALID', 'live issue permission');
 
   assert.equal(lockYamlSource.includes('Checkout PR branch'), false);
   assert.equal(lockYamlSource.includes('merge-pull-request'), false);
   assert.equal(lockYamlSource.includes('COPILOT_GITHUB_TOKEN: $' + '{{ secrets.'), false);
   assert.equal(lockYamlSource.includes(
-    '"name":"work-queue","tools":["work_queue_read"]'), true);
+    '"name":"work-queue","tools":["work_queue_read"]'), false);
+  assert.equal(lockYamlSource.includes('handle_detection_runs.cjs'), false);
+  assert.equal(/conclusion:[\s\S]*?permissions:\n(?: {6}.*\n)*? {6}issues: write/.test(
+    lockYamlSource), false);
+  assert.match(lockYamlSource,
+    /jobs:[\s\S]*?\n  evaluate:[\s\S]*?FACTORY_GHAW_MODE/);
+  assert.match(lockYamlSource, /protocol: "v3"/);
+  assert.match(lockYamlSource,
+    /\n  agent:[\s\S]*?\n    if: >\n[\s\S]*?\(false\)/);
 
   assert.equal(
     verifyEventTriggerMatrix(lockYamlSource.replace(
       "github.repository == 'Jamula/SoftwareFactory'",
       "github.repository == 'example.invalid/consumer'"
     )).reason,
-    'MISSING_DEFAULT_OFF_GUARD'
+    'FACTORY_RUNTIME_ISOLATION_INVALID'
   );
   assert.equal(
     verifyEventTriggerMatrix(lockYamlSource.replace(
@@ -2625,7 +2683,7 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
       '      group: "gh-aw-conclusion-factory-orchestrator-$' +
         '{{ github.run_id }}"'
     )).reason,
-    'MISSING_CONCURRENCY_GUARD'
+    'FACTORY_CONCURRENCY_INVALID'
   );
   assert.equal(
     verifyEventTriggerMatrix(lockYamlSource.replace(
@@ -2633,6 +2691,23 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
       '      id-token: write # Deny access to id-token.'
     )).reason,
     'AGENT_JOB_WRITE_PERMISSION'
+  );
+  assert.equal(
+    verifyEventTriggerMatrix(lockYamlSource.replace(
+      "GITHUB_MCP_SERVER_TOKEN: $" + "{{ secrets.GITHUB_TOKEN }}",
+      "GITHUB_MCP_SERVER_TOKEN: $" +
+        "{{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN }}"
+    )).reason,
+    'FACTORY_TOOL_CONFIG_INVALID'
+  );
+  assert.equal(
+    verifyEventTriggerMatrix(lockYamlSource.replace(
+      '      GH_AW_HEAD_SHA: $' +
+        '{{ github.event.workflow_run.head_sha }}',
+      '      GH_AW_HEAD_SHA: $' +
+        "{{ github.event.issue['title'] }}"
+    )).reason,
+    'FACTORY_PUBLIC_INPUT_ISOLATION_INVALID'
   );
   assert.equal(
     verifyEventTriggerMatrix(lockYamlSource.replace(

@@ -1536,7 +1536,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           columns: 3,
           items: [
             { title: 'Trusted GitHub Events', detail: 'issues, pull_request_target, workflow_run, push (main), 10m schedule', theme: 'white' },
-            { title: 'factory-orchestrator.md + .lock.yml', detail: 'github/gh-aw v1.4.8 • safe-outputs staged: true • read-only agent', theme: 'white' },
+            { title: 'factory-orchestrator.md + .lock.yml', detail: 'github/gh-aw v1.4.8 • staged outputs • deterministic v3 jobs', theme: 'white' },
             { title: 'refs/heads/work-queue', detail: 'work-queue-cas.mjs non-force Git-Ref CAS (Protocol v3)', theme: 'teal' }
           ]
         },
@@ -2094,7 +2094,7 @@ export const DOC_DIAGRAM_SPECS = Object.freeze([
           theme: 'blue',
           columns: 3,
           items: [
-            { title: 'factory-orchestrator (.md + .lock.yml)', detail: 'gh-aw v1.4.8 • safe-outputs staged: true • read-only agent', theme: 'white' },
+            { title: 'factory-orchestrator (.md + .lock.yml)', detail: 'gh-aw v1.4.8 • staged outputs • deterministic v3 jobs', theme: 'white' },
             { title: 'factory-automode-enqueue.yml', detail: 'evaluate (read-only) -> apply-queue-actions (sole queue enqueue/dequeue mutator)', theme: 'teal', badge: 'QUEUE GATEKEEPER' },
             { title: 'shadow-reconcile.yml', detail: 'Default-off manual workflow_dispatch fallback (contents: read)', theme: 'white' }
           ]

@@ -1,5 +1,5 @@
-# gh-aw-metadata: {"schema_version":"v4","frontmatter_hash":"0d6886143c7c182ba12f343311e9f7b2ca6ed6939df684808a955f9bb31121bb","body_hash":"164e40e47fdf9708962a443ff34dd1a677b03b8fde34e2c26ccb2f45d3525aca","compiler_version":"v1.4.8","strict":true,"agent_id":"copilot","engine_versions":{"copilot":"1.0.115"}}
-# gh-aw-manifest: {"version":1,"secrets":["GH_AW_GITHUB_MCP_SERVER_TOKEN","GH_AW_GITHUB_TOKEN","GITHUB_TOKEN"],"actions":[{"repo":"actions/checkout","sha":"3d3c42e5aac5ba805825da76410c181273ba90b1","version":"v7.0.1"},{"repo":"actions/download-artifact","sha":"9000827ccba6bdab643e8b6fd33ac0654aef8333","version":"v8.0.2"},{"repo":"actions/github-script","sha":"3a2844b7e9c422d3c10d287c895573f7108da1b3","version":"v9.0.0"},{"repo":"actions/setup-node","sha":"8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","version":"v7.2.0"},{"repo":"actions/upload-artifact","sha":"cf430e030ddbb5b0abf93d22962f4752f3646cd9","version":"v7.0.2"},{"repo":"github/gh-aw/actions/setup","sha":"8320375318b28229673a6b518c5208d774f7f30c","version":"8320375318b28229673a6b518c5208d774f7f30c"}],"containers":[{"image":"ghcr.io/github/gh-aw-firewall/agent:0.29.23@sha256:eadd6294db82f613ec5be5a5c281c7ca9860aed389b4ce9cd61a7e635d156709"},{"image":"ghcr.io/github/gh-aw-firewall/api-proxy:0.29.23@sha256:d108c634a496c11cc62f579b0e05ef47295e91ae97cfeec9ae6b9798dfdc0347"},{"image":"ghcr.io/github/gh-aw-firewall/router:0.29.23@sha256:a606beb60fca03f05594911f3ada916f7ca4fd0342707c192b94710383dd5b66"},{"image":"ghcr.io/github/gh-aw-firewall/squid:0.29.23@sha256:b19f240211cbdeee913165252b91078a5dd1118c25292365ef5dea343adcc6f2"},{"image":"ghcr.io/github/gh-aw-mcpg:v0.5.17","digest":"sha256:729e3f7660f5111f89141e4f1797b3a96020cbcd581978482fb072e78e69a343","pinned_image":"ghcr.io/github/gh-aw-mcpg:v0.5.17@sha256:729e3f7660f5111f89141e4f1797b3a96020cbcd581978482fb072e78e69a343"},{"image":"ghcr.io/github/gh-aw-node","digest":"sha256:1ee08ba84b321ff231ca905b73e6e7da8f5fd177bcc6433a56631fce2b5a0f2f","pinned_image":"ghcr.io/github/gh-aw-node@sha256:1ee08ba84b321ff231ca905b73e6e7da8f5fd177bcc6433a56631fce2b5a0f2f"},{"image":"ghcr.io/github/github-mcp-server:v2.3.0","digest":"sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6","pinned_image":"ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6"}],"mcp_servers":[{"name":"github","tools":["get_commit","issue_read","list_branches","list_issues","list_pull_requests","pull_request_read"]},{"name":"safeoutputs","tools":["noop","report_incomplete","report_missing_data","report_missing_tool"]},{"name":"work-queue","tools":["work_queue_read"]}],"threat_detection":{"mode":"enabled"},"admission":false,"agent_metadata":{"3ced959f353f41fb42ed":{"name":"softwarefactory-onboard","tools":["read","search","execute","edit","github/*","softwarefactory/*","softwarefactory-http/*"]},"7e26aa61268a33d1d027":{"name":"softwarefactory-project-triage","tools":["read","search","execute","edit","github/*"]}}}
+# gh-aw-metadata: {"schema_version":"v4","frontmatter_hash":"172f891e01d85c731466d20507703efa943a36a2241375b3b510be5583000832","body_hash":"d2ce4de5230dcd39b9228764f4e3d406671fd7eabd62fda98be9b21797148db3","compiler_version":"v1.4.8","strict":true,"agent_id":"copilot","engine_versions":{"copilot":"1.0.115"}}
+# gh-aw-manifest: {"version":1,"secrets":["GH_AW_GITHUB_MCP_SERVER_TOKEN","GH_AW_GITHUB_TOKEN","GITHUB_TOKEN"],"actions":[{"repo":"actions/checkout","sha":"3d3c42e5aac5ba805825da76410c181273ba90b1","version":"v7.0.1"},{"repo":"actions/download-artifact","sha":"9000827ccba6bdab643e8b6fd33ac0654aef8333","version":"v8.0.2"},{"repo":"actions/github-script","sha":"3a2844b7e9c422d3c10d287c895573f7108da1b3","version":"v9.0.0"},{"repo":"actions/setup-node","sha":"8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","version":"v7.2.0"},{"repo":"actions/upload-artifact","sha":"cf430e030ddbb5b0abf93d22962f4752f3646cd9","version":"v7.0.2"},{"repo":"github/gh-aw/actions/setup","sha":"8320375318b28229673a6b518c5208d774f7f30c","version":"8320375318b28229673a6b518c5208d774f7f30c"}],"containers":[{"image":"ghcr.io/github/gh-aw-firewall/agent:0.29.23@sha256:eadd6294db82f613ec5be5a5c281c7ca9860aed389b4ce9cd61a7e635d156709"},{"image":"ghcr.io/github/gh-aw-firewall/api-proxy:0.29.23@sha256:d108c634a496c11cc62f579b0e05ef47295e91ae97cfeec9ae6b9798dfdc0347"},{"image":"ghcr.io/github/gh-aw-firewall/router:0.29.23@sha256:a606beb60fca03f05594911f3ada916f7ca4fd0342707c192b94710383dd5b66"},{"image":"ghcr.io/github/gh-aw-firewall/squid:0.29.23@sha256:b19f240211cbdeee913165252b91078a5dd1118c25292365ef5dea343adcc6f2"},{"image":"ghcr.io/github/gh-aw-mcpg:v0.5.17","digest":"sha256:729e3f7660f5111f89141e4f1797b3a96020cbcd581978482fb072e78e69a343","pinned_image":"ghcr.io/github/gh-aw-mcpg:v0.5.17@sha256:729e3f7660f5111f89141e4f1797b3a96020cbcd581978482fb072e78e69a343"},{"image":"ghcr.io/github/gh-aw-node","digest":"sha256:1ee08ba84b321ff231ca905b73e6e7da8f5fd177bcc6433a56631fce2b5a0f2f","pinned_image":"ghcr.io/github/gh-aw-node@sha256:1ee08ba84b321ff231ca905b73e6e7da8f5fd177bcc6433a56631fce2b5a0f2f"},{"image":"ghcr.io/github/github-mcp-server:v2.3.0","digest":"sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6","pinned_image":"ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6"}],"mcp_servers":[{"name":"github","tools":["get_commit","issue_read","list_branches","list_issues","list_pull_requests","pull_request_read"]},{"name":"safeoutputs","tools":["noop","report_incomplete","report_missing_data","report_missing_tool"]}],"threat_detection":{"mode":"enabled"},"admission":false,"agent_metadata":{"3ced959f353f41fb42ed":{"name":"softwarefactory-onboard","tools":["read","search","execute","edit","github/*","softwarefactory/*","softwarefactory-http/*"]},"7e26aa61268a33d1d027":{"name":"softwarefactory-project-triage","tools":["read","search","execute","edit","github/*"]}}}
 # This file was automatically generated by gh-aw (v1.4.8). DO NOT EDIT. To debug this workflow, load the skill at https://github.com/github/gh-aw/blob/main/debug.md
 #
 #    ___                   _   _
@@ -519,20 +519,6 @@ jobs:
           OTEL_EXPORTER_OTLP_PROTOCOL: ""
           OTEL_RESOURCE_ATTRIBUTES: ""
           OTEL_SERVICE_NAME: ""
-      - name: Snapshot work queue state
-        id: work_queue_snapshot
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          GH_AW_WORK_QUEUE_ENABLED: "true"
-          GH_AW_WORK_QUEUE_ROLE: "observer"
-        with:
-          script: |
-            const path = require('path');
-            const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
-            const { setupGlobals } = require(path.join(actionsDir, 'setup_globals.cjs'));
-            setupGlobals(core, github, context, exec, io, getOctokit);
-            const { main } = require(path.join(actionsDir, 'write_work_queue_snapshot.cjs'));
-            await main();
       - name: Inventory installed skills
         if: success() || failure()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -566,7 +552,6 @@ jobs:
           include-hidden-files: true
           path: |
             /tmp/gh-aw/aw_info.json
-            /tmp/gh-aw/work-queue.snapshot.json
             /tmp/gh-aw/models.json
             /tmp/gh-aw/aw-prompts/prompt.txt
             /tmp/gh-aw/aw-prompts/system.txt
@@ -584,9 +569,14 @@ jobs:
 
   agent:
     name: agent
-    needs: activation
+    needs:
+      - activation
+      - evaluate
+      - safe-outputs-persist-journal
+      - threat-and-policy-scan
     if: >
-      needs.activation.outputs.daily_ai_credits_exceeded != 'true' && needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked'
+      (needs.activation.outputs.daily_ai_credits_exceeded != 'true' && needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked') &&
+      (false)
     runs-on: ubuntu-latest
     # Permissions for the agent job (workflow permissions default to none).
     permissions:
@@ -617,8 +607,6 @@ jobs:
       GH_AW_RUNTIME_FEATURES: ${{ vars.GH_AW_RUNTIME_FEATURES }}
       GH_AW_TARGET_REPO_SLUG: ""
       GH_AW_WORKFLOW_ID_SANITIZED: factoryorchestrator
-      GH_AW_WORK_QUEUE_ENABLED: "true"
-      GH_AW_WORK_QUEUE_ROLE: "observer"
     outputs:
       agentic_engine_timeout: ${{ steps.detect-agent-errors.outputs.agentic_engine_timeout || 'false' }}
       ai_credits_rate_limit_error: ${{ steps.parse-mcp-gateway.outputs.ai_credits_rate_limit_error || 'false' }}
@@ -863,7 +851,7 @@ jobs:
           GH_AW_SINK_VISIBILITY: ${{ steps.determine-automatic-lockdown.outputs.visibility }}
           GITHUB_MCP_GUARD_MIN_INTEGRITY: ${{ steps.determine-automatic-lockdown.outputs.min_integrity }}
           GITHUB_MCP_GUARD_REPOS: ${{ steps.determine-automatic-lockdown.outputs.repos }}
-          GITHUB_MCP_SERVER_TOKEN: ${{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN || secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_MCP_SERVER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eo pipefail
@@ -900,7 +888,7 @@ jobs:
 
           mkdir -p "$HOME/.copilot"
           GH_AW_NODE=$(which node 2>/dev/null || command -v node 2>/dev/null || echo node)
-          cat << GH_AW_MCP_CONFIG_414b4193650e8301_EOF | "$GH_AW_NODE" "${RUNNER_TEMP}/gh-aw/actions/start_mcp_gateway.cjs"
+          cat << GH_AW_MCP_CONFIG_0c62e877d6c0ba3a_EOF | "$GH_AW_NODE" "${RUNNER_TEMP}/gh-aw/actions/start_mcp_gateway.cjs"
           {
             "mcpServers": {
               "github": {
@@ -923,7 +911,7 @@ jobs:
               "safeoutputs": {
                 "type": "stdio",
                 "container": "ghcr.io/github/gh-aw-node@sha256:1ee08ba84b321ff231ca905b73e6e7da8f5fd177bcc6433a56631fce2b5a0f2f",
-                "mounts": ["\${GITHUB_WORKSPACE}:\${GITHUB_WORKSPACE}:rw", "${RUNNER_TEMP}/gh-aw/safeoutputs:${RUNNER_TEMP}/gh-aw/safeoutputs:rw", "/tmp/gh-aw:/tmp/gh-aw:rw", "/tmp/gh-aw/work-queue.snapshot.json:/tmp/gh-aw/work-queue.snapshot.json:ro"],
+                "mounts": ["\${GITHUB_WORKSPACE}:\${GITHUB_WORKSPACE}:rw", "${RUNNER_TEMP}/gh-aw/safeoutputs:${RUNNER_TEMP}/gh-aw/safeoutputs:rw", "/tmp/gh-aw:/tmp/gh-aw:rw"],
                 "args": ["-w", "\${GITHUB_WORKSPACE}"],
                 "entrypoint": "sh",
                 "entrypointArgs": ["-c", "sh ${RUNNER_TEMP}/gh-aw/safeoutputs/start_safe_outputs_mcp.sh"],
@@ -955,9 +943,7 @@ jobs:
                   "GH_AW_OBJECT_PACK_MAX_BYTES": "\${GH_AW_OBJECT_PACK_MAX_BYTES}",
                   "GH_AW_OBJECT_PACK_MAX_OBJECTS": "\${GH_AW_OBJECT_PACK_MAX_OBJECTS}",
                   "GH_AW_OBJECT_PACK_TIMEOUT_MS": "\${GH_AW_OBJECT_PACK_TIMEOUT_MS}",
-                  "GH_AW_OBJECT_PACK_FETCH_DEPTHS": "\${GH_AW_OBJECT_PACK_FETCH_DEPTHS}",
-                  "GH_AW_WORK_QUEUE_ENABLED": "true",
-                  "GH_AW_WORK_QUEUE_ROLE": "observer"
+                  "GH_AW_OBJECT_PACK_FETCH_DEPTHS": "\${GH_AW_OBJECT_PACK_FETCH_DEPTHS}"
                 },
                 "guard-policies": {
                   "write-sink": {
@@ -967,19 +953,6 @@ jobs:
                     "sink-visibility": "${GH_AW_SINK_VISIBILITY}"
                   }
                 }
-              },
-              "work-queue": {
-                "type": "stdio",
-                "tools": ["work_queue_read"],
-                "container": "ghcr.io/github/gh-aw-node@sha256:1ee08ba84b321ff231ca905b73e6e7da8f5fd177bcc6433a56631fce2b5a0f2f",
-                "mounts": ["${RUNNER_TEMP}/gh-aw:${RUNNER_TEMP}/gh-aw:ro", "/tmp/gh-aw/work-queue.snapshot.json:/tmp/gh-aw/work-queue.snapshot.json:ro"],
-                "env": {
-                  "RUNNER_TEMP": "\${RUNNER_TEMP}",
-                  "GITHUB_SERVER_URL": "\${GITHUB_SERVER_URL}",
-                  "GH_AW_WORK_QUEUE_ROLE": "observer"
-                },
-                "entrypoint": "node",
-                "entrypointArgs": ["${RUNNER_TEMP}/gh-aw/actions/work_queue_mcp_server.cjs"]
               }
             },
             "gateway": {
@@ -995,7 +968,7 @@ jobs:
               }
             }
           }
-          GH_AW_MCP_CONFIG_414b4193650e8301_EOF
+          GH_AW_MCP_CONFIG_0c62e877d6c0ba3a_EOF
       - name: Mount MCP servers as CLIs
         id: mount-mcp-clis
         continue-on-error: true
@@ -1031,7 +1004,7 @@ jobs:
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          github-token: ${{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN || secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const path = require('path');
             const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
@@ -1152,7 +1125,7 @@ jobs:
           GITHUB_COPILOT_INTEGRATION_ID: agentic-workflows
           GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS: false
           GITHUB_HEAD_REF: ${{ github.head_ref }}
-          GITHUB_MCP_SERVER_TOKEN: ${{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN || secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_MCP_SERVER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_STEP_SUMMARY: /tmp/gh-aw/agent-step-summary.md
@@ -1169,7 +1142,7 @@ jobs:
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          github-token: ${{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN || secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const path = require('path');
             const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
@@ -1212,15 +1185,6 @@ jobs:
           GATEWAY_PID: ${{ steps.start-mcp-gateway.outputs.gateway-pid }}
         run: |
           bash "${RUNNER_TEMP}/gh-aw/actions/stop_mcp_gateway.sh" "$GATEWAY_PID"
-      - name: Collect work queue intents
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const path = require('path');
-            const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
-            const { main } = require(path.join(actionsDir, 'collect_work_queue_intents.cjs'));
-            main({ core });
       - name: Redact secrets in logs
         id: redact_secrets
         if: always()
@@ -1263,17 +1227,6 @@ jobs:
           GH_AW_SAFE_OUTPUTS: ${{ steps.set-runtime-paths.outputs.GH_AW_SAFE_OUTPUTS }}
         run: |
           bash "${RUNNER_TEMP}/gh-aw/actions/safe_copy.sh" file "$GH_AW_SAFE_OUTPUTS" /tmp/gh-aw/safeoutputs.jsonl || true
-      - name: Copy work queue claim finish intent
-        if: always()
-        env:
-          GH_AW_SAFE_OUTPUTS: ${{ steps.set-runtime-paths.outputs.GH_AW_SAFE_OUTPUTS }}
-        run: |
-          finish_intent_dir="$(dirname "$GH_AW_SAFE_OUTPUTS")/work-queue"
-          if [ -f "$finish_intent_dir/work-queue.finish.jsonl" ] && bash "${RUNNER_TEMP}/gh-aw/actions/safe_copy.sh" file "$finish_intent_dir/work-queue.finish.jsonl" /tmp/gh-aw/work-queue.finish.jsonl; then
-            echo 'Work queue: copied finish intent into agent artifact'
-          else
-            echo 'Work queue: no finish intent to copy (tool not called or file unavailable)'
-          fi
       - name: Ingest agent output
         id: collect_output
         if: always()
@@ -1479,7 +1432,10 @@ jobs:
       - activation
       - agent
       - detection
+      - evaluate
+      - safe-outputs-persist-journal
       - safe_outputs
+      - threat-and-policy-scan
     if: >
       always() && (needs.agent.result != 'skipped' || needs.activation.result == 'failure' || needs.activation.outputs.lockdown_check_failed == 'true' ||
       needs.activation.outputs.oauth_token_check_failed == 'true' || needs.activation.outputs.stale_lock_file_failed == 'true' ||
@@ -1489,17 +1445,15 @@ jobs:
     # Permissions for the conclusion job (workflow permissions default to none).
     permissions:
       actions: read # Read workflow runs and artifacts for workflow context.
-      contents: read
       id-token: write # Request an OIDC token for authenticated services.
-      issues: write # Enabled by issue reporting, safe outputs, steering, work queues, reaction cleanup, or explicit job permissions.
     concurrency:
       group: "gh-aw-conclusion-factory-orchestrator-${{ github.ref }}"
       cancel-in-progress: false
       queue: max
     env:
-      GH_AW_JOB_DISPLAY_NAMES: "{\"activation\":\"activation\",\"agent\":\"agent\",\"conclusion\":\"conclusion\",\"detection\":\"detection\",\"pre_activation\":\"pre_activation\",\"safe_outputs\":\"safe_outputs\"}"
-      GH_AW_JOB_RESULTS: "{\"activation\":{\"result\":\"${{ needs.activation.result }}\"},\"agent\":{\"result\":\"${{ needs.agent.result }}\"},\"detection\":{\"result\":\"${{ needs.detection.result }}\"},\"safe_outputs\":{\"result\":\"${{ needs.safe_outputs.result }}\"}}"
-      GH_AW_JOB_TIMING_ELIGIBLE: "{\"activation\":true,\"agent\":true,\"conclusion\":true,\"detection\":true,\"pre_activation\":true,\"safe_outputs\":true}"
+      GH_AW_JOB_DISPLAY_NAMES: "{\"activation\":\"activation\",\"agent\":\"agent\",\"conclusion\":\"conclusion\",\"detection\":\"detection\",\"evaluate\":\"evaluate\",\"pre_activation\":\"pre_activation\",\"safe-outputs-persist-journal\":\"safe-outputs-persist-journal\",\"safe_outputs\":\"safe_outputs\",\"threat-and-policy-scan\":\"threat-and-policy-scan\"}"
+      GH_AW_JOB_RESULTS: "{\"activation\":{\"result\":\"${{ needs.activation.result }}\"},\"agent\":{\"result\":\"${{ needs.agent.result }}\"},\"detection\":{\"result\":\"${{ needs.detection.result }}\"},\"evaluate\":{\"result\":\"${{ needs.evaluate.result }}\"},\"safe-outputs-persist-journal\":{\"result\":\"${{ needs.safe-outputs-persist-journal.result }}\"},\"safe_outputs\":{\"result\":\"${{ needs.safe_outputs.result }}\"},\"threat-and-policy-scan\":{\"result\":\"${{ needs.threat-and-policy-scan.result }}\"}}"
+      GH_AW_JOB_TIMING_ELIGIBLE: "{\"activation\":true,\"agent\":true,\"conclusion\":true,\"detection\":true,\"evaluate\":true,\"pre_activation\":true,\"safe-outputs-persist-journal\":true,\"safe_outputs\":true,\"threat-and-policy-scan\":true}"
       GH_AW_RUNTIME_FEATURES: ${{ vars.GH_AW_RUNTIME_FEATURES }}
     outputs:
       incomplete_count: ${{ steps.report_incomplete.outputs.incomplete_count }}
@@ -1587,23 +1541,6 @@ jobs:
           test ! -L /tmp/gh-aw
           rm -rf -- /tmp/gh-aw/azure-broker
           test ! -e /tmp/gh-aw/azure-broker && test ! -L /tmp/gh-aw/azure-broker
-      - name: Download activation artifact for work queue summary
-        if: always()
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: activation
-          path: ${{ runner.temp }}/gh-aw-activation
-      - name: Summarize work queue activity
-        if: always()
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const path = require('path');
-            const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
-            const { main } = require(path.join(actionsDir, 'work_queue_summary.cjs'));
-            await main({ core, githubClient: github, context, snapshotPath: '${{ runner.temp }}/gh-aw-activation/work-queue.snapshot.json' });
       - name: Process no-op messages
         id: noop
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -1624,36 +1561,13 @@ jobs:
           GH_AW_AMBIENT_CONTEXT: ${{ needs.agent.outputs.ambient_context }}
           GH_AW_WORKFLOW_ID: "factory-orchestrator"
         with:
-          github-token: ${{ secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const path = require('path');
             const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
             const { setupGlobals } = require(path.join(actionsDir, 'setup_globals.cjs'));
             setupGlobals(core, github, context, exec, io, getOctokit);
             const { main } = require(path.join(actionsDir, 'handle_noop_message.cjs'));
-            await main();
-      - name: Log detection run
-        id: detection_runs
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          GH_AW_AGENT_OUTPUT: ${{ steps.setup-agent-output-env.outputs.GH_AW_AGENT_OUTPUT }}
-          GH_AW_WORKFLOW_NAME: "Factory gh-aw outer orchestrator"
-          GH_AW_WORKFLOW_SOURCE_URL: "${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/.github/workflows/factory-orchestrator.md"
-          GH_AW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          GH_AW_DETECTION_CONCLUSION: ${{ needs.detection.outputs.detection_conclusion }}
-          GH_AW_DETECTION_REASON: ${{ needs.detection.outputs.detection_reason }}
-          GH_AW_DETECTION_THREAT_KINDS: ${{ needs.detection.outputs.detection_threat_kinds }}
-          GH_AW_DETECTION_MODELS: ${{ needs.detection.outputs.detection_models || '[]' }}
-          GH_AW_DETECTION_MODEL_NAMES_UNAVAILABLE: ${{ needs.detection.outputs.detection_model_names_unavailable || 'false' }}
-          GH_AW_RUN_DETECTION: ${{ needs.detection.outputs.run_detection }}
-        with:
-          github-token: ${{ secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
-          script: |
-            const path = require('path');
-            const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
-            const { setupGlobals } = require(path.join(actionsDir, 'setup_globals.cjs'));
-            setupGlobals(core, github, context, exec, io, getOctokit);
-            const { main } = require(path.join(actionsDir, 'handle_detection_runs.cjs'));
             await main();
       - name: Record missing tool
         id: missing_tool
@@ -1669,7 +1583,7 @@ jobs:
           GH_AW_ENGINE_MODEL_EFFORT: ${{ needs.agent.outputs.model_effort }}
           GH_AW_MODEL_ROUTING_STATUS: ${{ needs.agent.outputs.model_routing_status }}
         with:
-          github-token: ${{ secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const path = require('path');
             const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
@@ -1691,7 +1605,7 @@ jobs:
           GH_AW_ENGINE_MODEL_EFFORT: ${{ needs.agent.outputs.model_effort }}
           GH_AW_MODEL_ROUTING_STATUS: ${{ needs.agent.outputs.model_routing_status }}
         with:
-          github-token: ${{ secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const path = require('path');
             const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
@@ -1757,7 +1671,7 @@ jobs:
           GH_AW_MISSING_DATA_REPORT_AS_FAILURE: "true"
           GH_AW_TIMEOUT_MINUTES: "${{ fromJSON(vars.GH_AW_DEFAULT_TIMEOUT_MINUTES || '20') }}"
         with:
-          github-token: ${{ secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const path = require('path');
             const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
@@ -2044,7 +1958,7 @@ jobs:
           WORKFLOW_NAME: "Factory gh-aw outer orchestrator"
           WORKFLOW_DESCRIPTION: "Default-off GitHub Agentic Workflow outer orchestrator for SoftwareFactory"
           HAS_PATCH: ${{ needs.agent.outputs.has_patch }}
-          GH_AW_DETECTION_CONTINUE_ON_ERROR: "true"
+          GH_AW_DETECTION_CONTINUE_ON_ERROR: "false"
           GH_AW_DETECTION_INPUT_DIR: "/tmp/gh-aw/threat-detection-inputs"
         run: |
           mkdir -p "/tmp/gh-aw/threat-detection"
@@ -2188,7 +2102,7 @@ jobs:
           DETECTION_VALIDATION_OUTCOME: ${{ steps.validate_detection_results.outcome }}
           DETECTION_RESET_OUTCOME: ${{ steps.detection_staging_reset.outcome }}
           AWF_INSTALL_OUTCOME: ${{ steps.detection_awf_install.outcome }}
-          GH_AW_DETECTION_CONTINUE_ON_ERROR: "true"
+          GH_AW_DETECTION_CONTINUE_ON_ERROR: "false"
         run: |
           bash "${RUNNER_TEMP}/gh-aw/actions/conclude_threat_detection.sh" /tmp/gh-aw/threat-detection/detection_result.json
       - name: Upload skipped detection execution evidence
@@ -2199,6 +2113,202 @@ jobs:
           path: /tmp/gh-aw/threat-detection/execution.json
           if-no-files-found: ignore
           retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '0' }}
+
+  evaluate:
+    name: evaluate
+    needs: activation
+    if: >
+      ${{ vars.FACTORY_GHAW_ENABLED == 'true' && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715' && github.ref == 'refs/heads/main' && github.ref_protected == true && !endsWith(github.actor, '[bot]') && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715) }}
+    runs-on: ubuntu-latest
+    # Permissions for the evaluate job (workflow permissions default to none).
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      expected_work_queue_oid: "${{ steps.shadow_eval.outputs.expected_work_queue_oid }}"
+      handoff_sha256: "${{ steps.shadow_eval.outputs.handoff_sha256 }}"
+    steps:
+      - name: Configure GH_HOST for enterprise compatibility
+        id: ghes-host-config
+        shell: bash
+        run: | # zizmor: ignore[github-env] - GITHUB_SERVER_URL is set by GitHub Actions, not user input.
+          # Derive GH_HOST from GITHUB_SERVER_URL so the gh CLI targets the correct
+          # GitHub instance (GHES/GHEC). On github.com this is a harmless no-op.
+          GH_HOST="${GITHUB_SERVER_URL#https://}"
+          GH_HOST="${GH_HOST#http://}"
+          echo "GH_HOST=${GH_HOST}" >> "$GITHUB_ENV"
+      - name: Checkout immutable protected-branch workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          repository: Jamula/SoftwareFactory
+      - name: Setup pinned Node runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Verify gh-aw workflow lock and execute shadow evaluation
+        id: shadow_eval
+        run: |
+          set -euo pipefail
+          test "$FACTORY_GHAW_ENABLED" = true
+          test "$GITHUB_REPOSITORY" = Jamula/SoftwareFactory
+          test "$GITHUB_REPOSITORY_ID" = 1471342715
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_WORKFLOW_REF" = Jamula/SoftwareFactory/.github/workflows/factory-orchestrator.lock.yml@refs/heads/main
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            test "$FACTORY_WORKFLOW_HEAD_REPO_ID" = 1471342715
+          fi
+          FACTORY_GHAW_MODE="${FACTORY_GHAW_MODE:-shadow}"
+          case "$FACTORY_GHAW_MODE" in
+            shadow|smoke|verify-lock) ;;
+            *) echo "::error::Unsupported orchestrator mode"; exit 1 ;;
+          esac
+          if [ -n "$FACTORY_ISSUE_NUMBER" ] && ! printf '%s' "$FACTORY_ISSUE_NUMBER" | grep -Eq '^[1-9][0-9]{0,9}$'; then
+            echo "::error::Invalid issue_number input"
+            exit 1
+          fi
+          for numeric_id in "$FACTORY_PULL_NUMBER" "$FACTORY_WORKFLOW_RUN_ID"; do
+            if [ -n "$numeric_id" ] && ! printf '%s' "$numeric_id" | grep -Eq '^[1-9][0-9]{0,15}$'; then
+              echo "::error::Invalid numeric event identifier"
+              exit 1
+            fi
+          done
+          for commit_sha in "$GITHUB_WORKFLOW_SHA" "$FACTORY_PULL_HEAD" "$FACTORY_CHECK_HEAD" "$FACTORY_MAIN_HEAD"; do
+            if [ -n "$commit_sha" ] && ! printf '%s' "$commit_sha" | grep -Eq '^[a-f0-9]{40}$'; then
+              echo "::error::Invalid event commit SHA"
+              exit 1
+            fi
+          done
+          # Hosted runners have no node_modules. Install the locked tree before importing yaml.
+          if [ ! -d node_modules/yaml ]; then
+            npm ci --ignore-scripts
+          fi
+          test -d node_modules
+          test -d node_modules/yaml
+          node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            import {verifyEventTriggerMatrix, verifyGhAwWorkflowLock} from "./tools/engineering-factory/gh-aw-lock-verifier.mjs";
+            const markdownSource = readFileSync(".github/workflows/factory-orchestrator.md", "utf8");
+            const lockYamlSource = readFileSync(".github/workflows/factory-orchestrator.lock.yml", "utf8");
+            const verdict = verifyGhAwWorkflowLock({markdownSource, lockYamlSource});
+            const matrixVerdict = verifyEventTriggerMatrix(lockYamlSource);
+            if (!verdict.valid || !matrixVerdict.valid) {
+              console.error(JSON.stringify({verdict, matrixVerdict}));
+              process.exit(1);
+            }
+            console.log(JSON.stringify({verdict, matrixVerdict}));
+          '
+          if [ "$FACTORY_GHAW_MODE" = smoke ]; then
+            node tools/engineering-factory/run.mjs --smoke
+          elif [ "$FACTORY_GHAW_MODE" = shadow ]; then
+            case "$GITHUB_EVENT_NAME" in
+              schedule|workflow_dispatch|issues|workflow_run|push) ;;
+              *) echo "::error::Unsupported orchestrator event"; exit 1 ;;
+            esac
+            test -n "$GITHUB_WORKFLOW_SHA"
+            FACTORY_CHECKOUT_SHA="$(git rev-parse HEAD)"
+            test "$FACTORY_CHECKOUT_SHA" = "$GITHUB_WORKFLOW_SHA"
+            export FACTORY_CHECKOUT_SHA
+            SNAPSHOT_WORK_FILE="${RUNNER_TEMP:-/tmp}/factory-event-journal-snapshot.json"
+            CURSOR_WORK_FILE="${RUNNER_TEMP:-/tmp}/factory-recovery-cursor.json"
+            HANDOFF_FILE="${RUNNER_TEMP:-/tmp}/factory-work-queue-handoff.json"
+            EXPECTED_WORK_QUEUE_OID="0000000000000000000000000000000000000000"
+            if git fetch --quiet --no-tags --depth=1 origin refs/heads/work-queue 2>/dev/null; then
+              EXPECTED_WORK_QUEUE_OID="$(git rev-parse FETCH_HEAD)"
+              if [ ! -s "$SNAPSHOT_WORK_FILE" ]; then
+                git show FETCH_HEAD:state/event-journal-snapshot.json > "$SNAPSHOT_WORK_FILE" 2>/dev/null || rm -f "$SNAPSHOT_WORK_FILE"
+              fi
+              if [ ! -s "$CURSOR_WORK_FILE" ]; then
+                git show FETCH_HEAD:state/recovery-cursor.json > "$CURSOR_WORK_FILE" 2>/dev/null || rm -f "$CURSOR_WORK_FILE"
+              fi
+            fi
+            export SNAPSHOT_WORK_FILE CURSOR_WORK_FILE HANDOFF_FILE EXPECTED_WORK_QUEUE_OID
+            node --input-type=module -e '
+              import {appendFileSync, existsSync, renameSync, statSync, writeFileSync, readFileSync} from "node:fs";
+              import {buildShadowJournalHandoff, reconcileShadowOrchestratorRun} from "./tools/engineering-factory/shadow-runtime.mjs";
+              const snapPath = process.env.SNAPSHOT_WORK_FILE;
+              const cursorPath = process.env.CURSOR_WORK_FILE;
+              const handoffPath = process.env.HANDOFF_FILE;
+              const expectedWorkQueueOid = process.env.EXPECTED_WORK_QUEUE_OID;
+              let priorSnapshot;
+              if (snapPath && existsSync(snapPath)) {
+                const st = statSync(snapPath);
+                if (st.size > 0) {
+                  if (st.size > 2097152) process.exit(1);
+                  priorSnapshot = JSON.parse(readFileSync(snapPath, "utf8"));
+                }
+              }
+              let priorCursor = 0;
+              if (cursorPath && existsSync(cursorPath)) {
+                const cst = statSync(cursorPath);
+                if (cst.size > 0 && cst.size <= 4096) {
+                  const parsedCursor = JSON.parse(readFileSync(cursorPath, "utf8"));
+                  if (Number.isSafeInteger(parsedCursor?.pullCursor) && parsedCursor.pullCursor >= 0) {
+                    priorCursor = parsedCursor.pullCursor;
+                  }
+                }
+              }
+              const {snapshot, ...publicResult} = await reconcileShadowOrchestratorRun(
+                process.env,
+                {
+                  pullCursor: priorCursor,
+                  ...(priorSnapshot !== undefined ? {snapshot: priorSnapshot} : {})
+                }
+              );
+              if (publicResult.reason === "TRUST_UNKNOWN" || publicResult.reason === "INVALID_SNAPSHOT" || publicResult.reason === "LEASE_CONFLICT") {
+                console.error(JSON.stringify(publicResult));
+                process.exit(1);
+              }
+              if (snapshot && snapshot.exported && snapPath && handoffPath) {
+                const nextCursor = Number.isSafeInteger(publicResult.pullCursor) ? publicResult.pullCursor : priorCursor;
+                const built = buildShadowJournalHandoff({
+                  expectedWorkQueueOid,
+                  snapshot,
+                  pullCursor: nextCursor,
+                  repositoryId: publicResult.repositoryId ?? 1471342715
+                });
+                if (!built.ok) process.exit(1);
+                writeFileSync(`${snapPath}.tmp`, JSON.stringify(built.handoff.snapshot), "utf8");
+                renameSync(`${snapPath}.tmp`, snapPath);
+                if (cursorPath) {
+                  writeFileSync(`${cursorPath}.tmp`, JSON.stringify({schemaVersion: 1, pullCursor: nextCursor}), "utf8");
+                  renameSync(`${cursorPath}.tmp`, cursorPath);
+                }
+                writeFileSync(`${handoffPath}.tmp`, built.serialized, "utf8");
+                renameSync(`${handoffPath}.tmp`, handoffPath);
+                if (process.env.GITHUB_OUTPUT) {
+                  appendFileSync(
+                    process.env.GITHUB_OUTPUT,
+                    `expected_work_queue_oid=${expectedWorkQueueOid}\nhandoff_sha256=${built.sha256}\n`,
+                    "utf8"
+                  );
+                }
+              }
+              console.log(JSON.stringify(publicResult));
+            '
+          fi
+        env:
+          FACTORY_CHECK_HEAD: ${{ github.event.workflow_run.head_sha || '' }}
+          FACTORY_EXPECTED_WORKFLOW_PATH: .github/workflows/factory-orchestrator.lock.yml
+          FACTORY_GHAW_ENABLED: ${{ vars.FACTORY_GHAW_ENABLED }}
+          FACTORY_GHAW_MODE: ${{ inputs.mode || 'shadow' }}
+          FACTORY_ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number || '' }}
+          FACTORY_MAIN_HEAD: ${{ github.sha }}
+          FACTORY_PULL_HEAD: ${{ github.event.pull_request.head.sha || '' }}
+          FACTORY_PULL_NUMBER: ${{ github.event.pull_request.number || '' }}
+          FACTORY_WORKFLOW_HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id || '' }}
+          FACTORY_WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id || '' }}
+      - name: Upload verified shadow journal handoff artifact
+        if: steps.shadow_eval.outputs.handoff_sha256 != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          name: factory-work-queue-handoff
+          path: ${{ runner.temp }}/factory-work-queue-handoff.json
+          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}
 
   pre_activation:
     name: pre_activation
@@ -2244,6 +2354,140 @@ jobs:
             const { main } = require(path.join(actionsDir, 'check_membership.cjs'));
             await main();
 
+  safe-outputs-persist-journal:
+    name: safe-outputs-persist-journal
+    needs:
+      - evaluate
+      - threat-and-policy-scan
+    if: >
+      ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && needs.threat-and-policy-scan.result == 'success' && needs.threat-and-policy-scan.outputs.scan_verified == 'true' && needs.evaluate.outputs.handoff_sha256 != '' && !endsWith(github.actor, '[bot]') }}
+    runs-on: ubuntu-latest
+    # Permissions for the safe-outputs-persist-journal job (workflow permissions default to none).
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Configure GH_HOST for enterprise compatibility
+        id: ghes-host-config
+        shell: bash
+        run: | # zizmor: ignore[github-env] - GITHUB_SERVER_URL is set by GitHub Actions, not user input.
+          # Derive GH_HOST from GITHUB_SERVER_URL so the gh CLI targets the correct
+          # GitHub instance (GHES/GHEC). On github.com this is a harmless no-op.
+          GH_HOST="${GITHUB_SERVER_URL#https://}"
+          GH_HOST="${GH_HOST#http://}"
+          echo "GH_HOST=${GH_HOST}" >> "$GITHUB_ENV"
+      - name: Checkout immutable protected-branch workflow revision for CAS staging
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          repository: Jamula/SoftwareFactory
+      - name: Setup pinned Node runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Download verified shadow journal handoff artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-work-queue-handoff
+          path: ${{ runner.temp }}/factory-handoff
+      - name: Persist journal snapshot to refs/heads/work-queue via non-force CAS
+        run: |
+          set -euo pipefail
+          HANDOFF_INPUT="${RUNNER_TEMP:-/tmp}/factory-handoff/factory-work-queue-handoff.json"
+          STAGE_DIR="${RUNNER_TEMP:-/tmp}/factory-work-queue-stage"
+          STAGED_OUT_DIR="${RUNNER_TEMP:-/tmp}/factory-work-queue-staged"
+          rm -rf "$STAGE_DIR" "$STAGED_OUT_DIR"
+          mkdir -p "$STAGE_DIR" "$STAGED_OUT_DIR"
+          export HANDOFF_INPUT STAGE_DIR STAGED_OUT_DIR
+          node --input-type=module -e '
+            import {readFileSync, writeFileSync} from "node:fs";
+            import {join} from "node:path";
+            import {verifyShadowJournalHandoff} from "./tools/engineering-factory/shadow-runtime.mjs";
+            const raw = readFileSync(process.env.HANDOFF_INPUT, "utf8");
+            const checked = verifyShadowJournalHandoff(
+              raw,
+              process.env.EXPECTED_HANDOFF_SHA256,
+              process.env.EXPECTED_WORK_QUEUE_OID
+            );
+            if (!checked.ok) {
+              console.error(JSON.stringify(checked));
+              process.exit(1);
+            }
+            writeFileSync(join(process.env.STAGE_DIR, "event-journal-snapshot.json"), JSON.stringify(checked.snapshot), "utf8");
+            writeFileSync(join(process.env.STAGE_DIR, "recovery-cursor.json"), JSON.stringify({schemaVersion: 1, pullCursor: checked.pullCursor}), "utf8");
+          '
+          ACTUAL_OID="0000000000000000000000000000000000000000"
+          if git fetch --quiet --no-tags --depth=1 origin refs/heads/work-queue 2>/dev/null; then
+            ACTUAL_OID="$(git rev-parse FETCH_HEAD)"
+          fi
+          if [ "$ACTUAL_OID" != "$EXPECTED_WORK_QUEUE_OID" ]; then
+            echo "::error::CAS conflict on refs/heads/work-queue (expected $EXPECTED_WORK_QUEUE_OID, actual $ACTUAL_OID)"
+            exit 1
+          fi
+          SNAP_BLOB="$(git hash-object -w "$STAGE_DIR/event-journal-snapshot.json")"
+          CURSOR_BLOB="$(git hash-object -w "$STAGE_DIR/recovery-cursor.json")"
+          WQ_INDEX="$STAGE_DIR/work-queue.index"
+          rm -f "$WQ_INDEX"
+          if [ "$EXPECTED_WORK_QUEUE_OID" != "0000000000000000000000000000000000000000" ]; then
+            GIT_INDEX_FILE="$WQ_INDEX" git read-tree "$EXPECTED_WORK_QUEUE_OID"
+          fi
+          GIT_INDEX_FILE="$WQ_INDEX" git update-index --add --cacheinfo "100644,$SNAP_BLOB,state/event-journal-snapshot.json"
+          GIT_INDEX_FILE="$WQ_INDEX" git update-index --add --cacheinfo "100644,$CURSOR_BLOB,state/recovery-cursor.json"
+          EXPECTED_TREE_OID="$(GIT_INDEX_FILE="$WQ_INDEX" git write-tree)"
+          export EXPECTED_TREE_OID
+          node --input-type=module -e '
+            import {readFileSync, writeFileSync} from "node:fs";
+            import {join} from "node:path";
+            import {persistShadowJournalViaBroker} from "./tools/engineering-factory/shadow-runtime.mjs";
+            const rawHandoff = readFileSync(process.env.HANDOFF_INPUT, "utf8");
+            const stagedCandidate = {
+              schemaVersion: 1,
+              protocol: "v3",
+              staged: process.env.FACTORY_GHAW_PERSIST_ENABLED !== "true",
+              ref: "refs/heads/work-queue",
+              expectedOid: process.env.EXPECTED_WORK_QUEUE_OID,
+              expectedTreeOid: process.env.EXPECTED_TREE_OID,
+              handoffSha256: process.env.EXPECTED_HANDOFF_SHA256
+            };
+            writeFileSync(
+              join(process.env.STAGED_OUT_DIR, "work-queue-cas-staged.json"),
+              JSON.stringify(stagedCandidate),
+              "utf8"
+            );
+            if (process.env.FACTORY_GHAW_PERSIST_ENABLED === "true") {
+              const outcome = await persistShadowJournalViaBroker({
+                brokerUrl: process.env.FACTORY_WORK_QUEUE_BROKER_URL ?? "",
+                rawHandoff,
+                expectedHandoffSha256: process.env.EXPECTED_HANDOFF_SHA256,
+                expectedWorkQueueOid: process.env.EXPECTED_WORK_QUEUE_OID,
+                expectedTreeOid: process.env.EXPECTED_TREE_OID,
+                repository: process.env.GITHUB_REPOSITORY || "Jamula/SoftwareFactory",
+                inActions: process.env.GITHUB_ACTIONS === "true"
+              });
+              if (!outcome.ok) {
+                console.error(JSON.stringify(outcome));
+                process.exit(1);
+              }
+              console.log(JSON.stringify(outcome));
+            } else {
+              console.log(JSON.stringify({...stagedCandidate, reason: "CAS_CANDIDATE_STAGED"}));
+            }
+          '
+        env:
+          EXPECTED_HANDOFF_SHA256: ${{ needs.evaluate.outputs.handoff_sha256 }}
+          EXPECTED_WORK_QUEUE_OID: ${{ needs.evaluate.outputs.expected_work_queue_oid }}
+          FACTORY_GHAW_PERSIST_ENABLED: ${{ vars.FACTORY_GHAW_PERSIST_ENABLED }}
+          FACTORY_WORK_QUEUE_BROKER_URL: ${{ vars.FACTORY_WORK_QUEUE_BROKER_URL }}
+      - name: Upload staged work-queue CAS candidate artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          name: factory-work-queue-cas-staged
+          path: ${{ runner.temp }}/factory-work-queue-staged/work-queue-cas-staged.json
+          retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '1' }}
+
   safe_outputs:
     name: safe_outputs
     needs:
@@ -2282,9 +2526,6 @@ jobs:
       GH_AW_WORKFLOW_ID: "factory-orchestrator"
       GH_AW_WORKFLOW_NAME: "Factory gh-aw outer orchestrator"
       GH_AW_WORKFLOW_SOURCE_URL: "${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/.github/workflows/factory-orchestrator.md"
-      GH_AW_WORK_QUEUE_ENABLED: "true"
-      GH_AW_WORK_QUEUE_ROLE: "observer"
-      GH_AW_WORK_QUEUE_SNAPSHOT: "/tmp/gh-aw/work-queue.snapshot.json"
     outputs:
       code_push_failure_count: ${{ steps.process_safe_outputs.outputs.code_push_failure_count }}
       code_push_failure_errors: ${{ steps.process_safe_outputs.outputs.code_push_failure_errors }}
@@ -2334,12 +2575,6 @@ jobs:
           if [ -f "/tmp/gh-aw/agent_output.json" ]; then
             echo "GH_AW_AGENT_OUTPUT=/tmp/gh-aw/agent_output.json" >> "$GITHUB_OUTPUT"
           fi
-      - name: Download activation artifact for work queue
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: activation
-          path: /tmp/gh-aw/
       - name: Configure GH_HOST for enterprise compatibility
         id: ghes-host-config
         shell: bash
@@ -2362,9 +2597,9 @@ jobs:
           GITHUB_API_URL: ${{ github.api_url }}
           GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG: "{\"noop\":{\"max\":1,\"report-as-issue\":\"false\"},\"report_incomplete\":{},\"report_missing_data\":{},\"report_missing_tool\":{}}"
           GH_AW_SAFE_OUTPUTS_STAGED: "true"
-          GH_AW_GITHUB_TOKEN_SOURCE: ${{ secrets.GH_AW_GITHUB_TOKEN != '' && 'pat' || 'github_actions' }}
+          GH_AW_GITHUB_TOKEN_SOURCE: "github_actions"
         with:
-          github-token: ${{ secrets.GH_AW_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const path = require('path');
             const actionsDir = path.join(process.env.RUNNER_TEMP, 'gh-aw', 'actions');
@@ -2372,3 +2607,58 @@ jobs:
             setupGlobals(core, github, context, exec, io, getOctokit, process.env.GH_AW_GITHUB_TOKEN_SOURCE);
             const { main } = require(path.join(actionsDir, 'process_safe_outputs.cjs'));
             await main();
+
+  threat-and-policy-scan:
+    name: threat-and-policy-scan
+    needs: evaluate
+    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && !endsWith(github.actor, '[bot]') }}
+    runs-on: ubuntu-latest
+    # Permissions for the threat-and-policy-scan job (workflow permissions default to none).
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      scan_verified: "${{ steps.policy_scan.outputs.scan_verified }}"
+    steps:
+      - name: Configure GH_HOST for enterprise compatibility
+        id: ghes-host-config
+        shell: bash
+        run: | # zizmor: ignore[github-env] - GITHUB_SERVER_URL is set by GitHub Actions, not user input.
+          # Derive GH_HOST from GITHUB_SERVER_URL so the gh CLI targets the correct
+          # GitHub instance (GHES/GHEC). On github.com this is a harmless no-op.
+          GH_HOST="${GITHUB_SERVER_URL#https://}"
+          GH_HOST="${GH_HOST#http://}"
+          echo "GH_HOST=${GH_HOST}" >> "$GITHUB_ENV"
+      - name: Checkout immutable protected-branch workflow revision for policy scan
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          repository: Jamula/SoftwareFactory
+      - name: Setup pinned Node runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Install locked policy-scan dependencies
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          test -d node_modules
+          test -d node_modules/yaml
+      - name: Verify non-mutation and protected-control-plane posture
+        id: policy_scan
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            import {verifyEventTriggerMatrix, verifyGhAwWorkflowLock} from "./tools/engineering-factory/gh-aw-lock-verifier.mjs";
+            const markdownSource = readFileSync(".github/workflows/factory-orchestrator.md", "utf8");
+            const lockYamlSource = readFileSync(".github/workflows/factory-orchestrator.lock.yml", "utf8");
+            const verdict = verifyGhAwWorkflowLock({markdownSource, lockYamlSource});
+            const matrixVerdict = verifyEventTriggerMatrix(lockYamlSource);
+            if (!verdict.valid || !matrixVerdict.valid || verdict.liveDispatch !== false || verdict.liveMerge !== false) {
+              process.exit(1);
+            }
+          '
+          echo "scan_verified=true" >> "$GITHUB_OUTPUT"
