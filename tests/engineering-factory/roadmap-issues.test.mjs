@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { collectRoadmapIssues } from '../../scripts/refresh-roadmap-issues.mjs';
+import { validateRenderedSvg } from '../../scripts/render-doc-diagrams.mjs';
+import { renderRoadmapGantt } from '../../scripts/render-roadmap-gantt.mjs';
 
 function page(nodes, { more = false, cursor = null, total = nodes.length } = {}) {
   return { data: { repository: {
@@ -39,4 +42,13 @@ test('refuses partial, duplicated, or cross-repository issue metadata', () => {
   const other = page([item]);
   other.data.repository.databaseId += 1;
   assert.throws(() => collectRoadmapIssues([other]), /Unverified GitHub repository identity/);
+});
+
+test('keeps the README Gantt synchronized with the tracked issue snapshot', () => {
+  const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  const input = JSON.parse(read('docs/roadmap-gantt.json'));
+  const svg = read('docs/images/roadmap-gantt.svg').replaceAll('\r\n', '\n');
+  assert.match(read('README.md'), /!\[[^\]]+\]\(docs\/images\/roadmap-gantt\.svg\)/);
+  assert.equal(validateRenderedSvg(svg, 'roadmap-gantt').valid, true);
+  assert.equal(svg, renderRoadmapGantt(input));
 });
