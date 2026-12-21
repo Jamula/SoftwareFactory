@@ -1557,6 +1557,10 @@ function lockTriggersMatchFrontmatter(
 
 function normalizeCompiledCondition(condition) {
   if (typeof condition !== 'string') return null;
+  if ((condition.includes('${{') || condition.includes('}}')) &&
+      (!condition.startsWith('${{') || !condition.endsWith('}}'))) {
+    return null;
+  }
   const normalized = condition.trim().replace(/\s+/g, ' ');
   if (normalized.includes('${{') || normalized.includes('}}')) {
     if (!normalized.startsWith('${{') || !normalized.endsWith('}}') ||
