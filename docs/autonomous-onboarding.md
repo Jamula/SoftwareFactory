@@ -22,6 +22,12 @@ contracts.
 
 ## Remaining proof and ownership
 
+SoftwareFactory itself is the first onboarding target. Prove its native
+GitHub-hosted delivery through the [M01 baseline and cohort](roadmap.md#restore-the-baseline-then-onboard-softwarefactory)
+with per-cycle security and quality evidence. Do not run external consumer
+self-enrollment against `Jamula/SoftwareFactory`. External read-only preparation
+is not external onboarding acceptance or authority to run Stage 1/2.
+
 The [remaining-work plan](roadmap.md#consumers-and-travel-onboarding) separates
 three decisions. [#193](https://github.com/Jamula/SoftwareFactory/issues/193)
 owns the portable package, current immutable pins, upgrade/rollback and

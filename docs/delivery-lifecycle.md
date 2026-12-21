@@ -31,6 +31,30 @@ Measure each loop against its own acceptance cases in the
 [test plan](acceptance-test-plan.md#operating-loop-acceptance); do not infer
 one loop's success from another loop's pass.
 
+## Per-cycle security and quality checkpoint
+
+1. **Before choosing or claiming work:** On SoftwareFactory first, read fresh
+   protected-main health, required check producers, coverage and open
+   security findings. Reject unknown or incomplete evidence. Independently
+   verify that a repaired baseline is healthy before resuming the cohort.
+2. **Before enqueue:** Verify the exact candidate head and required checks,
+   including security, coverage, and independent review. An inherited red
+   check, skip, stale run or alternative non-required check cannot substitute.
+3. **After integration:** Independently re-read `main`, including required
+   post-merge checks and affected orchestration. Do not accept the cycle or
+   unblock dependents while main health is failing or unknown.
+
+On failure, record the revision and sanitized reason, stop the affected
+cycle, and link or open one GitHub issue for the defect. Confirm the
+exclusive owner before repair; route protected changes to the independent
+owner rather than the failing worker. Use
+[private security reporting](../SECURITY.md#reporting-a-vulnerability) for
+sensitive evidence. A transient failure can be retried under the existing
+bounded policy; a deterministic failure requires a fix. Neither a blind
+rerun nor a test exclusion clears a persistent failure. Keep the issue open
+through independently verified repair and record intervention or failed
+cycles separately from the unattended count.
+
 ## Issue-to-main state machine
 
 | Stage | Shipped `v2` gate / evaluator | Required exit evidence |

@@ -45,6 +45,7 @@ deployment evidence separate from M01 and consumer issue-to-main receipts.
 
 | Case / loop | Pass condition | Required negative or independence case |
 | --- | --- | --- |
+| L0 Per-cycle security and quality | Use SoftwareFactory as the first target. At intake, exact candidate head, and verified `main`, independently record current security disposition, required checks and coverage. One confirmed defect fingerprint maps to one active issue; repair and independently verified `main` unblock only the affected scope. | Inherited red, skipped or wrong producer/head check, missing security disposition, or failed post-merge check prevents acceptance and downstream promotion. Replaying a finding does not duplicate its issue. Sensitive findings use private evidence; a stopped or human-repaired failed cycle is never reported as unattended success. |
 | L1 Intake | One complete trusted issue snapshot yields one reasoned readiness decision; replay an identical delivery and verify only one decision. On representative hosted evidence, report event-to-decision p50/p95 and compare p95 to the `<=2 min` objective. | Missing page, ambiguous milestone, unresolved dependency, stale work-queue snapshot or overlapping claim produces a blocked result and zero dispatches. Intake still classifies other work while release is blocked. |
 | L2 Code and test | A separately admitted disjoint lane produces exact-head required checks, independent review, merged SHA and verified-main evidence with recorded coverage and cost. | Move `HEAD` after checks/review or stop the lease owner: no stale evidence or worker can settle the work. Recovery neither re-dispatches nor merges twice. A passing code change does not request or imply a deployment. |
 | L3 Release and deploy | In a synthetic rehearsal, select one exact artifact tied to verified `main` and approved environment scope; record one promotion and health decision, and verify a fenced return to the last known good artifact when the synthetic post-promotion health fails. Observed real deploy and spend counts are both zero. | Mismatched digest/environment, revoked or missing authorization, repeated event, or unknown budget performs zero additional mutations. Without release scope, record `not applicable` for non-release work or `blocked` for requested release work. Real release requires its own approved environment, artifact and rollback proof. |
@@ -53,6 +54,12 @@ deployment evidence separate from M01 and consumer issue-to-main receipts.
 | L6 Handoff and restart | Reconcile the five fixtures as independent consumers of durable evidence. Resume after an interrupted loop from trusted persisted state, preserving known receipts and exactly one outcome per input. | A cross-repository receipt, changed revision or receipt from the wrong loop fails closed. Stop one repository or withhold release authorization: independent lanes and read-only loops continue where eligible; no downstream action dependent on the stopped/blocked receipt proceeds. |
 
 ## M01 unattended delivery
+
+Treat SoftwareFactory itself as the first onboarding target; do not run the
+consumer self-enrollment path. Before cohort selection, #325 must have verified
+passing main validation and outer verification, and #326 must have independent
+disposition of the applicable blocking security findings. Reuse the same
+checks in L0 for every admitted cycle, not just the first one.
 
 | Case / issue | Given / when | Pass condition and rejection case | Existing starting point |
 | --- | --- | --- | --- |

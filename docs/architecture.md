@@ -24,6 +24,14 @@ The [loop contracts](delivery-lifecycle.md#five-operating-loop-contracts) descri
 
 Autonomy means a loop can resume and run without routine human action **within its approved scope**, not that it can approve its own changes. Intake and monitoring can continue when a release is blocked; a downstream action cannot proceed without its input receipt. A stop is repository- and action-scoped and must leave peers untouched. Production release, new privileges, external telemetry and any paid usage retain separate approval.
 
+`Jamula/SoftwareFactory` is the first onboarding target, using its native
+GitHub-hosted M01 control plane rather than installing its own consumer
+package. Every cycle checks current security and quality at the evidence
+boundaries. Track confirmed faults in an existing or new GitHub issue,
+repair within the exclusive owner lane, and verify the resulting revision.
+An inherited failure, missing security disposition, or passing candidate PR
+without healthy `main` cannot clear the gate.
+
 ## Layered `v2` architecture, sequence, and data flow
 
 ### 1. Layered system architecture diagram

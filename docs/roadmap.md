@@ -4,6 +4,8 @@ Owner direction, November 26, 2026 PT (updated for architecture retarget; resequ
 
 ## Non-negotiable operating model
 
+- **SoftwareFactory onboards itself first.** `Jamula/SoftwareFactory` is the first repository to prove the operating loops, under its own GitHub-hosted M01 policy and rulesets. This is native self-hosting on GitHub, not self-enrollment through a consumer caller, a self-hosted runner, or permission to activate external consumers.
+- **Check security and quality every cycle.** At intake, before protected integration, and after integration, bind required checks, coverage, security disposition, review and main health to fresh authoritative evidence. A failed, missing, stale, skipped or untrusted required check blocks the affected work even if it already fails on `main`. Reuse an existing defect issue or open one with a safe evidence link, assigned repair lane, acceptance and dependency impact. Work the repair through exact-head verification without bypassing a gate. Report sensitive findings privately; do not post exploit details or raw alerts in public tracking.
 - GitHub issues/PRs and trusted GitHub events are the work inventory and orchestration source. Outer orchestration standardizes on **GitHub Agentic Workflows (`github/gh-aw`, pinned to an immutable reviewed release/commit)**—Markdown workflows compiled via `gh aw compile` to SHA-pinned `.lock.yml` with frontmatter SHA-256 hash verification and `safe-outputs` read/write privilege separation (read-only sandboxed agent job → threat scan → scoped write jobs)—dispatching **GitHub Copilot Cloud Agent (`copilot-swe-agent[bot]`)** and **Copilot Cloud Automations / Automation Groups** (note: Cloud Automations currently require private/internal repositories, whereas `gh-aw` + Cloud Agent + `@microsoft/copilot-sdk` `v2.0.3` operate on public and private repositories) with **Mission Control** task telemetry. GitHub-hosted Linux and Windows runners are the required validation environment. A personal laptop, self-hosted laptop runner, continuously open chat or local polling loop is never an operational dependency.
 - Ephemeral runner disks are not durable cross-run state. Cross-run queue and claims use SoftwareFactory's verified Protocol v3 non-force git-ref CAS adapter on ruleset-protected `refs/heads/work-queue` (`work-queue-cas.mjs`). Pinned `gh-aw` v1.4.8 is the outer compiler/runtime, but its built-in v5 work-queue reader stays disabled until a separately reviewed protocol migration; replay compatibility must be verified fail-closed before adoption. Pair the queue with deterministic lane/TTL and exact-head merge gating. **Cloudflare Durable Objects (Free plan)** is recorded strictly as an owner-approved escalation option if git-ref CAS contention ever warrants it; **Temporal and LangGraph are excluded**.
 - **Aspire 17 AppHost** (`.NET 11`) and **OpenTelemetry/OTLP** remain the local development and hosted synthetic runtime standards—ingesting both current Node shadow signals and `M02` Microsoft Agent Framework native `ActivitySource` (`Microsoft.Agents.AI.Workflows`) spans (note: GitHub Models retired July 2026; do not depend on retired GitHub Models packages)—not an always-on laptop service. Local development is optional. No new paid service or overage, credentials/protection changes, external collector, consumer activation, deployment or release without separate verified authorization.
@@ -44,7 +46,7 @@ These diagrams describe planned capabilities and conditional dependencies, not v
 
 ## Active milestones
 
-**Review baseline (2026-12-21, `main` `cb5b9d17680b8cfe7b258e8a5f2de349c38d92f0`):** GitHub lists 56 issues (20 open, 36 closed), 12 milestones (5 open, 7 archived), and 267 PRs (260 merged, 5 closed without merge, 2 open). All 10 original M01 foundation issues are closed, but the [cycle manifest](evidence/m01-19-cycle-receipts.json) still has `accepted: false` and `0 / 3` non-synthetic accepted cycles. Merged PRs are activity, not the accepted-work count. Historical receipts are preserved as observations of their own revisions, not current gate attestation. See [current architecture and governance observations](architecture.md#workflows-and-effective-main-protection-boundary).
+**Review baseline (2026-12-21):** [GitHub](https://github.com/Jamula/SoftwareFactory/issues) is authoritative for issue state. The [README Gantt](../README.md#delivery-gantt) records a dated inventory and a conditional 24/7 execution scenario, not an accepted-outcome forecast. All 10 original M01 foundation issues are closed, but the [cycle manifest](evidence/m01-19-cycle-receipts.json) still has `accepted: false` and `0 / 3` non-synthetic accepted cycles. Merged PRs are activity, not accepted work. Historical receipts are evidence for their own revisions, not current gate attestation.
 
 | ID | Outcome | Entry | Exit | ETA/confidence |
 | --- | --- | --- | --- | --- |
@@ -65,25 +67,19 @@ specific lane's scope and cases, then recheck current main, dependencies,
 ownership and open PRs. Planning approval is not approval to configure
 providers, dispatch, merge or activate anything.
 
-### Finish the next outcome before opening more work
+### Restore the baseline, then onboard SoftwareFactory
 
-The next measurable outcome is [#214](https://github.com/Jamula/SoftwareFactory/issues/214):
-two independently attested GitHub-hosted runs, the second reconstructing the
-first's protected persisted handoff and demonstrating stop/restart without
-duplicate ownership. The verifier has already landed ([#320](https://github.com/Jamula/SoftwareFactory/pull/320));
-the missing work is proof on the supported host, not another validator.
-Until the approved writer, durable ref and included-only capacity can be
-verified, record the exact blocker and keep #214 open. Obtain the
-[#279](https://github.com/Jamula/SoftwareFactory/issues/279) billing and identity
-evidence in parallel without starting providers or adding another runtime.
+1. **Restore and independently verify `main`.** [#325](https://github.com/Jamula/SoftwareFactory/issues/325) tracks required validation and outer-orchestrator failures. The verifier repair [#323](https://github.com/Jamula/SoftwareFactory/pull/323) merged and [required validation passed on that exact main revision](https://github.com/Jamula/SoftwareFactory/actions/runs/50869113413). Keep #325 open until the affected outer-orchestrator path is also verified on authoritative `main`, and re-read evidence at admission. Separately disposition the default-branch security findings under [#326](https://github.com/Jamula/SoftwareFactory/issues/326). Do not carry an unresolved blocking finding into a cohort.
+2. **Prove durable hosted recovery.** [#214](https://github.com/Jamula/SoftwareFactory/issues/214) requires two independently attested GitHub-hosted runs: the second re-reads the protected persisted handoff and demonstrates stop/restart without duplicate ownership. The verifier already landed in [#320](https://github.com/Jamula/SoftwareFactory/pull/320). Obtain the approved writer, durable ref and included-only capacity for that proof. Prepare [#279](https://github.com/Jamula/SoftwareFactory/issues/279) cohort billing and identity evidence in parallel without starting providers or adding another runtime.
+3. **Run the exact first-repository cohort.** After baseline health, security, recovery and capacity clear, #295's read-only `PRE_FLIGHT_READY` receipt names exactly three real eligible issues. It authorizes zero cycles. The separate durable owner `GO` must bind those exact three before #259 can execute. #261 records consolidated M01 acceptance only after all three independently verify. An initial success counts as one of the three, not a separate pilot or a reason to close M01.
 
-Once #214/#279 clear, use #295 to select the exact three real candidates.
-The first successful issue is **one of those three**, not a separate pilot
-or a reason to close M01. Keep optional implementation lanes out of this
-critical path. Open a PR only when it closes a named requirement or removes a
-specific blocker to the next accepted outcome; link partials without closing
-their issue. In status updates, report the received evidence or exact blocker
-first, not commits, PRs or tests as completed work.
+Keep optional implementation lanes out of the critical path. Open a PR only
+when it closes a named requirement or removes a specific blocker; link
+partials without closing their issue. Report verified evidence or the exact
+blocker, not commits, PRs or tests as completed work. If a cycle exposes a
+baseline or protected-control-plane defect, stop that cycle and route the
+repair to its independent owner. Record any intervention truthfully; never
+count it as an unattended success or silently replace a candidate.
 
 ### Finish the five operating loops
 
@@ -91,16 +87,22 @@ The [loop contracts](delivery-lifecycle.md#five-operating-loop-contracts) give e
 
 | Loop | How to finish it |
 | --- | --- |
-| Intake | Reconcile [#322](https://github.com/Jamula/SoftwareFactory/pull/322) in its existing lane; verify readiness against #227 and #295. Replay trusted events and interrupted inventory reads; measure decision latency, duplicate decisions and false admissions. Start in shadow. |
-| Code and test | Prove hosted recovery and capacity through #214/#279; then run the separately authorized #295/#259 sequence. Verify independent final-head review, coverage, merge, healthy main and stop/restart. |
+| Intake | Verify the merged [#322](https://github.com/Jamula/SoftwareFactory/pull/322) intake against #227/#295 in shadow. Intake labels do not grant triage readiness or dispatch authority. Replay trusted events and interrupted inventory reads; measure decision latency, duplicate decisions and false admissions. |
+| Code and test | Verify #325/#326 disposition, hosted recovery #214 and capacity #279, then the authorized #295/#259 sequence. Recheck security and quality per cycle, track each defect, and verify independent final-head review, exact coverage, merge, healthy main and stop/restart. |
 | Release and deploy | Agree repo-owned artifact, environment approval, verification and rollback criteria first. Rehearse select, verify, promote/deny and rollback against synthetic artifacts and a non-live target. Plan any real environment proof only after its owner approves it; keep production separate and out of M01 and the bounded consumer pilots. This loop is a design/acceptance gap, not an already authorized implementation issue. |
-| Monitor and evaluate | Verify trusted post-merge and release observations independently. Use #203 for KPI/SLO display, #211 for drift and #315 for comparable outcomes. Demonstrate missing/late/failing signal behavior and repo-local recovery observation before proposing any wider telemetry scope. |
+| Monitor and evaluate | Verify trusted post-merge and release observations independently. Every cycle detects inherited and new quality/security findings; open or reuse tracking, halt affected promotions and verify repair. Use #203 for KPI/SLO display, #211 for drift and #315 for comparable outcomes. |
 | Learn and reflect | Reuse #137 and #205 evidence contracts to prove a reviewable improvement or rollback proposal from comparable outcomes; verify revocation, redaction and no write-back. Route a proposal through intake, not directly into execution. |
 
 After review, use an existing matching GitHub issue for each implementation or
 proof lane; obtain owner agreement on new tracking only for gaps with no
 existing owner. Independent preparation can overlap. Shared control-plane
 files and protected changes still have one owner and a separate review.
+When an issue opens, closes, reopens, or changes milestone, refresh the
+[README Gantt inventory](../README.md#delivery-gantt) from GitHub and regenerate
+the SVG through normal review. New issues appear as unscheduled until someone
+owns their scope and estimates. Closed and independently accepted remain
+separate states. Do not assign new dates or activate any workflow as a side
+effect of rendering.
 
 ### M01 — prove unattended delivery on SoftwareFactory
 
@@ -108,10 +110,11 @@ Follow the [live M01 milestone](https://github.com/Jamula/SoftwareFactory/milest
 
 | Order | Issue | Remaining work and required exit evidence |
 | --- | --- | --- |
+| Before cohort | [#325](https://github.com/Jamula/SoftwareFactory/issues/325), [#326](https://github.com/Jamula/SoftwareFactory/issues/326) | Restore required CI and independently clear blocking security findings on protected `main`. Never skip a red baseline gate or treat an unmerged repair as healthy main. |
 | M01.28 | [#214](https://github.com/Jamula/SoftwareFactory/issues/214) | The validators and staging path exist. Prove a protected non-force CAS handoff, reconstruction across two fresh GitHub-hosted runs, and stop/restart without duplicate ownership. Independently attest the runs and reconcile historical review evidence without rewriting it. Requires an approved writer, retention and included capacity for the proof; do not extend the local shadow store. |
 | M01.29 | [#279](https://github.com/Jamula/SoftwareFactory/issues/279) | Billing/installation owner supplies independently verifiable, sanitized evidence: repository 1471342715, exact least-privilege identity, sufficient non-estimated included capacity, and `$0` enforceable overage stops for every applicable GitHub meter. The issue's newer triage separates optional Cloudflare/OCI/Azure work; none can substitute for GitHub cohort evidence. |
 | M01.30 | [#295](https://github.com/Jamula/SoftwareFactory/issues/295) | Read-only preflight: verify current `main`, #204 gate, complete PR/claim and queue metadata, budget/stop evidence, exactly three real eligible issues and disjoint lanes. Name concurrent lanes and the review-repair/restart evidence plan. Fewer than three eligible candidates means stay blocked; do not create placeholders, claim issues or dispatch. |
-| M01.31 | [#259](https://github.com/Jamula/SoftwareFactory/issues/259) | After accepted prerequisites and separate cohort `go`, GitHub-hosted Copilot delivers those same three issues. Require overlap of disjoint lanes, review repair with exact-new-head review, and witnessed stop/restart or halt. Each receipt binds claim/run, final head, checks/coverage, review, queue and verified `main`; counts for routine interventions, duplicates, unauthorized writes, bypass and incremental billed spend are zero. |
+| M01.31 | [#259](https://github.com/Jamula/SoftwareFactory/issues/259) | After accepted prerequisites and separate cohort `go`, GitHub-hosted Copilot delivers those same three issues. Require overlap of disjoint lanes, review repair with exact-new-head review, and witnessed stop/restart or halt. Each receipt binds claim/run, final head, checks/coverage, independent security disposition, issue links for any repairs, review, queue and verified `main`; counts for routine interventions, duplicates, unauthorized writes, bypass and incremental billed spend are zero. |
 | M01.32 | [#261](https://github.com/Jamula/SoftwareFactory/issues/261) | Tracking only: reconcile #195/#305/#204 and the open child evidence, verify the consolidated gate with three accepted receipts, and record `accepted: true` only then. No duplicate implementation or closing PR for a partial receipt. |
 
 #214 design and #279 read-only evidence preparation can overlap if their owners and paths are disjoint. The hosted proof itself still needs its own verified capacity and permission. Resolve the observed `review_on_push` setting difference and the Automode-enabled/blocked-cohort conflict with the owner before admitting a cohort. Do not treat the current work-queue 404 as writer readiness or historical #105 billing evidence as current cohort capacity. If evidence remains unavailable, retain `accepted: false`.
@@ -134,7 +137,7 @@ Use the [live M02 milestone](https://github.com/Jamula/SoftwareFactory/milestone
 
 ### Consumers and Travel onboarding
 
-Follow [M03](https://github.com/Jamula/SoftwareFactory/milestone/12), [M04](https://github.com/Jamula/SoftwareFactory/milestone/13), and [M05](https://github.com/Jamula/SoftwareFactory/milestone/14). Finish #193 portable-package pin/rollback and governance evidence, then #230 independently authorized hosted Stage 0/1 proof. After M01 and those prerequisites, verify `STAGE_2_AUTONOMOUS_ACCEPTED` on #11, then #36, then #12, each on its own repository and authorization. Spellbook and FamilyTree shadow-preparation PRs have merged; that does not count as Stage 2.
+SoftwareFactory's consolidated M01 outcome is the first onboarding acceptance. Only then proceed with external hosted onboarding in [M03](https://github.com/Jamula/SoftwareFactory/milestone/12), [M04](https://github.com/Jamula/SoftwareFactory/milestone/13), and [M05](https://github.com/Jamula/SoftwareFactory/milestone/14). Read-only external preparation may overlap without consuming the first repository's capacity or accepting external work. Finish #193 portable-package pin/rollback and governance evidence, then #230 independently authorized hosted Stage 0/1 proof. Verify `STAGE_2_AUTONOMOUS_ACCEPTED` on #11, then #36, then #12, each under its own policy, authorization, security and quality evidence. Spellbook and FamilyTree shadow-preparation PRs have merged; that does not count as Stage 2.
 
 [Travel #316](https://github.com/Jamula/SoftwareFactory/issues/316) is in scope as a fourth onboarding track. It has no assigned GitHub milestone yet; retain the existing issue and Travel's own product backlog, rather than duplicate either. The owner approved independent sequencing: read-only preparation can overlap M01, and Travel Stage 2 need not wait for FamilyHub. It still waits for consolidated M01, the shared onboarding contracts, Travel's own accepted Stage 0/1 and authorization, and non-conflicting included capacity. This does not reorder the M03–M05 chain.
 
@@ -155,8 +158,8 @@ these with Travel's owner; don't infer them from public repository access.
 - **Travel sequencing:** Independent post-M01 planning is approved; no new milestone, target changes, billing evidence or live activation has been approved by that decision.
 - **Release proof:** The synthetic release/rollback rehearsal is the design target. Any real environment, rollout, rollback authority or production access requires its own scope and approval.
 - **Optional scope:** Recommend deferring remote MCP, new telemetry/assistant backends, and optional runtime activation unless explicitly approved; the owner must record exclusions before using them to satisfy #315 prerequisites.
-- **Active work:** [#322](https://github.com/Jamula/SoftwareFactory/pull/322) owns intake, caller/workflow and onboarding-doc changes; [#323](https://github.com/Jamula/SoftwareFactory/pull/323) owns contributor guidance and the docs index. Both had failing `build-test` and `test-coverage` checks at review time. Follow up in those existing PRs rather than taking their paths or counting either as a cycle. Neither PR has a native closing issue reference.
-- **Readiness:** The 19 milestone-assigned open issues carry `needs-clarity`; #316 is in plan scope but still untriaged in GitHub. Same-repository work-queue lookups for SoftwareFactory and Travel were absent, but no execution lane is cleared by this document. Re-read all queue and PR evidence at the point of admission. GitHub issue/milestone states, settings and receipts were not changed during this review.
+- **Active work:** #322 intake, #323 verifier repair, and [#324](https://github.com/Jamula/SoftwareFactory/pull/324) planning documentation are merged. None counts as an unattended cycle; #325 still owns operational verification of the repair.
+- **Readiness:** #325/#326 remain open until the required main health and security proofs clear. Travel is in plan scope under #316; milestone placement does not grant authorization. Same-repository work-queue lookups were absent, but no execution lane is cleared by this document. Re-read queue, security, CI and PR evidence at admission.
 
 ## M01 foundation — historical delivery sequence
 

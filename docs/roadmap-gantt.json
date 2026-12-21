@@ -1,0 +1,585 @@
+{
+  "repository": "Jamula/SoftwareFactory",
+  "repositoryId": 1471342715,
+  "asOf": "2026-12-21",
+  "lanes": [
+    {
+      "label": "M01 | SoftwareFactory first",
+      "rows": [
+        {
+          "label": "Verify repaired main and outer workflow",
+          "issueNumbers": [
+            325
+          ],
+          "startDay": 1,
+          "durationDays": 1,
+          "status": "in-progress"
+        },
+        {
+          "label": "Independent security disposition",
+          "issueNumbers": [
+            326
+          ],
+          "startDay": 1,
+          "durationDays": 3,
+          "status": "blocked"
+        },
+        {
+          "label": "Verify included capacity and billing stops",
+          "issueNumbers": [
+            279
+          ],
+          "startDay": 1,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "Prove fresh two-run hosted recovery",
+          "issueNumbers": [
+            214
+          ],
+          "startDay": 4,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "Read-only preflight: three real issues",
+          "issueNumbers": [
+            295
+          ],
+          "startDay": 6,
+          "durationDays": 1,
+          "status": "blocked"
+        },
+        {
+          "label": "Separate owner GO for the named cohort",
+          "issueNumbers": [
+            259
+          ],
+          "startDay": 7,
+          "durationDays": 1,
+          "status": "blocked"
+        },
+        {
+          "label": "Cycle A: first verified main outcome",
+          "issueNumbers": [
+            259
+          ],
+          "startDay": 8,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "Cycle B: overlaps A and proves review repair",
+          "issueNumbers": [
+            259
+          ],
+          "startDay": 8,
+          "durationDays": 3,
+          "status": "blocked"
+        },
+        {
+          "label": "Cycle C: reuse A slot and prove recovery",
+          "issueNumbers": [
+            259
+          ],
+          "startDay": 10,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "Accept SoftwareFactory onboarding",
+          "issueNumbers": [
+            261
+          ],
+          "startDay": 12,
+          "durationDays": 1,
+          "status": "blocked"
+        }
+      ]
+    },
+    {
+      "label": "Independent operating-loop prep",
+      "rows": [
+        {
+          "label": "Intake replay and monitor-to-repair rehearsal",
+          "issueNumbers": [
+            295,
+            326
+          ],
+          "startDay": 1,
+          "durationDays": 3,
+          "status": "planned"
+        },
+        {
+          "label": "Synthetic promotion, health and rollback",
+          "issueNumbers": [],
+          "startDay": 1,
+          "durationDays": 3,
+          "status": "planned"
+        },
+        {
+          "label": "Learning replay and cohort design",
+          "issueNumbers": [
+            315
+          ],
+          "startDay": 1,
+          "durationDays": 3,
+          "status": "planned"
+        }
+      ]
+    },
+    {
+      "label": "M02 | Speed and operability",
+      "rows": [
+        {
+          "label": "Verify onboarding and KPI contract",
+          "issueNumbers": [
+            196
+          ],
+          "startDay": 1,
+          "durationDays": 2,
+          "status": "planned"
+        },
+        {
+          "label": "MCP evidence or explicit remote deferral",
+          "issueNumbers": [
+            197
+          ],
+          "startDay": 1,
+          "durationDays": 4,
+          "status": "planned"
+        },
+        {
+          "label": "Consent and learning boundary",
+          "issueNumbers": [
+            205
+          ],
+          "startDay": 3,
+          "durationDays": 3,
+          "status": "blocked"
+        },
+        {
+          "label": "Optional isolated runtimes or deferral",
+          "issueNumbers": [
+            278,
+            280
+          ],
+          "startDay": 5,
+          "durationDays": 3,
+          "status": "blocked"
+        },
+        {
+          "label": "Verify Live Board KPI evidence",
+          "issueNumbers": [
+            203
+          ],
+          "startDay": 6,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "Verify forecasting and drift evidence",
+          "issueNumbers": [
+            211
+          ],
+          "startDay": 6,
+          "durationDays": 3,
+          "status": "blocked"
+        },
+        {
+          "label": "Read-only assistant scope or deferral",
+          "issueNumbers": [
+            202
+          ],
+          "startDay": 8,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "Publish matched accepted outcomes",
+          "issueNumbers": [
+            315
+          ],
+          "startDay": 13,
+          "durationDays": 7,
+          "status": "blocked"
+        }
+      ]
+    },
+    {
+      "label": "M03-M05 | Ordered external consumers",
+      "rows": [
+        {
+          "label": "Portable pins and rollback prep",
+          "issueNumbers": [
+            193
+          ],
+          "startDay": 1,
+          "durationDays": 3,
+          "status": "planned"
+        },
+        {
+          "label": "Authorized hosted Stage 0/1 proof",
+          "issueNumbers": [
+            230
+          ],
+          "startDay": 13,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "Spellbook: first external acceptance",
+          "issueNumbers": [
+            11
+          ],
+          "startDay": 15,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "FamilyTree: privacy-gated acceptance",
+          "issueNumbers": [
+            36
+          ],
+          "startDay": 17,
+          "durationDays": 2,
+          "status": "blocked"
+        },
+        {
+          "label": "FamilyHub: freeze lift and acceptance",
+          "issueNumbers": [
+            12
+          ],
+          "startDay": 19,
+          "durationDays": 2,
+          "status": "blocked"
+        }
+      ]
+    },
+    {
+      "label": "Travel | Independent post-M01 track",
+      "rows": [
+        {
+          "label": "Read-only backlog and readiness prep",
+          "issueNumbers": [
+            316
+          ],
+          "startDay": 1,
+          "durationDays": 3,
+          "status": "planned"
+        },
+        {
+          "label": "Travel CI, queue, privacy and disabled wiring",
+          "issueNumbers": [
+            316
+          ],
+          "startDay": 15,
+          "durationDays": 4,
+          "status": "blocked"
+        },
+        {
+          "label": "Separately authorized Travel acceptance",
+          "issueNumbers": [
+            316
+          ],
+          "startDay": 19,
+          "durationDays": 2,
+          "status": "blocked"
+        }
+      ]
+    }
+  ],
+  "issues": [
+    {
+      "number": 1,
+      "state": "closed",
+      "milestoneNumber": 1
+    },
+    {
+      "number": 4,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 5,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 6,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 7,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 8,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 9,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 10,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 11,
+      "state": "open",
+      "milestoneNumber": 12
+    },
+    {
+      "number": 12,
+      "state": "open",
+      "milestoneNumber": 14
+    },
+    {
+      "number": 13,
+      "state": "closed",
+      "milestoneNumber": 7
+    },
+    {
+      "number": 14,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 15,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 16,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 17,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 18,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 36,
+      "state": "open",
+      "milestoneNumber": 13
+    },
+    {
+      "number": 66,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 76,
+      "state": "closed",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 105,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 118,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 136,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 137,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 180,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 182,
+      "state": "closed",
+      "milestoneNumber": 6
+    },
+    {
+      "number": 191,
+      "state": "closed",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 192,
+      "state": "closed",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 193,
+      "state": "open",
+      "milestoneNumber": 12
+    },
+    {
+      "number": 194,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 195,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 196,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 197,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 201,
+      "state": "closed",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 202,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 203,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 204,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 205,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 210,
+      "state": "closed",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 211,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 214,
+      "state": "open",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 227,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 230,
+      "state": "open",
+      "milestoneNumber": 12
+    },
+    {
+      "number": 256,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 257,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 258,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 259,
+      "state": "open",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 260,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 261,
+      "state": "open",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 278,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 279,
+      "state": "open",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 280,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 295,
+      "state": "open",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 296,
+      "state": "closed",
+      "milestoneNumber": 12
+    },
+    {
+      "number": 305,
+      "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 315,
+      "state": "open",
+      "milestoneNumber": 11
+    },
+    {
+      "number": 316,
+      "state": "open",
+      "milestoneNumber": null
+    },
+    {
+      "number": 325,
+      "state": "open",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 326,
+      "state": "open",
+      "milestoneNumber": 2
+    }
+  ]
+}
