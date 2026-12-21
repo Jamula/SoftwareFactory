@@ -176,12 +176,8 @@ function extractFrontmatterParts(markdownSource) {
   if (normalizedFrontmatter.length === 0) return null;
   if (/\{\{#(?:runtime-import|import)\??/.test(markdownBody)) return null;
   const parsedFrontmatter = parseStrictYaml(frontmatterText);
-  if (parsedFrontmatter !== null) {
-    if (Object.hasOwn(parsedFrontmatter, 'imports')) return null;
-  } else if (/^imports\s*:/m.test(frontmatterText)) {
-    return null;
-  }
-  const inlinedImports = parsedFrontmatter !== null && parsedFrontmatter['inlined-imports'] === true;
+  if (parsedFrontmatter === null || Object.hasOwn(parsedFrontmatter, 'imports')) return null;
+  const inlinedImports = parsedFrontmatter['inlined-imports'] === true;
   const canonical = {'frontmatter-text': normalizedFrontmatter};
   if (inlinedImports) {
     const normalizedBody = markdownBody.trim();
@@ -373,9 +369,9 @@ function splitKeyValue(content) {
   return null;
 }
 
-function parseStrictYaml(yamlText) {
+function parseStrictYaml(yamlText, {rejectTrailingSpaces = false} = {}) {
   const rawLines = yamlText.split('\n');
-  if (rawLines.some(line => / +$/.test(line))) return null;
+  if (rejectTrailingSpaces && rawLines.some(line => / +$/.test(line))) return null;
   const lines = [];
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i];
@@ -2308,7 +2304,7 @@ function verifyFactoryOrchestratorLock(frontmatter, lock, pinnedRelease) {
       frontmatter['max-daily-ai-credits'] !== 200) {
     return deny('FACTORY_FRONTMATTER_POLICY_INVALID');
   }
-  const lockDoc = parseStrictYaml(normalizeText(lock));
+  const lockDoc = parseStrictYaml(normalizeText(lock), {rejectTrailingSpaces: true});
   if (lockDoc === null) return deny('INVALID_LOCK_YAML');
   if (!lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on, true)) {
     return deny('TRIGGER_PARITY_MISMATCH');
@@ -2555,7 +2551,7 @@ export function verifyGhAwWorkflowLock(input) {
     });
   }
 
-  const lockDoc = parseStrictYaml(normalizedLock);
+  const lockDoc = parseStrictYaml(normalizedLock, {rejectTrailingSpaces: true});
   if (lockDoc === null || !isMapObject(lockDoc.on) || Object.keys(lockDoc.on).length === 0 ||
       lockDoc.permissions === undefined || !isMapObject(lockDoc.jobs) || Object.keys(lockDoc.jobs).length === 0) {
     return deny('INVALID_LOCK_YAML');
@@ -3429,7 +3425,7 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
   const normalizedLock = normalizeText(lockYamlSource);
   if (normalizedLock === null) return deny('INVALID_LOCK_INPUT');
 
-  const lockDoc = parseStrictYaml(normalizedLock);
+  const lockDoc = parseStrictYaml(normalizedLock, {rejectTrailingSpaces: true});
   if (lockDoc === null || !isMapObject(lockDoc.on) || Object.keys(lockDoc.on).length === 0 ||
       lockDoc.permissions === undefined || !isMapObject(lockDoc.jobs) || Object.keys(lockDoc.jobs).length === 0) {
     return deny('INVALID_LOCK_YAML');

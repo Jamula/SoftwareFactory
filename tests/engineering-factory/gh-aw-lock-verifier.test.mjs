@@ -229,6 +229,7 @@ test('normalizes CRLF frontmatter to identical SHA-256 and rejects malformed fro
     '---\nname: unclosed',
     '---\nimports:\n  - shared.md\n---\n# body',
     '---\nimports:\n  - shared.md\nbad: [unclosed\n---\n# body',
+    '---\ninlined-imports: true\nbad: [unclosed\n---\n# body',
     '---\nname: ok\n---\n{{#runtime-import other.md}}'
   ]) {
     assert.equal(computeFrontmatterSha256(invalid), null);
@@ -244,6 +245,9 @@ test('normalizes CRLF frontmatter to identical SHA-256 and rejects malformed fro
   const inlinedA = '---\nengine: copilot\ninlined-imports: true\n---\nPrompt version A';
   const inlinedB = '---\nengine: copilot\ninlined-imports: true\n---\nPrompt version B';
   assert.notEqual(computeFrontmatterSha256(inlinedA), computeFrontmatterSha256(inlinedB));
+  const spacedInlined = '---\nengine: copilot  \n   \ninlined-imports: true \n---\nPrompt version ';
+  assert.notEqual(computeFrontmatterSha256(spacedInlined + 'A'), null);
+  assert.notEqual(computeFrontmatterSha256(spacedInlined + 'A'), computeFrontmatterSha256(spacedInlined + 'B'));
 
   // Regression: YAML inline comment and quoted key spellings of inlined-imports: true must include body-text!
   const inlinedCommentA = '---\nengine: copilot\ninlined-imports: true # include prompt\n---\nPrompt version A';
@@ -1965,12 +1969,12 @@ test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery sch
     .replaceAll('branches: [main]', 'branches: [release/v1]')
     .replace('ref: refs/heads/main', 'ref: refs/heads/release/v1');
   assert.equal(verifyEventTriggerMatrix(customBranchYaml, {targetBranch: 'release/v1'}).valid, true);
-  const factoryOnlyWorkflowRunAllowlist = buildMatrixYaml({
-    includeReview: false
-  }).replace(
-    '    branches: [main]',
+  const factoryOnlyWorkflowRunAllowlist = customBranchYaml.replace(
+    '  workflow_run:\n    workflows: ["Factory validation"]\n    types: [completed]\n    branches: [release/v1]',
+    '  workflow_run:\n    workflows: ["Factory validation"]\n    types: [completed]\n' +
     '    branches: [main, gh-readonly-queue/main/**, u/**, copilot/**, dependabot/**, renovate/**, feature/**, fix/**, build/**, chore/**, docs/**, release/**]'
   );
+  assert.notEqual(factoryOnlyWorkflowRunAllowlist, customBranchYaml);
   assert.equal(
     verifyEventTriggerMatrix(factoryOnlyWorkflowRunAllowlist, {
       targetBranch: 'release/v1'
