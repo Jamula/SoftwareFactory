@@ -375,6 +375,15 @@ supported GitHub-hosted entry point, rollback/stop procedure and verified
 included capacity for both runs. The proof must not dispatch a coding task,
 merge a PR, or enable remote telemetry, forecasting or cross-repository learning.
 
+The manual [proof evidence workflow](../.github/workflows/chief-of-staff-proof-evidence.yml)
+is disabled unless `FACTORY_HOSTED_PROOF_CHECK_HEAD` equals the exact current
+protected `main` SHA. It runs the existing `preflight` or `recovery` evidence
+check against compact, sanitized metadata JSON; use the local bounded stdin
+commands above for larger evidence. This workflow only validates captured
+inputs. It does not produce the handoff, perform a ref transition, independently
+attest GitHub evidence, or count as either of the two proof runs. Its opt-in
+is not owner authorization to activate the writer or spend capacity.
+
 The read-only 2026-12-21 ref lookup also returned HTTP 404. Treat it as absent
 for backlog occupancy, not as evidence of a usable store or writer. If the
 writer/ref boundary cannot be verified, keep #214 and cohort admission
