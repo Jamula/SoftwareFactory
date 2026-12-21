@@ -1965,6 +1965,18 @@ test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery sch
     .replaceAll('branches: [main]', 'branches: [release/v1]')
     .replace('ref: refs/heads/main', 'ref: refs/heads/release/v1');
   assert.equal(verifyEventTriggerMatrix(customBranchYaml, {targetBranch: 'release/v1'}).valid, true);
+  const factoryOnlyWorkflowRunAllowlist = buildMatrixYaml({
+    includeReview: false
+  }).replace(
+    '    branches: [main]',
+    '    branches: [main, gh-readonly-queue/main/**, u/**, copilot/**, dependabot/**, renovate/**, feature/**, fix/**, build/**, chore/**, docs/**, release/**]'
+  );
+  assert.equal(
+    verifyEventTriggerMatrix(factoryOnlyWorkflowRunAllowlist, {
+      targetBranch: 'release/v1'
+    }).reason,
+    'INVALID_EVENT_TRIGGER_CONFIG'
+  );
 
   // Invalid inputs & options (including proxies) fail closed
   const revokedOpt = Proxy.revocable({}, {});
@@ -2756,6 +2768,87 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
       `${serializedObject} serialization`
     );
   }
+  rejectsBothFactoryEntryPoints(
+    lockYamlSource.replace(
+      '  evaluate:\n',
+      '  evaluate:\n    concurrency:\n      group: evaluate-${{ github.ref }}\n      cancel-in-progress: false\n'
+    ),
+    'FACTORY_CONCURRENCY_INVALID',
+    'non-conclusion job concurrency'
+  );
+  rejectsBothFactoryEntryPoints(
+    lockYamlSource.replace(
+      '  GH_AW_OTLP_IF_MISSING: ignore\n',
+      '  GH_AW_OTLP_IF_MISSING: ignore\n  NODE_TLS_REJECT_UNAUTHORIZED: "0"\n'
+    ),
+    'FACTORY_PUBLIC_TELEMETRY_INVALID',
+    'workflow env extra key'
+  );
+  for (const [name, from, to] of [
+    [
+      'evaluate script',
+      '          FACTORY_GHAW_MODE="${FACTORY_GHAW_MODE:-shadow}"',
+      '          FACTORY_GHAW_MODE="tampered"'
+    ],
+    [
+      'policy install script',
+      '          npm ci --ignore-scripts',
+      '          npm ci --ignore-scripts\n          echo tampered'
+    ],
+    [
+      'policy scan script',
+      '          echo "scan_verified=true" >> "$GITHUB_OUTPUT"',
+      '          echo "scan_tampered=true" >> "$GITHUB_OUTPUT"'
+    ],
+    [
+      'persist script',
+      '          ACTUAL_OID="0000000000000000000000000000000000000000"',
+      '          ACTUAL_OID="1111111111111111111111111111111111111111"'
+    ]
+  ]) {
+    rejectsBothFactoryEntryPoints(
+      lockYamlSource.replace(from, to),
+      'FACTORY_DETERMINISTIC_PLAN_INVALID',
+      name
+    );
+  }
+  for (const [name, mutatedLock] of [
+    [
+      'policy install env override',
+      lockYamlSource.replace(
+        '      - name: Install locked policy-scan dependencies\n',
+        '      - name: Install locked policy-scan dependencies\n' +
+          '        env:\n          NODE_TLS_REJECT_UNAUTHORIZED: "0"\n'
+      )
+    ],
+    [
+      'policy install if override',
+      lockYamlSource.replace(
+        '      - name: Install locked policy-scan dependencies\n',
+        '      - name: Install locked policy-scan dependencies\n        if: false\n'
+      )
+    ],
+    [
+      'policy install env trailing space',
+      lockYamlSource.replace(
+        '          test -d node_modules/yaml\n',
+        '          test -d node_modules/yaml \n'
+      )
+    ],
+    [
+      'action input trailing space',
+      lockYamlSource.replace(
+        '          node-version: 26.13.1\n',
+        '          node-version: 26.13.1 \n'
+      )
+    ]
+  ]) {
+    rejectsBothFactoryEntryPoints(
+      mutatedLock,
+      name.includes('trailing') ? 'INVALID_LOCK_YAML' : 'FACTORY_COMPILED_JOB_PLAN_INVALID',
+      name
+    );
+  }
 
   assert.equal(lockYamlSource.includes('Checkout PR branch'), false);
   assert.equal(lockYamlSource.includes('merge-pull-request'), false);
@@ -2765,7 +2858,7 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
   assert.equal(lockYamlSource.includes('"name":"github","tools":'), false);
   assert.match(markdownSource, /\ntools:\n  edit: false\n  bash: \[\]\n  cli-proxy: false\n  github: false\n/);
   assert.match(lockYamlSource,
-    /workflow_run:[\s\S]*?branches:\n      - main\n      - u\/\*\*\n      - copilot\/\*\*\n      - dependabot\/\*\*\n      - renovate\/\*\*\n      - feature\/\*\*\n      - fix\/\*\*\n      - build\/\*\*\n      - chore\/\*\*\n      - docs\/\*\*\n      - release\/\*\*/);
+    /workflow_run:[\s\S]*?branches:\n      - main\n      - gh-readonly-queue\/main\/\*\*\n      - u\/\*\*\n      - copilot\/\*\*\n      - dependabot\/\*\*\n      - renovate\/\*\*\n      - feature\/\*\*\n      - fix\/\*\*\n      - build\/\*\*\n      - chore\/\*\*\n      - docs\/\*\*\n      - release\/\*\*/);
   assert.equal(lockYamlSource.includes('handle_detection_runs.cjs'), false);
   assert.equal(/conclusion:[\s\S]*?permissions:\n(?: {6}.*\n)*? {6}issues: write/.test(
     lockYamlSource), false);
@@ -3100,7 +3193,12 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
       'scan_verified=true'
     );
 
-    const runPersist = async () => {
+    const workQueueOid = () =>
+      gitOk(originDir, ['--git-dir', originDir, 'rev-parse', 'refs/heads/work-queue']);
+    const runPersist = async ({
+      persistEnabled = false,
+      workQueueBrokerUrl = ''
+    } = {}) => {
       const outputs = parseOutputs(readFileSync(firstEval.outputPath, 'utf8'));
       const persistRunner = mkdtempSync(join(tmpDir, 'persist-'));
       mkdirSync(join(persistRunner, 'factory-handoff'), {recursive: true});
@@ -3122,22 +3220,58 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
             ...gitEnv,
             GITHUB_ACTIONS: 'false',
             RUNNER_TEMP: persistRunner,
-            FACTORY_GHAW_PERSIST_ENABLED: 'true',
-            FACTORY_WORK_QUEUE_BROKER_URL: brokerUrl,
+            FACTORY_GHAW_PERSIST_ENABLED: String(persistEnabled),
+            FACTORY_WORK_QUEUE_BROKER_URL: workQueueBrokerUrl,
             EXPECTED_HANDOFF_SHA256: outputs.handoff_sha256,
             EXPECTED_WORK_QUEUE_OID: outputs.expected_work_queue_oid
           }
         });
-        return {status: 0, stdout, stderr};
+        return {status: 0, stdout, stderr, persistRunner};
       } catch (error) {
         return {
           status: error.code ?? 1,
           stdout: error.stdout ?? '',
-          stderr: error.stderr ?? ''
+          stderr: error.stderr ?? '',
+          persistRunner
         };
       }
     };
-    const firstPersist = await runPersist();
+    const initialWorkQueueOid = workQueueOid();
+    const stagedPersist = await runPersist();
+    assert.equal(stagedPersist.status, 0, stagedPersist.stderr);
+    assert.match(stagedPersist.stdout, /"staged":true/);
+    assert.match(stagedPersist.stdout, /"reason":"CAS_CANDIDATE_STAGED"/);
+    assert.equal(workQueueOid(), initialWorkQueueOid);
+    const stagedCandidate = JSON.parse(readFileSync(join(
+      stagedPersist.persistRunner,
+      'factory-work-queue-staged',
+      'work-queue-cas-staged.json'
+    ), 'utf8'));
+    assert.deepEqual(stagedCandidate, {
+      schemaVersion: 1,
+      protocol: 'v3',
+      staged: true,
+      ref: 'refs/heads/work-queue',
+      expectedOid: initialWorkQueueOid,
+      expectedTreeOid: stagedCandidate.expectedTreeOid,
+      handoffSha256: parseOutputs(
+        readFileSync(firstEval.outputPath, 'utf8')
+      ).handoff_sha256
+    });
+    assert.match(stagedCandidate.expectedTreeOid, /^[a-f0-9]{40}$/);
+
+    const missingBrokerPersist = await runPersist({persistEnabled: true});
+    assert.notEqual(missingBrokerPersist.status, 0);
+    assert.match(
+      `${missingBrokerPersist.stdout}\n${missingBrokerPersist.stderr}`,
+      /BROKER_UNCONFIGURED/
+    );
+    assert.equal(workQueueOid(), initialWorkQueueOid);
+
+    const firstPersist = await runPersist({
+      persistEnabled: true,
+      workQueueBrokerUrl: brokerUrl
+    });
     assert.equal(firstPersist.status, 0, firstPersist.stderr);
     assert.equal(
       spawnSync('git', [
@@ -3154,7 +3288,10 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
       unrelatedReceipt
     );
 
-    const stalePersist = await runPersist();
+    const stalePersist = await runPersist({
+      persistEnabled: true,
+      workQueueBrokerUrl: brokerUrl
+    });
     assert.notEqual(stalePersist.status, 0);
     assert.match(
       `${stalePersist.stdout}\n${stalePersist.stderr}`,

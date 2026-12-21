@@ -19,9 +19,9 @@ export const PINNED_GHAW_DETECTION_CONCLUSION_SCRIPT_SHA256 =
 export const PINNED_GHAW_DETECTION_CONCLUSION_RUN_SHA256 =
   'd0f6a473770d7b82e8f244f0e766d3299fb79c2865078499578391f65326f451';
 export const PINNED_FACTORY_GHAW_EVALUATE_RUN_SHA256 =
-  '31ef66f745485c0ba19061be9256a7ecd6e4c2df8a89d588f66cd4b459db9fa9';
+  '5d271ddea93156d3bc56aa659d32624c87e06a878948f4af645d48b707bb3eec';
 export const PINNED_FACTORY_GHAW_PERSIST_RUN_SHA256 =
-  'f68ad874df07cb51a2ef86d845aea55f65304f2de650f646129a8f3044089b8e';
+  '7f39353ded29062eed515fb2cc6fc5f40b02f9165756e9c8afd5f4de849db707';
 export const PINNED_FACTORY_GHAW_MCP_RUN_SHA256 =
   '818133f417f26b36c5d5095cb672a9202f16a2b3c515059295ae4f7143142e92';
 export const PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 =
@@ -29,12 +29,12 @@ export const PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 =
 const PINNED_FACTORY_GHAW_JOB_PLAN_SHA256S = Object.freeze({
   activation: 'c111b3a2fa6ef88f1f6ce614376b9c074b714bbfd8c5bba0aab92065aa9606f6',
   agent: 'fb2c1acd6c2ada14c8c6234bb09d3f719e03f138436933d4b47d6fa58f93c9cd',
-  conclusion: '645316b5382a249f2ebef283536ae482b643c920c114e72137b0aabedf502958',
+  conclusion: '1dff36d7196332a8219e6bab11d50a7c4c9e2db9b3b83077ecc1f5ca6091406a',
   detection: '921153279e680cfcafd24969133b157f8f71c4a22c46058db7a8857a7556bfd2',
-  evaluate: '32ac93619bfe4aca2de2aa7afcd55d9243f8ed1b12bce8b5dec86277ef290725',
+  evaluate: '256b9d3b6364475b1477036b37513b02842d2ad0ee396b10ce6bdf711f745ff0',
   pre_activation: '58d3bbc1df0f519f2e89b00a034ea5d2eb1193d0e126d4d355a39a39aab8b2db',
   'safe-outputs-persist-journal':
-    '413e424b1ec585b4fb3dfccd60a8ce13a3b1c88c4a7c5270e33e7c16afcd4850',
+    'd3aeb0a7432f939b32c5209bb926622fc7bbb64268234e93f192fc11de245925',
   safe_outputs: '4fa8c70aaa047d51dfb71b34c7b23da901bfbbbef94d9352219abcfc247fcd70',
   'threat-and-policy-scan':
     'cf2aa44510d87b45216954313d482d0a5d5ce710b8ec157cc2494b74083755a0'
@@ -375,6 +375,7 @@ function splitKeyValue(content) {
 
 function parseStrictYaml(yamlText) {
   const rawLines = yamlText.split('\n');
+  if (rawLines.some(line => / +$/.test(line))) return null;
   const lines = [];
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i];
@@ -903,7 +904,7 @@ function hasWorkflowRunSameRepoGuard(ast) {
   return binding.ok && conjuncts.some(c => isWorkflowRunRepoGuardConjunct(c, binding.repoId));
 }
 
-function validateLockTriggerMap(onMap) {
+function validateLockTriggerMap(onMap, allowFactoryWorkflowRunBranches = false) {
   const keys = Object.keys(onMap);
   const singleTrigger = keys.length === 1;
   for (const triggerName of keys) {
@@ -921,7 +922,12 @@ function validateLockTriggerMap(onMap) {
         isMapObject(cfg) && Object.keys(cfg).length === 0) {
       continue;
     }
-    if (!isValidEventTriggerConfig(triggerName, cfg, 'main')) {
+    if (!isValidEventTriggerConfig(
+      triggerName,
+      cfg,
+      'main',
+      allowFactoryWorkflowRunBranches
+    )) {
       return {ok: false, reason: 'INVALID_EVENT_TRIGGER_CONFIG'};
     }
   }
@@ -1397,7 +1403,10 @@ function inspectFrontmatterPolicy(frontmatter, isNewerVerified, headers, options
     if (!isMapObject(frontmatter.on) || Object.keys(frontmatter.on).length === 0) {
       return {ok: false, reason: 'INVALID_FRONTMATTER'};
     }
-    const fmTriggers = validateLockTriggerMap(frontmatter.on);
+    const fmTriggers = validateLockTriggerMap(
+      frontmatter.on,
+      frontmatter.name === 'Factory gh-aw outer orchestrator'
+    );
     if (!fmTriggers.ok) return fmTriggers;
     const fmAst = parseIfExpression(frontmatter.if);
     if (onMapNeedsWorkflowRunRepoGuard(frontmatter.on) && !hasWorkflowRunSameRepoGuard(fmAst)) {
@@ -1781,17 +1790,18 @@ function exactNeeds(actual, expected) {
     marshalCanonicalJson(normalized) === marshalCanonicalJson(expected);
 }
 
-function canonicalizeFactoryPlanValue(value) {
+function canonicalizeFactoryPlanValue(value, field) {
   if (typeof value === 'string') {
+    if (field !== 'run' && field !== 'script') return value;
     const normalized = normalizeText(value);
     return normalized === null ? value.trimEnd() : normalized.trimEnd();
   }
   if (Array.isArray(value)) {
-    return value.map(canonicalizeFactoryPlanValue);
+    return value.map(child => canonicalizeFactoryPlanValue(child, undefined));
   }
   if (isMapObject(value)) {
     return Object.fromEntries(Object.entries(value).map(([key, child]) =>
-      [key, canonicalizeFactoryPlanValue(child)]));
+      [key, canonicalizeFactoryPlanValue(child, key)]));
   }
   return value;
 }
@@ -1803,7 +1813,7 @@ function factoryStepPlan(step) {
     'continue-on-error', 'working-directory', 'timeout-minutes'
   ]) {
     if (step[key] !== undefined) {
-      plan[key] = canonicalizeFactoryPlanValue(step[key]);
+      plan[key] = canonicalizeFactoryPlanValue(step[key], key);
     }
   }
   return plan;
@@ -1814,14 +1824,14 @@ function factoryJobPlanSha256(job) {
   const plan = {steps: job.steps.map(factoryStepPlan)};
   for (const key of [
     'runs-on', 'environment', 'container', 'defaults', 'env', 'strategy',
-    'services', 'timeout-minutes', 'continue-on-error'
+    'services', 'timeout-minutes', 'continue-on-error', 'concurrency'
   ]) {
     if (job[key] !== undefined) {
-      plan[key] = canonicalizeFactoryPlanValue(job[key]);
+      plan[key] = canonicalizeFactoryPlanValue(job[key], key);
     }
   }
   if (job.outputs !== undefined) {
-    plan.outputs = canonicalizeFactoryPlanValue(job.outputs);
+    plan.outputs = canonicalizeFactoryPlanValue(job.outputs, 'outputs');
   }
   return computeNormalizedScriptSha256(marshalCanonicalJson(plan));
 }
@@ -1998,6 +2008,10 @@ function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
       return deny('FACTORY_EXECUTION_SETTINGS_INVALID');
     }
   }
+  if (Object.entries(jobs).some(([jobId, job]) =>
+    jobId !== 'conclusion' && job.concurrency !== undefined)) {
+    return deny('FACTORY_CONCURRENCY_INVALID');
+  }
   const expectedPermissions = {
     activation: {actions: 'read', contents: 'read', 'id-token': 'write'},
     agent: {
@@ -2051,12 +2065,18 @@ function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
     GH_AW_OTLP_ENDPOINTS: '[]',
     GH_AW_OTLP_LOGS_ENABLED: 'false',
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
-    OTEL_EXPORTER_OTLP_HEADERS: ''
+    OTEL_EXPORTER_OTLP_HEADERS: '',
+    OTEL_EXPORTER_OTLP_PROTOCOL: '${{ vars.OTEL_EXPORTER_OTLP_PROTOCOL }}',
+    GH_AW_OTEL_METRICS: "${{ vars.GH_AW_OTEL_METRICS || 'true' }}",
+    OTEL_SERVICE_NAME: 'gh-aw.factory-orchestrator',
+    OTEL_RESOURCE_ATTRIBUTES:
+      'gh-aw.workflow.name=Factory%20gh-aw%20outer%20orchestrator,' +
+      'gh-aw.repository=${{ github.repository }},gh-aw.run.id=${{ github.run_id }},' +
+      'github.run_id=${{ github.run_id }},gh-aw.engine.id=copilot',
+    GH_AW_OTLP_LOGS_MAX_BYTES: '${{ vars.GH_AW_OTLP_LOGS_MAX_BYTES }}',
+    GH_AW_OTLP_IF_MISSING: 'ignore'
   };
-  if (!isMapObject(lockDoc.env) ||
-      Object.entries(expectedLockEnvironment).some(
-        ([key, value]) => lockDoc.env[key] !== value
-      ) ||
+  if (!exactMap(lockDoc.env, expectedLockEnvironment) ||
       /GH_AW_DEFAULT_OTLP_(?:ENDPOINT|HEADERS): \$\{\{ (?:secrets|vars)\./.test(lock)) {
     return deny('FACTORY_PUBLIC_TELEMETRY_INVALID');
   }
@@ -2288,9 +2308,9 @@ function verifyFactoryOrchestratorLock(frontmatter, lock, pinnedRelease) {
       frontmatter['max-daily-ai-credits'] !== 200) {
     return deny('FACTORY_FRONTMATTER_POLICY_INVALID');
   }
-  const lockDoc = parseOnboardingLock(lock);
-  if (lockDoc === null ||
-      !lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on, true)) {
+  const lockDoc = parseStrictYaml(normalizeText(lock));
+  if (lockDoc === null) return deny('INVALID_LOCK_YAML');
+  if (!lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on, true)) {
     return deny('TRIGGER_PARITY_MISMATCH');
   }
   return verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease);
@@ -3107,7 +3127,12 @@ function isExactSingleStringArray(list, expected) {
   return Array.isArray(list) && list.length === 1 && list[0] === expected;
 }
 
-function isValidEventTriggerConfig(triggerName, cfg, targetBranch) {
+function isValidEventTriggerConfig(
+  triggerName,
+  cfg,
+  targetBranch,
+  allowFactoryWorkflowRunBranches = false
+) {
   if (!isMapObject(cfg)) return false;
   const keys = Object.keys(cfg);
   if (triggerName === 'workflow_dispatch') {
@@ -3134,9 +3159,11 @@ function isValidEventTriggerConfig(triggerName, cfg, targetBranch) {
       isExactSingleStringArray(cfg.types, 'completed') &&
       (cfg.branches === undefined ||
         isExactSingleStringArray(cfg.branches, targetBranch) ||
+        (allowFactoryWorkflowRunBranches &&
         marshalCanonicalJson(cfg.branches) ===
           marshalCanonicalJson([
             'main',
+            'gh-readonly-queue/main/**',
             'u/**',
             'copilot/**',
             'dependabot/**',
@@ -3147,7 +3174,7 @@ function isValidEventTriggerConfig(triggerName, cfg, targetBranch) {
             'chore/**',
             'docs/**',
             'release/**'
-          ]));
+          ])));
   }
   return keys.length === 1 && keys[0] === 'branches' && isExactSingleStringArray(cfg.branches, targetBranch);
 }
@@ -3436,7 +3463,12 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
     return deny('MISSING_REQUIRED_EVENT_TRIGGER');
   }
   for (const triggerName of eventTriggers) {
-    if (!isValidEventTriggerConfig(triggerName, lockDoc.on[triggerName], targetBranch)) {
+    if (!isValidEventTriggerConfig(
+      triggerName,
+      lockDoc.on[triggerName],
+      targetBranch,
+      factoryCompilerLock
+    )) {
       return deny('INVALID_EVENT_TRIGGER_CONFIG');
     }
   }

@@ -27,7 +27,7 @@ on:
   workflow_run:
     workflows: ["Factory validation", "Windows Aspire runtime", ".NET MAF specialist agents"]
     types: [completed]
-    branches: [main, "u/**", "copilot/**", "dependabot/**", "renovate/**", "feature/**", "fix/**", "build/**", "chore/**", "docs/**", "release/**"]
+    branches: [main, "gh-readonly-queue/main/**", "u/**", "copilot/**", "dependabot/**", "renovate/**", "feature/**", "fix/**", "build/**", "chore/**", "docs/**", "release/**"]
   push:
     branches: [main]
 concurrency:
@@ -157,13 +157,23 @@ jobs:
             CURSOR_WORK_FILE="${RUNNER_TEMP:-/tmp}/factory-recovery-cursor.json"
             HANDOFF_FILE="${RUNNER_TEMP:-/tmp}/factory-work-queue-handoff.json"
             EXPECTED_WORK_QUEUE_OID="0000000000000000000000000000000000000000"
-            if git fetch --quiet --no-tags --depth=1 origin refs/heads/work-queue 2>/dev/null; then
+            if git ls-remote --exit-code --heads origin refs/heads/work-queue >/dev/null 2>&1; then
+              if ! git fetch --quiet --no-tags --depth=1 origin refs/heads/work-queue; then
+                echo "::error::Failed to fetch existing refs/heads/work-queue"
+                exit 1
+              fi
               EXPECTED_WORK_QUEUE_OID="$(git rev-parse FETCH_HEAD)"
               if [ ! -s "$SNAPSHOT_WORK_FILE" ]; then
                 git show FETCH_HEAD:state/event-journal-snapshot.json > "$SNAPSHOT_WORK_FILE" 2>/dev/null || rm -f "$SNAPSHOT_WORK_FILE"
               fi
               if [ ! -s "$CURSOR_WORK_FILE" ]; then
                 git show FETCH_HEAD:state/recovery-cursor.json > "$CURSOR_WORK_FILE" 2>/dev/null || rm -f "$CURSOR_WORK_FILE"
+              fi
+            else
+              WORK_QUEUE_REF_STATUS="$?"
+              if [ "$WORK_QUEUE_REF_STATUS" -ne 2 ]; then
+                echo "::error::Failed to verify refs/heads/work-queue existence"
+                exit 1
               fi
             fi
             export SNAPSHOT_WORK_FILE CURSOR_WORK_FILE HANDOFF_FILE EXPECTED_WORK_QUEUE_OID
@@ -199,10 +209,6 @@ jobs:
                   ...(priorSnapshot !== undefined ? {snapshot: priorSnapshot} : {})
                 }
               );
-              if (publicResult.reason === "TRUST_UNKNOWN" || publicResult.reason === "INVALID_SNAPSHOT" || publicResult.reason === "LEASE_CONFLICT") {
-                console.error(JSON.stringify(publicResult));
-                process.exit(1);
-              }
               if (snapshot && snapshot.exported && snapPath && handoffPath) {
                 const nextCursor = Number.isSafeInteger(publicResult.pullCursor) ? publicResult.pullCursor : priorCursor;
                 const built = buildShadowJournalHandoff({
@@ -229,10 +235,14 @@ jobs:
                 }
               }
               console.log(JSON.stringify(publicResult));
+              if (publicResult.reconciled !== true && publicResult.reason !== "DUPLICATE_DELIVERY") {
+                console.error(JSON.stringify({outcome: "blocked", ...publicResult}));
+                process.exit(1);
+              }
             '
           fi
       - name: Upload verified shadow journal handoff artifact
-        if: steps.shadow_eval.outputs.handoff_sha256 != ''
+        if: ${{ always() && steps.shadow_eval.outputs.handoff_sha256 != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: factory-work-queue-handoff
@@ -345,8 +355,18 @@ jobs:
             writeFileSync(join(process.env.STAGE_DIR, "recovery-cursor.json"), JSON.stringify({schemaVersion: 1, pullCursor: checked.pullCursor}), "utf8");
           '
           ACTUAL_OID="0000000000000000000000000000000000000000"
-          if git fetch --quiet --no-tags --depth=1 origin refs/heads/work-queue 2>/dev/null; then
+          if git ls-remote --exit-code --heads origin refs/heads/work-queue >/dev/null 2>&1; then
+            if ! git fetch --quiet --no-tags --depth=1 origin refs/heads/work-queue; then
+              echo "::error::Failed to fetch existing refs/heads/work-queue"
+              exit 1
+            fi
             ACTUAL_OID="$(git rev-parse FETCH_HEAD)"
+          else
+            WORK_QUEUE_REF_STATUS="$?"
+            if [ "$WORK_QUEUE_REF_STATUS" -ne 2 ]; then
+              echo "::error::Failed to verify refs/heads/work-queue existence"
+              exit 1
+            fi
           fi
           if [ "$ACTUAL_OID" != "$EXPECTED_WORK_QUEUE_OID" ]; then
             echo "::error::CAS conflict on refs/heads/work-queue (expected $EXPECTED_WORK_QUEUE_OID, actual $ACTUAL_OID)"
@@ -444,7 +464,7 @@ Operate strictly as a **default-off, read-only outer evaluator** for `Jamula/Sof
 
 ## Non-negotiable invariants
 
-1. **Default-off & loop-safe**: Never execute unless `vars.FACTORY_GHAW_ENABLED == 'true'` on protected `refs/heads/main`, never self-trigger on `*[bot]` actors, do not register `pull_request_target` or direct `pull_request_review` triggers so PR merge refs (`refs/pull/*/merge`) never execute PR-modified workflow YAML, and restrict `workflow_run` reconciliation to same-repository runs (`head_repository.id == 1471342715`) alongside the default-off 10-minute off-minute recovery schedule (`3,13,23,33,43,53 * * * *`).
+1. **Default-off & loop-safe**: Never execute unless `vars.FACTORY_GHAW_ENABLED == 'true'` on protected `refs/heads/main`, never self-trigger on `*[bot]` actors, do not register `pull_request_target` or direct `pull_request_review` triggers so PR merge refs (`refs/pull/*/merge`) never execute PR-modified workflow YAML, and restrict `workflow_run` reconciliation to allowlisted source branches (including completed `gh-readonly-queue/main/**` Merge Queue validation heads) and same-repository runs (`head_repository.id == 1471342715`) alongside the default-off 10-minute off-minute recovery schedule (`3,13,23,33,43,53 * * * *`).
 2. **Metadata-only evaluation**: Never check out or execute untrusted pull request code, never interpolate GitHub expressions inside shell scripts, and never self-modify `.github/workflows/`, `.lock.yml`, rulesets, policy files, gate evaluators, or kill switches.
 3. **Durable git-ref CAS & deterministic moat**: Coordinate cross-run queue claims exclusively through the repository's verified Protocol v3 Compare-and-Swap (`CAS`) adapter on ruleset-protected `refs/heads/work-queue` (`work-queue-cas.mjs`) gated by `planner.mjs` non-overlapping file-set/lane ownership and `coordinator.mjs` bounded execution TTL (`<= 3,600,000 ms`). Do not enable the `github/gh-aw` v1.4.8 built-in v5 work-queue reader before a separately reviewed queue migration.
 4. **Privilege separation & native Merge Queue only**: Keep evaluation and threat/policy scan jobs strictly `contents: read`. Never configure `merge-pull-request` or invoke `gh pr merge`; **GitHub Native Squash Merge Queue** behind `98%/95%` exact-head coverage and summary-only independent review is the sole merge path to `main`.
