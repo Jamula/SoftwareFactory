@@ -241,7 +241,9 @@ the evaluator, rejects cross-repository nested run/store/record metadata, and
 uses its validated clock instead of a supplied `nowMs`. The default raw output
 includes `ownerDecisionRequests`; `--receipt` emits only a sanitized `evaluate`
 receipt. A locally valid replay reports `eligible` without proving acceptance
-of live persistence.
+of live persistence. Both hosted proof commands preserve audit classifications
+for inherited denials: stale handoffs or observations report `STALE`, while
+integrity mismatches and untrusted writers or hint authority report `SECURITY`.
 
 ### 5. Synthetic stop/recovery receipt (`createChiefOfStaffRecoveryReceipt`)
 

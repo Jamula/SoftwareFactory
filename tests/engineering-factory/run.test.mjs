@@ -541,6 +541,52 @@ test('hosted resume and recovery CLI commands validate evidence without attestin
  assert.equal(JSON.parse(child.stdout).outcome,'eligible',child.stdout);
 });
 
+test('hosted resume and recovery receipts preserve inherited stale and security denials',async()=>{
+ const {proof,recovery}=hostedProofFixture();
+ const cases=[
+  ['STALE_HANDOFF_GENERATION','STALE',input=>({...input,minSequence:5})],
+  ['STALE_HANDOFF','STALE',input=>({...input,record:{...input.record,handoff:{
+   ...input.record.handoff,headSha:'c'.repeat(40)}}})],
+  ['HANDOFF_INTEGRITY_MISMATCH','SECURITY',input=>({...input,record:{...input.record,handoff:{
+   ...input.record.handoff,handoffDigest:'c'.repeat(64)}}})],
+  ['UNTRUSTED_HINT_AUTHORITY_FORBIDDEN','SECURITY',input=>({...input,nonAuthoritativeHints:[
+   {source:'session-summary',kind:'priority',id:1,claimsApproval:true,claimsCompletion:false}]})]
+ ];
+ for(const command of ['--verify-hosted-resume','--verify-hosted-recovery']) {
+  const wrap=input=>command==='--verify-hosted-resume'?input:{...recovery,hostedResumeEvidence:input};
+  const hook=command==='--verify-hosted-resume'?'verifyHostedResume':'verifyHostedRecovery';
+  const invoke=async(input,extra={})=>{
+   const output=[];
+   assert.equal(await run([command,'--receipt'],{input:wrap(input),env:{},clock:()=>1001,
+    ...extra,write:value=>output.push(JSON.parse(value))}),0);
+   return output[0];
+  };
+  for(const [reason,category,mutate] of cases) {
+   const raw=[];
+   assert.equal(await run([command],{input:wrap(mutate(proof)),env:{},clock:()=>1001,
+    write:value=>raw.push(JSON.parse(value))}),0);
+   assert.equal(raw[0].reason,reason);
+   const receipt=await invoke(mutate(proof));
+   assert.equal(receipt.outcome,'blocked');
+   assert.equal(receipt.reason,category);
+   assert.equal(JSON.stringify(receipt).includes(reason),false);
+  }
+  for(const [reason,category] of [
+   ['STALE_OBSERVATION','STALE'],['EVIDENCE_REVOKED','STALE'],
+   ['UNTRUSTED_HANDOFF_WRITER','SECURITY'],['EVIDENCE_CONFLICT','SECURITY'],
+   ['INVALID_CONTEXT','INVALID_EVIDENCE'],['INVALID_HANDOFF','INVALID_EVIDENCE'],
+   ['INVALID_REFERENCE','INVALID_EVIDENCE'],['DUPLICATE_REFERENCE','INVALID_EVIDENCE'],
+   ['INVALID_WRITER','INVALID_EVIDENCE'],['INVALID_HINT','INVALID_EVIDENCE'],
+   ['INVALID_OBSERVATION','INVALID_EVIDENCE'],['DUPLICATE_OBSERVATION','INVALID_EVIDENCE'],
+   ['EVIDENCE_MISSING','INVALID_EVIDENCE']
+  ]) {
+   const receipt=await invoke(proof,{[hook]:()=>({shadow:true,accepted:false,reason})});
+   assert.equal(receipt.outcome,'blocked');
+   assert.equal(receipt.reason,category);
+  }
+ }
+});
+
 test('runner sanitizes command failures through its fixed error channel',async()=>{
  const writes=[],failures=[];
  assert.equal(await run(['--inventory'],{inventory:async()=>{throw Error('private detail');},
