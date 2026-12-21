@@ -230,16 +230,18 @@ test("snapshot freshness contract is boundary-inclusive and fail-closed on unkno
     ).every((card) => card.statusLabel === "STALE" && card.value !== "0.0 PRs/d"),
     true,
   );
-  assert.equal(
-    computeBoardKpiCards(
-      boardSnapshot,
-      "7d",
-      BOARD_KPI_SLOS,
-      generatedAtMs,
-      { paused: null },
-    ).every((card) => card.statusLabel === "UNVERIFIED"),
-    true,
+  const unverifiedCards = computeBoardKpiCards(
+    boardSnapshot,
+    "7d",
+    BOARD_KPI_SLOS,
+    generatedAtMs,
+    { paused: null },
   );
+  assert.equal(unverifiedCards.every((card) => card.statusLabel === "UNVERIFIED"), true);
+  assert.equal(unverifiedCards[3].value, "Unavailable");
+  assert.match(unverifiedCards[3].sub, /SLO: p95 <= 2m eligible->merge/);
+  assert.equal(unverifiedCards[5].value, "Unavailable");
+  assert.match(unverifiedCards[5].sub, /SLO: \$0\.00 attributable incremental repo spend/);
   const stricterReceiptSlos = { ...BOARD_KPI_SLOS, maxReceiptAgeMs: 10_000 };
   const receiptLimitedCards = computeBoardKpiCards(
     boardSnapshot,
@@ -257,9 +259,9 @@ test("snapshot freshness contract is boundary-inclusive and fail-closed on unkno
   assert.match(receiptLimitedCards[0].sub, /SLO: p50 <= 10m/);
   assert.match(receiptLimitedCards[1].sub, /Target: selected PR window throughput/);
   assert.match(receiptLimitedCards[2].sub, /SLO: p50 < 75s/);
-  assert.match(receiptLimitedCards[3].sub, /SLO: <= 2m eligible->merge/);
+  assert.match(receiptLimitedCards[3].sub, /SLO: p95 <= 2m eligible->merge/);
   assert.match(receiptLimitedCards[4].sub, /SLO: >=98%L \/ >=95%B · 0 bypasses/);
-  assert.match(receiptLimitedCards[5].sub, /SLO: \$0\.00 repo spend/);
+  assert.match(receiptLimitedCards[5].sub, /SLO: \$0\.00 attributable incremental repo spend/);
   assert.equal(
     computeBoardKpiCards(
       { ...boardSnapshot, generatedAt: "invalid" },
@@ -6592,7 +6594,10 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   assert.equal(cards7d[3].value, "1 queued");
   assert.equal(cards7d[3].statusLabel, "QUEUED");
   assert.equal(cards7d[3].statusTone, "blue");
-  assert.match(cards7d[3].sub, /wait unmeasured \(SLO: <= 2m\)/);
+  assert.match(cards7d[3].sub, /wait unmeasured \(SLO: p95 <= 2m eligible->merge\)/);
+  const partialQueueCard = evalBoardKpis({ ...healthySnap, partial: true }, "7d")[3];
+  assert.equal(partialQueueCard.statusLabel, "UNVERIFIED");
+  assert.match(partialQueueCard.sub, /SLO: p95 <= 2m eligible->merge/);
   assert.equal(cards7d[4].value, "99.0%L / 96.0%B");
   assert.equal(cards7d[4].statusLabel, "COMPLIANT");
   assert.equal(cards7d[4].statusTone, "blue");
@@ -6961,6 +6966,7 @@ test("computeBoardKpiCards enforces contract-derived SLOs, timeframe filtering, 
   assert.equal(mainAndPrFailCards[2].statusLabel, "FAIL");
   assert.equal(mainAndPrFailCards[3].value, "1 conflicting");
   assert.equal(mainAndPrFailCards[3].statusLabel, "ATTENTION");
+  assert.match(mainAndPrFailCards[3].sub, /SLO: p95 <= 2m eligible->merge/);
 
   const mainFailZeroPrFail = {
     ...noReceiptMainPassZeroOpen,
