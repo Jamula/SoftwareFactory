@@ -7,8 +7,9 @@ body:
     attributes:
       value: |
         ### Deterministic Issue Readiness Gate (`#227`)
-        - Assign this issue to an **open GitHub Milestone** in the right-hand sidebar before autonomous pickup (`MISSING_MILESTONE` / `MILESTONE_NOT_OPEN` fails closed).
+        - Assign an **open GitHub Milestone** in the sidebar, or prefix the title with a matching `M01` / `M01.02` token for automatic routing. Unmatched issues without a token use the sole open milestone or `Intake`; a closed assignment is never replaced automatically.
         - Populate **Entry Criteria**, **Exit Criteria**, and **What Success Looks Like** with concrete, verifiable items (placeholders such as `TBD`, `N/A`, or empty checkboxes fail closed).
+        - Automated intake applies `needs-clarification` or `ready-to-start`; `ready-to-start` is not execution authorization.
         - Preserve `$0` incremental spend, strict non-overlapping file lanes, and fail-closed verification standards.
 
   - type: textarea
@@ -71,7 +72,7 @@ body:
       label: Milestone & Governance Checklist
       description: Confirm milestone assignment and fail-closed guardrails before submitting.
       options:
-        - label: An **open GitHub Milestone** is assigned (or will be assigned immediately in the sidebar) for this issue.
+        - label: An **open GitHub Milestone** is assigned in the sidebar, explicitly routed by a leading `M01` / `M01.02` title token, or automatic `Intake` routing is acceptable.
           required: true
         - label: This issue respects `$0` incremental spend, metadata-only untrusted input handling, and strict file-lane isolation.
           required: true

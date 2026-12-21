@@ -1,0 +1,33 @@
+name: SoftwareFactory issue intake
+
+on:
+  issues:
+    types: [opened, edited, reopened, closed, milestoned, demilestoned, labeled, unlabeled]
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Optional issue number; empty reconciles all open issues.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: softwarefactory-issue-intake-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  intake:
+    if: github.repository == 'Jamula/SoftwareFactory' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && vars.FACTORY_ISSUE_INTAKE_ENABLED != 'false'
+    uses: ./.github/workflows/reusable-issue-intake.yml
+    permissions:
+      contents: read
+      issues: write
+    with:
+      factory_ref: ${{ github.sha }}
+      issue_number: ${{ github.event.issue.number || inputs.issue_number || '' }}
+      backlog: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.issue_number) }}
+      enabled: true

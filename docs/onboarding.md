@@ -2,6 +2,7 @@
 
 SoftwareFactory is an **independent-repository, cumulative-learning engineering pattern** orchestrated natively on GitHub:
 
+- Every onboarded consumer installs the separate [standard issue-intake caller](consumer-onboarding.md#standard-issue-intake-for-every-onboarded-repository) for milestone routing and readiness labels; the existing two-file shadow onboarding scorecard remains unchanged.
 - **Independent repositories (owned & executed in-repo):** Every adopting repository maintains its **own caller workflows, immutable version pins, policies, approvals (`"go"` gate), backlog, Live Dashboard, logical budget limits, and `1`-commit rollback**, executing inside that repository's own GitHub context rather than as a `Jamula/SoftwareFactory` project run.
 - **Centralized, cumulative learnings (*target goal — planned across repos*):** De-identified, sanitized KPI, bottleneck, and engineering-pattern learnings are intended to accumulate centrally in `Jamula/SoftwareFactory` so verified improvements compound across projects and flow back out via consumer-selected immutable SHA upgrades—without centralizing code, prompts, prose, credentials, or private domain data.
 

@@ -1,0 +1,97 @@
+name: Reusable repository issue intake
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: Immutable 40-hex SoftwareFactory SHA; must equal the called workflow SHA.
+        required: true
+        type: string
+      issue_number:
+        description: Optional positive issue number; empty means backlog for manual or scheduled callers.
+        required: false
+        default: ''
+        type: string
+      backlog:
+        description: Reconcile all open issues instead of a single issue.
+        required: false
+        default: false
+        type: boolean
+      enabled:
+        description: Explicit caller opt-in for issue labels and milestone assignment.
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  intake:
+    name: intake
+    if: inputs.enabled && (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Verify immutable factory workflow and bounded inputs
+        shell: bash
+        env:
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          BACKLOG: ${{ inputs.backlog }}
+        run: |
+          set -euo pipefail
+          [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          test "$WORKFLOW_REPOSITORY" = "Jamula/SoftwareFactory"
+          test "$WORKFLOW_SHA" = "$FACTORY_REF"
+          if [[ -n "$ISSUE_NUMBER" ]]; then
+            [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]{0,15}$ ]]
+            test "$BACKLOG" = "false"
+          else
+            test "$BACKLOG" = "true"
+          fi
+
+      - name: Check out only the pinned SoftwareFactory evaluator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Jamula/SoftwareFactory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+
+      - name: Reconcile issue intake with repository-scoped GitHub metadata
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          INTAKE_REPOSITORY: ${{ github.repository }}
+          INTAKE_REPOSITORY_ID: ${{ github.repository_id }}
+          INTAKE_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          INTAKE_BACKLOG: ${{ inputs.backlog }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FACTORY_REF"
+          node --input-type=module -e '
+            import {createIssueIntakeGitHubClient, runIssueIntake} from "./tools/engineering-factory/issue-intake.mjs";
+            const number = process.env.INTAKE_ISSUE_NUMBER;
+            const result = await runIssueIntake({
+              repository: process.env.INTAKE_REPOSITORY,
+              repositoryId: Number(process.env.INTAKE_REPOSITORY_ID),
+              backlog: process.env.INTAKE_BACKLOG === "true",
+              ...(number ? {issueNumber: Number(number)} : {}),
+              api: createIssueIntakeGitHubClient()
+            });
+            console.log(JSON.stringify(result));
+          '
+        # The checked-out evaluator is the only code executed; consumer source is never checked out.
+        # Issue titles and bodies are never interpolated into this shell.

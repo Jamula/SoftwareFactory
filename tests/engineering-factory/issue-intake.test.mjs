@@ -1,0 +1,365 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {parse} from 'yaml';
+import {
+  ISSUE_INTAKE_LABELS,
+  createIssueIntakeGitHubClient,
+  evaluateIssueIntake,
+  isIssueIntakePullRequest,
+  parseIssueIntakeMilestones,
+  runIssueIntake,
+  validIssueIntakeRepository
+} from '../../tools/engineering-factory/issue-intake.mjs';
+
+const repository = 'example/consumer';
+const repositoryId = 123;
+const milestone = (number, title, state = 'open') => ({number, title, state});
+const milestones = [milestone(2, 'M01 — Autonomous'), milestone(11, 'M02 — Fast')];
+const body = '### Entry Criteria\n- A concrete prerequisite.\n### Exit Criteria\n- An exact test passes.\n### What Success Looks Like\n- A measured outcome.';
+const issue = (overrides = {}) => ({
+  number: 1, title: 'Unclassified issue', state: 'open', body, milestone: null, labels: [],
+  repository_url: `https://api.github.com/repos/${repository}`, ...overrides
+});
+const label = name => ({name});
+const expected = (plan, state, reasons = []) => {
+  assert.equal(plan.state, state);
+  assert.deepEqual(plan.reasons, reasons);
+};
+
+test('routes explicit major/minor tokens, preserves assignments and handles ambiguous or missing routes fail-closed', () => {
+  assert.deepEqual(evaluateIssueIntake(issue({title: '[M01.02 P1] Work'}), milestones).milestone,
+    {action: 'assign', milestone: milestones[0]});
+  const specific = [...milestones, milestone(12, 'M01.02: Specific')];
+  assert.equal(evaluateIssueIntake(issue({title: '[M01.02 P1] Work'}), specific).milestone.milestone.number, 12);
+  assert.equal(evaluateIssueIntake(issue({title: 'M01 work'}), specific).milestone.milestone.number, 2);
+  const assigned = milestone(99, 'User assigned');
+  assert.deepEqual(evaluateIssueIntake(issue({milestone: assigned}), milestones).milestone,
+    {action: 'preserve', milestone: assigned});
+  expected(evaluateIssueIntake(issue({milestone: {...assigned, state: 'closed'}}), milestones),
+    'needs-clarification', ['MILESTONE_NOT_OPEN']);
+  expected(evaluateIssueIntake(issue({title: 'M09 work'}), milestones),
+    'needs-clarification', ['MILESTONE_ROUTE_NOT_FOUND']);
+  expected(evaluateIssueIntake(issue({title: 'M01 work'}), [...milestones, milestone(20, 'M01: Duplicate')]),
+    'needs-clarification', ['AMBIGUOUS_MILESTONE']);
+  assert.deepEqual(evaluateIssueIntake(issue({title: 'M01 work'}), [...milestones, milestone(20, 'M01: Duplicate')]).milestone,
+    {action: 'none', reason: 'AMBIGUOUS_MILESTONE'});
+  assert.deepEqual(evaluateIssueIntake(issue(), [milestones[0]]).milestone,
+    {action: 'assign', milestone: milestones[0]});
+  assert.deepEqual(evaluateIssueIntake(issue(), []).milestone,
+    {action: 'create', milestone: {number: null, title: 'Intake', state: 'open'}});
+});
+
+test('uses an open Intake fallback, never reopens a closed Intake, and reports substantive readiness reasons', () => {
+  const intake = milestone(20, 'Intake');
+  expected(evaluateIssueIntake(issue(), [...milestones, intake]), 'ready');
+  assert.equal(evaluateIssueIntake(issue(), [...milestones, intake]).milestone.milestone.number, 20);
+  expected(evaluateIssueIntake(issue(), [...milestones, {...intake, state: 'closed'}]),
+    'needs-clarification', ['INTAKE_MILESTONE_CLOSED']);
+  expected(evaluateIssueIntake(issue({body: '### Entry Criteria\n- TBD\n### Exit Criteria\n- [ ]\n### What Success Looks Like\n- _No response_'}), [...milestones, intake]),
+    'needs-clarification', ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS']);
+  const plan = evaluateIssueIntake(issue({labels: [label('READY-TO-START'), label('human'), label('needs-clarity')]}), [...milestones, intake]);
+  expected(plan, 'needs-clarification', ['TRIAGE_NEEDS_CLARITY']);
+  assert.deepEqual(plan.labelActions, {add: ['needs-clarification'], remove: ['READY-TO-START']});
+  assert.deepEqual(evaluateIssueIntake(issue({labels: [label('needs-clarification'), label('ready-to-start')]}), [...milestones, intake]).labelActions,
+    {add: [], remove: ['needs-clarification']});
+  assert.deepEqual(evaluateIssueIntake(issue({state: 'closed', labels: [label('ready-to-start'), label('needs-clarity')]}), []).labelActions,
+    {add: [], remove: ['ready-to-start']});
+});
+
+test('rejects malformed and getter/proxy inventories, milestones, labels and issue metadata without executing them', () => {
+  assert.equal(validIssueIntakeRepository('example/consumer'), true);
+  for (const value of ['', 'example/../consumer', 'example/.', 'a', 'a/b\n', 'https://example/a']) assert.equal(validIssueIntakeRepository(value), false);
+  assert.equal(parseIssueIntakeMilestones([milestones[0], {...milestones[0], number: 99}]), null);
+  assert.equal(parseIssueIntakeMilestones([milestones[0], {...milestones[0], title: 'Other'}]), null);
+  assert.equal(parseIssueIntakeMilestones([milestone(1, 'bad', 'unknown')]), null);
+  assert.equal(parseIssueIntakeMilestones(new Array(1)), null);
+  let calls = 0;
+  const getter = {};
+  Object.defineProperty(getter, 'number', {enumerable: true, get() { calls++; return 1; }});
+  const proxy = new Proxy({}, {getPrototypeOf() { calls++; throw Error('trap'); }});
+  for (const value of [getter, proxy, null, [], 'bad']) assert.equal(evaluateIssueIntake(value, []).reason, 'INVALID_ISSUE_INTAKE_INPUT');
+  assert.equal(evaluateIssueIntake(issue(), proxy).reason, 'INVALID_MILESTONE_INVENTORY');
+  assert.equal(evaluateIssueIntake(issue({labels: [label('duplicate'), label('DUPLICATE')]}), []).reason, 'INVALID_ISSUE_INTAKE_INPUT');
+  assert.equal(evaluateIssueIntake(issue({labels: [label('')]}), []).reason, 'INVALID_ISSUE_INTAKE_INPUT');
+  assert.equal(evaluateIssueIntake(issue({milestone: {number: 1, title: 'bad'}}), []).reason, 'INVALID_ISSUE_INTAKE_INPUT');
+  assert.equal(evaluateIssueIntake(issue({body: undefined}), []).reason, 'INVALID_ISSUE_INTAKE_INPUT');
+  assert.equal(evaluateIssueIntake(issue({pull_request: {}}), []).reason, 'INVALID_ISSUE_INTAKE_INPUT');
+  const withoutMilestone = issue();
+  delete withoutMilestone.milestone;
+  const withoutLabels = issue();
+  delete withoutLabels.labels;
+  const withoutBody = issue();
+  delete withoutBody.body;
+  for (const value of [withoutMilestone, withoutLabels, withoutBody, issue({state: 'unknown'}), issue({title: 'bad\nline'}), issue({labels: null})]) {
+    assert.equal(evaluateIssueIntake(value, []).reason, 'INVALID_ISSUE_INTAKE_INPUT');
+  }
+  assert.equal(isIssueIntakePullRequest(issue({pull_request: {}})), true);
+  assert.equal(isIssueIntakePullRequest(issue()), false);
+  assert.equal(calls, 0);
+});
+
+function fakeApi({items = [], inventory = milestones, labels = [], repo = {id: repositoryId, full_name: repository}} = {}) {
+  const writes = [];
+  const reads = [];
+  const store = {items: structuredClone(items), inventory: structuredClone(inventory), labels: structuredClone(labels)};
+  const api = {
+    async get(path) {
+      reads.push(path);
+      if (path === `repos/${repository}`) return repo;
+      if (path.includes('/issues/')) return structuredClone(store.items.find(item => item.number === Number(path.split('/').at(-1))));
+      if (path.includes('/labels/')) return store.labels.find(item => item.name === path.split('/').at(-1));
+      throw Error(path);
+    },
+    async list(path) {
+      reads.push(path);
+      if (path.includes('/milestones')) return structuredClone(store.inventory);
+      if (path.includes('/issues')) return structuredClone(store.items);
+      if (path.includes('/labels')) return structuredClone(store.labels);
+      throw Error(path);
+    },
+    async post(path, input) {
+      writes.push({method: 'post', path, input});
+      if (path.endsWith('/milestones')) {
+        const result = {number: 50, title: input.title, state: 'open'};
+        store.inventory.push(result);
+        return result;
+      }
+      if (path === `repos/${repository}/labels`) {
+        const result = {name: input.name};
+        store.labels.push(result);
+        return result;
+      }
+      const number = Number(path.split('/')[4]);
+      const target = store.items.find(item => item.number === number);
+      target.labels.push(...input.labels.map(label));
+      return target;
+    },
+    async patch(path, input) {
+      writes.push({method: 'patch', path, input});
+      const target = store.items.find(item => item.number === Number(path.split('/').at(-1)));
+      target.milestone = store.inventory.find(item => item.number === input.milestone);
+      return target;
+    },
+    async delete(path) {
+      writes.push({method: 'delete', path});
+      const number = Number(path.split('/')[4]);
+      const target = store.items.find(item => item.number === number);
+      target.labels = target.labels.filter(item => item.name !== decodeURIComponent(path.split('/').at(-1)));
+      return null;
+    }
+  };
+  return {api, writes, reads, store};
+}
+
+test('runner creates Intake and both labels lazily, applies only readiness labels, and is idempotent', async () => {
+  const fixture = fakeApi({items: [issue(), issue({number: 2, title: 'M01 explicit', labels: [label('needs-clarification'), label('human')]})]});
+  const options = {repository, repositoryId, backlog: true, api: fixture.api};
+  const first = await runIssueIntake(options);
+  assert.equal(first.issueCount, 2);
+  assert.deepEqual(first.results.map(item => item.state), ['ready', 'ready']);
+  assert.deepEqual(first.results.map(item => item.milestone.number), [50, 2]);
+  assert.deepEqual(fixture.writes.map(item => item.method), ['post', 'post', 'patch', 'post', 'patch', 'post', 'delete']);
+  assert.deepEqual(fixture.writes[0], {method: 'post', path: `repos/${repository}/labels`, input: {name: 'ready-to-start', color: '0e8a16', description: 'Open milestone and substantive issue criteria; not execution authorization.'}});
+  assert.equal(fixture.store.items[1].labels.some(item => item.name === 'human'), true);
+  assert.deepEqual(fixture.writes.filter(item => item.method === 'patch').map(item => item.input), [{milestone: 50}, {milestone: 2}]);
+  fixture.writes.length = 0;
+  const second = await runIssueIntake(options);
+  assert.equal(second.issueCount, 2);
+  assert.deepEqual(fixture.writes, []);
+  assert.equal(JSON.stringify(second).includes(body), false);
+});
+
+test('runner handles single issues, closed issues, pull requests and rechecks milestone races before writes', async () => {
+  const fixture = fakeApi({items: [issue({number: 4, title: 'M01 explicit', body: null, labels: [label('ready-to-start'), label('needs-clarity')]}), issue({number: 5, state: 'closed', labels: [label('needs-clarification')]})]});
+  const options = {repository, repositoryId, issueNumber: 4, backlog: false, api: fixture.api};
+  const single = await runIssueIntake(options);
+  assert.deepEqual(single.results[0].reasons, ['MISSING_ENTRY_CRITERIA', 'MISSING_EXIT_CRITERIA', 'MISSING_SUCCESS_METRICS', 'TRIAGE_NEEDS_CLARITY']);
+  assert.deepEqual(fixture.writes.filter(item => item.method === 'delete').map(item => item.path), [`repos/${repository}/issues/4/labels/ready-to-start`]);
+  assert.ok(fixture.writes.some(item => item.method === 'post' && item.input.labels?.[0] === 'needs-clarification'));
+  const closed = await runIssueIntake({...options, issueNumber: 5});
+  assert.equal(closed.results[0].state, 'closed');
+  assert.ok(fixture.writes.some(item => item.method === 'delete' && item.path.endsWith('/5/labels/needs-clarification')));
+  const pr = fakeApi({items: [issue({number: 6, pull_request: {}})]});
+  assert.equal((await runIssueIntake({...options, issueNumber: undefined, backlog: true, api: pr.api})).issueCount, 0);
+  await assert.rejects(runIssueIntake({...options, issueNumber: 6, api: pr.api}), /NOT_AN_ISSUE/);
+  const raced = fakeApi({items: [issue({number: 7, title: 'M01 explicit'})]});
+  const original = raced.api.get;
+  let reads = 0;
+  raced.api.get = async path => {
+    const result = await original(path);
+    if (path.endsWith('/issues/7') && ++reads === 2) result.milestone = milestone(99, 'Human assignment');
+    return result;
+  };
+  const race = await runIssueIntake({...options, issueNumber: 7, api: raced.api});
+  assert.deepEqual(race.results[0].milestone, {action: 'preserve', number: 99});
+  assert.equal(raced.writes.some(item => item.method === 'patch'), false);
+});
+
+test('runner rejects invalid, mismatched, duplicate and stale evidence before unsafe writes', async () => {
+  const fixture = fakeApi({items: [issue()]});
+  const options = {repository, repositoryId, backlog: true, api: fixture.api};
+  for (const change of [{repository: 'example/../consumer'}, {repositoryId: 0}, {backlog: false}, {issueNumber: 0}, {issueNumber: 1}]) {
+    await assert.rejects(runIssueIntake({...options, ...change}), /INVALID_ISSUE_INTAKE_REQUEST/);
+  }
+  await assert.rejects(runIssueIntake({...options, repositoryId: 999}), /REPOSITORY_IDENTITY_MISMATCH/);
+  const wrong = fakeApi({items: [issue({repository_url: 'https://api.github.com/repos/other/repo'})]});
+  await assert.rejects(runIssueIntake({...options, api: wrong.api}), /ISSUE_REPOSITORY_MISMATCH/);
+  const duplicate = fakeApi({items: [issue(), issue()]});
+  await assert.rejects(runIssueIntake({...options, api: duplicate.api}), /DUPLICATE_ISSUE/);
+  const invalid = fakeApi({items: [issue({body: undefined})]});
+  await assert.rejects(runIssueIntake({...options, api: invalid.api}), /INVALID_ISSUE_INTAKE_INPUT/);
+  const inventory = fakeApi({items: [issue()], inventory: [milestones[0], {...milestones[0], title: 'Duplicate'}]});
+  await assert.rejects(runIssueIntake({...options, api: inventory.api}), /INVALID_MILESTONE_INVENTORY/);
+  const badLabels = fakeApi({items: [issue()], labels: [label('same'), label('SAME')]});
+  await assert.rejects(runIssueIntake({...options, api: badLabels.api}), /INVALID_LABEL_INVENTORY/);
+  const nonArrayLabels = fakeApi({items: [issue()]});
+  const listLabels = nonArrayLabels.api.list;
+  nonArrayLabels.api.list = async path => path.includes('/labels') ? {} : listLabels(path);
+  await assert.rejects(runIssueIntake({...options, api: nonArrayLabels.api}), /INVALID_LABEL_INVENTORY/);
+  const badList = fakeApi({items: [issue()]});
+  const listIssues = badList.api.list;
+  badList.api.list = async path => path.includes('/issues') ? {} : listIssues(path);
+  await assert.rejects(runIssueIntake({...options, api: badList.api}), /INVALID_ISSUE_INVENTORY/);
+  const wrongFresh = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const freshGet = wrongFresh.api.get;
+  wrongFresh.api.get = async path => {
+    const result = await freshGet(path);
+    if (path.endsWith('/issues/1')) result.repository_url = 'https://api.github.com/repos/other/repo';
+    return result;
+  };
+  await assert.rejects(runIssueIntake({...options, api: wrongFresh.api}), /ISSUE_REPOSITORY_MISMATCH/);
+  const invalidFresh = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const invalidGet = invalidFresh.api.get;
+  invalidFresh.api.get = async path => {
+    const result = await invalidGet(path);
+    if (path.endsWith('/issues/1')) delete result.labels;
+    return result;
+  };
+  await assert.rejects(runIssueIntake({...options, api: invalidFresh.api}), /INVALID_ISSUE_INTAKE_INPUT/);
+  assert.deepEqual(fixture.writes, []);
+  const stale = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const get = stale.api.get;
+  let reads = 0;
+  stale.api.get = async path => {
+    const result = await get(path);
+    if (path.endsWith('/issues/1') && ++reads === 1) result.title = 'M02 changed';
+    return result;
+  };
+  await assert.rejects(runIssueIntake({...options, api: stale.api}), /STALE_ISSUE_MILESTONE/);
+  assert.equal(stale.writes.some(item => item.method === 'patch'), false);
+});
+
+test('runner recovers only label/milestone creation races and idempotent removals', async () => {
+  const fixture = fakeApi({items: [issue({title: 'M01 explicit', labels: [label('needs-clarification')]})]});
+  fixture.api.post = async (path, input) => {
+    if (path.endsWith('/labels') && input.name) {
+      fixture.store.labels.push({name: 'READY-TO-START'});
+      throw Object.assign(new Error('conflict'), {status: 422});
+    }
+    return fixture.api.originalPost(path, input);
+  };
+  fixture.api.originalPost = fakeApi().api.post;
+  await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: fixture.api}), /LABEL_CREATION_CONFLICT/);
+  const recoveredLabel = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const recoveredPost = recoveredLabel.api.post;
+  recoveredLabel.api.post = async (path, input) => {
+    if (path === `repos/${repository}/labels`) {
+      recoveredLabel.store.labels.push({name: 'READY-TO-START'});
+      throw Object.assign(new Error('conflict'), {status: 422});
+    }
+    return recoveredPost(path, input);
+  };
+  recoveredLabel.api.get = async path => path.endsWith('/labels/ready-to-start') ? {name: 'ready-to-start'} :
+    fakeApi({items: recoveredLabel.store.items, inventory: recoveredLabel.store.inventory}).api.get(path);
+  assert.equal((await runIssueIntake({repository, repositoryId, backlog: true, api: recoveredLabel.api})).results[0].state, 'ready');
+  const badLabel = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  badLabel.api.post = async () => ({name: 'wrong'});
+  await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: badLabel.api}), /GITHUB_INVALID_RESPONSE/);
+  const race = fakeApi({items: [issue()]});
+  const originalPost = race.api.post;
+  race.api.post = async (path, input) => {
+    if (path.endsWith('/milestones')) {
+      race.store.inventory.push(milestone(50, 'Intake'));
+      throw Object.assign(new Error('conflict'), {status: 422});
+    }
+    return originalPost(path, input);
+  };
+  assert.equal((await runIssueIntake({repository, repositoryId, backlog: true, api: race.api})).results[0].milestone.number, 50);
+  const badMilestone = fakeApi({items: [issue()]});
+  badMilestone.api.post = async (path, input) => path.endsWith('/milestones') ? {number: 50, title: 'Wrong', state: 'open'} : {name: input.name};
+  await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: badMilestone.api}), /GITHUB_INVALID_RESPONSE/);
+  for (const [current, reason] of [[milestone(50, 'Intake', 'closed'), /INTAKE_MILESTONE_CLOSED/], [null, /MILESTONE_CREATION_CONFLICT/]]) {
+    const conflict = fakeApi({items: [issue()]});
+    const post = conflict.api.post;
+    conflict.api.post = async (path, input) => {
+      if (path.endsWith('/milestones')) {
+        if (current) conflict.store.inventory.push(current);
+        throw Object.assign(new Error('conflict'), {status: 422});
+      }
+      return post(path, input);
+    };
+    await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: conflict.api}), reason);
+  }
+  const newLabel = fakeApi({items: [issue({title: 'M01 explicit'})]});
+  const originalGet = newLabel.api.get;
+  let getCount = 0;
+  newLabel.api.get = async path => {
+    const result = await originalGet(path);
+    if (path.endsWith('/issues/1') && ++getCount === 1) result.body = null;
+    return result;
+  };
+  const changed = await runIssueIntake({repository, repositoryId, backlog: true, api: newLabel.api});
+  assert.equal(changed.results[0].label, 'needs-clarification');
+  assert.ok(newLabel.writes.some(item => item.method === 'post' && item.input.name === 'needs-clarification'));
+  const removal = fakeApi({items: [issue({state: 'closed', labels: [label('ready-to-start')]})]});
+  removal.api.delete = () => { throw Object.assign(new Error('gone'), {status: 404}); };
+  assert.equal((await runIssueIntake({repository, repositoryId, backlog: true, api: removal.api})).results[0].state, 'closed');
+  removal.api.delete = () => { throw Object.assign(new Error('denied'), {status: 403}); };
+  await assert.rejects(runIssueIntake({repository, repositoryId, backlog: true, api: removal.api}), /denied/);
+});
+
+test('GitHub adapter safely passes JSON and paginates, with sanitized failures', () => {
+  const calls = [];
+  const client = createIssueIntakeGitHubClient((command, args, options) => {
+    calls.push({command, args, options});
+    if (args.includes('--paginate')) return '[[{"number":1}],[]]';
+    if (args.includes('--method')) return '';
+    return '{"ok":true}';
+  });
+  assert.deepEqual(client.list('repos/example/consumer/issues'), [{number: 1}]);
+  assert.deepEqual(client.get('repos/example/consumer'), {ok: true});
+  assert.equal(client.patch('repos/example/consumer/issues/1', {milestone: 2}), null);
+  assert.equal(calls[2].options.input, '{"milestone":2}');
+  assert.equal(calls.every(call => call.command === 'gh' && call.options.maxBuffer === 64 * 1024 * 1024), true);
+  assert.throws(() => createIssueIntakeGitHubClient(() => 'invalid').get('x'), /GITHUB_INVALID_RESPONSE/);
+  assert.throws(() => createIssueIntakeGitHubClient(() => '[]').list('x'), /GITHUB_INVALID_RESPONSE/);
+  assert.throws(() => createIssueIntakeGitHubClient(() => { throw {stderr: 'gh: Forbidden (HTTP 403)'}; }).get('x'), /GITHUB_PERMISSION_DENIED/);
+  assert.throws(() => createIssueIntakeGitHubClient(() => { throw {stderr: 'gh: Rate (HTTP 429)'}; }).get('x'), /GITHUB_RATE_LIMITED/);
+  assert.throws(() => createIssueIntakeGitHubClient(() => { throw Error('network'); }).get('x'), /GITHUB_API_FAILURE/);
+});
+
+test('factory and consumer workflow callers share bounded triggers and safe permissions with the shared immutable workflow', async () => {
+  const sources = await Promise.all(['issue-intake.yml', 'reusable-issue-intake.yml'].map(file =>
+    readFile(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8')));
+  const template = await readFile(new URL('../../docs/consumer-issue-intake.yml', import.meta.url), 'utf8');
+  const caller = parse(sources[0]);
+  const reusable = parse(sources[1]);
+  const consumer = parse(template);
+  assert.deepEqual(caller.on.issues.types, ['opened', 'edited', 'reopened', 'closed', 'milestoned', 'demilestoned', 'labeled', 'unlabeled']);
+  assert.deepEqual(caller.on.issues, consumer.on.issues);
+  assert.equal(caller.jobs.intake.uses, './.github/workflows/reusable-issue-intake.yml');
+  assert.equal(consumer.jobs.intake.uses, 'Jamula/SoftwareFactory/.github/workflows/reusable-issue-intake.yml@REPLACE_WITH_REVIEWED_FULL_SHA');
+  assert.equal(consumer.jobs.intake.with.factory_ref, 'REPLACE_WITH_REVIEWED_FULL_SHA');
+  assert.deepEqual(caller.jobs.intake.permissions, {contents: 'read', issues: 'write'});
+  assert.deepEqual(consumer.jobs.intake.permissions, caller.jobs.intake.permissions);
+  assert.deepEqual(reusable.jobs.intake.permissions, caller.jobs.intake.permissions);
+  assert.equal(reusable.on.workflow_call.inputs.enabled.default, false);
+  assert.equal(caller.jobs.intake.with.enabled, true);
+  assert.equal(consumer.jobs.intake.with.enabled, true);
+  assert.equal(sources[1].includes('test "$WORKFLOW_SHA" = "$FACTORY_REF"'), true);
+  assert.equal(sources[1].includes('test "$(git rev-parse HEAD)" = "$FACTORY_REF"'), true);
+  assert.equal(sources[1].includes('persist-credentials: false'), true);
+  assert.equal(sources[1].includes('github.event.issue.body'), false);
+  assert.deepEqual(Object.values(ISSUE_INTAKE_LABELS), ['needs-clarification', 'ready-to-start']);
+});
