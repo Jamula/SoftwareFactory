@@ -88,6 +88,7 @@ function wrap(tokens, limit) {
 
 export function renderRoadmapGantt(snapshot) {
   const { states, scheduled, lastDay } = validateSnapshot(snapshot);
+  const openIssues = [...states.keys()].filter((number) => states.get(number) === 'open');
   const body = [];
   let y = 36;
   const text = (value, x, size, weight = 400, anchor = 'start') => {
@@ -107,7 +108,7 @@ export function renderRoadmapGantt(snapshot) {
 
   text('SoftwareFactory roadmap', LEFT, 24, 700);
   y += 23;
-  text(`Issue snapshot: ${snapshot.asOf}`, LEFT, 14);
+  text(`Issue snapshot: ${snapshot.asOf} (${openIssues.length} open, ${states.size - openIssues.length} closed)`, LEFT, 14);
   y += 30;
   text('Work status legend', LEFT, 17, 700);
   y += 22;
@@ -148,19 +149,19 @@ export function renderRoadmapGantt(snapshot) {
       const endDay = row.startDay - 1 + row.durationDays;
       labelLines(row.label, 16, 700);
       text(`${endDay === row.startDay ? `Day ${endDay}` : `Days ${row.startDay}-${endDay}`} | ${status}`, LEFT, 14);
-      y += 14;
+      y += 10;
       rect(LEFT, y, PLOT_WIDTH, 8, '#e1eaf7');
       const startX = Math.min(xAt(row.startDay - 1), LEFT + PLOT_WIDTH - 2);
       const width = Math.max(2, xAt(endDay) - startX);
       rect(startX.toFixed(2), y, width.toFixed(2), 8, color);
-      y += 29;
+      y += 22;
       lines(row.issueNumbers.map((number) => `#${number} (${states.get(number)})`));
-      y += 5;
+      y += 3;
     }
     y += 7;
   }
 
-  const unscheduled = [...states.keys()].filter((number) => states.get(number) === 'open' && !scheduled.has(number));
+  const unscheduled = openIssues.filter((number) => !scheduled.has(number));
   unscheduled.sort((a, b) => a - b);
   text('Unscheduled open issues', LEFT, 17, 700);
   y += 22;

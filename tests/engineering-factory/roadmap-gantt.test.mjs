@@ -33,13 +33,40 @@ test('renders a mobile SVG with relative-day bars, lanes, and an explicit work s
   assert.equal(renderRoadmapGantt(snapshot), svg);
   assert.deepEqual(snapshot, fixture());
   assert.equal(validateRenderedSvg(svg, 'roadmap-gantt').valid, true);
-  assert.match(svg, />Issue snapshot: 2026-12-21<\/text>/);
+  assert.match(svg, />Issue snapshot: 2026-12-21 \(4 open, 2 closed\)<\/text>/);
   assert.match(svg, />Relative days \(planning estimates\)<\/text>[\s\S]*>1<\/text>[\s\S]*>10<\/text>/);
   assert.match(svg, />Blocked<\/text>[\s\S]*>Ready<\/text>[\s\S]*>In progress<\/text>[\s\S]*>Verified<\/text>[\s\S]*>Planned<\/text>/);
   assert.match(svg, />Foundation<\/text>[\s\S]*>Shadow proof<\/text>[\s\S]*>Days 3-5 \| Planned<\/text>/);
   assert.match(svg, /<rect x="108\.00" y="\d+" width="132\.00" height="8"/);
   assert.match(svg, />Consumers<\/text>[\s\S]*>Shared contract<\/text>[\s\S]*>Days 8-10 \| In progress<\/text>/);
   assert.match(svg, /<rect x="328\.00" y="\d+" width="132\.00" height="8"/);
+});
+
+test('fits a 29-row roadmap within the mobile SVG guard without dropping rows or issue labels', () => {
+  const snapshot = fixture();
+  snapshot.issues = Array.from({ length: 58 }, (_, i) => ({
+    number: 101 + i, state: i < 22 ? 'open' : 'closed', milestoneNumber: null
+  }));
+  const rows = Array.from({ length: 29 }, (_, i) => ({
+    label: `Deliver scoped roadmap outcome for work item ${i + 1}`,
+    issueNumbers: i === 28 ? [] : [101 + i, 129 + i, ...(i < 8 ? [150 + i] : [])],
+    startDay: i + 1,
+    durationDays: 3,
+    status: 'planned'
+  }));
+  snapshot.lanes = [0, 1, 2, 3, 4].map((i) => ({
+    label: `Roadmap lane ${i + 1}`, rows: rows.slice(i * 6, (i + 1) * 6)
+  }));
+
+  const svg = renderRoadmapGantt(snapshot);
+  const result = validateRenderedSvg(svg, 'roadmap-gantt');
+  assert.equal(result.valid, true, result.reason);
+  assert.match(svg, />Issue snapshot: 2026-12-21 \(22 open, 36 closed\)<\/text>/);
+  assert.equal([...svg.matchAll(/ \| Planned<\/text>/g)].length, rows.length);
+  for (const number of new Set(rows.flatMap((row) => row.issueNumbers))) {
+    const state = snapshot.issues.find((issue) => issue.number === number).state;
+    assert.ok(svg.includes(`#${number} (${state})`), `missing #${number} (${state})`);
+  }
 });
 
 test('reflects issue additions, scheduling, closure, and work status independently', () => {
@@ -59,6 +86,7 @@ test('reflects issue additions, scheduling, closure, and work status independent
   row.status = 'blocked';
   const after = renderRoadmapGantt(snapshot);
   const [afterRows, afterUnscheduled] = after.split('Unscheduled open issues');
+  assert.match(afterRows, />Issue snapshot: 2026-12-21 \(3 open, 4 closed\)<\/text>/);
   assert.match(afterRows, />Days 3-5 \| Blocked<\/text>/);
   assert.match(afterRows, />#1 \(closed\) #2 \(closed\)<\/text>[\s\S]*>#4 \(open\)<\/text>/);
   assert.match(afterUnscheduled, />#10<\/text>/);
