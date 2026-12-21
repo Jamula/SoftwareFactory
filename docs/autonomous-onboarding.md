@@ -217,9 +217,9 @@ the still-unimplemented live transition.
 `.lock.yml` implement this workflow as a manual dispatch behind both
 `FACTORY_GHAW_ENABLED` and `FACTORY_GHAW_ONBOARDING_ENABLED`, plus a literal
 `owner_authorized == true` activation condition. Recompile only against the
-pinned `github/gh-aw` `v1.4.8` commit. This is a scoped onboarding compiler
-upgrade; the separate `factory-orchestrator` work-queue workflow remains on its
-verified Protocol v3 `v1.2.2` contract.
+pinned `github/gh-aw` `v1.4.8` commit shared by the protected workflow migration.
+The factory orchestrator and autonomous onboarding retain independent policy
+contracts while using the same verified compiler and action commit.
 
 ```sh
 gh aw compile autonomous-onboarding --staged --no-check-update \

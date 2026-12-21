@@ -1,26 +1,44 @@
 // Frontmatter canonical JSON hash and # gh-aw-metadata schema match github/gh-aw
-// v1.2.2 (399a445fe2d8926c616b54b1b82a16b5b2be4445) and v1.4.8
-// (8320375318b28229673a6b518c5208d774f7f30c), MIT License, Copyright GitHub, Inc.
+// v1.4.8 (8320375318b28229673a6b518c5208d774f7f30c), MIT License,
+// Copyright GitHub, Inc.
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 import {parseDocument} from 'yaml';
 
 export const PINNED_GHAW_RELEASE = Object.freeze({
   repository: 'github/gh-aw',
-  version: 'v1.2.2',
-  commit: '399a445fe2d8926c616b54b1b82a16b5b2be4445',
-  verified: true
-});
-
-export const PINNED_GHAW_ONBOARDING_RELEASE = Object.freeze({
-  repository: 'github/gh-aw',
   version: 'v1.4.8',
   commit: '8320375318b28229673a6b518c5208d774f7f30c',
   verified: true
 });
 
+export const PINNED_GHAW_ONBOARDING_RELEASE = PINNED_GHAW_RELEASE;
+
 export const PINNED_GHAW_DETECTION_CONCLUSION_SCRIPT_SHA256 =
   '63f302c76492b6bde7052889282d030724cde0379ba2b3e38f16882d956c1972';
+export const PINNED_GHAW_DETECTION_CONCLUSION_RUN_SHA256 =
+  'd0f6a473770d7b82e8f244f0e766d3299fb79c2865078499578391f65326f451';
+export const PINNED_FACTORY_GHAW_EVALUATE_RUN_SHA256 =
+  '3fc400b067c77652cf9c8731ebc5638752dcc054186bb0f90f6a5bf92738e757';
+export const PINNED_FACTORY_GHAW_PERSIST_RUN_SHA256 =
+  '7f39353ded29062eed515fb2cc6fc5f40b02f9165756e9c8afd5f4de849db707';
+export const PINNED_FACTORY_GHAW_MCP_RUN_SHA256 =
+  '818133f417f26b36c5d5095cb672a9202f16a2b3c515059295ae4f7143142e92';
+export const PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 =
+  '36a03bebcf9c8f1edfdf60a5ebc987eff558ea84c095a212c2407f7c12969519';
+const PINNED_FACTORY_GHAW_JOB_PLAN_SHA256S = Object.freeze({
+  activation: 'bf9a1767f1cad30e57c5315e3ae8dab74a92478733062a95b4761d024c865233',
+  agent: 'ca335a61d01872078223cc7e3cbfdaed83d7c244a28d4d950e7937919f5a86ce',
+  conclusion: '43419117b2ff1d9b30db6a083968d30f6fd5677fd79cd57b1f8c43851c31bce2',
+  detection: 'ac048fe271eedc66dc1ee9eb36b6132b0dd0fbae060321ea2cf01a38428d9b03',
+  evaluate: '7a2d00ea37b3c9ac8c9cf14039473a84db3c0c65fb126264fbb80aa3dfc923a2',
+  pre_activation: '1a2b4b5fa90348d9f89f6accaddc8192cb9dce91b53e5049d9634ca2fe628255',
+  'safe-outputs-persist-journal':
+    'c7f07db619e7fe673a053efe4eef73b4ac11160571c9c08e62252fa8e8a079a7',
+  safe_outputs: '61376d4f7a6975ed72ebd2d3015415f8481c5e378512fb6f19ffed9e4037f53b',
+  'threat-and-policy-scan':
+    'd57d849f381fb72dcdd49eb2f2314131d54a5a6cac557623bd25ddc17f654eb8'
+});
 export const PINNED_FACTORY_POLICY_SCAN_RUN_SHA256 =
   '14409625c91fc1059b4e3c8a4964ed9f6db84071545b169d6dbc56e47fcd5d22';
 export const PINNED_FACTORY_POLICY_SCAN_INSTALL_SHA256 =
@@ -128,6 +146,40 @@ function scanTemplateExpressions(markdownBody) {
   return found;
 }
 
+function parseFrontmatterYaml(frontmatterText) {
+  try {
+    const document = parseDocument(frontmatterText, {
+      lineCounter: undefined,
+      maxAliasCount: 0,
+      uniqueKeys: true
+    });
+    if (document.errors.length !== 0 || document.warnings.length !== 0) return null;
+    const parsed = document.toJS({maxAliasCount: 0});
+    if (!isMapObject(parsed)) return null;
+    const pending = [parsed];
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (Array.isArray(node)) {
+        pending.push(...node);
+        continue;
+      }
+      if (!isMapObject(node)) continue;
+      for (const [key, value] of Object.entries(node)) {
+        if (key === '<<' || FORBIDDEN_OBJECT_KEYS.has(key)) return null;
+        pending.push(value);
+      }
+    }
+    if (isMapObject(parsed.on)) {
+      for (const [trigger, config] of Object.entries(parsed.on)) {
+        if (config === null) parsed.on[trigger] = {};
+      }
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function marshalCanonicalJson(value) {
   if (Array.isArray(value)) {
     return `[${value.map(item => marshalCanonicalJson(item)).join(',')}]`;
@@ -157,13 +209,9 @@ function extractFrontmatterParts(markdownSource) {
   const normalizedFrontmatter = frontmatterText.trim();
   if (normalizedFrontmatter.length === 0) return null;
   if (/\{\{#(?:runtime-import|import)\??/.test(markdownBody)) return null;
-  const parsedFrontmatter = parseStrictYaml(frontmatterText);
-  if (parsedFrontmatter !== null) {
-    if (Object.hasOwn(parsedFrontmatter, 'imports')) return null;
-  } else if (/^imports\s*:/m.test(frontmatterText)) {
-    return null;
-  }
-  const inlinedImports = parsedFrontmatter !== null && parsedFrontmatter['inlined-imports'] === true;
+  const parsedFrontmatter = parseFrontmatterYaml(frontmatterText);
+  if (parsedFrontmatter === null || Object.hasOwn(parsedFrontmatter, 'imports')) return null;
+  const inlinedImports = parsedFrontmatter['inlined-imports'] === true;
   const canonical = {'frontmatter-text': normalizedFrontmatter};
   if (inlinedImports) {
     const normalizedBody = markdownBody.trim();
@@ -281,7 +329,7 @@ function stripInlineComment(raw) {
 
 function parseScalar(token) {
   if (token.length === 0) return {ok: false};
-  if (token.startsWith('&') || token.startsWith('*') || token.startsWith('!')) return {ok: false};
+  if (/^[&*!|>]/.test(token)) return {ok: false};
   if (token === '{}') return {ok: true, value: Object.create(null)};
   if (token === '[]') return {ok: true, value: []};
   if (token.startsWith('[') && token.endsWith(']')) {
@@ -355,8 +403,9 @@ function splitKeyValue(content) {
   return null;
 }
 
-function parseStrictYaml(yamlText) {
+function parseStrictYaml(yamlText, {rejectTrailingSpaces = false} = {}) {
   const rawLines = yamlText.split('\n');
+  if (rejectTrailingSpaces && rawLines.some(line => / +$/.test(line))) return null;
   const lines = [];
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i];
@@ -373,25 +422,52 @@ function parseStrictYaml(yamlText) {
     return lines.length;
   }
 
-  function parseBlockScalar(startIndex, parentIndent) {
-    const collected = [];
+  function parseBlockScalar(startIndex, parentIndent, header) {
+    const indicators = header.slice(1);
+    const digits = [...indicators].filter(ch => /[1-9]/.test(ch));
+    const chompingIndicators = [...indicators].filter(ch => ch === '-' || ch === '+');
+    if (digits.length > 1 || chompingIndicators.length > 1 ||
+        indicators.length !== digits.length + chompingIndicators.length) {
+      return null;
+    }
+    const contentIndent = digits.length === 0 ? null : Number(digits[0]);
     let idx = startIndex;
     let blockIndent = null;
     while (idx < lines.length) {
       const entry = lines[idx];
       if (entry.trimmed.length === 0) {
-        collected.push('');
         idx++;
         continue;
       }
       if (entry.indent <= parentIndent) break;
-      if (blockIndent === null) blockIndent = entry.indent;
-      if (entry.indent < blockIndent) return null;
-      collected.push(entry.raw.slice(blockIndent));
+      if (contentIndent === null && blockIndent === null) blockIndent = entry.indent;
+      const requiredIndent = contentIndent === null
+        ? blockIndent
+        : parentIndent + contentIndent;
+      if (entry.indent < requiredIndent) return null;
       idx++;
     }
-    while (collected.length > 0 && collected[collected.length - 1] === '') collected.pop();
-    return {value: collected.join('\n'), nextIndex: idx};
+    const candidateLines = [`value: ${header}`];
+    for (const entry of lines.slice(startIndex, idx)) {
+      candidateLines.push(
+        entry.trimmed.length === 0 ? '' : entry.raw.slice(parentIndent)
+      );
+    }
+    try {
+      const document = parseDocument(candidateLines.join('\n'), {
+        maxAliasCount: 0,
+        uniqueKeys: true
+      });
+      if (document.errors.length !== 0 || document.warnings.length !== 0) return null;
+      const parsed = document.toJS({maxAliasCount: 0});
+      if (!isMapObject(parsed) || Object.keys(parsed).length !== 1 ||
+          typeof parsed.value !== 'string') {
+        return null;
+      }
+      return {value: parsed.value, nextIndex: idx};
+    } catch {
+      return null;
+    }
   }
 
   function parseNode(startIndex, expectedIndent) {
@@ -415,8 +491,8 @@ function parseStrictYaml(yamlText) {
       const kv = splitKeyValue(cleaned);
       if (kv === null || Object.hasOwn(target, kv.key)) return null;
       idx++;
-      if (kv.rest === '|' || kv.rest === '|-' || kv.rest === '>' || kv.rest === '>-') {
-        const block = parseBlockScalar(idx, mapIndent);
+      if (/^[|>](?:[1-9][+-]?|[+-][1-9]?|)?$/.test(kv.rest)) {
+        const block = parseBlockScalar(idx, mapIndent, kv.rest);
         if (block === null) return null;
         target[kv.key] = block.value;
         idx = block.nextIndex;
@@ -465,8 +541,8 @@ function parseStrictYaml(yamlText) {
       if (kv !== null) {
         const itemObj = Object.create(null);
         const itemIndent = seqIndent + 2;
-        if (kv.rest === '|' || kv.rest === '|-' || kv.rest === '>' || kv.rest === '>-') {
-          const block = parseBlockScalar(idx, itemIndent);
+        if (/^[|>](?:[1-9][+-]?|[+-][1-9]?|)?$/.test(kv.rest)) {
+          const block = parseBlockScalar(idx, itemIndent, kv.rest);
           if (block === null) return null;
           itemObj[kv.key] = block.value;
           idx = block.nextIndex;
@@ -885,7 +961,7 @@ function hasWorkflowRunSameRepoGuard(ast) {
   return binding.ok && conjuncts.some(c => isWorkflowRunRepoGuardConjunct(c, binding.repoId));
 }
 
-function validateLockTriggerMap(onMap) {
+function validateLockTriggerMap(onMap, allowFactoryWorkflowRunBranches = false) {
   const keys = Object.keys(onMap);
   const singleTrigger = keys.length === 1;
   for (const triggerName of keys) {
@@ -903,7 +979,12 @@ function validateLockTriggerMap(onMap) {
         isMapObject(cfg) && Object.keys(cfg).length === 0) {
       continue;
     }
-    if (!isValidEventTriggerConfig(triggerName, cfg, 'main')) {
+    if (!isValidEventTriggerConfig(
+      triggerName,
+      cfg,
+      'main',
+      allowFactoryWorkflowRunBranches
+    )) {
       return {ok: false, reason: 'INVALID_EVENT_TRIGGER_CONFIG'};
     }
   }
@@ -1379,7 +1460,10 @@ function inspectFrontmatterPolicy(frontmatter, isNewerVerified, headers, options
     if (!isMapObject(frontmatter.on) || Object.keys(frontmatter.on).length === 0) {
       return {ok: false, reason: 'INVALID_FRONTMATTER'};
     }
-    const fmTriggers = validateLockTriggerMap(frontmatter.on);
+    const fmTriggers = validateLockTriggerMap(
+      frontmatter.on,
+      frontmatter.name === 'Factory gh-aw outer orchestrator'
+    );
     if (!fmTriggers.ok) return fmTriggers;
     const fmAst = parseIfExpression(frontmatter.if);
     if (onMapNeedsWorkflowRunRepoGuard(frontmatter.on) && !hasWorkflowRunSameRepoGuard(fmAst)) {
@@ -1418,20 +1502,6 @@ function compiledJobText(lock, jobId) {
   const rest = lock.slice(start);
   const next = rest.slice(1).search(/\n  [a-z0-9_-]+:\n/i);
   return next < 0 ? rest : rest.slice(0, next + 1);
-}
-
-function compiledJobCondition(jobText) {
-  const lines = jobText.split('\n');
-  const index = lines.findIndex(line => /^    if:/.test(line));
-  if (index < 0) return null;
-  const inline = /^    if:\s*(.*)$/.exec(lines[index])?.[1] ?? '';
-  if (inline !== '>' && inline !== '|') return inline.trim();
-  const parts = [];
-  for (let i = index + 1; i < lines.length; i++) {
-    if (/^    [A-Za-z0-9_-]+:/.test(lines[i])) break;
-    if (/^\s{6}\S/.test(lines[i])) parts.push(lines[i].trim());
-  }
-  return parts.join(' ');
 }
 
 function lockTriggersMatchFrontmatter(
@@ -1486,7 +1556,20 @@ function lockTriggersMatchFrontmatter(
 }
 
 function normalizeCompiledCondition(condition) {
-  return typeof condition === 'string' ? condition.trim().replace(/\s+/g, ' ') : null;
+  if (typeof condition !== 'string') return null;
+  if ((condition.includes('${{') || condition.includes('}}')) &&
+      (!condition.startsWith('${{') || !condition.endsWith('}}'))) {
+    return null;
+  }
+  const normalized = condition.trim().replace(/\s+/g, ' ');
+  if (normalized.includes('${{') || normalized.includes('}}')) {
+    if (!normalized.startsWith('${{') || !normalized.endsWith('}}') ||
+        parseIfExpression(normalized) === null) {
+      return normalized;
+    }
+    return normalized.slice(3, -2).trim().replace(/\s+/g, ' ');
+  }
+  return normalized;
 }
 
 function parseOnboardingLock(lock) {
@@ -1548,7 +1631,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
     'github.ref_protected == true',
     "!endsWith(github.actor, '[bot]')"
   ];
-  if (compiledJobCondition(jobs.activation) !==
+  if (normalizeCompiledCondition(lockDoc.jobs.activation?.if) !==
         "vars.FACTORY_GHAW_ENABLED == 'true' && " +
         "vars.FACTORY_GHAW_ONBOARDING_ENABLED == 'true' && " +
         'inputs.owner_authorized == true && ' +
@@ -1751,6 +1834,550 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
   return {ok: true};
 }
 
+function exactMap(actual, expected) {
+  return isMapObject(actual) &&
+    Object.keys(actual).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([key, value]) => actual[key] === value);
+}
+
+function exactNeeds(actual, expected) {
+  const normalized = normalizeNeeds(actual);
+  return normalized !== null &&
+    marshalCanonicalJson(normalized) === marshalCanonicalJson(expected);
+}
+
+function canonicalizeFactoryPlanValue(value, field) {
+  if (typeof value === 'string') {
+    if (field !== 'run' && field !== 'script') return value;
+    const normalized = normalizeText(value);
+    return normalized === null ? value : normalized;
+  }
+  if (Array.isArray(value)) {
+    return value.map(child => canonicalizeFactoryPlanValue(child, undefined));
+  }
+  if (isMapObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, child]) =>
+      [key, canonicalizeFactoryPlanValue(child, key)]));
+  }
+  return value;
+}
+
+function factoryStepPlan(step) {
+  const plan = {};
+  for (const key of [
+    'id', 'name', 'if', 'uses', 'run', 'env', 'with', 'shell',
+    'continue-on-error', 'working-directory', 'timeout-minutes'
+  ]) {
+    if (step[key] !== undefined) {
+      plan[key] = canonicalizeFactoryPlanValue(step[key], key);
+    }
+  }
+  return plan;
+}
+
+function factoryJobPlanSha256(job) {
+  if (!isMapObject(job) || !Array.isArray(job.steps)) return null;
+  const plan = {steps: job.steps.map(factoryStepPlan)};
+  for (const key of [
+    'runs-on', 'environment', 'container', 'defaults', 'env', 'strategy',
+    'services', 'timeout-minutes', 'continue-on-error', 'concurrency'
+  ]) {
+    if (job[key] !== undefined) {
+      plan[key] = canonicalizeFactoryPlanValue(job[key], key);
+    }
+  }
+  if (job.outputs !== undefined) {
+    plan.outputs = canonicalizeFactoryPlanValue(job.outputs, 'outputs');
+  }
+  return computeNormalizedScriptSha256(marshalCanonicalJson(plan));
+}
+
+function factoryStringHasUntrustedInterpolation(rawValue, isIfField) {
+  if (typeof rawValue !== 'string') return false;
+  if (isIfField &&
+      (rawValue.includes('${{') || rawValue.includes('}}')) &&
+      parseIfExpression(rawValue) === null) {
+    return true;
+  }
+  if (isIfField &&
+      normalizeCompiledCondition(rawValue) === factoryExpectedConditions().activationGuard) {
+    return false;
+  }
+  if (isIfField && !rawValue.includes('${{')) {
+    return expressionHasUntrustedEventText(
+      rawValue,
+      FACTORY_COMPILER_GITHUB_CONTEXT_PATHS
+    );
+  }
+  if (!rawValue.includes('${{')) return false;
+  let covered = 0;
+  for (const match of rawValue.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+    covered += match[0].length;
+    if (expressionHasUntrustedEventText(
+      match[1],
+      FACTORY_COMPILER_GITHUB_CONTEXT_PATHS
+    )) return true;
+  }
+  return rawValue.replace(/\$\{\{[\s\S]*?\}\}/g, '').includes('${{') ||
+    (covered === 0);
+}
+
+function factoryNodeHasUntrustedInterpolation(node, mode = 'root') {
+  if (typeof node === 'string') {
+    return factoryStringHasUntrustedInterpolation(node, false);
+  }
+  if (Array.isArray(node)) {
+    const elemMode = mode === 'stepsArray' ? 'step' : 'generic';
+    return node.some(item =>
+      factoryNodeHasUntrustedInterpolation(item, elemMode));
+  }
+  if (!isMapObject(node)) return false;
+  for (const [key, value] of Object.entries(node)) {
+    if (mode === 'step' && key === 'run') continue;
+    if (typeof value === 'string') {
+      const isIfExpr = (mode === 'job' || mode === 'step') && key === 'if';
+      if (factoryStringHasUntrustedInterpolation(value, isIfExpr)) {
+        return true;
+      }
+    } else {
+      let childMode = 'generic';
+      if (mode === 'root' && key === 'jobs') childMode = 'jobsMap';
+      else if (mode === 'jobsMap') childMode = 'job';
+      else if (mode === 'job' && key === 'steps') childMode = 'stepsArray';
+      if (factoryNodeHasUntrustedInterpolation(value, childMode)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function factoryJobStep(job, predicate) {
+  return isMapObject(job) && Array.isArray(job.steps)
+    ? job.steps.find(predicate)
+    : undefined;
+}
+
+function factoryExpectedConditions() {
+  const defaultGuard =
+    "vars.FACTORY_GHAW_ENABLED == 'true' && " +
+    "github.repository == 'Jamula/SoftwareFactory' && " +
+    "github.repository_id == '1471342715' && " +
+    "github.ref == 'refs/heads/main' && " +
+    'github.ref_protected == true && ' +
+    "!endsWith(github.actor, '[bot]') && " +
+    "(github.event_name != 'workflow_run' || " +
+    'github.event.workflow_run.head_repository.id == 1471342715)';
+  const activationGuard =
+    `(needs.pre_activation.outputs.activated == 'true' && (${defaultGuard})) && ` +
+    "(github.event_name != 'workflow_run' || " +
+    'github.event.workflow_run != null && ' +
+    'github.event.workflow_run.repository != null && ' +
+    'github.event.workflow_run.repository.id == github.repository_id && ' +
+    '(!(github.event.workflow_run.repository.fork)))';
+  const agentGuard =
+    "(needs.activation.outputs.daily_ai_credits_exceeded != 'true' && " +
+    "needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked') && (false)";
+  const evaluateGuard = defaultGuard;
+  const policyGuard =
+    "${{ vars.FACTORY_GHAW_ENABLED == 'true' && " +
+    "needs.evaluate.result == 'success' && " +
+    "!endsWith(github.actor, '[bot]') }}";
+  const persistGuard =
+    "vars.FACTORY_GHAW_ENABLED == 'true' && " +
+    "needs.evaluate.result == 'success' && " +
+    "needs.threat-and-policy-scan.result == 'success' && " +
+    "needs.threat-and-policy-scan.outputs.scan_verified == 'true' && " +
+    "needs.evaluate.outputs.handoff_sha256 != '' && " +
+    "!endsWith(github.actor, '[bot]')";
+  const conclusionGuard =
+    "always() && (needs.agent.result != 'skipped' || " +
+    "needs.activation.result == 'failure' || " +
+    "needs.activation.outputs.lockdown_check_failed == 'true' || " +
+    "needs.activation.outputs.oauth_token_check_failed == 'true' || " +
+    "needs.activation.outputs.stale_lock_file_failed == 'true' || " +
+    "needs.activation.outputs.daily_ai_credits_exceeded == 'true' || " +
+    "needs.activation.outputs.daily_ai_credits_guardrail_status == 'structural_error' || " +
+    "needs.activation.outputs.daily_ai_credits_guardrail_status == 'transient_error')";
+  return Object.freeze({
+    activationGuard,
+    agentGuard,
+    conclusionGuard,
+    defaultGuard,
+    evaluateGuard,
+    persistGuard,
+    policyGuard
+  });
+}
+
+function factoryConditionsMatch(jobs) {
+  const {
+    activationGuard,
+    agentGuard,
+    conclusionGuard,
+    defaultGuard,
+    evaluateGuard,
+    persistGuard,
+    policyGuard
+  } = factoryExpectedConditions();
+  return normalizeCompiledCondition(jobs.pre_activation?.if) === defaultGuard &&
+    normalizeCompiledCondition(jobs.activation?.if) === activationGuard &&
+    normalizeCompiledCondition(jobs.agent?.if) === agentGuard &&
+    normalizeCompiledCondition(jobs.evaluate?.if) === evaluateGuard &&
+    normalizeCompiledCondition(jobs['threat-and-policy-scan']?.if) ===
+      normalizeCompiledCondition(policyGuard) &&
+    normalizeCompiledCondition(jobs['safe-outputs-persist-journal']?.if) ===
+      persistGuard &&
+    normalizeCompiledCondition(jobs.conclusion?.if) === conclusionGuard &&
+    normalizeCompiledCondition(jobs.detection?.if) ===
+      "always() && needs.agent.result != 'skipped'" &&
+    normalizeCompiledCondition(jobs.safe_outputs?.if) ===
+      "(!cancelled()) && needs.agent.result != 'skipped' && " +
+        "needs.detection.result == 'success'";
+}
+
+function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
+  const expectedJobIds = [
+    'activation',
+    'agent',
+    'conclusion',
+    'detection',
+    'evaluate',
+    'pre_activation',
+    'safe-outputs-persist-journal',
+    'safe_outputs',
+    'threat-and-policy-scan'
+  ];
+  if (!isMapObject(lockDoc?.jobs) ||
+      marshalCanonicalJson(Object.keys(lockDoc.jobs)) !==
+        marshalCanonicalJson(expectedJobIds) ||
+      !isMapObject(lockDoc.permissions) ||
+      Object.keys(lockDoc.permissions).length !== 0) {
+    return deny('FACTORY_REQUIRED_JOB_MISSING');
+  }
+  if (lockDoc.defaults !== undefined) {
+    return deny('FACTORY_EXECUTION_SETTINGS_INVALID');
+  }
+  const jobs = lockDoc.jobs;
+  for (const job of Object.values(jobs)) {
+    if (!isMapObject(job) || !Array.isArray(job.steps) ||
+        job.steps.some(step => !isMapObject(step))) {
+      return deny('INVALID_LOCK_YAML');
+    }
+    if (job.environment !== undefined ||
+        job.container !== undefined ||
+        job.defaults !== undefined) {
+      return deny('FACTORY_EXECUTION_SETTINGS_INVALID');
+    }
+  }
+  if (Object.entries(jobs).some(([jobId, job]) =>
+    jobId !== 'conclusion' && job.concurrency !== undefined)) {
+    return deny('FACTORY_CONCURRENCY_INVALID');
+  }
+  const expectedPermissions = {
+    activation: {actions: 'read', contents: 'read', 'id-token': 'write'},
+    agent: {
+      actions: 'read',
+      contents: 'read',
+      'copilot-requests': 'write',
+      'id-token': 'none',
+      issues: 'read',
+      'pull-requests': 'read'
+    },
+    conclusion: {actions: 'read', 'id-token': 'write'},
+    detection: {contents: 'read', 'copilot-requests': 'write'},
+    evaluate: {contents: 'read'},
+    safe_outputs: {},
+    'safe-outputs-persist-journal': {contents: 'read'},
+    'threat-and-policy-scan': {contents: 'read'}
+  };
+  if (jobs.pre_activation.permissions !== undefined ||
+      Object.entries(expectedPermissions).some(([jobId, expected]) =>
+        !exactMap(jobs[jobId]?.permissions, expected))) {
+    return deny('FACTORY_JOB_PERMISSION_INVALID');
+  }
+  const expectedNeeds = {
+    activation: ['evaluate', 'pre_activation'],
+    agent: ['activation', 'evaluate', 'safe-outputs-persist-journal',
+      'threat-and-policy-scan'],
+    conclusion: ['activation', 'agent', 'detection', 'evaluate',
+      'safe-outputs-persist-journal', 'safe_outputs', 'threat-and-policy-scan'],
+    detection: ['activation', 'agent'],
+    evaluate: ['pre_activation'],
+    'safe-outputs-persist-journal': ['evaluate', 'threat-and-policy-scan'],
+    safe_outputs: ['activation', 'agent', 'detection'],
+    'threat-and-policy-scan': ['evaluate']
+  };
+  if (jobs.pre_activation.needs !== undefined ||
+      Object.entries(expectedNeeds).some(([jobId, expected]) =>
+        !exactNeeds(jobs[jobId]?.needs, expected))) {
+    return deny('FACTORY_JOB_DAG_INVALID');
+  }
+  if (!factoryConditionsMatch(jobs)) {
+    return deny('FACTORY_RUNTIME_ISOLATION_INVALID');
+  }
+  const topConcurrency = lockDoc.concurrency;
+  if (!isFactoryCompilerWorkflowConcurrency(topConcurrency) ||
+      !isFactoryCompilerConclusionConcurrency(jobs.conclusion.concurrency)) {
+    return deny('FACTORY_CONCURRENCY_INVALID');
+  }
+  const expectedLockEnvironment = {
+    GH_AW_DEFAULT_OTLP_ENDPOINT: '',
+    GH_AW_DEFAULT_OTLP_HEADERS: '',
+    GH_AW_OTLP_ENDPOINTS: '[]',
+    GH_AW_OTLP_LOGS_ENABLED: 'false',
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
+    OTEL_EXPORTER_OTLP_HEADERS: '',
+    OTEL_EXPORTER_OTLP_PROTOCOL: '${{ vars.OTEL_EXPORTER_OTLP_PROTOCOL }}',
+    GH_AW_OTEL_METRICS: "${{ vars.GH_AW_OTEL_METRICS || 'true' }}",
+    OTEL_SERVICE_NAME: 'gh-aw.factory-orchestrator',
+    OTEL_RESOURCE_ATTRIBUTES:
+      'gh-aw.workflow.name=Factory%20gh-aw%20outer%20orchestrator,' +
+      'gh-aw.repository=${{ github.repository }},gh-aw.run.id=${{ github.run_id }},' +
+      'github.run_id=${{ github.run_id }},gh-aw.engine.id=copilot',
+    GH_AW_OTLP_LOGS_MAX_BYTES: '${{ vars.GH_AW_OTLP_LOGS_MAX_BYTES }}',
+    GH_AW_OTLP_IF_MISSING: 'ignore'
+  };
+  if (!exactMap(lockDoc.env, expectedLockEnvironment) ||
+      /GH_AW_DEFAULT_OTLP_(?:ENDPOINT|HEADERS): \$\{\{ (?:secrets|vars)\./.test(lock)) {
+    return deny('FACTORY_PUBLIC_TELEMETRY_INVALID');
+  }
+  if (factoryNodeHasUntrustedInterpolation(lockDoc, 'root')) {
+    return deny('FACTORY_PUBLIC_INPUT_ISOLATION_INVALID');
+  }
+
+  const noPrTriggers =
+    !Object.hasOwn(lockDoc.on, 'pull_request') &&
+    !Object.hasOwn(lockDoc.on, 'pull_request_target') &&
+    !Object.hasOwn(lockDoc.on, 'pull_request_review');
+  for (const [jobId, job] of Object.entries(jobs)) {
+    if (toleratesError(job)) return deny('MISSING_THREAT_SCAN_GATE');
+    for (const step of job.steps) {
+      if (stepAttemptsMainMerge(step)) return deny('MAIN_MERGE_FORBIDDEN_IN_GHAW');
+      if (typeof step.run === 'string' && step.run.includes('${{')) {
+        return deny('UNSAFE_RUN_INTERPOLATION');
+      }
+      if (typeof step.uses !== 'string' ||
+          !step.uses.toLowerCase().startsWith('actions/checkout@')) {
+        continue;
+      }
+      const checkout = normalizeCheckoutWith(step.with);
+      if (checkout === null || checkout['persist-credentials'] !== false ||
+          !isSafeScanEnv(lockDoc.env) || !isSafeScanEnv(job.env) ||
+          !isSafeScanEnv(step.env)) {
+        return deny('CHECKOUT_CREDENTIALS_PERSISTED');
+      }
+      const ref = checkout.ref;
+      const repository = checkout.repository;
+      if (ref === undefined) {
+        const trustedActivationCheckout =
+          jobId === 'activation' &&
+          step.name === 'Checkout .github and .agents folders' &&
+          repository === undefined &&
+          checkout['sparse-checkout']?.trimEnd() ===
+            '.github\n.agents\n.claude\n.codex\n.gemini\n.pi';
+        const unreachableDetectionCheckout =
+          jobId === 'detection' &&
+          step.name === 'Checkout repository for patch context' &&
+          repository === undefined &&
+          normalizeCompiledCondition(jobs.agent.if) ===
+            "(needs.activation.outputs.daily_ai_credits_exceeded != 'true' && " +
+              "needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked') && (false)";
+        if (!noPrTriggers ||
+            (!trustedActivationCheckout && !unreachableDetectionCheckout)) {
+          return deny('UNTRUSTED_PR_CHECKOUT');
+        }
+        continue;
+      }
+      if (ref !== '${{ github.workflow_sha }}' ||
+          (repository !== undefined &&
+            repository !== 'Jamula/SoftwareFactory' &&
+            repository !== '${{ github.repository }}')) {
+        return deny('UNTRUSTED_PR_CHECKOUT');
+      }
+    }
+  }
+
+  for (const job of Object.values(jobs)) {
+    for (const step of job.steps) {
+      if (step.with && Object.hasOwn(step.with, 'github-token') &&
+          step.with['github-token'] !== '${{ secrets.GITHUB_TOKEN }}' &&
+          step.with['github-token'] !== '${{ github.token }}' &&
+          step.with['github-token'] !== 'no-authentication') {
+        return deny('FACTORY_MANAGED_IDENTITY_REQUIRED');
+      }
+    }
+  }
+  for (const match of lock.matchAll(/^\s*(?:-\s+)?uses:\s+([^\s#]+)/gm)) {
+    if (!isPinnedUses(match[1])) return deny('UNPINNED_ACTION_REFERENCE');
+    if (match[1].toLowerCase().startsWith('github/gh-aw/') &&
+        match[1].slice(match[1].indexOf('@') + 1) !== pinnedRelease.commit) {
+      return deny('PINNED_RELEASE_MISMATCH');
+    }
+  }
+  const copilotTokens = [jobs.agent, jobs.detection].map(job =>
+    job.steps.filter(step =>
+      Object.hasOwn(step.env ?? {}, 'COPILOT_GITHUB_TOKEN')
+    ).map(step => step.env.COPILOT_GITHUB_TOKEN)
+  );
+  if (copilotTokens.some(tokens =>
+    tokens.length !== 1 || tokens[0] !== '${{ github.token }}')) {
+    return deny('FACTORY_MANAGED_IDENTITY_REQUIRED');
+  }
+
+  const shadowEval = factoryJobStep(jobs.evaluate, step =>
+    step?.id === 'shadow_eval');
+  const policyInstall = factoryJobStep(jobs['threat-and-policy-scan'], step =>
+    step?.name === 'Install locked policy-scan dependencies');
+  const policyScan = factoryJobStep(jobs['threat-and-policy-scan'], step =>
+    step?.id === 'policy_scan');
+  const persist = factoryJobStep(jobs['safe-outputs-persist-journal'], step =>
+    step?.name ===
+      'Persist journal snapshot to refs/heads/work-queue via non-force CAS');
+  const mcpGateway = factoryJobStep(jobs.agent, step =>
+    step?.id === 'start-mcp-gateway');
+  const agentExecution = factoryJobStep(jobs.agent, step =>
+    step?.id === 'agentic_execution');
+  if (computeNormalizedScriptSha256(shadowEval?.run) !==
+        PINNED_FACTORY_GHAW_EVALUATE_RUN_SHA256 ||
+      computeNormalizedScriptSha256(policyInstall?.run) !==
+        PINNED_FACTORY_POLICY_SCAN_INSTALL_SHA256 ||
+      computeNormalizedScriptSha256(policyScan?.run) !==
+        PINNED_FACTORY_POLICY_SCAN_RUN_SHA256 ||
+      computeNormalizedScriptSha256(persist?.run) !==
+        PINNED_FACTORY_GHAW_PERSIST_RUN_SHA256 ||
+      !/FACTORY_GHAW_MODE|inputs\.mode/.test(shadowEval?.run ?? '') ||
+      !/HANDOFF_FILE/.test(shadowEval?.run ?? '') ||
+      !/expected_work_queue_oid=/.test(shadowEval?.run ?? '')) {
+    return deny('FACTORY_DETERMINISTIC_PLAN_INVALID');
+  }
+  if (policyScan?.shell !== undefined ||
+      policyScan?.['working-directory'] !== undefined ||
+      policyScan?.['continue-on-error'] !== undefined) {
+    return deny('FACTORY_EXECUTION_SETTINGS_INVALID');
+  }
+  if (computeNormalizedScriptSha256(mcpGateway?.run) !==
+        PINNED_FACTORY_GHAW_MCP_RUN_SHA256 ||
+      computeNormalizedScriptSha256(agentExecution?.run) !==
+        PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 ||
+      mcpGateway?.env?.GITHUB_MCP_SERVER_TOKEN !== undefined ||
+      mcpGateway?.env?.GITHUB_TOKEN !== '${{ secrets.GITHUB_TOKEN }}' ||
+      agentExecution?.env?.GITHUB_MCP_SERVER_TOKEN !== undefined ||
+      /--allow-all(?:-tools)?/.test(agentExecution?.run ?? '')) {
+    return deny('FACTORY_TOOL_CONFIG_INVALID');
+  }
+  const agentTools = [...compiledJobText(lock, 'agent')
+    ?.matchAll(/^        # --allow-tool (.+)$/gm) ?? []]
+    .map(match => match[1]);
+  if (marshalCanonicalJson(agentTools) !== marshalCanonicalJson([
+    'safeoutputs'
+  ])) {
+    return deny('FACTORY_TOOL_CONFIG_INVALID');
+  }
+
+  for (const [jobId, expectedDigest] of Object.entries(
+    PINNED_FACTORY_GHAW_JOB_PLAN_SHA256S
+  )) {
+    const actualDigest = factoryJobPlanSha256(jobs[jobId]);
+    if (actualDigest !== expectedDigest) {
+      return deny(jobId === 'detection'
+        ? 'FACTORY_DETECTION_PRODUCER_INVALID'
+        : 'FACTORY_COMPILED_JOB_PLAN_INVALID');
+    }
+  }
+  const detectionConclusion = factoryJobStep(jobs.detection, step =>
+    step?.id === 'detection_conclusion');
+  if (detectionConclusion?.env?.GH_AW_DETECTION_CONTINUE_ON_ERROR !== 'false' ||
+      computeNormalizedScriptSha256(detectionConclusion.run) !==
+        PINNED_GHAW_DETECTION_CONCLUSION_RUN_SHA256) {
+    return deny('FACTORY_DETECTION_PRODUCER_INVALID');
+  }
+
+  if (!/GH_AW_SAFE_OUTPUTS_STAGED: "true"/.test(lock) ||
+      /handle_detection_runs\.cjs/.test(lock) ||
+      /"name":"work-queue"/.test(lock) ||
+      /"name":"github","tools":/.test(lock) ||
+      /"name":"safeoutputs","tools":\[[^\]]*create_issue/.test(lock) ||
+      !/"name":"safeoutputs","tools":\["noop","report_incomplete","report_missing_data","report_missing_tool"\]/.test(lock) ||
+      /GH_AW_FAILURE_REPORT_AS_ISSUE: "true"/.test(lock) ||
+      /GH_AW_MISSING_TOOL_CREATE_ISSUE: "true"/.test(lock) ||
+      /GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "true"/.test(lock)) {
+    return deny('FACTORY_SAFE_OUTPUTS_INVALID');
+  }
+  return {ok: true};
+}
+
+function verifyFactoryOrchestratorLock(frontmatter, lock, pinnedRelease) {
+  const expectedFrontmatterPermissions = {
+    contents: 'read',
+    issues: 'read',
+    'pull-requests': 'read',
+    actions: 'read',
+    'copilot-requests': 'write',
+    'id-token': 'none'
+  };
+  const expectedEnvironment = {
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
+    GH_AW_DEFAULT_OTLP_ENDPOINT: '',
+    GH_AW_DEFAULT_OTLP_HEADERS: '',
+    GH_AW_OTLP_ENDPOINTS: '[]',
+    GH_AW_OTLP_LOGS_ENABLED: 'false',
+    OTEL_EXPORTER_OTLP_HEADERS: ''
+  };
+  const safeOutputs = frontmatter['safe-outputs'];
+  if (pinnedRelease.version !== 'v1.4.8' ||
+      pinnedRelease.commit !== '8320375318b28229673a6b518c5208d774f7f30c' ||
+      frontmatter.name !== 'Factory gh-aw outer orchestrator' ||
+      !exactMap(frontmatter.permissions, expectedFrontmatterPermissions) ||
+      !exactMap(frontmatter.env, expectedEnvironment) ||
+      frontmatter.checkout?.ref !== '${{ github.workflow_sha }}' ||
+      frontmatter.checkout?.['pull-request'] !== false ||
+      !exactMap(frontmatter.concurrency, {
+        group: 'gh-aw-factory-orchestrator-${{ github.ref }}',
+        'cancel-in-progress': false,
+        queue: 'max',
+        'job-discriminator': '${{ github.ref }}'
+      }) ||
+      frontmatter.tools?.edit !== false ||
+      !Array.isArray(frontmatter.tools?.bash) ||
+      frontmatter.tools.bash.length !== 0 ||
+      frontmatter.tools['cli-proxy'] !== false ||
+      frontmatter.tools.github !== false ||
+      Object.hasOwn(frontmatter.tools, 'work-queue') ||
+      !isMapObject(safeOutputs) ||
+      safeOutputs.staged !== true ||
+      safeOutputs['github-token'] !== '${{ secrets.GITHUB_TOKEN }}' ||
+      safeOutputs['create-issue'] !== false ||
+      safeOutputs['activation-comments'] !== false ||
+      safeOutputs['report-failure-as-issue'] !== false ||
+      safeOutputs['report-failed-jobs'] !== false ||
+      safeOutputs['report-incomplete']?.['create-issue'] !== false ||
+      safeOutputs['report-missing-tool']?.['create-issue'] !== false ||
+      safeOutputs['report-missing-data']?.['create-issue'] !== false ||
+      safeOutputs.noop?.max !== 1 ||
+      safeOutputs.noop?.['report-as-issue'] !== false ||
+      safeOutputs['threat-detection']?.['max-ai-credits'] !== 100 ||
+      safeOutputs['threat-detection']?.enabled !== true ||
+      safeOutputs['threat-detection']?.['continue-on-error'] !== false ||
+      safeOutputs['threat-detection']?.['report-as-issue'] !== false ||
+      frontmatter.jobs?.agent?.if !== 'false' ||
+      !isMapObject(frontmatter.jobs?.evaluate) ||
+      !isMapObject(frontmatter.jobs?.['threat-and-policy-scan']) ||
+      !isMapObject(frontmatter.jobs?.['safe-outputs-persist-journal']) ||
+      !exactNeeds(frontmatter.jobs?.evaluate?.needs, ['pre_activation']) ||
+      !exactNeeds(frontmatter.jobs?.agent?.needs, ['evaluate']) ||
+      frontmatter['max-ai-credits'] !== 50 ||
+      frontmatter['max-daily-ai-credits'] !== 200) {
+    return deny('FACTORY_FRONTMATTER_POLICY_INVALID');
+  }
+  const lockDoc = parseStrictYaml(normalizeText(lock), {rejectTrailingSpaces: true});
+  if (lockDoc === null) return deny('INVALID_LOCK_YAML');
+  if (!lockTriggersMatchFrontmatter(frontmatter.on, lockDoc.on, true)) {
+    return deny('TRIGGER_PARITY_MISMATCH');
+  }
+  return verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease);
+}
+
 function isReadOnlyPermissions(perms) {
   if (!isMapObject(perms)) {
     return {ok: false, hasWrite: perms === 'write-all'};
@@ -1910,6 +2537,8 @@ export function verifyGhAwWorkflowLock(input) {
       Object.hasOwn(frontmatter.jobs, 'pre-inference-admission') &&
       Object.hasOwn(frontmatter.jobs, 'stage-0-discovery') &&
       Object.hasOwn(frontmatter.jobs, 'stage-0-evaluate'));
+  const isFactoryOrchestrator =
+    frontmatter.name === 'Factory gh-aw outer orchestrator';
   const releaseCheck = resolvePinnedRelease(
     input.pinnedRelease,
     isAutonomousOnboarding ? PINNED_GHAW_ONBOARDING_RELEASE : PINNED_GHAW_RELEASE
@@ -1970,13 +2599,29 @@ export function verifyGhAwWorkflowLock(input) {
       pinnedRelease: releaseCheck.release
     });
   }
+  if (isFactoryOrchestrator) {
+    const factoryCheck =
+      verifyFactoryOrchestratorLock(frontmatter, normalizedLock, releaseCheck.release);
+    if (!factoryCheck.ok) return deny(factoryCheck.reason);
+    return Object.freeze({
+      shadow: true,
+      valid: true,
+      liveDispatch: false,
+      liveMerge: false,
+      reason: 'GHAW_LOCK_VERIFIED',
+      frontmatterSha256: computedSha256,
+      bodySha256: computedBodySha256,
+      lockSha256: createHash('sha256').update(normalizedLock, 'utf8').digest('hex'),
+      workQueueProtocol: policyCheck.protocol,
+      pinnedRelease: releaseCheck.release
+    });
+  }
 
-  const lockDoc = parseStrictYaml(normalizedLock);
+  const lockDoc = parseStrictYaml(normalizedLock, {rejectTrailingSpaces: true});
   if (lockDoc === null || !isMapObject(lockDoc.on) || Object.keys(lockDoc.on).length === 0 ||
       lockDoc.permissions === undefined || !isMapObject(lockDoc.jobs) || Object.keys(lockDoc.jobs).length === 0) {
     return deny('INVALID_LOCK_YAML');
   }
-
   const topPerms = isReadOnlyPermissions(lockDoc.permissions);
   if (!topPerms.ok) {
     return deny(topPerms.hasWrite ? 'TOP_LEVEL_WRITE_PERMISSION' : 'INVALID_TOP_LEVEL_PERMISSIONS');
@@ -2473,8 +3118,16 @@ const ALLOWED_TYPED_EVENT_PATHS = new Set([
   'github.event.workflow_run.head_sha',
   'github.event.workflow_run.head_repository.id',
   'github.event.workflow_run.repository.id',
+  'github.event.workflow_run.repository.fork',
   'github.event.check_suite.id',
   'github.event.check_suite.head_sha'
+]);
+const FACTORY_COMPILER_GITHUB_CONTEXT_PATHS = new Set([
+  'github.head_ref',
+  'github.ref_name',
+  'github.token',
+  'github.event.inputs.aw_context',
+  'github.event.repository.default_branch'
 ]);
 const VALID_TARGET_BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;
 
@@ -2536,7 +3189,12 @@ function isExactSingleStringArray(list, expected) {
   return Array.isArray(list) && list.length === 1 && list[0] === expected;
 }
 
-function isValidEventTriggerConfig(triggerName, cfg, targetBranch) {
+function isValidEventTriggerConfig(
+  triggerName,
+  cfg,
+  targetBranch,
+  allowFactoryWorkflowRunBranches = false
+) {
   if (!isMapObject(cfg)) return false;
   const keys = Object.keys(cfg);
   if (triggerName === 'workflow_dispatch') {
@@ -2561,7 +3219,25 @@ function isValidEventTriggerConfig(triggerName, cfg, targetBranch) {
       new Set(cfg.workflows).size === cfg.workflows.length &&
       cfg.workflows.every(name => typeof name === 'string' && name.trim().length > 0) &&
       isExactSingleStringArray(cfg.types, 'completed') &&
-      (cfg.branches === undefined || isExactSingleStringArray(cfg.branches, targetBranch));
+      ((!allowFactoryWorkflowRunBranches &&
+        (cfg.branches === undefined ||
+          isExactSingleStringArray(cfg.branches, targetBranch))) ||
+        (allowFactoryWorkflowRunBranches &&
+        marshalCanonicalJson(cfg.branches) ===
+          marshalCanonicalJson([
+            'main',
+            'gh-readonly-queue/main/**',
+            'u/**',
+            'copilot/**',
+            'dependabot/**',
+            'renovate/**',
+            'feature/**',
+            'fix/**',
+            'build/**',
+            'chore/**',
+            'docs/**',
+            'release/**'
+          ])));
   }
   return keys.length === 1 && keys[0] === 'branches' && isExactSingleStringArray(cfg.branches, targetBranch);
 }
@@ -2595,14 +3271,16 @@ function stripSingleQuotedExpressionLiterals(exprText) {
   return out;
 }
 
-function expressionHasUntrustedEventText(exprText) {
+function expressionHasUntrustedEventText(exprText, additionalAllowedPaths) {
   const stripped = stripSingleQuotedExpressionLiterals(exprText);
   if (stripped === null) return true;
   for (const match of stripped.matchAll(/(?<![.A-Za-z0-9_-])github(?:\.[A-Za-z0-9_-]+)*/gi)) {
     const afterIdx = match.index + match[0].length;
     if (stripped.slice(afterIdx).trimStart().startsWith('[')) return true;
     const normalizedRef = match[0].toLowerCase();
-    if (!ALLOWED_GITHUB_CONTEXT_PATHS.has(normalizedRef) && !ALLOWED_TYPED_EVENT_PATHS.has(normalizedRef)) {
+    if (!ALLOWED_GITHUB_CONTEXT_PATHS.has(normalizedRef) &&
+        !ALLOWED_TYPED_EVENT_PATHS.has(normalizedRef) &&
+        !additionalAllowedPaths?.has(normalizedRef)) {
       return true;
     }
   }
@@ -2610,6 +3288,11 @@ function expressionHasUntrustedEventText(exprText) {
 }
 
 function stringHasUntrustedInterpolation(rawValue, isIfField) {
+  if (isIfField &&
+      (rawValue.includes('${{') || rawValue.includes('}}')) &&
+      parseIfExpression(rawValue) === null) {
+    return true;
+  }
   if (!rawValue.includes('${{') && !rawValue.includes('}}')) {
     return isIfField ? expressionHasUntrustedEventText(rawValue) : false;
   }
@@ -2697,6 +3380,67 @@ function isValidNonCancellingConcurrency(concurrency) {
     concurrency['cancel-in-progress'] === false;
 }
 
+function isFactoryOrchestratorCompilerLock(lockDoc, lockSource) {
+  return lockDoc?.name === 'Factory gh-aw outer orchestrator' &&
+    /"compiler_version":"v1\.4\.8"/.test(lockSource) &&
+    /github\/gh-aw\/actions\/setup@8320375318b28229673a6b518c5208d774f7f30c/.test(
+      lockSource) &&
+    isMapObject(lockDoc.jobs) &&
+    marshalCanonicalJson(Object.keys(lockDoc.jobs)) ===
+      marshalCanonicalJson([
+        'activation',
+        'agent',
+        'conclusion',
+        'detection',
+        'evaluate',
+        'pre_activation',
+        'safe-outputs-persist-journal',
+        'safe_outputs',
+        'threat-and-policy-scan'
+      ]);
+}
+
+function isFactoryCompilerJobPermissions(jobId, permissions) {
+  const expected = {
+    activation: {actions: 'read', contents: 'read', 'id-token': 'write'},
+    agent: {
+      actions: 'read',
+      contents: 'read',
+      'copilot-requests': 'write',
+      'id-token': 'none',
+      issues: 'read',
+      'pull-requests': 'read'
+    },
+    conclusion: {actions: 'read', 'id-token': 'write'},
+    detection: {contents: 'read', 'copilot-requests': 'write'},
+    evaluate: {contents: 'read'},
+    safe_outputs: {},
+    'safe-outputs-persist-journal': {contents: 'read'},
+    'threat-and-policy-scan': {contents: 'read'}
+  }[jobId];
+  return jobId === 'pre_activation'
+    ? permissions === undefined
+    : expected !== undefined && exactMap(permissions, expected);
+}
+
+function isFactoryCompilerWorkflowConcurrency(concurrency) {
+  return isMapObject(concurrency) &&
+    Object.keys(concurrency).length === 3 &&
+    concurrency.group ===
+      'gh-aw-factory-orchestrator-${{ github.ref }}' &&
+    concurrency['cancel-in-progress'] === false &&
+    concurrency.queue === 'max';
+}
+
+function isFactoryCompilerConclusionConcurrency(concurrency) {
+  return isMapObject(concurrency) &&
+    Object.keys(concurrency).length === 3 &&
+    concurrency.group ===
+      'gh-aw-conclusion-factory-orchestrator-${{ github.ref }}' &&
+    concurrency['cancel-in-progress'] === false &&
+    concurrency.queue === 'max';
+}
+
 function isTrustedCheckoutRefValueNode(node, expectedBranchRef) {
   return (node.kind === 'Ident' && node.path === 'github.workflow_sha') ||
     (node.kind === 'Literal' && node.value === expectedBranchRef);
@@ -2753,11 +3497,13 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
   const normalizedLock = normalizeText(lockYamlSource);
   if (normalizedLock === null) return deny('INVALID_LOCK_INPUT');
 
-  const lockDoc = parseStrictYaml(normalizedLock);
+  const lockDoc = parseStrictYaml(normalizedLock, {rejectTrailingSpaces: true});
   if (lockDoc === null || !isMapObject(lockDoc.on) || Object.keys(lockDoc.on).length === 0 ||
       lockDoc.permissions === undefined || !isMapObject(lockDoc.jobs) || Object.keys(lockDoc.jobs).length === 0) {
     return deny('INVALID_LOCK_YAML');
   }
+  const factoryCompilerLock =
+    isFactoryOrchestratorCompilerLock(lockDoc, normalizedLock);
 
   const topPerms = isReadOnlyPermissions(lockDoc.permissions);
   if (!topPerms.ok) {
@@ -2785,7 +3531,12 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
     return deny('MISSING_REQUIRED_EVENT_TRIGGER');
   }
   for (const triggerName of eventTriggers) {
-    if (!isValidEventTriggerConfig(triggerName, lockDoc.on[triggerName], targetBranch)) {
+    if (!isValidEventTriggerConfig(
+      triggerName,
+      lockDoc.on[triggerName],
+      targetBranch,
+      factoryCompilerLock
+    )) {
       return deny('INVALID_EVENT_TRIGGER_CONFIG');
     }
   }
@@ -2804,7 +3555,11 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
     }
     const isHelper = HELPER_JOB_IDS.has(jobId);
     const isSafeOutput = jobId.startsWith('safe-outputs') || jobId.startsWith('safe_outputs');
-    if (isSafeOutput) {
+    if (factoryCompilerLock) {
+      if (!isFactoryCompilerJobPermissions(jobId, job.permissions)) {
+        return deny('AGENT_JOB_WRITE_PERMISSION');
+      }
+    } else if (isSafeOutput) {
       if (!isMapObject(job.permissions)) return deny('EXCESSIVE_SAFE_OUTPUT_PERMISSION');
       for (const [scope, level] of Object.entries(job.permissions)) {
         if (!ALLOWED_SAFE_OUTPUT_SCOPES.has(scope) || (level !== 'read' && level !== 'write') ||
@@ -2832,6 +3587,7 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
         }
         if (step.uses !== undefined) {
           if (!isPinnedUses(step.uses)) return deny('UNPINNED_ACTION_REFERENCE');
+          if (factoryCompilerLock) continue;
           if (step.uses.toLowerCase().startsWith('actions/checkout@')) {
             const checkoutWith = normalizeCheckoutWith(step.with);
             if (checkoutWith === null || checkoutWith['persist-credentials'] !== false) {
@@ -2874,12 +3630,41 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
     }
   }
 
-  if (nodeHasUntrustedInterpolation(lockDoc, 'root')) {
+  if (!factoryCompilerLock && nodeHasUntrustedInterpolation(lockDoc, 'root')) {
     return deny('UNTRUSTED_PR_TEXT_INTERPOLATION');
   }
 
-  if (hasTopLevelConcurrency && !isValidNonCancellingConcurrency(lockDoc.concurrency)) {
+  if (hasTopLevelConcurrency &&
+      !(factoryCompilerLock
+        ? isFactoryCompilerWorkflowConcurrency(lockDoc.concurrency)
+        : isValidNonCancellingConcurrency(lockDoc.concurrency))) {
     return deny('MISSING_CONCURRENCY_GUARD');
+  }
+  if (factoryCompilerLock) {
+    const factoryCheck = verifyFactoryCompiledLock(
+      lockDoc,
+      normalizedLock,
+      PINNED_GHAW_RELEASE
+    );
+    if (!factoryCheck.ok) return deny(factoryCheck.reason);
+    return Object.freeze({
+      shadow: true,
+      valid: true,
+      liveDispatch: false,
+      liveMerge: false,
+      reason: 'EVENT_TRIGGER_MATRIX_VERIFIED',
+      triggers: Object.freeze([...onKeys].sort()),
+      recoverySchedule: scheduleInfo === null
+        ? null
+        : Object.freeze({
+            cron: scheduleInfo.cron,
+            intervalMinutes: 10,
+            offMinute: scheduleInfo.offMinute,
+            minuteOffsets: Object.freeze([...scheduleInfo.minuteOffsets])
+          }),
+      defaultOffVars: Object.freeze(['FACTORY_GHAW_ENABLED']),
+      targetBranch
+    });
   }
 
   const workflowEnvSafeForProvenance = lockDoc.defaults === undefined && isSafeScanEnv(lockDoc.env);
@@ -2894,7 +3679,10 @@ export function verifyEventTriggerMatrix(lockYamlSource, options) {
   const parsedJobIfs = new Map();
 
   for (const [jobId, job] of jobEntries) {
-    if (job.concurrency !== undefined && !isValidNonCancellingConcurrency(job.concurrency)) {
+    if (job.concurrency !== undefined &&
+        !(factoryCompilerLock && jobId === 'conclusion'
+          ? isFactoryCompilerConclusionConcurrency(job.concurrency)
+          : isValidNonCancellingConcurrency(job.concurrency))) {
       return deny('MISSING_CONCURRENCY_GUARD');
     }
     const jobAst = job.if === undefined ? null : parseIfExpression(job.if);
