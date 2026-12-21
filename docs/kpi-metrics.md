@@ -139,6 +139,8 @@ While workflows, policies, approvals, and execution remain independent per repos
 
 ## 4. Deterministic Read-Only KPI Operator Walkthrough (`$0` Spend, Zero Network)
 
+Apply the [SoftwareFactory-first check and defect tracking rules](onboarding.md#8-deterministic-read-only-operator-walkthrough-0-spend-zero-network) before counting a delivery outcome. A KPI target or passing offline replay cannot waive a required check, including an inherited failure.
+
 Run the KPI, latency, iteration, telemetry, AI-credit, and usability scorecard suites offline without network access or credentials:
 
 ```bash

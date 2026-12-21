@@ -247,6 +247,8 @@ While any repository can evaluate offline readiness independently, live rollout 
 
 This walkthrough verifies the shipped contracts and the immutable recorded evidence; it does not perform discovery against a live repository, install callers, dispatch an agent, run `workflow_call`, modify a ruleset, authorize telemetry, merge, or prove hosted persistence.
 
+**Verify SoftwareFactory first.** Before accepting a hosted factory cycle or advancing a consumer rollout, verify the required checks on SoftwareFactory's exact head and confirm protected `main` is healthy. A failed, skipped, stale, missing, or untrusted required check, or an unresolved blocking security finding, stops the affected work, even if the failure was inherited. Do not waive the check. Reuse or create exactly one tracking issue with an accountable owner for each confirmed security or quality defect. Keep sensitive evidence private, repair in an authorized lane, and verify independent review, required checks on the repaired head, and healthy `main` after integration.
+
 1. **Inspect the recorded M01 audit.** The following command must report exactly the immutable receipt summary stored in this repository:
 
    ```bash
@@ -285,7 +287,9 @@ This walkthrough verifies the shipped contracts and the immutable recorded evide
 
 Live-only operator blockers remain intentionally outside this walkthrough: fresh included-capacity and account-level `$0` overage evidence, owner attestation for protected control-plane changes, protected consumer policy, at least three independently accepted unattended cycles, a caller-owned hosted KPI artifact, consumer-local deployment authorization, and supported durable hosted chief-of-staff execution. The `main` and repository-ruleset observations above are point-in-time, not admission receipts.
 
-## External owner actions still required for `#196`
+## Hosted evidence outside the documentation closeout
+
+[#196](https://github.com/Jamula/SoftwareFactory/issues/196) covers the guides, their links and diagrams, and the documented readiness and receipt contracts. The following hosted proofs are tracked separately: target onboarding in [#230](https://github.com/Jamula/SoftwareFactory/issues/230), Spellbook acceptance in [#11](https://github.com/Jamula/SoftwareFactory/issues/11), and matched KPI evidence in [#315](https://github.com/Jamula/SoftwareFactory/issues/315).
 
 1. **Authorize one concrete target repository for a read-only Stage 0 dry run** (`OWNER_AUTHORIZATION_REQUIRED`), then retain a receipt bound to its numeric `repositoryId`, observed default-branch head, exact planner/runtime inputs, `0` mutations, `0` deployments, verified `$0.00` incremental spend, and `<= 5`-minute duration.
 2. **Verify the relevant account/org billing scope and included capacity before that hosted run**, with provider evidence for every required meter and a paid-overage hard stop; unknown or estimated attribution remains `unknown` and blocks admission.
