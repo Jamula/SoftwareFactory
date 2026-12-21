@@ -27,17 +27,17 @@ export const PINNED_FACTORY_GHAW_MCP_RUN_SHA256 =
 export const PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 =
   '36a03bebcf9c8f1edfdf60a5ebc987eff558ea84c095a212c2407f7c12969519';
 const PINNED_FACTORY_GHAW_JOB_PLAN_SHA256S = Object.freeze({
-  activation: '7116a764fbd8896503a143495f984d405d33b712c82c2ab326a291058e804c02',
-  agent: 'e2809045b3c074db057081f71ce784e9b46f1e8884ce70218bfd0c1c76419b0b',
-  conclusion: '0f38e7d258f8d1613277b5d7c2504e9ca7390d30af29b7f3e3382a9198120cf4',
-  detection: '95723b04f5774d05b4e9d7165f36ce6d69244a6718bbc2398909c4619c6d7bec',
-  evaluate: 'd8baf2094df569c12fbfdc580693a2fc2af272677004fde3f0734d84bb186e2d',
-  pre_activation: '30c1161d6d5e455cbb4769384ef866985972ee4d2656ecf2f36ad67e52e05a28',
+  activation: 'c111b3a2fa6ef88f1f6ce614376b9c074b714bbfd8c5bba0aab92065aa9606f6',
+  agent: 'fb2c1acd6c2ada14c8c6234bb09d3f719e03f138436933d4b47d6fa58f93c9cd',
+  conclusion: '645316b5382a249f2ebef283536ae482b643c920c114e72137b0aabedf502958',
+  detection: '921153279e680cfcafd24969133b157f8f71c4a22c46058db7a8857a7556bfd2',
+  evaluate: '32ac93619bfe4aca2de2aa7afcd55d9243f8ed1b12bce8b5dec86277ef290725',
+  pre_activation: '58d3bbc1df0f519f2e89b00a034ea5d2eb1193d0e126d4d355a39a39aab8b2db',
   'safe-outputs-persist-journal':
-    '06c7b0de4bba30cb5740897baf62a41a17ead21587fad669f95aa734e576d5aa',
-  safe_outputs: '012e752cd4bab8a36a99e9813b2dca29c59ea36fc0311460674821006e0df29c',
+    '413e424b1ec585b4fb3dfccd60a8ce13a3b1c88c4a7c5270e33e7c16afcd4850',
+  safe_outputs: '4fa8c70aaa047d51dfb71b34c7b23da901bfbbbef94d9352219abcfc247fcd70',
   'threat-and-policy-scan':
-    '83a5985a4f6917c93087a3603afc2b126512a9abca9b02f8e061320d30537114'
+    'cf2aa44510d87b45216954313d482d0a5d5ce710b8ec157cc2494b74083755a0'
 });
 export const PINNED_FACTORY_POLICY_SCAN_RUN_SHA256 =
   '14409625c91fc1059b4e3c8a4964ed9f6db84071545b169d6dbc56e47fcd5d22';
@@ -1798,7 +1798,10 @@ function canonicalizeFactoryPlanValue(value) {
 
 function factoryStepPlan(step) {
   const plan = {};
-  for (const key of ['id', 'name', 'if', 'uses', 'run', 'env', 'with']) {
+  for (const key of [
+    'id', 'name', 'if', 'uses', 'run', 'env', 'with', 'shell',
+    'continue-on-error', 'working-directory', 'timeout-minutes'
+  ]) {
     if (step[key] !== undefined) {
       plan[key] = canonicalizeFactoryPlanValue(step[key]);
     }
@@ -1809,6 +1812,14 @@ function factoryStepPlan(step) {
 function factoryJobPlanSha256(job) {
   if (!isMapObject(job) || !Array.isArray(job.steps)) return null;
   const plan = {steps: job.steps.map(factoryStepPlan)};
+  for (const key of [
+    'runs-on', 'environment', 'container', 'defaults', 'env', 'strategy',
+    'services', 'timeout-minutes', 'continue-on-error'
+  ]) {
+    if (job[key] !== undefined) {
+      plan[key] = canonicalizeFactoryPlanValue(job[key]);
+    }
+  }
   if (job.outputs !== undefined) {
     plan.outputs = canonicalizeFactoryPlanValue(job.outputs);
   }
@@ -1817,6 +1828,10 @@ function factoryJobPlanSha256(job) {
 
 function factoryStringHasUntrustedInterpolation(rawValue, isIfField) {
   if (typeof rawValue !== 'string') return false;
+  if (isIfField &&
+      normalizeCompiledCondition(rawValue) === factoryExpectedConditions().activationGuard) {
+    return false;
+  }
   if (isIfField && !rawValue.includes('${{')) {
     return expressionHasUntrustedEventText(
       rawValue,
@@ -1872,7 +1887,7 @@ function factoryJobStep(job, predicate) {
     : undefined;
 }
 
-function factoryConditionsMatch(jobs) {
+function factoryExpectedConditions() {
   const defaultGuard =
     "vars.FACTORY_GHAW_ENABLED == 'true' && " +
     "github.repository == 'Jamula/SoftwareFactory' && " +
@@ -1904,6 +1919,36 @@ function factoryConditionsMatch(jobs) {
     "needs.threat-and-policy-scan.outputs.scan_verified == 'true' && " +
     "needs.evaluate.outputs.handoff_sha256 != '' && " +
     "!endsWith(github.actor, '[bot]') }}";
+  const conclusionGuard =
+    "always() && (needs.agent.result != 'skipped' || " +
+    "needs.activation.result == 'failure' || " +
+    "needs.activation.outputs.lockdown_check_failed == 'true' || " +
+    "needs.activation.outputs.oauth_token_check_failed == 'true' || " +
+    "needs.activation.outputs.stale_lock_file_failed == 'true' || " +
+    "needs.activation.outputs.daily_ai_credits_exceeded == 'true' || " +
+    "needs.activation.outputs.daily_ai_credits_guardrail_status == 'structural_error' || " +
+    "needs.activation.outputs.daily_ai_credits_guardrail_status == 'transient_error')";
+  return Object.freeze({
+    activationGuard,
+    agentGuard,
+    conclusionGuard,
+    defaultGuard,
+    evaluateGuard,
+    persistGuard,
+    policyGuard
+  });
+}
+
+function factoryConditionsMatch(jobs) {
+  const {
+    activationGuard,
+    agentGuard,
+    conclusionGuard,
+    defaultGuard,
+    evaluateGuard,
+    persistGuard,
+    policyGuard
+  } = factoryExpectedConditions();
   return normalizeCompiledCondition(jobs.pre_activation?.if) === defaultGuard &&
     normalizeCompiledCondition(jobs.activation?.if) === activationGuard &&
     normalizeCompiledCondition(jobs.agent?.if) === agentGuard &&
@@ -1911,6 +1956,7 @@ function factoryConditionsMatch(jobs) {
     normalizeCompiledCondition(jobs['threat-and-policy-scan']?.if) === policyGuard &&
     normalizeCompiledCondition(jobs['safe-outputs-persist-journal']?.if) ===
       persistGuard &&
+    normalizeCompiledCondition(jobs.conclusion?.if) === conclusionGuard &&
     normalizeCompiledCondition(jobs.detection?.if) ===
       "always() && needs.agent.result != 'skipped'" &&
     normalizeCompiledCondition(jobs.safe_outputs?.if) ===
@@ -1937,11 +1983,19 @@ function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
       Object.keys(lockDoc.permissions).length !== 0) {
     return deny('FACTORY_REQUIRED_JOB_MISSING');
   }
+  if (lockDoc.defaults !== undefined) {
+    return deny('FACTORY_EXECUTION_SETTINGS_INVALID');
+  }
   const jobs = lockDoc.jobs;
   for (const job of Object.values(jobs)) {
     if (!isMapObject(job) || !Array.isArray(job.steps) ||
         job.steps.some(step => !isMapObject(step))) {
       return deny('INVALID_LOCK_YAML');
+    }
+    if (job.environment !== undefined ||
+        job.container !== undefined ||
+        job.defaults !== undefined) {
+      return deny('FACTORY_EXECUTION_SETTINGS_INVALID');
     }
   }
   const expectedPermissions = {
@@ -1967,13 +2021,13 @@ function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
     return deny('FACTORY_JOB_PERMISSION_INVALID');
   }
   const expectedNeeds = {
-    activation: ['pre_activation'],
+    activation: ['evaluate', 'pre_activation'],
     agent: ['activation', 'evaluate', 'safe-outputs-persist-journal',
       'threat-and-policy-scan'],
     conclusion: ['activation', 'agent', 'detection', 'evaluate',
       'safe-outputs-persist-journal', 'safe_outputs', 'threat-and-policy-scan'],
     detection: ['activation', 'agent'],
-    evaluate: ['activation'],
+    evaluate: ['pre_activation'],
     'safe-outputs-persist-journal': ['evaluate', 'threat-and-policy-scan'],
     safe_outputs: ['activation', 'agent', 'detection'],
     'threat-and-policy-scan': ['evaluate']
@@ -2115,6 +2169,11 @@ function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
       !/expected_work_queue_oid=/.test(shadowEval?.run ?? '')) {
     return deny('FACTORY_DETERMINISTIC_PLAN_INVALID');
   }
+  if (policyScan?.shell !== undefined ||
+      policyScan?.['working-directory'] !== undefined ||
+      policyScan?.['continue-on-error'] !== undefined) {
+    return deny('FACTORY_EXECUTION_SETTINGS_INVALID');
+  }
   if (computeNormalizedScriptSha256(mcpGateway?.run) !==
         PINNED_FACTORY_GHAW_MCP_RUN_SHA256 ||
       computeNormalizedScriptSha256(agentExecution?.run) !==
@@ -2191,7 +2250,12 @@ function verifyFactoryOrchestratorLock(frontmatter, lock, pinnedRelease) {
       !exactMap(frontmatter.env, expectedEnvironment) ||
       frontmatter.checkout?.ref !== '${{ github.workflow_sha }}' ||
       frontmatter.checkout?.['pull-request'] !== false ||
-      frontmatter.concurrency?.['job-discriminator'] !== '${{ github.ref }}' ||
+      !exactMap(frontmatter.concurrency, {
+        group: 'gh-aw-factory-orchestrator-${{ github.ref }}',
+        'cancel-in-progress': false,
+        queue: 'max',
+        'job-discriminator': '${{ github.ref }}'
+      }) ||
       frontmatter.tools?.edit !== false ||
       !Array.isArray(frontmatter.tools?.bash) ||
       frontmatter.tools.bash.length !== 0 ||
@@ -2218,6 +2282,8 @@ function verifyFactoryOrchestratorLock(frontmatter, lock, pinnedRelease) {
       !isMapObject(frontmatter.jobs?.evaluate) ||
       !isMapObject(frontmatter.jobs?.['threat-and-policy-scan']) ||
       !isMapObject(frontmatter.jobs?.['safe-outputs-persist-journal']) ||
+      !exactNeeds(frontmatter.jobs?.evaluate?.needs, ['pre_activation']) ||
+      !exactNeeds(frontmatter.jobs?.agent?.needs, ['evaluate']) ||
       frontmatter['max-ai-credits'] !== 50 ||
       frontmatter['max-daily-ai-credits'] !== 200) {
     return deny('FACTORY_FRONTMATTER_POLICY_INVALID');
@@ -2970,6 +3036,7 @@ const ALLOWED_TYPED_EVENT_PATHS = new Set([
   'github.event.workflow_run.head_sha',
   'github.event.workflow_run.head_repository.id',
   'github.event.workflow_run.repository.id',
+  'github.event.workflow_run.repository.fork',
   'github.event.check_suite.id',
   'github.event.check_suite.head_sha'
 ]);
@@ -2978,13 +3045,6 @@ const FACTORY_COMPILER_GITHUB_CONTEXT_PATHS = new Set([
   'github.ref_name',
   'github.token',
   'github.event.inputs.aw_context',
-  'github.event.issue',
-  'github.event.issue.status',
-  'github.event.comment.id',
-  'github.event.discussion.number',
-  'github.event.workflow_run',
-  'github.event.workflow_run.repository',
-  'github.event.workflow_run.repository.fork',
   'github.event.repository.default_branch'
 ]);
 const VALID_TARGET_BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;
@@ -3270,10 +3330,10 @@ function isFactoryCompilerJobPermissions(jobId, permissions) {
 
 function isFactoryCompilerWorkflowConcurrency(concurrency) {
   return isMapObject(concurrency) &&
-    marshalCanonicalJson(Object.keys(concurrency)) ===
-      marshalCanonicalJson(['group', 'queue']) &&
+    Object.keys(concurrency).length === 3 &&
     concurrency.group ===
-      'gh-aw-${{ github.workflow }}-${{ github.event.issue.number || github.run_id }}' &&
+      'gh-aw-factory-orchestrator-${{ github.ref }}' &&
+    concurrency['cancel-in-progress'] === false &&
     concurrency.queue === 'max';
 }
 

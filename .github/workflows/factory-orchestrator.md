@@ -31,6 +31,9 @@ on:
   push:
     branches: [main]
 concurrency:
+  group: "gh-aw-factory-orchestrator-${{ github.ref }}"
+  cancel-in-progress: false
+  queue: max
   job-discriminator: "${{ github.ref }}"
 checkout:
   ref: "${{ github.workflow_sha }}"
@@ -52,7 +55,9 @@ env:
 jobs:
   agent:
     if: "false"
+    needs: [evaluate]
   evaluate:
+    needs: [pre_activation]
     if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715' && github.ref == 'refs/heads/main' && github.ref_protected == true && !endsWith(github.actor, '[bot]') && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
