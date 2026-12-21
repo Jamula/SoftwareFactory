@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { validateRenderedSvg } from '../../scripts/render-doc-diagrams.mjs';
 import { renderRoadmapGantt } from '../../scripts/render-roadmap-gantt.mjs';
+import { collectRoadmapGantt } from '../../scripts/refresh-roadmap-gantt.mjs';
 
 const fixture = () => ({
   repository: 'Jamula/SoftwareFactory',
@@ -188,4 +189,83 @@ test('CLI writes the expected SVG and checks missing, current, and stale output 
   assert.equal(malformed.status, 1, malformed.stderr);
   assert.match(malformed.stderr, /ROADMAP_GANTT_INVALID_JSON/);
   assert.equal(readFileSync(output, 'utf8'), checkout);
+});
+
+const page = (connection, nodes, totalCount = nodes.length, endCursor = null) => ({
+  data: {
+    repository: {
+      nameWithOwner: 'Jamula/SoftwareFactory',
+      databaseId: 1471342715,
+      [connection]: { nodes, totalCount, pageInfo: { hasNextPage: endCursor !== null, endCursor } }
+    }
+  }
+});
+const issue = (number, state, milestone) => ({
+  number, state, milestone: milestone === null ? null : { number: milestone },
+  title: 'Not chart data', body: 'Not chart data'
+});
+const collect = (read) => collectRoadmapGantt('2026-12-21', read);
+
+test('refresh enumerates both paginated inventories and reflects open, close, reopen and milestone changes', () => {
+  const issues = [issue(10, 'OPEN', null), issue(8, 'CLOSED', 2), issue(4, 'OPEN', 11)];
+  const milestones = [{ number: 11, state: 'OPEN' }, { number: 2, state: 'OPEN' }, { number: 14, state: 'CLOSED' }];
+  const read = (connection, cursor) => {
+    const records = connection === 'milestones' ? milestones : issues;
+    assert.ok(cursor === null || cursor === connection);
+    return cursor === null
+      ? page(connection, records.slice(0, 1), records.length, connection)
+      : page(connection, records.slice(1), records.length);
+  };
+  const initial = collect(read);
+  assert.deepEqual(initial.issues, [
+    { number: 4, state: 'open', milestoneNumber: 11 },
+    { number: 8, state: 'closed', milestoneNumber: 2 },
+    { number: 10, state: 'open', milestoneNumber: null }
+  ]);
+  assert.deepEqual(initial.milestones.map(({ number }) => number), [2, 11, 14]);
+  assert.deepEqual(initial.lanes.map(({ rows }) => rows[0].issueNumbers), [[], [4]]);
+  assert.match(renderRoadmapGantt(initial).split('Unscheduled open issues')[1], />#10<\/text>/);
+
+  issues[2].milestone = null; // demilestoned
+  issues[0].milestone = { number: 2 }; // milestoned
+  issues[0].title = 'Edited';
+  issues[1].state = 'OPEN'; // reopened
+  issues.push(issue(21, 'OPEN', 11)); // opened
+  assert.deepEqual(collect(read).lanes.map(({ rows }) => rows[0].issueNumbers), [[8, 10], [21]]);
+  issues[0].state = 'CLOSED';
+  const refreshed = collect(read);
+  assert.deepEqual(refreshed.lanes.map(({ rows }) => rows[0].issueNumbers), [[8], [21]]);
+  assert.match(renderRoadmapGantt(refreshed), /\(3 open, 1 closed\)/);
+  assert.match(renderRoadmapGantt(refreshed).split('Unscheduled open issues')[1], />#4<\/text>/);
+  issues[0].title = 'Edited again';
+  assert.deepEqual(collect(read), refreshed);
+});
+
+test('refresh rejects partial, inconsistent, cross-repository and unavailable GitHub evidence', () => {
+  const milestones = page('milestones', [{ number: 2, state: 'OPEN' }]);
+  const valid = page('issues', [issue(1, 'OPEN', 2)]);
+  const run = (read) => collect((connection, cursor) => connection === 'milestones' ? milestones : read(cursor));
+  assert.throws(() => run(() => page('issues', [], 1)), /incomplete inventory/);
+  assert.throws(() => run(() => page('issues', [issue(1, 'OPEN', 2), issue(1, 'OPEN', 2)])), /duplicate record/);
+  assert.throws(() => run(() => page('issues', [issue(1, 'OPEN', 8)])), /missing milestone/);
+  assert.throws(() => run(() => ({ ...valid, errors: [{ message: 'partial' }] })), /repository evidence unavailable/);
+  assert.throws(() => run(() => {
+    const wrong = structuredClone(valid);
+    wrong.data.repository.databaseId++;
+    return wrong;
+  }), /repository evidence unavailable/);
+  assert.throws(() => run(() => { throw new Error('HTTP 503'); }), /API request failed/);
+  assert.throws(() => run((cursor) => cursor === null ? page('issues', [issue(1, 'OPEN', 2)], 3, 'next')
+    : page('issues', [issue(3, 'OPEN', 2)], 3, 'next')), /invalid pagination cursor/);
+  let first = true;
+  assert.throws(() => run(() => {
+    if (!first) return page('issues', [issue(1, 'CLOSED', 2)]);
+    first = false;
+    return valid;
+  }), /inventory changed/);
+
+  const empty = collect((connection) => page(connection, []));
+  assert.deepEqual(empty.issues, []);
+  assert.deepEqual(empty.milestones, []);
+  assert.match(renderRoadmapGantt(empty), /No scheduled work/);
 });
