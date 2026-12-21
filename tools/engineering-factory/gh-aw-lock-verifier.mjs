@@ -3219,8 +3219,9 @@ function isValidEventTriggerConfig(
       new Set(cfg.workflows).size === cfg.workflows.length &&
       cfg.workflows.every(name => typeof name === 'string' && name.trim().length > 0) &&
       isExactSingleStringArray(cfg.types, 'completed') &&
-      (cfg.branches === undefined ||
-        isExactSingleStringArray(cfg.branches, targetBranch) ||
+      ((!allowFactoryWorkflowRunBranches &&
+        (cfg.branches === undefined ||
+          isExactSingleStringArray(cfg.branches, targetBranch))) ||
         (allowFactoryWorkflowRunBranches &&
         marshalCanonicalJson(cfg.branches) ===
           marshalCanonicalJson([
