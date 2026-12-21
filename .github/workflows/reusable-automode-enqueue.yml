@@ -93,17 +93,19 @@ jobs:
           [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9_.-]{1,120}$ ]]
 
       - name: Resolve immutable SoftwareFactory workflow SHA from run metadata
-        id: resolve_factory_ref
+        id: resolve_factory
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO_SLUG: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           FACTORY_REF: ${{ inputs.factory_ref }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
           EXPECTED_WORKFLOW_PATH: Jamula/SoftwareFactory/.github/workflows/reusable-automode-enqueue.yml
         run: |
           set -euo pipefail
           [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$JOB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$REPO_SLUG" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
           [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]]
           FACTORY_WORKFLOW_SHA="$(
@@ -130,17 +132,20 @@ jobs:
                     ref.path === expected + "@" + ref.sha
                 );
                 if (workflowRefs.length !== 1 || pinnedRefs.length !== 1) process.exit(0);
+                if (pinnedRefs[0].sha !== process.env.JOB_WORKFLOW_SHA) process.exit(0);
                 process.stdout.write(pinnedRefs[0].sha);
               '
           )"
           test "$FACTORY_REF" = "$FACTORY_WORKFLOW_SHA"
-          printf 'sha=%s\n' "$FACTORY_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
+          test "$JOB_WORKFLOW_SHA" = "$FACTORY_WORKFLOW_SHA"
+          # Emit the trusted job revision only after matching it to run metadata.
+          printf 'oid=%s\n' "$JOB_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pinned SoftwareFactory evaluators only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Jamula/SoftwareFactory
-          ref: ${{ job.workflow_sha }}
+          ref: ${{ steps.resolve_factory.outputs.oid }}
           path: softwarefactory
           persist-credentials: false
 
