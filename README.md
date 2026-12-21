@@ -53,6 +53,7 @@ In the decentralized lifecycle on `main`, the portable `softwarefactory-onboard`
 | Understand policy, provenance, and anti-rogue guardrails | [Policy guide](docs/policy.md), [Anti-rogue & Kaizen loop](docs/anti-rogue-and-optimistic-improvement.md) |
 | Report a security issue or review trust boundaries | [Security policy](SECURITY.md), [Threat model](docs/threat-model.md) |
 | Engineering standards, retrospective rules, and SLOs | [Engineering standards](docs/engineering-standards.md), [Agent rules](AGENTS.md) |
+| Copilot delivery and issue-acceptance learning across repositories | [Delivery protocol](docs/copilot-delivery-instructions.md), [60-day session retrospective](docs/copilot-session-learnings.md) |
 | Track milestone status (`M01`–`M05`) | [Roadmap v2](docs/roadmap.md) |
 
 ## Engineering expectations
