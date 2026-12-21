@@ -19,7 +19,7 @@ export const PINNED_GHAW_DETECTION_CONCLUSION_SCRIPT_SHA256 =
 export const PINNED_GHAW_DETECTION_CONCLUSION_RUN_SHA256 =
   'd0f6a473770d7b82e8f244f0e766d3299fb79c2865078499578391f65326f451';
 export const PINNED_FACTORY_GHAW_EVALUATE_RUN_SHA256 =
-  '581552b700729d1e65e091106cab0073c1a14ce40c7b5a03777b017a08b8d267';
+  '3fc400b067c77652cf9c8731ebc5638752dcc054186bb0f90f6a5bf92738e757';
 export const PINNED_FACTORY_GHAW_PERSIST_RUN_SHA256 =
   '7f39353ded29062eed515fb2cc6fc5f40b02f9165756e9c8afd5f4de849db707';
 export const PINNED_FACTORY_GHAW_MCP_RUN_SHA256 =
@@ -27,17 +27,17 @@ export const PINNED_FACTORY_GHAW_MCP_RUN_SHA256 =
 export const PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 =
   '36a03bebcf9c8f1edfdf60a5ebc987eff558ea84c095a212c2407f7c12969519';
 const PINNED_FACTORY_GHAW_JOB_PLAN_SHA256S = Object.freeze({
-  activation: '67680da3ce77413531696c086f8bb301698de6e8342eb15fcdb27ec0baa944bf',
-  agent: '213ee3476c784d75070111d3a26dd99b1c4e17f82df5474844fd0ba5e7ed3dea',
-  conclusion: '15dd6a1806605e98ece52eed50563838232728dec5a74984b3b3ec5c3fb677dc',
-  detection: 'eae21dbe2ea6da84855cb8e8dc1d04d643a94da7d69fd8357a2a7d00aa6d2324',
-  evaluate: '5870e1a94ac5a3a6e3aa776c03f0ad146bd0ea8f5da2d1db0c059516b312e601',
-  pre_activation: '58d3bbc1df0f519f2e89b00a034ea5d2eb1193d0e126d4d355a39a39aab8b2db',
+  activation: 'bf9a1767f1cad30e57c5315e3ae8dab74a92478733062a95b4761d024c865233',
+  agent: 'ca335a61d01872078223cc7e3cbfdaed83d7c244a28d4d950e7937919f5a86ce',
+  conclusion: '43419117b2ff1d9b30db6a083968d30f6fd5677fd79cd57b1f8c43851c31bce2',
+  detection: 'ac048fe271eedc66dc1ee9eb36b6132b0dd0fbae060321ea2cf01a38428d9b03',
+  evaluate: '7a2d00ea37b3c9ac8c9cf14039473a84db3c0c65fb126264fbb80aa3dfc923a2',
+  pre_activation: '1a2b4b5fa90348d9f89f6accaddc8192cb9dce91b53e5049d9634ca2fe628255',
   'safe-outputs-persist-journal':
-    '6bc8a1def5320e06285ba1d34eba895aed184b58ddef44b3167cf503964bcbf7',
-  safe_outputs: '4fa8c70aaa047d51dfb71b34c7b23da901bfbbbef94d9352219abcfc247fcd70',
+    'c7f07db619e7fe673a053efe4eef73b4ac11160571c9c08e62252fa8e8a079a7',
+  safe_outputs: '61376d4f7a6975ed72ebd2d3015415f8481c5e378512fb6f19ffed9e4037f53b',
   'threat-and-policy-scan':
-    'cf2aa44510d87b45216954313d482d0a5d5ce710b8ec157cc2494b74083755a0'
+    'd57d849f381fb72dcdd49eb2f2314131d54a5a6cac557623bd25ddc17f654eb8'
 });
 export const PINNED_FACTORY_POLICY_SCAN_RUN_SHA256 =
   '14409625c91fc1059b4e3c8a4964ed9f6db84071545b169d6dbc56e47fcd5d22';
@@ -146,6 +146,40 @@ function scanTemplateExpressions(markdownBody) {
   return found;
 }
 
+function parseFrontmatterYaml(frontmatterText) {
+  try {
+    const document = parseDocument(frontmatterText, {
+      lineCounter: undefined,
+      maxAliasCount: 0,
+      uniqueKeys: true
+    });
+    if (document.errors.length !== 0 || document.warnings.length !== 0) return null;
+    const parsed = document.toJS({maxAliasCount: 0});
+    if (!isMapObject(parsed)) return null;
+    const pending = [parsed];
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (Array.isArray(node)) {
+        pending.push(...node);
+        continue;
+      }
+      if (!isMapObject(node)) continue;
+      for (const [key, value] of Object.entries(node)) {
+        if (key === '<<' || FORBIDDEN_OBJECT_KEYS.has(key)) return null;
+        pending.push(value);
+      }
+    }
+    if (isMapObject(parsed.on)) {
+      for (const [trigger, config] of Object.entries(parsed.on)) {
+        if (config === null) parsed.on[trigger] = {};
+      }
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function marshalCanonicalJson(value) {
   if (Array.isArray(value)) {
     return `[${value.map(item => marshalCanonicalJson(item)).join(',')}]`;
@@ -175,7 +209,7 @@ function extractFrontmatterParts(markdownSource) {
   const normalizedFrontmatter = frontmatterText.trim();
   if (normalizedFrontmatter.length === 0) return null;
   if (/\{\{#(?:runtime-import|import)\??/.test(markdownBody)) return null;
-  const parsedFrontmatter = parseStrictYaml(frontmatterText);
+  const parsedFrontmatter = parseFrontmatterYaml(frontmatterText);
   if (parsedFrontmatter === null || Object.hasOwn(parsedFrontmatter, 'imports')) return null;
   const inlinedImports = parsedFrontmatter['inlined-imports'] === true;
   const canonical = {'frontmatter-text': normalizedFrontmatter};
@@ -389,7 +423,6 @@ function parseStrictYaml(yamlText, {rejectTrailingSpaces = false} = {}) {
   }
 
   function parseBlockScalar(startIndex, parentIndent, header) {
-    const style = header[0];
     const indicators = header.slice(1);
     const digits = [...indicators].filter(ch => /[1-9]/.test(ch));
     const chompingIndicators = [...indicators].filter(ch => ch === '-' || ch === '+');
@@ -397,66 +430,44 @@ function parseStrictYaml(yamlText, {rejectTrailingSpaces = false} = {}) {
         indicators.length !== digits.length + chompingIndicators.length) {
       return null;
     }
-    const contentIndent = digits.length === 0 ? null : parentIndent + Number(digits[0]);
-    const chomping = chompingIndicators[0] ?? '';
-    const collected = [];
+    const contentIndent = digits.length === 0 ? null : Number(digits[0]);
     let idx = startIndex;
     let blockIndent = null;
     while (idx < lines.length) {
       const entry = lines[idx];
       if (entry.trimmed.length === 0) {
-        collected.push('');
         idx++;
         continue;
       }
       if (entry.indent <= parentIndent) break;
       if (contentIndent === null && blockIndent === null) blockIndent = entry.indent;
-      const requiredIndent = contentIndent ?? blockIndent;
+      const requiredIndent = contentIndent === null
+        ? blockIndent
+        : parentIndent + contentIndent;
       if (entry.indent < requiredIndent) return null;
-      collected.push({
-        text: entry.raw.slice(requiredIndent),
-        moreIndented: entry.indent > requiredIndent
-      });
       idx++;
     }
-    let value;
-    if (style === '|') {
-      value = collected.map(line => line.text).join('\n');
-    } else {
-      let offset = 0;
-      value = '';
-      while (offset < collected.length && collected[offset].text === '') {
-        value += '\n';
-        offset++;
-      }
-      if (offset < collected.length) {
-        value += collected[offset].text;
-        offset++;
-        while (offset < collected.length) {
-          if (collected[offset].text === '') {
-            let end = offset;
-            while (end < collected.length && collected[end].text === '') end++;
-            value += '\n'.repeat(end - offset);
-            offset = end;
-            if (offset >= collected.length) break;
-            value += collected[offset].text;
-          } else {
-            const previous = collected[offset - 1];
-            const current = collected[offset];
-            value += previous.moreIndented || current.moreIndented ? '\n' : ' ';
-            value += current.text;
-          }
-          offset++;
-        }
-      }
+    const candidateLines = [`value: ${header}`];
+    for (const entry of lines.slice(startIndex, idx)) {
+      candidateLines.push(
+        entry.trimmed.length === 0 ? '' : entry.raw.slice(parentIndent)
+      );
     }
-    if (chomping === '-') {
-      value = value.replace(/\n+$/, '');
-    } else if (chomping !== '+') {
-      value = value.replace(/\n+$/, '');
-      if (value.length > 0) value += '\n';
+    try {
+      const document = parseDocument(candidateLines.join('\n'), {
+        maxAliasCount: 0,
+        uniqueKeys: true
+      });
+      if (document.errors.length !== 0 || document.warnings.length !== 0) return null;
+      const parsed = document.toJS({maxAliasCount: 0});
+      if (!isMapObject(parsed) || Object.keys(parsed).length !== 1 ||
+          typeof parsed.value !== 'string') {
+        return null;
+      }
+      return {value: parsed.value, nextIndex: idx};
+    } catch {
+      return null;
     }
-    return {value, nextIndex: idx};
   }
 
   function parseNode(startIndex, expectedIndent) {
@@ -1545,7 +1556,16 @@ function lockTriggersMatchFrontmatter(
 }
 
 function normalizeCompiledCondition(condition) {
-  return typeof condition === 'string' ? condition.trim().replace(/\s+/g, ' ') : null;
+  if (typeof condition !== 'string') return null;
+  const normalized = condition.trim().replace(/\s+/g, ' ');
+  if (normalized.includes('${{') || normalized.includes('}}')) {
+    if (!normalized.startsWith('${{') || !normalized.endsWith('}}') ||
+        parseIfExpression(normalized) === null) {
+      return normalized;
+    }
+    return normalized.slice(3, -2).trim().replace(/\s+/g, ' ');
+  }
+  return normalized;
 }
 
 function parseOnboardingLock(lock) {
@@ -1826,7 +1846,7 @@ function canonicalizeFactoryPlanValue(value, field) {
   if (typeof value === 'string') {
     if (field !== 'run' && field !== 'script') return value;
     const normalized = normalizeText(value);
-    return normalized === null ? value.trimEnd() : normalized.trimEnd();
+    return normalized === null ? value : normalized;
   }
   if (Array.isArray(value)) {
     return value.map(child => canonicalizeFactoryPlanValue(child, undefined));
@@ -2000,7 +2020,8 @@ function factoryConditionsMatch(jobs) {
     normalizeCompiledCondition(jobs.activation?.if) === activationGuard &&
     normalizeCompiledCondition(jobs.agent?.if) === agentGuard &&
     normalizeCompiledCondition(jobs.evaluate?.if) === evaluateGuard &&
-    normalizeCompiledCondition(jobs['threat-and-policy-scan']?.if) === policyGuard &&
+    normalizeCompiledCondition(jobs['threat-and-policy-scan']?.if) ===
+      normalizeCompiledCondition(policyGuard) &&
     normalizeCompiledCondition(jobs['safe-outputs-persist-journal']?.if) ===
       persistGuard &&
     normalizeCompiledCondition(jobs.conclusion?.if) === conclusionGuard &&

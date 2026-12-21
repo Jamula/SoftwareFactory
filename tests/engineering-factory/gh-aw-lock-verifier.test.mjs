@@ -187,6 +187,20 @@ test('verifies tracked factory-orchestrator pair and exact github/gh-aw v1.4.8 c
     'FACTORY_DETERMINISTIC_PLAN_INVALID'
   );
 
+  const foldedPolicyInstallRun = lockYamlSource.replace(
+    '      - name: Install locked policy-scan dependencies\n        run: |',
+    '      - name: Install locked policy-scan dependencies\n        run: >'
+  );
+  assert.notEqual(foldedPolicyInstallRun, lockYamlSource);
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: foldedPolicyInstallRun
+  }).reason, 'FACTORY_DETERMINISTIC_PLAN_INVALID');
+  assert.equal(
+    verifyEventTriggerMatrix(foldedPolicyInstallRun).reason,
+    'FACTORY_DETERMINISTIC_PLAN_INVALID'
+  );
+
   const strippedSparseCheckout = lockYamlSource.replace(
     '          sparse-checkout: |\n',
     '          sparse-checkout: |-\n'
@@ -201,19 +215,23 @@ test('verifies tracked factory-orchestrator pair and exact github/gh-aw v1.4.8 c
     'FACTORY_COMPILED_JOB_PLAN_INVALID'
   );
 
-  const conditionWithExtraText = lockYamlSource.replace(
-    "    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && !endsWith(github.actor, '[bot]') }}",
-    "    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && !endsWith(github.actor, '[bot]') }} trailing"
-  );
-  assert.notEqual(conditionWithExtraText, lockYamlSource);
-  assert.equal(verifyGhAwWorkflowLock({
-    markdownSource,
-    lockYamlSource: conditionWithExtraText
-  }).reason, 'FACTORY_RUNTIME_ISOLATION_INVALID');
-  assert.equal(
-    verifyEventTriggerMatrix(conditionWithExtraText).reason,
-    'FACTORY_RUNTIME_ISOLATION_INVALID'
-  );
+  for (const extraText of ['leading ', ' trailing']) {
+    const conditionWithExtraText = lockYamlSource.replace(
+      "    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && !endsWith(github.actor, '[bot]') }}",
+      extraText.startsWith('leading')
+        ? "    if: leading ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && !endsWith(github.actor, '[bot]') }}"
+        : "    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && !endsWith(github.actor, '[bot]') }} trailing"
+    );
+    assert.notEqual(conditionWithExtraText, lockYamlSource);
+    assert.equal(verifyGhAwWorkflowLock({
+      markdownSource,
+      lockYamlSource: conditionWithExtraText
+    }).reason, 'FACTORY_RUNTIME_ISOLATION_INVALID');
+    assert.equal(
+      verifyEventTriggerMatrix(conditionWithExtraText).reason,
+      'FACTORY_RUNTIME_ISOLATION_INVALID'
+    );
+  }
 
   const compilerOnlyInput = lockYamlSource.replaceAll('\r\n', '\n').replace(
     'Agent caller context (Reserved for Agentic Workflows).',
@@ -265,6 +283,23 @@ test('normalizes CRLF frontmatter to identical SHA-256 and rejects malformed fro
   assert.equal(computeBodySha256(trailingWhitespaceFrontmatter), computeBodySha256(
     '---\nname: demo\ndescription: normalized body\n---\n# Title\n'
   ));
+  const quotedFlowComma =
+    '---\nengine: copilot\n' +
+    'tools:\n  bash: ["printf foo,bar"]\n' +
+    '---\n# Title\n';
+  assert.match(computeFrontmatterSha256(quotedFlowComma), /^[a-f0-9]{64}$/);
+  assert.match(computeBodySha256(quotedFlowComma), /^[a-f0-9]{64}$/);
+  for (const validFlow of [
+    '---\nempty_list_item: [a, ]\n---\n# Body',
+    '---\nnested_inline: [{}]\n---\n# Body',
+    '---\nhuge_int: 999999999999999999999999\n---\n# Body',
+    '---\nbad key: 1\n---\n# Body',
+    '---\nseq:\n  -\n---\n# Body',
+    '---\nseq:\n  - &anchor\n---\n# Body',
+    '---\nseq:\n  - k: &anchor\n---\n# Body'
+  ]) {
+    assert.match(computeFrontmatterSha256(validFlow), /^[a-f0-9]{64}$/);
+  }
 
   for (const invalid of [
     null,
@@ -313,7 +348,7 @@ test('normalizes CRLF frontmatter to identical SHA-256 and rejects malformed fro
     markdownSource: base.markdownSource.replace(/\n/g, '\r\n'),
     lockYamlSource: base.lockYamlSource.replace(/\n/g, '\r\n')
   });
-  assert.equal(crlfVerdict.valid, true);
+  assert.equal(crlfVerdict.valid, true, crlfVerdict.reason);
 });
 
 test('rejects revoked proxies, active proxy traps, getters, symbols, and non-plain inputs without throwing', () => {
@@ -1070,25 +1105,18 @@ test('covers YAML edge cases: quoted keys, block scalars in sequences, empty map
     `---\nif: "vars.FACTORY_GHAW_ENABLED == 'true' && !endsWith(github.actor, '[bot]')"\ntools:\n  work-queue:\n    memory:\n      path: state.json\n      target-repo: Jamula/SoftwareFactory\n      base-revision: ${checkoutSha}\n      branch-prefix: p\n      extra-key: true\n      schema:\n        type: object\n---\n# Body`,
     '---\nname: "bad\\xescape"\n---\n# Body',
     '---\njust_a_word_without_colon\n---\n# Body',
-    '---\nempty_list_item: [a, ]\n---\n# Body',
-    '---\nnested_inline: [{}]\n---\n# Body',
     "---\nbad_single: 'un''escaped'mid'\n---\n# Body",
-    '---\nhuge_int: 999999999999999999999999\n---\n# Body',
     '---\n"bad\\xkey": 1\n---\n# Body',
     '---\n<<: merge\n---\n# Body',
-    '---\nbad key: 1\n---\n# Body',
     '---\nblock: |\n    line1\n  bad_dedent\n---\n# Body',
     '---\nseq:\n  - "unterminated\n---\n# Body',
-    '---\nseq:\n  -\n---\n# Body',
     '---\nseq:\n  - key: |\n        a\n      b\n---\n# Body',
-    '---\nseq:\n  - &anchor\n---\n# Body',
-    '---\nseq:\n  - k: &anchor\n---\n# Body'
   ]) {
     const s = computeFrontmatterSha256(badFm);
     assert.equal(verifyGhAwWorkflowLock({
       markdownSource: badFm,
       lockYamlSource: lock.replace(sha, s)
-    }).reason, 'INVALID_FRONTMATTER');
+    }).reason, 'INVALID_FRONTMATTER', badFm);
   }
 
   // Any configured merge-pull-request (unless explicitly false or absent) MUST be rejected!
@@ -3259,8 +3287,9 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
       FACTORY_WORKFLOW_HEAD_REPO_ID: '',
       FACTORY_MAIN_HEAD: trustedHead
     };
-    const runEval = (runnerDir, extraEnv = {}) => {
+    const runEval = (runnerDir, extraEnv = {}, prepare = () => {}) => {
       mkdirSync(runnerDir, {recursive: true});
+      prepare(runnerDir);
       const outputPath = join(runnerDir, 'github-output.txt');
       writeFileSync(outputPath, '', 'utf8');
       const run = spawnSync('bash', ['-c', evalScript], {
@@ -3290,6 +3319,39 @@ test('executes tracked evaluate, scan, and persistence scripts across fresh runn
       FACTORY_GHAW_MODE: 'live-dispatch'
     });
     assert.notEqual(unsupportedMode.run.status, 0);
+
+    const zeroSnapshot = runEval(
+      join(tmpDir, 'zero-snapshot'),
+      {},
+      runnerDir => writeFileSync(
+        join(runnerDir, 'factory-event-journal-snapshot.json'),
+        '',
+        'utf8'
+      )
+    );
+    assert.notEqual(zeroSnapshot.run.status, 0);
+
+    const invalidCursor = runEval(
+      join(tmpDir, 'invalid-cursor'),
+      {},
+      runnerDir => writeFileSync(
+        join(runnerDir, 'factory-recovery-cursor.json'),
+        JSON.stringify({schemaVersion: 1, pullCursor: -1}),
+        'utf8'
+      )
+    );
+    assert.notEqual(invalidCursor.run.status, 0);
+
+    const oversizedCursor = runEval(
+      join(tmpDir, 'oversized-cursor'),
+      {},
+      runnerDir => writeFileSync(
+        join(runnerDir, 'factory-recovery-cursor.json'),
+        'x'.repeat(4097),
+        'utf8'
+      )
+    );
+    assert.notEqual(oversizedCursor.run.status, 0);
 
     const runnerOne = join(tmpDir, 'runner-one');
     const firstEval = runEval(runnerOne);

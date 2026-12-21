@@ -58,7 +58,7 @@ jobs:
     needs: [evaluate]
   evaluate:
     needs: [pre_activation]
-    if: vars.FACTORY_GHAW_ENABLED == 'true' && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715' && github.ref == 'refs/heads/main' && github.ref_protected == true && !endsWith(github.actor, '[bot]') && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715)
+    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715' && github.ref == 'refs/heads/main' && github.ref_protected == true && !endsWith(github.actor, '[bot]') && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -165,10 +165,16 @@ jobs:
                 exit 1
               fi
               EXPECTED_WORK_QUEUE_OID="$(git rev-parse FETCH_HEAD)"
-              if [ ! -s "$SNAPSHOT_WORK_FILE" ]; then
+              if [ -e "$SNAPSHOT_WORK_FILE" ]; then
+                test -s "$SNAPSHOT_WORK_FILE"
+                test "$(stat -c %s "$SNAPSHOT_WORK_FILE")" -le 2097152
+              else
                 git show FETCH_HEAD:state/event-journal-snapshot.json > "$SNAPSHOT_WORK_FILE" 2>/dev/null || rm -f "$SNAPSHOT_WORK_FILE"
               fi
-              if [ ! -s "$CURSOR_WORK_FILE" ]; then
+              if [ -e "$CURSOR_WORK_FILE" ]; then
+                test -s "$CURSOR_WORK_FILE"
+                test "$(stat -c %s "$CURSOR_WORK_FILE")" -le 4096
+              else
                 git show FETCH_HEAD:state/recovery-cursor.json > "$CURSOR_WORK_FILE" 2>/dev/null || rm -f "$CURSOR_WORK_FILE"
               fi
             else
@@ -189,20 +195,17 @@ jobs:
               let priorSnapshot;
               if (snapPath && existsSync(snapPath)) {
                 const st = statSync(snapPath);
-                if (st.size > 0) {
-                  if (st.size > 2097152) process.exit(1);
-                  priorSnapshot = JSON.parse(readFileSync(snapPath, "utf8"));
-                }
+                if (st.size <= 0 || st.size > 2097152) process.exit(1);
+                priorSnapshot = JSON.parse(readFileSync(snapPath, "utf8"));
               }
               let priorCursor = 0;
               if (cursorPath && existsSync(cursorPath)) {
                 const cst = statSync(cursorPath);
-                if (cst.size > 0 && cst.size <= 4096) {
-                  const parsedCursor = JSON.parse(readFileSync(cursorPath, "utf8"));
-                  if (Number.isSafeInteger(parsedCursor?.pullCursor) && parsedCursor.pullCursor >= 0) {
-                    priorCursor = parsedCursor.pullCursor;
-                  }
-                }
+                if (cst.size <= 0 || cst.size > 4096) process.exit(1);
+                const parsedCursor = JSON.parse(readFileSync(cursorPath, "utf8"));
+                if (!Number.isSafeInteger(parsedCursor?.pullCursor) ||
+                    parsedCursor.pullCursor < 0) process.exit(1);
+                priorCursor = parsedCursor.pullCursor;
               }
               const {snapshot, ...publicResult} = await reconcileShadowOrchestratorRun(
                 process.env,
@@ -319,7 +322,7 @@ jobs:
   # vars.FACTORY_GHAW_PERSIST_ENABLED == 'true' and vars.FACTORY_WORK_QUEUE_BROKER_URL are provisioned.
   safe-outputs-persist-journal:
     needs: [evaluate, threat-and-policy-scan]
-    if: vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && needs.threat-and-policy-scan.result == 'success' && needs.threat-and-policy-scan.outputs.scan_verified == 'true' && needs.evaluate.outputs.handoff_sha256 != '' && !endsWith(github.actor, '[bot]')
+    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && needs.threat-and-policy-scan.result == 'success' && needs.threat-and-policy-scan.outputs.scan_verified == 'true' && needs.evaluate.outputs.handoff_sha256 != '' && !endsWith(github.actor, '[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
