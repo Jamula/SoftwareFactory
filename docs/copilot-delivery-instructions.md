@@ -2,6 +2,12 @@
 
 This is the portable Jamula guidance for GitHub-hosted and local Copilot sessions. It is not a policy override, authorization to merge or deploy, or a requirement to activate a service. Repository-specific security, review, coverage, ownership, budget, release, and privacy gates remain in force. Keep sensitive data and raw session transcripts out of shared guidance.
 
+## Jamula organization guidance
+
+The [organization profile](https://github.com/Jamula/.github/blob/main/profile/README.md) puts people in control of priorities and agent actions, makes decisions traceable through issues, PRs and tests, favors user/provider choice and low costs, and keeps family data private. Do not publish personal information or credentials.
+
+The [organization rules documentation PR](https://github.com/Jamula/.github/pull/2) was open when reviewed on 2026-12-21. It documents organization ruleset `16162572`: a default-branch PR, zero required approvals, resolved review conversations, squash-only/linear history, no force pushes or deletions, Copilot review on pushes but not drafts, and generic/provider secret-scanning gates. It distinguishes shared rules from repository-specific status checks and Merge Queue, and describes a 98% line-coverage floor with no drop where already configured. The proposal and profile are not proof of live organization Copilot custom instructions or effective repository rules; verify current settings when an operation depends on them. SoftwareFactory's stricter independent exact-head review, `98%`/`95%` coverage, native Squash Merge Queue and `$0` gates still apply. No organization-wide instruction file was found in the profile repository; the organization Copilot settings API returned `404`, so live settings remain unknown.
+
 ## Organization-wide instructions
 
 Use the text below as GitHub organization custom instructions or copy it into a repository's `.github/copilot-instructions.md` when organization instructions are unavailable to that client. Preserve existing repository instructions; append this guidance rather than replacing them.
