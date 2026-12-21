@@ -23,12 +23,12 @@ export const PINNED_FACTORY_GHAW_EVALUATE_RUN_SHA256 =
 export const PINNED_FACTORY_GHAW_PERSIST_RUN_SHA256 =
   'f68ad874df07cb51a2ef86d845aea55f65304f2de650f646129a8f3044089b8e';
 export const PINNED_FACTORY_GHAW_MCP_RUN_SHA256 =
-  'b5bf8967ff1a8d994e139031407912f6afa862ebb98ef218c6c02cecf40e9dc0';
+  '818133f417f26b36c5d5095cb672a9202f16a2b3c515059295ae4f7143142e92';
 export const PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 =
-  '58383e79ade4355770270cd7cfb5232081fc379957eda6f536ca7a44424a0237';
+  '36a03bebcf9c8f1edfdf60a5ebc987eff558ea84c095a212c2407f7c12969519';
 const PINNED_FACTORY_GHAW_JOB_PLAN_SHA256S = Object.freeze({
-  activation: 'bc76049030967c501411a30b9d4b648e18b6ee3f042f89fb8e551706ae2e469a',
-  agent: 'b58c21ff38ecdf1a96758dffb02c125dd6f43a880ed6f8655f746c3ad1a3c087',
+  activation: '7116a764fbd8896503a143495f984d405d33b712c82c2ab326a291058e804c02',
+  agent: 'e2809045b3c074db057081f71ce784e9b46f1e8884ce70218bfd0c1c76419b0b',
   conclusion: '0f38e7d258f8d1613277b5d7c2504e9ca7390d30af29b7f3e3382a9198120cf4',
   detection: '95723b04f5774d05b4e9d7165f36ce6d69244a6718bbc2398909c4619c6d7bec',
   evaluate: 'd8baf2094df569c12fbfdc580693a2fc2af272677004fde3f0734d84bb186e2d',
@@ -2119,11 +2119,9 @@ function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
         PINNED_FACTORY_GHAW_MCP_RUN_SHA256 ||
       computeNormalizedScriptSha256(agentExecution?.run) !==
         PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 ||
-      mcpGateway?.env?.GITHUB_MCP_SERVER_TOKEN !==
-        '${{ secrets.GITHUB_TOKEN }}' ||
+      mcpGateway?.env?.GITHUB_MCP_SERVER_TOKEN !== undefined ||
       mcpGateway?.env?.GITHUB_TOKEN !== '${{ secrets.GITHUB_TOKEN }}' ||
-      agentExecution?.env?.GITHUB_MCP_SERVER_TOKEN !==
-        '${{ secrets.GITHUB_TOKEN }}' ||
+      agentExecution?.env?.GITHUB_MCP_SERVER_TOKEN !== undefined ||
       /--allow-all(?:-tools)?/.test(agentExecution?.run ?? '')) {
     return deny('FACTORY_TOOL_CONFIG_INVALID');
   }
@@ -2131,12 +2129,6 @@ function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
     ?.matchAll(/^        # --allow-tool (.+)$/gm) ?? []]
     .map(match => match[1]);
   if (marshalCanonicalJson(agentTools) !== marshalCanonicalJson([
-    'github(get_commit)',
-    'github(issue_read)',
-    'github(list_branches)',
-    'github(list_issues)',
-    'github(list_pull_requests)',
-    'github(pull_request_read)',
     'safeoutputs'
   ])) {
     return deny('FACTORY_TOOL_CONFIG_INVALID');
@@ -2163,6 +2155,7 @@ function verifyFactoryCompiledLock(lockDoc, lock, pinnedRelease) {
   if (!/GH_AW_SAFE_OUTPUTS_STAGED: "true"/.test(lock) ||
       /handle_detection_runs\.cjs/.test(lock) ||
       /"name":"work-queue"/.test(lock) ||
+      /"name":"github","tools":/.test(lock) ||
       /"name":"safeoutputs","tools":\[[^\]]*create_issue/.test(lock) ||
       !/"name":"safeoutputs","tools":\["noop","report_incomplete","report_missing_data","report_missing_tool"\]/.test(lock) ||
       /GH_AW_FAILURE_REPORT_AS_ISSUE: "true"/.test(lock) ||
@@ -2190,14 +2183,6 @@ function verifyFactoryOrchestratorLock(frontmatter, lock, pinnedRelease) {
     GH_AW_OTLP_LOGS_ENABLED: 'false',
     OTEL_EXPORTER_OTLP_HEADERS: ''
   };
-  const expectedGithubTools = [
-    'get_commit',
-    'issue_read',
-    'list_branches',
-    'list_issues',
-    'list_pull_requests',
-    'pull_request_read'
-  ];
   const safeOutputs = frontmatter['safe-outputs'];
   if (pinnedRelease.version !== 'v1.4.8' ||
       pinnedRelease.commit !== '8320375318b28229673a6b518c5208d774f7f30c' ||
@@ -2211,11 +2196,8 @@ function verifyFactoryOrchestratorLock(frontmatter, lock, pinnedRelease) {
       !Array.isArray(frontmatter.tools?.bash) ||
       frontmatter.tools.bash.length !== 0 ||
       frontmatter.tools['cli-proxy'] !== false ||
+      frontmatter.tools.github !== false ||
       Object.hasOwn(frontmatter.tools, 'work-queue') ||
-      frontmatter.tools?.github?.mode !== 'local' ||
-      frontmatter.tools.github['github-token'] !== '${{ secrets.GITHUB_TOKEN }}' ||
-      marshalCanonicalJson(frontmatter.tools.github.allowed) !==
-        marshalCanonicalJson(expectedGithubTools) ||
       !isMapObject(safeOutputs) ||
       safeOutputs.staged !== true ||
       safeOutputs['github-token'] !== '${{ secrets.GITHUB_TOKEN }}' ||
@@ -3090,7 +3072,22 @@ function isValidEventTriggerConfig(triggerName, cfg, targetBranch) {
       new Set(cfg.workflows).size === cfg.workflows.length &&
       cfg.workflows.every(name => typeof name === 'string' && name.trim().length > 0) &&
       isExactSingleStringArray(cfg.types, 'completed') &&
-      (cfg.branches === undefined || isExactSingleStringArray(cfg.branches, targetBranch));
+      (cfg.branches === undefined ||
+        isExactSingleStringArray(cfg.branches, targetBranch) ||
+        marshalCanonicalJson(cfg.branches) ===
+          marshalCanonicalJson([
+            'main',
+            'u/**',
+            'copilot/**',
+            'dependabot/**',
+            'renovate/**',
+            'feature/**',
+            'fix/**',
+            'build/**',
+            'chore/**',
+            'docs/**',
+            'release/**'
+          ]));
   }
   return keys.length === 1 && keys[0] === 'branches' && isExactSingleStringArray(cfg.branches, targetBranch);
 }

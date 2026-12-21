@@ -27,7 +27,7 @@ on:
   workflow_run:
     workflows: ["Factory validation", "Windows Aspire runtime", ".NET MAF specialist agents"]
     types: [completed]
-    branches: [main]
+    branches: [main, "u/**", "copilot/**", "dependabot/**", "renovate/**", "feature/**", "fix/**", "build/**", "chore/**", "docs/**", "release/**"]
   push:
     branches: [main]
 concurrency:
@@ -407,16 +407,7 @@ tools:
   edit: false
   bash: []
   cli-proxy: false
-  github:
-    mode: local
-    github-token: ${{ secrets.GITHUB_TOKEN }}
-    allowed:
-      - get_commit
-      - issue_read
-      - list_branches
-      - list_issues
-      - list_pull_requests
-      - pull_request_read
+  github: false
 safe-outputs:
   staged: true
   github-token: ${{ secrets.GITHUB_TOKEN }}

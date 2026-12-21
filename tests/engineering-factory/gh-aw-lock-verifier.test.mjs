@@ -2615,13 +2615,16 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
     '        run: echo "${{ github.sha }}"'
   ), 'UNSAFE_RUN_INTERPOLATION', 'run interpolation');
   rejects(markdownSource, lockYamlSource.replace(
-    '          GITHUB_MCP_SERVER_TOKEN: $' + '{{ secrets.GITHUB_TOKEN }}',
-    '          GITHUB_MCP_SERVER_TOKEN: $' +
-      '{{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN }}'
+    '          GITHUB_TOKEN: $' + '{{ secrets.GITHUB_TOKEN }}\n        run: |',
+    '          GITHUB_TOKEN: $' + '{{ secrets.GITHUB_TOKEN }}\n' +
+      '          GITHUB_MCP_SERVER_TOKEN: $' +
+      '{{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN }}\n        run: |'
   ), 'FACTORY_TOOL_CONFIG_INVALID', 'MCP token fallback');
   rejects(markdownSource, lockYamlSource.replace(
-    '"GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_MCP_SERVER_TOKEN}"',
-    '"GITHUB_PERSONAL_ACCESS_TOKEN": "${GH_AW_GITHUB_MCP_SERVER_TOKEN}"'
+    '"mcpServers": {\n              "safeoutputs": {',
+    '"mcpServers": {\n' +
+      '              "github": {"type": "stdio", "command": "tampered-github-mcp"},\n' +
+      '              "safeoutputs": {'
   ), 'FACTORY_TOOL_CONFIG_INVALID', 'effective MCP credential config');
   rejects(markdownSource, lockYamlSource.replace(
     '          persist-credentials: false\n      # --- Threat Detection ---',
@@ -2640,7 +2643,7 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
       '      - name: Verify non-mutation and protected-control-plane posture'
   ), 'MAIN_MERGE_FORBIDDEN_IN_GHAW', 'merge step in compiled lock');
   rejects(markdownSource, lockYamlSource.replace(
-    '# --allow-tool github(get_commit)',
+    '# --allow-tool safeoutputs',
     '# --allow-all-tools'
   ), 'FACTORY_TOOL_CONFIG_INVALID', 'allow-all CLI tool');
   rejects(markdownSource, lockYamlSource.replace(
@@ -2660,6 +2663,10 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
   assert.equal(lockYamlSource.includes('COPILOT_GITHUB_TOKEN: $' + '{{ secrets.'), false);
   assert.equal(lockYamlSource.includes(
     '"name":"work-queue","tools":["work_queue_read"]'), false);
+  assert.equal(lockYamlSource.includes('"name":"github","tools":'), false);
+  assert.match(markdownSource, /\ntools:\n  edit: false\n  bash: \[\]\n  cli-proxy: false\n  github: false\n/);
+  assert.match(lockYamlSource,
+    /workflow_run:[\s\S]*?branches:\n      - main\n      - u\/\*\*\n      - copilot\/\*\*\n      - dependabot\/\*\*\n      - renovate\/\*\*\n      - feature\/\*\*\n      - fix\/\*\*\n      - build\/\*\*\n      - chore\/\*\*\n      - docs\/\*\*\n      - release\/\*\*/);
   assert.equal(lockYamlSource.includes('handle_detection_runs.cjs'), false);
   assert.equal(/conclusion:[\s\S]*?permissions:\n(?: {6}.*\n)*? {6}issues: write/.test(
     lockYamlSource), false);
@@ -2694,9 +2701,10 @@ test('rejects tracked v1.4.8 factory lock tampering', () => {
   );
   assert.equal(
     verifyEventTriggerMatrix(lockYamlSource.replace(
-      "GITHUB_MCP_SERVER_TOKEN: $" + "{{ secrets.GITHUB_TOKEN }}",
-      "GITHUB_MCP_SERVER_TOKEN: $" +
-        "{{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN }}"
+      '          GITHUB_TOKEN: $' + '{{ secrets.GITHUB_TOKEN }}\n        run: |',
+      '          GITHUB_TOKEN: $' + '{{ secrets.GITHUB_TOKEN }}\n' +
+        '          GITHUB_MCP_SERVER_TOKEN: $' +
+        '{{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN }}\n        run: |'
     )).reason,
     'FACTORY_TOOL_CONFIG_INVALID'
   );
