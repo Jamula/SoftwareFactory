@@ -19,7 +19,7 @@ export const PINNED_GHAW_DETECTION_CONCLUSION_SCRIPT_SHA256 =
 export const PINNED_GHAW_DETECTION_CONCLUSION_RUN_SHA256 =
   'd0f6a473770d7b82e8f244f0e766d3299fb79c2865078499578391f65326f451';
 export const PINNED_FACTORY_GHAW_EVALUATE_RUN_SHA256 =
-  '5d271ddea93156d3bc56aa659d32624c87e06a878948f4af645d48b707bb3eec';
+  '581552b700729d1e65e091106cab0073c1a14ce40c7b5a03777b017a08b8d267';
 export const PINNED_FACTORY_GHAW_PERSIST_RUN_SHA256 =
   '7f39353ded29062eed515fb2cc6fc5f40b02f9165756e9c8afd5f4de849db707';
 export const PINNED_FACTORY_GHAW_MCP_RUN_SHA256 =
@@ -27,14 +27,14 @@ export const PINNED_FACTORY_GHAW_MCP_RUN_SHA256 =
 export const PINNED_FACTORY_GHAW_AGENT_RUN_SHA256 =
   '36a03bebcf9c8f1edfdf60a5ebc987eff558ea84c095a212c2407f7c12969519';
 const PINNED_FACTORY_GHAW_JOB_PLAN_SHA256S = Object.freeze({
-  activation: 'c111b3a2fa6ef88f1f6ce614376b9c074b714bbfd8c5bba0aab92065aa9606f6',
-  agent: 'fb2c1acd6c2ada14c8c6234bb09d3f719e03f138436933d4b47d6fa58f93c9cd',
-  conclusion: '1dff36d7196332a8219e6bab11d50a7c4c9e2db9b3b83077ecc1f5ca6091406a',
-  detection: '921153279e680cfcafd24969133b157f8f71c4a22c46058db7a8857a7556bfd2',
-  evaluate: '256b9d3b6364475b1477036b37513b02842d2ad0ee396b10ce6bdf711f745ff0',
+  activation: '67680da3ce77413531696c086f8bb301698de6e8342eb15fcdb27ec0baa944bf',
+  agent: '213ee3476c784d75070111d3a26dd99b1c4e17f82df5474844fd0ba5e7ed3dea',
+  conclusion: '15dd6a1806605e98ece52eed50563838232728dec5a74984b3b3ec5c3fb677dc',
+  detection: 'eae21dbe2ea6da84855cb8e8dc1d04d643a94da7d69fd8357a2a7d00aa6d2324',
+  evaluate: '5870e1a94ac5a3a6e3aa776c03f0ad146bd0ea8f5da2d1db0c059516b312e601',
   pre_activation: '58d3bbc1df0f519f2e89b00a034ea5d2eb1193d0e126d4d355a39a39aab8b2db',
   'safe-outputs-persist-journal':
-    'd3aeb0a7432f939b32c5209bb926622fc7bbb64268234e93f192fc11de245925',
+    '6bc8a1def5320e06285ba1d34eba895aed184b58ddef44b3167cf503964bcbf7',
   safe_outputs: '4fa8c70aaa047d51dfb71b34c7b23da901bfbbbef94d9352219abcfc247fcd70',
   'threat-and-policy-scan':
     'cf2aa44510d87b45216954313d482d0a5d5ce710b8ec157cc2494b74083755a0'
@@ -295,7 +295,7 @@ function stripInlineComment(raw) {
 
 function parseScalar(token) {
   if (token.length === 0) return {ok: false};
-  if (token.startsWith('&') || token.startsWith('*') || token.startsWith('!')) return {ok: false};
+  if (/^[&*!|>]/.test(token)) return {ok: false};
   if (token === '{}') return {ok: true, value: Object.create(null)};
   if (token === '[]') return {ok: true, value: []};
   if (token.startsWith('[') && token.endsWith(']')) {
@@ -388,7 +388,17 @@ function parseStrictYaml(yamlText, {rejectTrailingSpaces = false} = {}) {
     return lines.length;
   }
 
-  function parseBlockScalar(startIndex, parentIndent) {
+  function parseBlockScalar(startIndex, parentIndent, header) {
+    const style = header[0];
+    const indicators = header.slice(1);
+    const digits = [...indicators].filter(ch => /[1-9]/.test(ch));
+    const chompingIndicators = [...indicators].filter(ch => ch === '-' || ch === '+');
+    if (digits.length > 1 || chompingIndicators.length > 1 ||
+        indicators.length !== digits.length + chompingIndicators.length) {
+      return null;
+    }
+    const contentIndent = digits.length === 0 ? null : parentIndent + Number(digits[0]);
+    const chomping = chompingIndicators[0] ?? '';
     const collected = [];
     let idx = startIndex;
     let blockIndent = null;
@@ -400,13 +410,53 @@ function parseStrictYaml(yamlText, {rejectTrailingSpaces = false} = {}) {
         continue;
       }
       if (entry.indent <= parentIndent) break;
-      if (blockIndent === null) blockIndent = entry.indent;
-      if (entry.indent < blockIndent) return null;
-      collected.push(entry.raw.slice(blockIndent));
+      if (contentIndent === null && blockIndent === null) blockIndent = entry.indent;
+      const requiredIndent = contentIndent ?? blockIndent;
+      if (entry.indent < requiredIndent) return null;
+      collected.push({
+        text: entry.raw.slice(requiredIndent),
+        moreIndented: entry.indent > requiredIndent
+      });
       idx++;
     }
-    while (collected.length > 0 && collected[collected.length - 1] === '') collected.pop();
-    return {value: collected.join('\n'), nextIndex: idx};
+    let value;
+    if (style === '|') {
+      value = collected.map(line => line.text).join('\n');
+    } else {
+      let offset = 0;
+      value = '';
+      while (offset < collected.length && collected[offset].text === '') {
+        value += '\n';
+        offset++;
+      }
+      if (offset < collected.length) {
+        value += collected[offset].text;
+        offset++;
+        while (offset < collected.length) {
+          if (collected[offset].text === '') {
+            let end = offset;
+            while (end < collected.length && collected[end].text === '') end++;
+            value += '\n'.repeat(end - offset);
+            offset = end;
+            if (offset >= collected.length) break;
+            value += collected[offset].text;
+          } else {
+            const previous = collected[offset - 1];
+            const current = collected[offset];
+            value += previous.moreIndented || current.moreIndented ? '\n' : ' ';
+            value += current.text;
+          }
+          offset++;
+        }
+      }
+    }
+    if (chomping === '-') {
+      value = value.replace(/\n+$/, '');
+    } else if (chomping !== '+') {
+      value = value.replace(/\n+$/, '');
+      if (value.length > 0) value += '\n';
+    }
+    return {value, nextIndex: idx};
   }
 
   function parseNode(startIndex, expectedIndent) {
@@ -430,8 +480,8 @@ function parseStrictYaml(yamlText, {rejectTrailingSpaces = false} = {}) {
       const kv = splitKeyValue(cleaned);
       if (kv === null || Object.hasOwn(target, kv.key)) return null;
       idx++;
-      if (kv.rest === '|' || kv.rest === '|-' || kv.rest === '>' || kv.rest === '>-') {
-        const block = parseBlockScalar(idx, mapIndent);
+      if (/^[|>](?:[1-9][+-]?|[+-][1-9]?|)?$/.test(kv.rest)) {
+        const block = parseBlockScalar(idx, mapIndent, kv.rest);
         if (block === null) return null;
         target[kv.key] = block.value;
         idx = block.nextIndex;
@@ -480,8 +530,8 @@ function parseStrictYaml(yamlText, {rejectTrailingSpaces = false} = {}) {
       if (kv !== null) {
         const itemObj = Object.create(null);
         const itemIndent = seqIndent + 2;
-        if (kv.rest === '|' || kv.rest === '|-' || kv.rest === '>' || kv.rest === '>-') {
-          const block = parseBlockScalar(idx, itemIndent);
+        if (/^[|>](?:[1-9][+-]?|[+-][1-9]?|)?$/.test(kv.rest)) {
+          const block = parseBlockScalar(idx, itemIndent, kv.rest);
           if (block === null) return null;
           itemObj[kv.key] = block.value;
           idx = block.nextIndex;
@@ -1443,20 +1493,6 @@ function compiledJobText(lock, jobId) {
   return next < 0 ? rest : rest.slice(0, next + 1);
 }
 
-function compiledJobCondition(jobText) {
-  const lines = jobText.split('\n');
-  const index = lines.findIndex(line => /^    if:/.test(line));
-  if (index < 0) return null;
-  const inline = /^    if:\s*(.*)$/.exec(lines[index])?.[1] ?? '';
-  if (inline !== '>' && inline !== '|') return inline.trim();
-  const parts = [];
-  for (let i = index + 1; i < lines.length; i++) {
-    if (/^    [A-Za-z0-9_-]+:/.test(lines[i])) break;
-    if (/^\s{6}\S/.test(lines[i])) parts.push(lines[i].trim());
-  }
-  return parts.join(' ');
-}
-
 function lockTriggersMatchFrontmatter(
   frontmatterTriggers,
   lockTriggers,
@@ -1571,7 +1607,7 @@ function verifyAutonomousOnboardingLock(frontmatter, lock, pinnedRelease) {
     'github.ref_protected == true',
     "!endsWith(github.actor, '[bot]')"
   ];
-  if (compiledJobCondition(jobs.activation) !==
+  if (normalizeCompiledCondition(lockDoc.jobs.activation?.if) !==
         "vars.FACTORY_GHAW_ENABLED == 'true' && " +
         "vars.FACTORY_GHAW_ONBOARDING_ENABLED == 'true' && " +
         'inputs.owner_authorized == true && ' +
@@ -1835,6 +1871,11 @@ function factoryJobPlanSha256(job) {
 function factoryStringHasUntrustedInterpolation(rawValue, isIfField) {
   if (typeof rawValue !== 'string') return false;
   if (isIfField &&
+      (rawValue.includes('${{') || rawValue.includes('}}')) &&
+      parseIfExpression(rawValue) === null) {
+    return true;
+  }
+  if (isIfField &&
       normalizeCompiledCondition(rawValue) === factoryExpectedConditions().activationGuard) {
     return false;
   }
@@ -1913,18 +1954,18 @@ function factoryExpectedConditions() {
   const agentGuard =
     "(needs.activation.outputs.daily_ai_credits_exceeded != 'true' && " +
     "needs.activation.outputs.daily_ai_credits_guardrail_status != 'quota_blocked') && (false)";
-  const evaluateGuard = `\${{ ${defaultGuard} }}`;
+  const evaluateGuard = defaultGuard;
   const policyGuard =
     "${{ vars.FACTORY_GHAW_ENABLED == 'true' && " +
     "needs.evaluate.result == 'success' && " +
     "!endsWith(github.actor, '[bot]') }}";
   const persistGuard =
-    "${{ vars.FACTORY_GHAW_ENABLED == 'true' && " +
+    "vars.FACTORY_GHAW_ENABLED == 'true' && " +
     "needs.evaluate.result == 'success' && " +
     "needs.threat-and-policy-scan.result == 'success' && " +
     "needs.threat-and-policy-scan.outputs.scan_verified == 'true' && " +
     "needs.evaluate.outputs.handoff_sha256 != '' && " +
-    "!endsWith(github.actor, '[bot]') }}";
+    "!endsWith(github.actor, '[bot]')";
   const conclusionGuard =
     "always() && (needs.agent.result != 'skipped' || " +
     "needs.activation.result == 'failure' || " +
@@ -3221,6 +3262,11 @@ function expressionHasUntrustedEventText(exprText, additionalAllowedPaths) {
 }
 
 function stringHasUntrustedInterpolation(rawValue, isIfField) {
+  if (isIfField &&
+      (rawValue.includes('${{') || rawValue.includes('}}')) &&
+      parseIfExpression(rawValue) === null) {
+    return true;
+  }
   if (!rawValue.includes('${{') && !rawValue.includes('}}')) {
     return isIfField ? expressionHasUntrustedEventText(rawValue) : false;
   }

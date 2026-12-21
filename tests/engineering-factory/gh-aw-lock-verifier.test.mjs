@@ -152,7 +152,7 @@ test('verifies tracked factory-orchestrator pair and exact github/gh-aw v1.4.8 c
   const mdPath = resolve(repoRoot, '.github/workflows/factory-orchestrator.md');
   const lockPath = resolve(repoRoot, '.github/workflows/factory-orchestrator.lock.yml');
   const markdownSource = readFileSync(mdPath, 'utf8');
-  const lockYamlSource = readFileSync(lockPath, 'utf8');
+  const lockYamlSource = readFileSync(lockPath, 'utf8').replace(/\r\n/g, '\n');
 
   const expectedHash = computeFrontmatterSha256(markdownSource);
   const expectedBodyHash = computeBodySha256(markdownSource);
@@ -172,6 +172,49 @@ test('verifies tracked factory-orchestrator pair and exact github/gh-aw v1.4.8 c
   assert.equal(verdict.workQueueProtocol, 'v3');
   assert.deepEqual(verdict.pinnedRelease, PINNED_GHAW_RELEASE);
   assert.equal(Object.isFrozen(verdict), true);
+
+  const foldedShadowRun = lockYamlSource.replace(
+    '        id: shadow_eval\n        run: |',
+    '        id: shadow_eval\n        run: >'
+  );
+  assert.notEqual(foldedShadowRun, lockYamlSource);
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: foldedShadowRun
+  }).reason, 'FACTORY_DETERMINISTIC_PLAN_INVALID');
+  assert.equal(
+    verifyEventTriggerMatrix(foldedShadowRun).reason,
+    'FACTORY_DETERMINISTIC_PLAN_INVALID'
+  );
+
+  const strippedSparseCheckout = lockYamlSource.replace(
+    '          sparse-checkout: |\n',
+    '          sparse-checkout: |-\n'
+  );
+  assert.notEqual(strippedSparseCheckout, lockYamlSource);
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: strippedSparseCheckout
+  }).reason, 'FACTORY_COMPILED_JOB_PLAN_INVALID');
+  assert.equal(
+    verifyEventTriggerMatrix(strippedSparseCheckout).reason,
+    'FACTORY_COMPILED_JOB_PLAN_INVALID'
+  );
+
+  const conditionWithExtraText = lockYamlSource.replace(
+    "    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && !endsWith(github.actor, '[bot]') }}",
+    "    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && !endsWith(github.actor, '[bot]') }} trailing"
+  );
+  assert.notEqual(conditionWithExtraText, lockYamlSource);
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource,
+    lockYamlSource: conditionWithExtraText
+  }).reason, 'FACTORY_RUNTIME_ISOLATION_INVALID');
+  assert.equal(
+    verifyEventTriggerMatrix(conditionWithExtraText).reason,
+    'FACTORY_RUNTIME_ISOLATION_INVALID'
+  );
+
   const compilerOnlyInput = lockYamlSource.replaceAll('\r\n', '\n').replace(
     'Agent caller context (Reserved for Agentic Workflows).',
     'Untrusted caller context.'
@@ -215,6 +258,13 @@ test('normalizes CRLF frontmatter to identical SHA-256 and rejects malformed fro
   const lf = '---\nname: "demo"\nlist: [a, \'it\'\'s\', 42, true, false]\nempty_arr: []\nempty_obj: {}\n---\n# Title\n';
   const crlf = lf.replace(/\n/g, '\r\n');
   assert.equal(computeFrontmatterSha256(lf), computeFrontmatterSha256(crlf));
+
+  const trailingWhitespaceFrontmatter =
+    '---   \nname: demo  \ndescription: valid trailing spaces   \n---   \n# Title\n';
+  assert.match(computeFrontmatterSha256(trailingWhitespaceFrontmatter), /^[a-f0-9]{64}$/);
+  assert.equal(computeBodySha256(trailingWhitespaceFrontmatter), computeBodySha256(
+    '---\nname: demo\ndescription: normalized body\n---\n# Title\n'
+  ));
 
   for (const invalid of [
     null,
@@ -623,6 +673,26 @@ test('enforces SHA-pinned uses, persist-credentials:false, no ${{}} in run, perm
     markdownSource: unsafeRun.markdownSource,
     lockYamlSource: unsafeRun.lockYamlSource
   }).reason, 'UNSAFE_RUN_INTERPOLATION');
+
+  const condition = "${{ vars.FACTORY_GHAW_ENABLED == 'true' && !endsWith(github.actor, '[bot]') }}";
+  for (const style of ['|-', '>-']) {
+    const multilineCondition = buildFixture({
+      evaluateIf: [
+        style,
+        "      ${{ vars.FACTORY_GHAW_ENABLED == 'true' &&",
+        "      !endsWith(github.actor, '[bot]') }}"
+      ].join('\n')
+    });
+    assert.equal(verifyGhAwWorkflowLock({
+      markdownSource: multilineCondition.markdownSource,
+      lockYamlSource: multilineCondition.lockYamlSource
+    }).valid, true);
+  }
+  const conditionWithExtraText = buildFixture({evaluateIf: `${condition} trailing`});
+  assert.equal(verifyGhAwWorkflowLock({
+    markdownSource: conditionWithExtraText.markdownSource,
+    lockYamlSource: conditionWithExtraText.lockYamlSource
+  }).valid, false);
 
   const agentWrite = buildFixture({evaluatePerms: '      issues: write'});
   assert.equal(verifyGhAwWorkflowLock({
@@ -1952,6 +2022,33 @@ test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery sch
   const fullMatrix = verifyEventTriggerMatrix(buildMatrixYaml());
   assert.equal(fullMatrix.valid, true);
   assert.equal(fullMatrix.triggers.includes('pull_request_review'), true);
+  for (const style of ['|-', '>-']) {
+    const multilineCondition = [
+      style,
+      "      ${{ vars.FACTORY_GHAW_ENABLED == 'true' &&",
+      `      !endsWith(github.actor, '[bot]')${wrGuardClause} }}`
+    ].join('\n');
+    assert.equal(
+      verifyEventTriggerMatrix(buildMatrixYaml({evalIf: multilineCondition})).valid,
+      true
+    );
+  }
+  const matrixConditionWithExtraText = buildMatrixYaml({
+    evalIf: `${buildMatrixYaml().match(/^    if: (.*)$/m)[1]} trailing`
+  });
+  assert.equal(
+    verifyEventTriggerMatrix(matrixConditionWithExtraText).reason,
+    'UNTRUSTED_PR_TEXT_INTERPOLATION'
+  );
+  const lockWithTrailingWhitespace = buildMatrixYaml().replace(
+    'name: Event Matrix Orchestrator',
+    'name: Event Matrix Orchestrator  '
+  );
+  assert.notEqual(lockWithTrailingWhitespace, buildMatrixYaml());
+  assert.equal(
+    verifyEventTriggerMatrix(lockWithTrailingWhitespace).reason,
+    'INVALID_LOCK_YAML'
+  );
 
   // Alternate valid 10-minute cron forms (*/10 and off-minute range/step 7-59/10)
   const stepTen = verifyEventTriggerMatrix(buildMatrixYaml({cron: "'*/10 * * * *'"}));
@@ -1969,12 +2066,28 @@ test('verifies Issue #5 event trigger matrix, 10-minute default-off recovery sch
     .replaceAll('branches: [main]', 'branches: [release/v1]')
     .replace('ref: refs/heads/main', 'ref: refs/heads/release/v1');
   assert.equal(verifyEventTriggerMatrix(customBranchYaml, {targetBranch: 'release/v1'}).valid, true);
+  const workflowRunBranchFilter =
+    '  workflow_run:\n' +
+    '    workflows: ["Factory validation"]\n' +
+    '    types: [completed]\n' +
+    '    branches: [release/v1]';
   const factoryOnlyWorkflowRunAllowlist = customBranchYaml.replace(
-    '  workflow_run:\n    workflows: ["Factory validation"]\n    types: [completed]\n    branches: [release/v1]',
-    '  workflow_run:\n    workflows: ["Factory validation"]\n    types: [completed]\n' +
+    workflowRunBranchFilter,
+    '  workflow_run:\n' +
+    '    workflows: ["Factory validation"]\n' +
+    '    types: [completed]\n' +
     '    branches: [main, gh-readonly-queue/main/**, u/**, copilot/**, dependabot/**, renovate/**, feature/**, fix/**, build/**, chore/**, docs/**, release/**]'
   );
   assert.notEqual(factoryOnlyWorkflowRunAllowlist, customBranchYaml);
+  assert.equal(
+    factoryOnlyWorkflowRunAllowlist.includes(
+      '  workflow_run:\n' +
+      '    workflows: ["Factory validation"]\n' +
+      '    types: [completed]\n' +
+      '    branches: [main, gh-readonly-queue/main/**'
+    ),
+    true
+  );
   assert.equal(
     verifyEventTriggerMatrix(factoryOnlyWorkflowRunAllowlist, {
       targetBranch: 'release/v1'

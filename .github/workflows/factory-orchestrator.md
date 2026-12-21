@@ -58,7 +58,7 @@ jobs:
     needs: [evaluate]
   evaluate:
     needs: [pre_activation]
-    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715' && github.ref == 'refs/heads/main' && github.ref_protected == true && !endsWith(github.actor, '[bot]') && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715) }}
+    if: vars.FACTORY_GHAW_ENABLED == 'true' && github.repository == 'Jamula/SoftwareFactory' && github.repository_id == '1471342715' && github.ref == 'refs/heads/main' && github.ref_protected == true && !endsWith(github.actor, '[bot]') && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.id == 1471342715)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -66,6 +66,8 @@ jobs:
     outputs:
       expected_work_queue_oid: ${{ steps.shadow_eval.outputs.expected_work_queue_oid }}
       handoff_sha256: ${{ steps.shadow_eval.outputs.handoff_sha256 }}
+      evaluation_completed: ${{ steps.shadow_eval.outputs.evaluation_completed }}
+      evaluation_reason: ${{ steps.shadow_eval.outputs.evaluation_reason }}
     steps:
       - name: Checkout immutable protected-branch workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -209,6 +211,7 @@ jobs:
                   ...(priorSnapshot !== undefined ? {snapshot: priorSnapshot} : {})
                 }
               );
+              let checkpointVerified = false;
               if (snapshot && snapshot.exported && snapPath && handoffPath) {
                 const nextCursor = Number.isSafeInteger(publicResult.pullCursor) ? publicResult.pullCursor : priorCursor;
                 const built = buildShadowJournalHandoff({
@@ -233,9 +236,24 @@ jobs:
                     "utf8"
                   );
                 }
+                checkpointVerified = true;
+              }
+              const harmlessCompletedReasons = new Set([
+                "DUPLICATE_DELIVERY",
+                "SHADOW_HEAD_SUPERSEDED"
+              ]);
+              const evaluationCompleted =
+                publicResult.reconciled === true ||
+                harmlessCompletedReasons.has(publicResult.reason);
+              if (process.env.GITHUB_OUTPUT) {
+                appendFileSync(
+                  process.env.GITHUB_OUTPUT,
+                  `evaluation_completed=${evaluationCompleted}\nevaluation_reason=${publicResult.reason}\n`,
+                  "utf8"
+                );
               }
               console.log(JSON.stringify(publicResult));
-              if (publicResult.reconciled !== true && publicResult.reason !== "DUPLICATE_DELIVERY") {
+              if (!evaluationCompleted && !checkpointVerified) {
                 console.error(JSON.stringify({outcome: "blocked", ...publicResult}));
                 process.exit(1);
               }
@@ -301,7 +319,7 @@ jobs:
   # vars.FACTORY_GHAW_PERSIST_ENABLED == 'true' and vars.FACTORY_WORK_QUEUE_BROKER_URL are provisioned.
   safe-outputs-persist-journal:
     needs: [evaluate, threat-and-policy-scan]
-    if: ${{ vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && needs.threat-and-policy-scan.result == 'success' && needs.threat-and-policy-scan.outputs.scan_verified == 'true' && needs.evaluate.outputs.handoff_sha256 != '' && !endsWith(github.actor, '[bot]') }}
+    if: vars.FACTORY_GHAW_ENABLED == 'true' && needs.evaluate.result == 'success' && needs.threat-and-policy-scan.result == 'success' && needs.threat-and-policy-scan.outputs.scan_verified == 'true' && needs.evaluate.outputs.handoff_sha256 != '' && !endsWith(github.actor, '[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -428,6 +446,23 @@ jobs:
           path: ${{ runner.temp }}/factory-work-queue-staged/work-queue-cas-staged.json
           if-no-files-found: error
           retention-days: 1
+      - name: Surface shadow evaluation outcome after checkpoint persistence
+        env:
+          FACTORY_EVALUATION_COMPLETED: ${{ needs.evaluate.outputs.evaluation_completed }}
+          FACTORY_EVALUATION_REASON: ${{ needs.evaluate.outputs.evaluation_reason }}
+        run: |
+          set -euo pipefail
+          case "$FACTORY_EVALUATION_COMPLETED" in
+            true) ;;
+            false)
+              echo "::error::Shadow evaluation blocked after verified checkpoint persistence: $FACTORY_EVALUATION_REASON"
+              exit 1
+              ;;
+            *)
+              echo "::error::Missing shadow evaluation outcome"
+              exit 1
+              ;;
+          esac
 tools:
   edit: false
   bash: []
