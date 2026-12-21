@@ -142,3 +142,66 @@ node --test \
 Actual check names, app IDs, repository IDs and permissions must be obtained by the owner from live repository settings after M01 (#10) acceptance and separate scoped authorization, never copied from fictional examples in `tools/engineering-factory/example-policies.json`. No adoption is currently activated. See [adoption contract](consumer-adoption-contract.md) and [workflow guide](workflows.md).
 
 The issue `#197` connector's local `stdio` and loopback HTTP readiness is separate from consumer access to an external endpoint. `remoteHostingAccepted` remains `false`; onboarding does not authorize hosting, credential provisioning, live provider reads, or cross-repository telemetry. Consumer cloud access requires the separately recorded owner decisions in [the MCP hosting boundary](mcp-multi-agent-connector.md#5-implemented-local-proof-vs-owner-gated-live-proof).
+
+## Standard issue intake for every onboarded repository
+
+Install the [consumer issue-intake caller](consumer-issue-intake.yml) at
+`.github/workflows/softwarefactory-issue-intake.yml` in **each** onboarded
+repository, including existing consumers. This is a separate, repository-owned
+caller: the existing two-file onboarding scorecard remains unchanged and does
+not imply that the caller has been installed or activated. Replace both
+`REPLACE_WITH_REVIEWED_FULL_SHA` occurrences with the **same reviewed 40-hex
+commit** containing `.github/workflows/reusable-issue-intake.yml`; do not use a
+branch, tag, or a historical pin that predates it. The caller grants only
+`contents: read`, `issues: write`, and `actions: read` (for backlog artifact
+discovery/download); the shared job checks out only pinned SoftwareFactory
+code, never consumer source. No credentials or paid services are introduced.
+Installation is **disabled at rest**: in the caller repository's Actions
+variables, explicitly set `FACTORY_ISSUE_INTAKE_ENABLED=true` to enable issue
+metadata writes; unset or `false` leaves intake disabled. To pause future
+mutations independently, set `FACTORY_ISSUE_INTAKE_ENABLED=false` or set the
+caller repository's global `FACTORY_KILL_SWITCH=true`; the latter also blocks
+the reusable job. The switch is set in each caller repository independently;
+setting it in SoftwareFactory does not pause other consumers. Revert the
+one-file caller PR to remove it entirely. A stopped caller does not undo prior
+issue metadata; inspect/cancel any in-flight run if an immediate stop is
+required.
+
+The workflow reconciles new/edited/reopened/closed/milestoned/demilestoned/
+labeled/unlabeled issues; a six-hour schedule and manual empty-number dispatch
+reconcile a bounded batch of open backlog issues, not an unbounded sweep:
+GraphQL pages default to 25 entries (hard cap 50). The workflow resumes the last
+saved sweep when the manual `cursor` input is empty; an explicit cursor is
+backlog-only and overrides the saved checkpoint. The repository-scoped
+artifact `softwarefactory-issue-intake-cursor` contains `cursor.json`, is
+retained for seven days, and allows subsequent scheduled or manual batches to
+resume. It binds the checkpoint to the repository name/ID and only restores
+artifacts produced by the same intake workflow on the trusted default branch
+in a successful `schedule` or `workflow_dispatch` run. Untrusted or failed runs
+are skipped. Without a saved checkpoint (or when a completed sweep saved a
+null cursor) the sweep starts from the beginning. HTTP `429`, an explicit
+rate-limit `403`, or a structured GraphQL rate-limit error stops the
+backlog batch with `rateLimited: true` and preserves the current cursor and
+successful results; rerun or wait for the next scheduled tick to resume from
+that checkpoint. Pull requests are ignored. It applies exactly one of
+`needs-clarification` and `ready-to-start`, creates labels lazily and preserves
+unrelated labels, body text, issue state, assignees and existing milestones
+(including closed milestones). It never closes issues or dispatches work.
+`ready-to-start` means an open milestone and substantive `Entry Criteria`,
+`Exit Criteria` / `Acceptance Criteria`, and `What Success Looks Like` /
+`Success Metrics`; it is **not** execution authorization, dependency/claim
+verification or `ready-to-execute`. The separate triage `needs-clarity` label
+blocks `ready-to-start` until removed; the canonical triage labels are never
+edited.
+
+Milestone routing preserves an existing assignment, then uses a unique open
+milestone matching a leading `M01` / `[M01.02 P1]` title token (minor first,
+major fallback). An unmatched explicit token or ambiguous match is reported as
+`MILESTONE_ROUTE_NOT_FOUND` / `AMBIGUOUS_MILESTONE`: it is never guessed. With
+no token, a sole open milestone is used; otherwise an open milestone named
+`Intake` is used or created. A closed `Intake` is never reopened or replaced.
+Missing/closed assignments, missing substantive sections, and manual triage
+clarity produce `needs-clarification`. The workflow emits only sanitized IDs,
+actions and reason codes. Run `node --test
+tests/engineering-factory/issue-intake.test.mjs` for deterministic routing,
+idempotency and no-write-on-invalid-evidence tests.
