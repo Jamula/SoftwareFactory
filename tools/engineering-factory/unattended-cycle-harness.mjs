@@ -465,6 +465,7 @@ export function evaluateUnattendedCycleManifest(manifest) {
   let predecessor = ZERO_SHA256;
   for (const [index, cycle] of manifest.cycles.entries()) {
     if (!plain(cycle) ||
+        !data(cycle, ['source']) ||
         cycle.source !== 'github-hosted' ||
         cycle.cycleOrdinal !== index + 1 ||
         !candidateIssues.has(cycle.issueNumber) ||
