@@ -1225,8 +1225,10 @@ test("one host-mediated request runs at a time and turns remain bounded", async 
   }
 });
 
-test("budget revisions reconcile capacity without allowing replayed quota", async () => {
-  const nowMs = Date.now();
+test("budget revisions reconcile capacity without allowing replayed quota", async (t) => {
+  const frozenNowMs = Date.now();
+  // Revision changes must not rely on wall-clock time advancing between requests.
+  t.mock.method(Date, "now", () => frozenNowMs);
   const observations = [
     { revision: 10, receiptId: "revision-10", remaining: 2, acknowledged: 0 },
     { revision: 9, receiptId: "revision-9", remaining: 100, acknowledged: 0 },
@@ -1240,10 +1242,10 @@ test("budget revisions reconcile capacity without allowing replayed quota", asyn
   let observation = 0;
   let calls = 0;
   const { server } = await openChatServer({
-    chatBudgetProvider: () => {
+    chatBudgetProvider: ({ nowMs }) => {
       const next = observations[observation];
       observation += 1;
-      const receipt = evidenceAt(nowMs + observation);
+      const receipt = evidenceAt(nowMs);
       receipt.budgetReceipt.receiptId = next.receiptId;
       receipt.budgetReceipt.quotaRevision = next.revision;
       receipt.budgetReceipt.acknowledgedIncludedCalls = next.acknowledged;
@@ -1283,9 +1285,10 @@ test("budget revisions reconcile capacity without allowing replayed quota", asyn
   }
 });
 
-test("initial acknowledged quota remains consumed across revision refreshes", async () => {
+test("initial acknowledged quota remains consumed across revision refreshes", async (t) => {
+  const frozenNowMs = Date.now();
+  t.mock.method(Date, "now", () => frozenNowMs);
   for (const acknowledged of [0, 100]) {
-    const nowMs = Date.now();
     const observations = [
       { revision: 20, acknowledged, remaining: 1, receiptId: "initial" },
       { revision: 21, acknowledged, remaining: 1, receiptId: "refreshed" },
@@ -1296,10 +1299,10 @@ test("initial acknowledged quota remains consumed across revision refreshes", as
     let observation = 0;
     let calls = 0;
     const { server } = await openChatServer({
-      chatBudgetProvider: () => {
+      chatBudgetProvider: ({ nowMs }) => {
         const next = observations[observation];
         observation += 1;
-        const receipt = evidenceAt(nowMs + observation);
+        const receipt = evidenceAt(nowMs);
         receipt.budgetReceipt.receiptId = next.receiptId;
         receipt.budgetReceipt.quotaRevision = next.revision;
         receipt.budgetReceipt.acknowledgedIncludedCalls = next.acknowledged;
