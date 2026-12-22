@@ -84,14 +84,23 @@ test("Disabled local assistant preserves narrow-screen keyboard access across re
   const snapshot = buildFactoryBoardSnapshot({
     milestones: [],
     issues: [],
-    openPulls: [],
+    openPulls: [{
+      number: 2,
+      title: "Synthetic assistant refresh change",
+      reviewDecision: "REVIEW_REQUIRED",
+      checkRollup: { contexts: [{ status: "COMPLETED", conclusion: "SUCCESS" }] },
+    }],
     mergedPulls: [],
   }, { repo: "Jamula/SoftwareFactory", source: "gh-graphql", generatedAt: new Date().toISOString() });
   let fetchCount = 0;
+  let refreshed = false;
   const server = await startLoopbackBoardServer({
     fetchSnapshot: async () => {
       fetchCount += 1;
-      return snapshot;
+      return refreshed
+        ? { ...snapshot, openPulls: snapshot.openPulls.map((pull) =>
+          ({ ...pull, title: "Refreshed assistant change" })) }
+        : snapshot;
     },
     startPolling: false,
     standalone: true,
@@ -113,6 +122,8 @@ test("Disabled local assistant preserves narrow-screen keyboard access across re
     await route.continue();
   });
   await page.goto(server.url);
+  const pullRequests = page.locator("#open-prs-wrap");
+  await pullRequests.getByText("Synthetic assistant refresh change").waitFor();
   const panel = page.getByRole("region", { name: "Local Copilot Chat", exact: true });
   const transcript = panel.getByRole("log", { name: "Ephemeral chat transcript" });
   const input = panel.getByRole("textbox", { name: "Ask about this repository's public board metadata" });
@@ -125,12 +136,13 @@ test("Disabled local assistant preserves narrow-screen keyboard access across re
   for (const refresh of [false, true]) {
     if (refresh) {
       const previousFetchCount = fetchCount;
+      refreshed = true;
       const refreshResponse = page.waitForResponse((response) =>
         response.url() === new URL("/api/refresh", server.url).href && response.request().method() === "POST");
       await page.getByRole("button", { name: "Refresh now", exact: true }).click();
       assert.equal((await refreshResponse).ok(), true);
       assert.ok(fetchCount > previousFetchCount, "ordinary refresh fetched the synthetic snapshot");
-      await page.getByRole("button", { name: "Refresh now", exact: true }).waitFor();
+      await pullRequests.getByText("Refreshed assistant change").waitFor();
     }
     await panel.getByRole("status").getByText(
       "CHAT_DISABLED: No host-mediated local GitHub Copilot adapter is enabled.", { exact: true },
