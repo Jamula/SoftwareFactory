@@ -39,11 +39,12 @@ was rejected before any job started because its concurrency queue was full.
 The [GitHub `queue: max` limit](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
 is 100 pending runs per group. A subsequent read found 94 pending runs, 88
 triggered by issue events and 87 on the predecessor head. Job conditions do
-not prevent workflow-level queue admission. Use [#325](https://github.com/Jamula/SoftwareFactory/issues/325)
-to address event fan-out and recover current-main evidence in the existing
-workflow lane. Preserve the serialized CAS transaction, readiness-event
-coverage and scheduled reconciliation; do not retry into a full queue or
-hand-edit the generated lock.
+not prevent workflow-level queue admission. The closed lock-verifier issue
+[#325](https://github.com/Jamula/SoftwareFactory/issues/325) records historical
+evidence, not authorization for trigger changes. Address event fan-out and
+recover current-main evidence in a dedicated workflow lane. Preserve the
+serialized CAS transaction, readiness-event coverage and scheduled
+reconciliation; do not retry into a full queue or hand-edit the generated lock.
 
 **Offline issue replay (not connected to the workflow).** `replayShadowIssueMetadata`
 accepts an explicit enable/stop decision, injected clock, and caller-verified
@@ -65,7 +66,7 @@ assertion proves hosted provenance or durability. The planner reads and writes
 no provider state, produces no live actions, and does not change the existing
 triggers, heartbeat or CAS path. Keep hosted recovery gated on verified
 cross-run checkpoint handling ([#214](https://github.com/Jamula/SoftwareFactory/issues/214))
-and an independently reviewed trigger change ([#325](https://github.com/Jamula/SoftwareFactory/issues/325)).
+and an independently reviewed trigger change.
 
 ---
 
