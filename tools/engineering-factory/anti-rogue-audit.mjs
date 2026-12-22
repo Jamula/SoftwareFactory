@@ -3,6 +3,7 @@
 import {types} from 'node:util';
 import {validPolicy} from './core.mjs';
 import {coverageEvidence} from './coverage-evidence.mjs';
+import {verifyMainCodeScanning} from './main-code-scanning.mjs';
 import {classifyReviewSummary} from './review-batch.mjs';
 import {hasConsistentReviewSequence, protectedPathOwnerApproval} from './review-history.mjs';
 import {
@@ -118,6 +119,7 @@ const GATE_POLICY_OPTIONAL_KEYS = [
   'killSwitch',
   'requireFormalApproval',
   'mainRequiredChecks',
+  'mainCodeScanning',
   'reviewers',
   'owners',
   'telemetry',
@@ -145,6 +147,7 @@ const CORE_POLICY_EXT_KEYS = [
   'repositoryId',
   'protectedPaths',
   'mainRequiredChecks',
+  'mainCodeScanning',
   'requireFormalApproval',
   'telemetry',
   'telemetryLearning',
@@ -367,6 +370,7 @@ function normalizeCorePolicyEnvelope(rawPolicy, options) {
       ...(rawPolicy.mainRequiredChecks !== undefined
         ? {mainRequiredChecks: rawPolicy.mainRequiredChecks}
         : {}),
+      ...(hasOwnEnumerableData(rawPolicy, 'mainCodeScanning') ? {mainCodeScanning: rawPolicy.mainCodeScanning} : {}),
       ...(rawPolicy.telemetry !== undefined ? {telemetry: rawPolicy.telemetry} : {}),
       ...(rawPolicy.telemetryLearning !== undefined
         ? {telemetryLearning: rawPolicy.telemetryLearning}
@@ -439,6 +443,21 @@ export function validateRepositoryGatePolicy(rawPolicy, options = {}) {
       return policyFail('WEAKENED_REQUIRED_CHECKS');
     }
     mainRequiredChecks = parsedMain;
+  }
+  let mainCodeScanning;
+  if (hasOwnEnumerableData(candidate, 'mainCodeScanning')) {
+    const scan = candidate.mainCodeScanning;
+    if (!exactRecord(scan, ['workflowId', 'languages']) || !positiveInt(scan.workflowId) ||
+        !denseDataArray(scan.languages, 32) || scan.languages.length === 0 ||
+        !scan.languages.every(lang => typeof lang === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(lang)) ||
+        new Set(scan.languages).size !== scan.languages.length ||
+        !includesCheckSpecs(requiredChecks, [{name: 'CodeQL', appId: GITHUB_CODE_SCANNING_APP_ID}])) {
+      return policyFail('INVALID_MAIN_CODE_SCANNING_POLICY');
+    }
+    mainCodeScanning = Object.freeze({workflowId: scan.workflowId, languages: Object.freeze([...scan.languages])});
+    if (mainRequiredChecks === requiredChecks) {
+      mainRequiredChecks = Object.freeze(requiredChecks.filter(check => check.name !== 'CodeQL'));
+    }
   }
 
   if (!denseDataArray(candidate.protectedPaths, 128) ||
@@ -607,6 +626,7 @@ export function validateRepositoryGatePolicy(rawPolicy, options = {}) {
     }),
     requiredChecks,
     mainRequiredChecks,
+    ...(mainCodeScanning !== undefined ? {mainCodeScanning} : {}),
     reviewers,
     owners,
     protectedPaths: Object.freeze([...candidate.protectedPaths])
@@ -720,7 +740,7 @@ function validShadowCheckRun(cr) {
 }
 
 function verifyShadowMainHealth(mainHealth, policy) {
-  if (!exactRecord(mainHealth, ['headOid', 'rollupState', 'checksComplete', 'checkRuns']) ||
+  if (!exactRecord(mainHealth, ['headOid', 'rollupState', 'checksComplete', 'checkRuns'], ['codeScanningEvidence']) ||
       !hex40(mainHealth.headOid) ||
       (mainHealth.rollupState !== null && typeof mainHealth.rollupState !== 'string') ||
       typeof mainHealth.checksComplete !== 'boolean' ||
@@ -752,6 +772,10 @@ function verifyShadowMainHealth(mainHealth, policy) {
     }
   }
   const allMainPassed = policy.mainRequiredChecks.every(r => passedMain.has(r.name));
+  if (allMainPassed && policy.mainCodeScanning !== undefined) {
+    const healthy = verifyMainCodeScanning(mainHealth.codeScanningEvidence, policy, mainHealth.headOid);
+    return {validInput: true, healthy, reason: 'MAIN_CODE_SCANNING_UNVERIFIED'};
+  }
   return {validInput: true, healthy: allMainPassed && hasCodeqlSuccess};
 }
 
@@ -996,7 +1020,7 @@ export function evaluateShadowPullRequestsForPolicy(input) {
       readOnly: true,
       liveMutation: false,
       status: 'SHADOW_BLOCKED_MAIN_UNHEALTHY',
-      reason: 'MAIN_UNHEALTHY',
+      reason: mainRes.reason ?? 'MAIN_UNHEALTHY',
       active: false,
       mainHealthy: false,
       shadowEligibleCount: 0,

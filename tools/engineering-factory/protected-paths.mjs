@@ -11,6 +11,7 @@ export const EXACT_PROTECTED_CONTROL_PLANE_PATHS = Object.freeze([
   'tools/engineering-factory/coverage-evidence.mjs',
   'tools/engineering-factory/budget.mjs',
   'tools/engineering-factory/anti-rogue-audit.mjs',
+  'tools/engineering-factory/main-code-scanning.mjs',
   'tools/engineering-factory/cloud-agent-admission.mjs',
   'tools/engineering-factory/gh-aw-lock-verifier.mjs'
 ]);
