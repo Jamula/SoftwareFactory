@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import {
+  evaluateShadowPullRequestsForPolicy, isProtectedControlPlanePath, validateRepositoryGatePolicy
+} from '../../tools/engineering-factory/anti-rogue-audit.mjs';
+import {collectMainCodeScanning, verifyMainCodeScanning} from '../../tools/engineering-factory/main-code-scanning.mjs';
+
+const head = 'a'.repeat(40), prHead = 'b'.repeat(40);
+const producer = 'dynamic/github-code-scanning/codeql';
+const languages = ['actions', 'csharp', 'javascript-typescript'];
+const root = 'repos/Example/Consumer';
+const ref = 'refs/heads/main';
+const completed = {status: 'completed', conclusion: 'success'};
+const summary = {name: 'CodeQL', appId: 57789};
+const nonCodeqlChecks = ['build', 'Test coverage', 'webkit-smoke', 'ios-safari-compat', 'release-readiness', 'validate-policy']
+  .map(name => ({name, appId: 15368}));
+const legacy = {
+  version: 1, repository: 'Example/Consumer', repositoryId: 123, baseBranch: 'main',
+  requiredChecks: [...nonCodeqlChecks, summary], coveragePolicy: {profile: 'consumer', minLinePercent: 97, minBranchPercent: 90},
+  protectedPaths: []
+};
+const configured = {...legacy, mainCodeScanning: {workflowId: 456, languages}};
+const normalized = validateRepositoryGatePolicy(configured).policy;
+const list = `actions/workflows/456/runs?head_sha=${head}&branch=main&per_page=100`;
+const jobsPath = 'actions/runs/789/attempts/2/jobs?per_page=100';
+const analysisPage = page => `code-scanning/analyses?ref=refs%2Fheads%2Fmain&tool_name=CodeQL&per_page=100&page=${page}`;
+const fixture = () => {
+  const run = {
+    ...completed, id: 789, workflow_id: 456, path: producer, event: 'dynamic', run_attempt: 2, check_suite_id: 987,
+    repository: {id: 123}, head_repository: {id: 123}, head_branch: 'main', head_sha: head
+  };
+  const jobs = [], checks = [], analyses = [];
+  for (const [index, language] of languages.entries()) {
+    const id = 110 + index, checkId = 210 + index;
+    const url = `https://github.com/Example/Consumer/actions/runs/789/job/${id}`;
+    const context = {...completed, name: `Analyze (${language})`, head_sha: head};
+    jobs.push({
+      ...context, id, run_id: 789, run_attempt: 2, html_url: url,
+      check_run_url: `https://api.github.com/${root}/check-runs/${checkId}`,
+      started_at: '2026-01-01T00:01:00Z', completed_at: '2026-01-01T00:02:00Z'
+    });
+    checks.push({...context, id: checkId, details_url: url, check_suite: {id: 987}, app: {id: 15368}});
+    analyses.push({
+      id: 310 + index, tool: {name: 'CodeQL'}, ref, commit_sha: head, analysis_key: `${producer}:analyze`,
+      category: `/language:${language}`, created_at: '2026-01-01T00:01:30Z', error: ''
+    });
+  }
+  return {runs: {total_count: 1, workflow_runs: [run]}, inventory: {total_count: 3, jobs}, checks, analyses};
+};
+
+function collector(data, overrides = new Map(), readHead = () => head) {
+  const paths = [];
+  const result = () => collectMainCodeScanning(path => {
+    assert.ok(path.startsWith(`${root}/`));
+    const relative = path.slice(root.length + 1);
+    paths.push(relative);
+    if (overrides.has(relative)) return overrides.get(relative)();
+    if (relative === list) return data.runs;
+    if (relative === jobsPath) return data.inventory;
+    if (relative === analysisPage(1)) return data.analyses;
+    const check = data.checks.find(item => relative === `check-runs/${item.id}`);
+    assert.ok(check, `Unexpected metadata request: ${relative}`);
+    return check;
+  }, readHead, normalized, head);
+  return {result, paths};
+}
+
+test('native Code Scanning binds the latest exact-main attempt and complete language evidence', () => {
+  const data = fixture();
+  const current = data.analyses.splice(0);
+  const older = Array.from({length: 100}, (_, index) => ({...current[0], id: 500 + index, commit_sha: prHead}));
+  data.analyses = older;
+  const {result, paths} = collector(data, new Map([[analysisPage(2), () => current]]));
+  const evidence = result();
+  assert.equal(verifyMainCodeScanning(evidence, normalized, head), true);
+  const reads = [jobsPath, 'check-runs/210', 'check-runs/211', 'check-runs/212', analysisPage(1), analysisPage(2)];
+  assert.deepEqual(paths, [list, ...reads, ...reads, list]);
+  assert.deepEqual(JSON.parse(evidence).analyses.map(item => item.id), [310, 311, 312]);
+});
+
+test('native evidence rejects wrong producers, stale and non-successful metadata, and ambiguous or malformed joins', () => {
+  const cases = [
+    ['ambiguous runs', d => d.runs.total_count = 2],
+    ['truncated run inventory', d => d.runs.workflow_runs = []],
+    ['incomplete run inventory', d => d.runs.incomplete_results = true],
+    ['missing run identity', d => d.runs.workflow_runs[0].id = null],
+    ['missing attempt identity', d => d.runs.workflow_runs[0].run_attempt = 0],
+    ['missing suite', d => d.runs.workflow_runs[0].check_suite_id = null],
+    ['same names from Code Quality', d => d.runs.workflow_runs[0].path = 'dynamic/github-code-quality/codeql'],
+    ['wrong workflow ID', d => d.runs.workflow_runs[0].workflow_id = 444],
+    ['non-dynamic run', d => d.runs.workflow_runs[0].event = 'push'],
+    ['wrong run repository', d => d.runs.workflow_runs[0].repository = {id: 124}],
+    ['fork run', d => d.runs.workflow_runs[0].head_repository = {id: 124}],
+    ['wrong run branch', d => d.runs.workflow_runs[0].head_branch = 'other'],
+    ['stale run', d => d.runs.workflow_runs[0].head_sha = prHead],
+    ['failed latest run', d => d.runs.workflow_runs[0].conclusion = 'failure'],
+    ['missing language job', d => d.inventory.jobs.pop()],
+    ['invalid job inventory', d => d.inventory.jobs = null],
+    ['incomplete job inventory', d => d.inventory.incomplete_results = true],
+    ['truncated job count', d => d.inventory.total_count = 2],
+    ['ambiguous language job', d => d.inventory.jobs[1].name = d.inventory.jobs[0].name],
+    ['duplicate job ID', d => {
+      d.inventory.jobs[1].id = d.inventory.jobs[0].id;
+      d.inventory.jobs[1].html_url = d.checks[1].details_url = d.inventory.jobs[0].html_url;
+    }],
+    ['invalid check URL', d => d.inventory.jobs[0].check_run_url = d.inventory.jobs[0].html_url],
+    ['missing check URL', d => delete d.inventory.jobs[0].check_run_url],
+    ['wrong returned check ID', d => d.checks[0].id = 999],
+    ['wrong check suite', d => d.checks[0].check_suite = {id: 888}],
+    ['wrong check app', d => d.checks[0].app = {id: 57789}],
+    ['wrong job run', d => d.inventory.jobs[0].run_id = 888],
+    ['previous attempt job', d => d.inventory.jobs[0].run_attempt = 1],
+    ['stale job', d => d.inventory.jobs[0].head_sha = prHead],
+    ['failed job', d => d.inventory.jobs[0].conclusion = 'failure'],
+    ['wrong job URL', d => d.inventory.jobs[0].html_url += '/stale'],
+    ['wrong check name', d => d.checks[0].name = 'CodeQL'],
+    ['stale check', d => d.checks[0].head_sha = prHead],
+    ['skipped check', d => d.checks[0].conclusion = 'skipped'],
+    ['wrong check details', d => d.checks[0].details_url += '/stale'],
+    ['malformed analysis list', d => d.analyses = {}],
+    ['wrong analysis ref', d => d.analyses[0].ref = 'refs/pull/1/merge'],
+    ['malformed analysis SHA', d => d.analyses[0].commit_sha = 'main'],
+    ['stale analysis SHA', d => d.analyses[0].commit_sha = prHead],
+    ['unrelated analysis key', d => d.analyses[0].analysis_key = 'github-code-quality:analyze'],
+    ['empty analysis key', d => d.analyses[0].analysis_key = ''],
+    ['invalid analysis key', d => delete d.analyses[0].analysis_key],
+    ['wrong analysis tool', d => d.analyses[0].tool = {name: 'Other'}],
+    ['missing analysis language', d => d.analyses.pop()],
+    ['duplicate analysis category', d => d.analyses[1].category = d.analyses[0].category],
+    ['duplicate analysis ID', d => d.analyses[1].id = d.analyses[0].id],
+    ['invalid analysis ID', d => d.analyses[0].id = null],
+    ['analysis error', d => d.analyses[0].error = 'processing failed'],
+    ['analysis from earlier attempt', d => d.analyses[0].created_at = '2026-01-01T00:00:59Z'],
+    ['analysis at start boundary', d => d.analyses[0].created_at = '2026-01-01T00:01:00Z'],
+    ['analysis at end boundary', d => d.analyses[0].created_at = '2026-01-01T00:02:00Z'],
+    ['analysis after job', d => d.analyses[0].created_at = '2026-01-01T00:02:01Z'],
+    ['noncanonical timestamp', d => d.analyses[0].created_at = '2026-02-31T00:01:30Z'],
+    ['unparseable timestamp', d => d.analyses[0].created_at = '2026-14-01T00:01:30Z'],
+    ['missing timestamp', d => delete d.inventory.jobs[0].started_at],
+    ['malformed timestamp', d => d.inventory.jobs[0].completed_at = 'now']
+  ];
+  for (const [label, change] of cases) {
+    const data = fixture();
+    const pathOverrides = new Map();
+    change(data);
+    if (label === 'wrong returned check ID') pathOverrides.set('check-runs/210', () => data.checks[0]);
+    assert.equal(collector(data, pathOverrides).result(), null, label);
+  }
+});
+
+test('native evidence fails closed on denied reads, bounded pagination, and revalidation drift', () => {
+  const denied = new Map([[analysisPage(1), () => { throw new Error('403'); }]]);
+  assert.throws(collector(fixture(), denied).result, {message: 'MAIN_CODE_SCANNING_READ_FAILED'});
+  const data = fixture();
+  const page = Array.from({length: 100}, (_, index) => ({...data.analyses[0], id: 500 + index, commit_sha: prHead}));
+  const capped = new Map(Array.from({length: 5}, (_, index) =>
+    [analysisPage(index + 1), () => page.map(item => ({...item, id: item.id + 100 * index}))]));
+  assert.equal(collector(data, capped).result(), null);
+  const oversized = new Map([[analysisPage(1), () => [...page, page[0]]]]);
+  assert.equal(collector(data, oversized).result(), null);
+  assert.throws(collector(data, new Map(), () => prHead).result, {message: 'MAIN_CODE_SCANNING_REVALIDATION_DRIFT'});
+  let snapshots = 0;
+  const drift = new Map([[list, () => {
+    if (++snapshots === 1) return data.runs;
+    return {...data.runs, workflow_runs: [{...data.runs.workflow_runs[0], run_attempt: 3}]};
+  }]]);
+  assert.throws(collector(data, drift).result, {message: 'MAIN_CODE_SCANNING_REVALIDATION_DRIFT'});
+  let analysisReads = 0;
+  const changedAnalyses = new Map([[analysisPage(1), () => ++analysisReads === 1
+    ? data.analyses : data.analyses.map(row => ({...row, id: row.id + 100}))]]);
+  assert.throws(collector(data, changedAnalyses).result, {message: 'MAIN_CODE_SCANNING_REVALIDATION_DRIFT'});
+});
+
+test('opt-in policy preserves the PR CodeQL producer and never removes explicit main requirements', () => {
+  assert.equal(isProtectedControlPlanePath('tools/engineering-factory/main-code-scanning.mjs'), true);
+  assert.deepEqual(normalized.requiredChecks, legacy.requiredChecks);
+  assert.deepEqual(normalized.mainRequiredChecks, nonCodeqlChecks);
+  const explicit = validateRepositoryGatePolicy({...configured, mainRequiredChecks: legacy.requiredChecks});
+  assert.deepEqual(explicit.policy.mainRequiredChecks, legacy.requiredChecks);
+  const tracked = JSON.parse(readFileSync(new URL('../../.github/softwarefactory-policy.json', import.meta.url)));
+  const factory = {...tracked, checks: [...tracked.checks, summary], mainCodeScanning: configured.mainCodeScanning};
+  assert.deepEqual(validateRepositoryGatePolicy(factory).policy.mainCodeScanning, configured.mainCodeScanning);
+  let getterReads = 0;
+  const getter = {workflowId: 456, get languages() { getterReads++; return languages; }};
+  for (const mainCodeScanning of [
+    undefined, null, getter, {...configured.mainCodeScanning, workflowId: 0},
+    {workflowId: 456, languages: new Array(1)}, {workflowId: 456, languages: []},
+    {workflowId: 456, languages: ['actions', 'actions']}, {workflowId: 456, languages: [null]},
+    {workflowId: 456, languages: ['bad category']}
+  ]) {
+    assert.equal(validateRepositoryGatePolicy({...legacy, mainCodeScanning}).reason, 'INVALID_MAIN_CODE_SCANNING_POLICY');
+  }
+  assert.equal(getterReads, 0);
+  assert.equal(validateRepositoryGatePolicy({...configured, requiredChecks: [...nonCodeqlChecks, {...summary, appId: 15368}]}).reason,
+    'INVALID_MAIN_CODE_SCANNING_POLICY');
+});
+
+test('opt-in affects only main CodeQL and cannot bypass build, platform, review, coverage, or stop gates', () => {
+  const evidence = collector(fixture()).result();
+  const exact = (checks, headSha) => checks.map(check => ({...check, ...completed, headSha}));
+  const namedJobs = languages.map(language => ({name: `Analyze (${language})`, appId: 15368}));
+  const mainHealth = {
+    headOid: head, rollupState: 'SUCCESS', checksComplete: true,
+    checkRuns: exact([...nonCodeqlChecks, ...namedJobs], head), codeScanningEvidence: evidence
+  };
+  const pr = {
+    number: 1, headRefOid: prHead, isDraft: false, baseRefName: 'main', headRepositoryId: 123, mergeQueueEntry: null,
+    mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', authorLogin: 'author', authorIsBot: false,
+    changedFilesComplete: true, files: ['src/app.mjs'], reviewThreadsComplete: true, unresolvedThreadCount: 0,
+    reviewsComplete: true, reviews: [{id: 1, reviewerLogin: 'reviewer', reviewerIsBot: false, state: 'APPROVED', commitOid: prHead, body: ''}],
+    statusCheckRollupState: 'SUCCESS', checkRunsComplete: true, checkRuns: exact([...legacy.requiredChecks, ...namedJobs], prHead)
+  };
+  const coverageByPr = [{
+    prNumber: 1, headSha: prHead, expectedComponents: ['app'],
+    coverageReports: [{component: 'app', head: prHead, lines: 97, lineTotal: 100, branches: 90, branchTotal: 100}]
+  }];
+  const evaluate = overrides => evaluateShadowPullRequestsForPolicy({policy: configured, mainHealth, pullRequests: [pr], coverageByPr, ...overrides});
+  assert.equal(evaluate().shadowEligibleCount, 1);
+  assert.equal(evaluate({policy: legacy}).reason, 'MAIN_UNHEALTHY');
+  const withSummary = {...mainHealth, checkRuns: [...mainHealth.checkRuns, ...exact([summary], head)]};
+  assert.equal(evaluate({policy: legacy, mainHealth: withSummary}).shadowEligibleCount, 1);
+  assert.equal(evaluate({policy: {...configured, mainRequiredChecks: legacy.requiredChecks}}).reason, 'MAIN_UNHEALTHY');
+  for (const codeScanningEvidence of [undefined, null, 'null', '{', ' '.repeat(65537), JSON.stringify({run: {id: 1}})]) {
+    assert.equal(evaluate({mainHealth: {...withSummary, codeScanningEvidence}}).reason, 'MAIN_CODE_SCANNING_UNVERIFIED');
+  }
+  for (const check of nonCodeqlChecks) {
+    assert.equal(evaluate({mainHealth: {...mainHealth, checkRuns: mainHealth.checkRuns.filter(row => row.name !== check.name)}}).reason,
+      'MAIN_UNHEALTHY', check.name);
+  }
+  assert.equal(evaluate({mainHealth: {...mainHealth, rollupState: 'FAILURE'}}).reason, 'MAIN_UNHEALTHY');
+  assert.equal(evaluate({policy: {...configured, killSwitch: true}}).status, 'DISABLED_BY_POLICY');
+  for (const [candidate, reason] of [
+    [{...pr, reviews: []}, 'EXACT_HEAD_INDEPENDENT_REVIEW_REQUIRED'],
+    [{...pr, checkRuns: exact([...nonCodeqlChecks, ...namedJobs], prHead)}, 'REQUIRED_CHECKS_INCOMPLETE'],
+    [{...pr, checkRuns: exact([...nonCodeqlChecks, ...namedJobs, {...summary, appId: 15368}], prHead)}, 'UNTRUSTED_CHECK_APP'],
+    [{...pr, checkRuns: exact([...nonCodeqlChecks, ...namedJobs, summary], head)}, 'REQUIRED_CHECKS_INCOMPLETE']
+  ]) {
+    assert.equal(evaluate({pullRequests: [candidate]}).decisions[0].reason, reason);
+  }
+  assert.equal(evaluate({coverageByPr: []}).decisions[0].reason, 'COVERAGE_EVIDENCE_UNVERIFIED');
+});
+
+test('reusable shadow workflow collects only when opted in and rechecks repository, ref, and SHA', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/reusable-automode-enqueue.yml', import.meta.url), 'utf8');
+  const source = workflow.slice(workflow.indexOf('const codeScanningEvidence ='), workflow.indexOf('const verdict ='));
+  const wire = new Function(
+    'collectMainCodeScanning', 'ghJson', 'readRepository', 'policy', 'repoId', 'defaultBranch', 'defaultBranchOid',
+    `${source}\nreturn codeScanningEvidence;`
+  );
+  const data = {databaseId: 123, defaultBranchRef: {name: 'main', target: {oid: head}}};
+  let calls = 0;
+  const invoke = (policy, observed = data) => wire((api, readHead, loadedPolicy, exactHead) => {
+    calls++;
+    assert.equal(loadedPolicy, normalized);
+    assert.equal(exactHead, head);
+    api(`${root}/${analysisPage(1)}`);
+    return readHead();
+  }, args => assert.deepEqual(args, ['api', `${root}/${analysisPage(1)}`]), () => observed, policy, 123, 'main', head);
+  assert.equal(invoke(legacy), null);
+  assert.equal(calls, 0);
+  assert.equal(invoke(normalized), head);
+  assert.equal(invoke(normalized, {...data, databaseId: 124}), null);
+  assert.equal(invoke(normalized, {...data, defaultBranchRef: {name: 'other', target: {oid: head}}}), null);
+  assert.equal(invoke(normalized, {...data, defaultBranchRef: {name: 'main', target: {oid: prHead}}}), prHead);
+});

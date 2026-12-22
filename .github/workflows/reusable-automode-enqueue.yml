@@ -187,6 +187,7 @@ jobs:
             isSafeRepoRelativePath,
             parseRepositoryGatePolicyJson
           } from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
+          import {collectMainCodeScanning} from './softwarefactory/tools/engineering-factory/main-code-scanning.mjs';
 
           function ghJson(args) {
             return JSON.parse(execFileSync('gh', args, {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}));
@@ -227,7 +228,9 @@ jobs:
               }
             }
           `;
-          const repoMeta = ghJson(['api', 'graphql', '-f', `query=${REPO_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`])?.data?.repository;
+          const readRepository = () =>
+            ghJson(['api', 'graphql', '-f', `query=${REPO_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`])?.data?.repository;
+          const repoMeta = readRepository();
           const defaultBranch = String(repoMeta?.defaultBranchRef?.name ?? '');
           const defaultBranchOid = String(repoMeta?.defaultBranchRef?.target?.oid ?? '');
           if (repoMeta?.databaseId !== repoId || !defaultBranch || !/^[0-9a-f]{40}$/.test(defaultBranchOid)) {
@@ -664,6 +667,16 @@ jobs:
             });
           }
 
+          const codeScanningEvidence = policy.mainCodeScanning === undefined ? null : collectMainCodeScanning(
+            path => ghJson(['api', path]),
+            () => {
+              const current = readRepository();
+              return current?.databaseId === repoId && current.defaultBranchRef?.name === defaultBranch
+                ? current.defaultBranchRef.target?.oid : null;
+            },
+            policy,
+            defaultBranchOid
+          );
           const verdict = evaluateShadowPullRequestsForPolicy({
             policy: JSON.parse(rawPolicyJson),
             policyOptions: {expectedRepositoryId: repoId},
@@ -671,7 +684,8 @@ jobs:
               headOid: defaultBranchOid,
               rollupState: defaultRollupState,
               checksComplete: mainChecksComplete,
-              checkRuns: mainCheckRuns.slice(0, 500)
+              checkRuns: mainCheckRuns.slice(0, 500),
+              ...(policy.mainCodeScanning !== undefined ? {codeScanningEvidence} : {})
             },
             pullRequests,
             coverageByPr
@@ -686,6 +700,7 @@ jobs:
             readOnly: true,
             liveMutation: false,
             status: verdict.status,
+            ...(policy.mainCodeScanning !== undefined ? {reason: verdict.reason} : {}),
             active: verdict.active,
             mainHealthy: verdict.mainHealthy,
             repository: policy.repository,
