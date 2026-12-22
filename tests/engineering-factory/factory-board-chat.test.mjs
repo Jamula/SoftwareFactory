@@ -1620,7 +1620,7 @@ test("authoritative quota commit is awaited before transport and late settlement
   let staleTransportCalls = 0;
   const staleAuthority = createTestQuotaAuthority("stale-after-commit", {
     commit: async () => {
-      staleSnapshot.generatedAt = new Date(Date.now() - 301_000).toISOString();
+      staleSnapshot.generatedAt = new Date(Date.now() - 601_000).toISOString();
     },
   });
   const staleServer = await startLoopbackBoardServer({

@@ -114,12 +114,13 @@ test("parseRepoSlug and validateIntervalSeconds enforce strict boundaries", () =
   assert.deepEqual(validateIntervalSeconds(10), { valid: true, intervalSeconds: 10 });
   assert.deepEqual(validateIntervalSeconds(20), { valid: true, intervalSeconds: 20 });
   assert.deepEqual(validateIntervalSeconds(300), { valid: true, intervalSeconds: 300 });
+  assert.deepEqual(validateIntervalSeconds(600), { valid: true, intervalSeconds: 600 });
 
-  for (const bad of [9, 301, 0, -5, 15.5, Number.NaN, "20", null, undefined]) {
+  for (const bad of [9, 601, 0, -5, 15.5, Number.NaN, "20", null, undefined]) {
     const res = validateIntervalSeconds(bad);
     assert.equal(res.valid, false);
     assert.equal(res.reason, "INVALID_INTERVAL");
-    assert.match(res.message, /between 10 and 300/);
+    assert.match(res.message, /between 10 and 600/);
   }
 
   assert.equal(formatBoardStatus(20, false), "Auto-refreshing (20s)");
@@ -149,7 +150,7 @@ test("snapshot freshness contract is boundary-inclusive and fail-closed on unkno
   });
   assert.equal(stale.state, "stale");
   assert.equal(stale.stale, true);
-  assert.match(stale.reason, /maximum board refresh window \(300s\)/);
+  assert.match(stale.reason, /maximum board refresh window \(600s\)/);
 
   for (const [candidate, evalNowMs, reason] of [
     [{ ...snapshot, generatedAt: "invalid" }, generatedAtMs, /generatedAt timestamp missing or invalid/],
@@ -1591,6 +1592,22 @@ test("buildFactoryBoardSnapshot, summarizeSnapshot, and buildUnavailableSnapshot
     { id: "alpha", number: 2, state: "closed", openIssues: 0, closedIssues: 1, totalIssues: 1, activePulls: 0, issues: [] },
   ]);
   assert.deepEqual(sortedMsSample.map((m) => m.id), ["M01", "M02", "zeta", "alpha", "phase1", "phase2"]);
+  const openRoadmapOrder = sortMilestones([
+    { id: "M02", number: 11, state: "open", openIssues: 10, closedIssues: 5, totalIssues: 15, activePulls: 0, issues: [] },
+    { id: "travel-independent-onboarding", number: 15, state: "open", openIssues: 2, closedIssues: 0, totalIssues: 2, activePulls: 0, issues: [] },
+    { id: "M05", number: 14, state: "open", openIssues: 1, closedIssues: 0, totalIssues: 1, activePulls: 0, issues: [] },
+    { id: "M01", number: 2, state: "open", openIssues: 9, closedIssues: 22, totalIssues: 31, activePulls: 0, issues: [] },
+    { id: "M04", number: 13, state: "open", openIssues: 1, closedIssues: 0, totalIssues: 1, activePulls: 0, issues: [] },
+    { id: "M03", number: 12, state: "open", openIssues: 3, closedIssues: 2, totalIssues: 5, activePulls: 0, issues: [] },
+  ]);
+  assert.deepEqual(openRoadmapOrder.map((m) => m.id), [
+    "M01",
+    "M02",
+    "M03",
+    "M04",
+    "M05",
+    "travel-independent-onboarding",
+  ]);
 });
 
 test("human decision receipts fail closed and render only verified active owner blockers", () => {
@@ -1861,7 +1878,7 @@ test("human decision receipts fail closed and render only verified active owner 
   );
 
   const stale = computeBoardHumanDecisions(snapshot, {
-    evalNowMs: Date.parse(generatedAt) + 300_001,
+    evalNowMs: Date.parse(generatedAt) + 600_001,
   });
   assert.equal(stale.status, "unavailable");
   assert.match(stale.missingSignals[0], /stale/);
@@ -3186,7 +3203,7 @@ test("fetchViaGhGraphql, fetchViaPublicRest, and fetchFactoryBoardSnapshot handl
 });
 
 test("createBoardPoller coalesces concurrent refreshes, reschedules intervals, pauses, and cleans up timers", async () => {
-  assert.throws(() => createBoardPoller({ intervalSeconds: 5 }), /between 10 and 300/);
+  assert.throws(() => createBoardPoller({ intervalSeconds: 5 }), /between 10 and 600/);
 
   let scheduledFn = null;
   let scheduledMs = 0;
@@ -3237,13 +3254,13 @@ test("createBoardPoller coalesces concurrent refreshes, reschedules intervals, p
 
   const p1 = poller.start();
   const p2 = poller.refresh();
-  assert.equal(scheduledMs, 300_000);
+  assert.equal(scheduledMs, 600_000);
   assert.equal(unrefCalled, true);
 
   releaseFetch();
   const [r1, r2] = await Promise.all([p1, p2]);
-  assert.equal(r1.config.intervalSeconds, 300);
-  assert.equal(r1.config.status, "Auto-refreshing (300s)");
+  assert.equal(r1.config.intervalSeconds, 600);
+  assert.equal(r1.config.status, "Auto-refreshing (600s)");
   assert.equal(fetchCalls, 1);
   assert.equal(r1.snapshot.generatedAt, r2.snapshot.generatedAt);
   assert.equal(events.length, 1);
@@ -3332,7 +3349,7 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
   assert.match(html, /--true-color-red/);
   assert.match(html, /Board &lt;&quot;Test&quot;&gt;/);
   assert.match(html, /data-repo="Jamula\/SoftwareFactory"/);
-  assert.match(html, /<option value="300" selected>300s<\/option>/);
+  assert.match(html, /<option value="600" selected>10m<\/option>/);
   assert.doesNotMatch(html, /<option value="20" selected>20s<\/option>/);
   assert.match(html, /minmax\(min\(100%, 320px\), 1fr\)/);
   assert.match(html, /@media \(max-width: 640px\)[\s\S]*\.kpi-grid\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
@@ -3397,10 +3414,10 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
     (err) => err instanceof MockCanvasError && err.code === "invalid_interval",
   );
 
-  // Open canvas instance and verify loopback 127.0.0.1 URL + default 300s status
+  // Open canvas instance and verify loopback 127.0.0.1 URL + default 600s status
   const opened = await spec.open({ canvasId: "factory-board", instanceId: "inst-1" });
   assert.equal(opened.title, "SoftwareFactory Live Board");
-  assert.equal(opened.status, "Auto-refreshing (300s)");
+  assert.equal(opened.status, "Auto-refreshing (600s)");
   assert.match(opened.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
 
   // Idempotent reopen returns same server URL and honors updated interval (omitted or matching repo)
@@ -3596,7 +3613,7 @@ test("board-ui loopback HTTP/SSE server and createFactoryBoardCanvasSpec satisfy
     (err) => err instanceof MockCanvasError && err.code === "invalid_interval",
   );
   await assert.rejects(
-    () => setIntervalAction.handler({ instanceId: "inst-1", input: { intervalSeconds: 301 } }),
+    () => setIntervalAction.handler({ instanceId: "inst-1", input: { intervalSeconds: 601 } }),
     (err) => err instanceof MockCanvasError && err.code === "invalid_interval",
   );
 
@@ -4567,7 +4584,7 @@ test("initFactoryBoardClient renders verified, partial, stale, and cold-unavaila
   client.render();
   assert.match(
     elements.get("kpi-grid").innerHTML,
-    /exceeded maximum board refresh window \(300s\)/,
+    /exceeded maximum board refresh window \(600s\)/,
   );
   assert.doesNotMatch(elements.get("kpi-grid").innerHTML, /degraded refresh/);
 
@@ -4836,15 +4853,15 @@ test("startFactoryBoardExtension and extension.mjs register canvas, forward logs
 test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened GitHub Pages bundle and refresh via browser REST", async () => {
   assert.throws(() => buildStaticBoardPagesBundle({ outputDir: "" }), /INVALID_OUTPUT_DIR/);
   assert.throws(() => buildStaticBoardPagesBundle({ outputDir: "bad\0dir" }), /INVALID_OUTPUT_DIR/);
-  assert.throws(() => buildStaticBoardPagesBundle({ outputDir: "/tmp/x", intervalSeconds: 3 }), /between 10 and 300/);
+  assert.throws(() => buildStaticBoardPagesBundle({ outputDir: "/tmp/x", intervalSeconds: 3 }), /between 10 and 600/);
 
   const outDir = mkdtempSync(join(tmpdir(), "sf-pages-bundle-"));
   try {
     const defaultBuild = buildStaticBoardPagesBundle({ outputDir: outDir });
-    assert.equal(defaultBuild.intervalSeconds, 300);
+    assert.equal(defaultBuild.intervalSeconds, 600);
     assert.equal(
       JSON.parse(readFileSync(join(outDir, "snapshot.json"), "utf8")).config.intervalSeconds,
-      300,
+      600,
     );
 
     const built = buildStaticBoardPagesBundle({ outputDir: outDir, intervalSeconds: 30 });
@@ -5572,7 +5589,7 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
     assert.notEqual(hostSource, clientSource);
     const generatedHost = new Function("window", hostSource)(fakeHostWin);
     const generatedEnvelope = await (await generatedHost.fetch("/api/refresh")).json();
-    assert.equal(generatedEnvelope.config.intervalSeconds, 300);
+    assert.equal(generatedEnvelope.config.intervalSeconds, 600);
     const generatedSnapshot = generatedEnvelope.snapshot;
     assert.equal(generatedSnapshot.source, "github-rest");
     assert.equal(generatedSnapshot.humanDecisionEvidence.complete, true);
@@ -5771,9 +5788,9 @@ test("buildStaticBoardPagesBundle and createStaticPagesHost emit CSP-hardened Gi
       const badRepoState = await (await badRepoHost.fetch("/api/state")).json();
       assert.equal(badRepoState.snapshot.ok, false);
       assert.equal(badRepoState.snapshot.error.code, "INVALID_REPO_SLUG");
-      assert.equal(badRepoState.config.intervalSeconds, 300);
-      assert.equal(badRepoState.config.status, "Auto-refreshing (300s)");
-      assert.equal(defaultHostIntervalMs, 300_000);
+      assert.equal(badRepoState.config.intervalSeconds, 600);
+      assert.equal(badRepoState.config.status, "Auto-refreshing (600s)");
+      assert.equal(defaultHostIntervalMs, 600_000);
       badRepoHost.stop();
     } finally {
       rmSync(consumerDir, { recursive: true, force: true });
@@ -8260,7 +8277,7 @@ test("computeBoardAttentionSummary enforces deterministic priority order, dedupl
   assert.equal(agedSnapshotSummary.statusLabel, "STALE");
   assert.equal(agedSnapshotSummary.stale, true);
   assert.equal(agedSnapshotSummary.verifiedClear, false);
-  assert.match(agedSnapshotSummary.missingSignals.join(" | "), /maximum board refresh window \(300s\)/i);
+  assert.match(agedSnapshotSummary.missingSignals.join(" | "), /maximum board refresh window \(600s\)/i);
 
   const staleReceiptFreshSnap = {
     ...clearSnap,
@@ -9563,14 +9580,14 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.equal(pausedNoThresholdStale.status, "stale");
   assert.match(pausedNoThresholdStale.missingSignals.join(" | "), /no authoritative paused-snapshot freshness threshold/i);
 
-  // Active refresh exceeding MAX_INTERVAL_SECONDS (300s) -> STALE
+  // Active refresh exceeding MAX_INTERVAL_SECONDS (600s) -> STALE
   const activeMaxWindowStale = computeBoardAttentionSummary(healthyBase, {
-    evalNowMs: refMs + 305_000,
+    evalNowMs: refMs + 605_000,
     paused: false,
     intervalSeconds: 60,
   });
   assert.equal(activeMaxWindowStale.status, "stale");
-  assert.match(activeMaxWindowStale.missingSignals.join(" | "), /maximum board refresh window \(300s\)/);
+  assert.match(activeMaxWindowStale.missingSignals.join(" | "), /maximum board refresh window \(600s\)/);
 
   // (4b) Both Canvas and static Pages clients schedule paused freshness re-evaluation even for receipt-free snapshots
   let fakeClockMs = refMs;
@@ -9933,7 +9950,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   });
 
   await t.test("invalid intervals and failed interval updates withhold evidence", async () => {
-    for (const interval of [0, 301, "20"]) {
+    for (const interval of [0, 601, "20"]) {
       const { els, handlers } = makeAttentionClient(() => new Promise(() => {}));
       handlers.get("state")({ data: JSON.stringify(attentionEnvelope(1, false, healthyBase, interval)) });
       assert.equal(els.get("attention-badge").textContent, "UNAVAILABLE");
@@ -11347,7 +11364,7 @@ test("computeBoardAttentionSummary regressions: PENDING CI, BLOCKED merge states
   assert.match(deployedEls.get("merged-prs-summary").textContent, /· stale/);
   assert.match(
     deployedEls.get("kpi-grid").innerHTML,
-    /Snapshot age exceeded maximum board refresh window \(300s\)/,
+    /Snapshot age exceeded maximum board refresh window \(600s\)/,
   );
 
   deployedRestFailure = true;
