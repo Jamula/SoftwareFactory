@@ -419,11 +419,27 @@ test('CodeQL proof emits only a verdict and SHA after re-reading the protected d
   }
 });
 
+test('CodeQL proof-only selection does not require the Automode CodeQL check', () => {
+  const policy = {...legacy, requiredChecks: nonCodeqlChecks};
+  const result = runProof({policy});
+  assert.equal(result.exitCode, undefined);
+  assert.deepEqual(result.outputs, [`verdict=EXACT_DEFAULT_CODEQL_VERIFIED\nhead_sha=${head}\n`]);
+  const deployedOptIn = runProof({
+    policy: {...policy, mainCodeScanning: configured.mainCodeScanning}, env: {SCAN_CONFIG: ''}
+  });
+  assert.deepEqual(deployedOptIn.errors, ['CODEQL_PROOF_POLICY_REJECTED']);
+  assert.deepEqual(deployedOptIn.outputs, []);
+});
+
 test('CodeQL proof denies stopped, untrusted or unconfigured requests before reading analyses', () => {
   for (const args of [
     {env: {PROOF_TOKEN: ''}}, {env: {CALLER_WORKFLOW_SHA: prHead}}, {env: {GITHUB_REF: 'refs/pull/1/merge'}},
     {env: {GITHUB_REPOSITORY_ID: '124'}}, {env: {SCAN_CONFIG: ''}},
     {env: {SCAN_CONFIG: JSON.stringify({...configured.mainCodeScanning, analyses: []})}},
+    {env: {SCAN_CONFIG: JSON.stringify({workflowId: 0, languages})}},
+    {env: {SCAN_CONFIG: JSON.stringify({workflowId: 456, languages: []})}},
+    {env: {SCAN_CONFIG: JSON.stringify({workflowId: 456, languages: ['actions', 'actions']})}},
+    {env: {SCAN_CONFIG: JSON.stringify({workflowId: 456, languages: ['bad category']})}},
     {policy: configured}, {policy: {...legacy, mode: 'disabled'}}, {policy: {...legacy, killSwitch: true}},
     {responses: new Map([[`${root}/branches/main`, () => ({name: 'main', protected: false, commit: {sha: head}})]])},
     {responses: new Map([[root, () => ({id: 123, full_name: 'Example/Consumer', default_branch: 'trunk'})]])}

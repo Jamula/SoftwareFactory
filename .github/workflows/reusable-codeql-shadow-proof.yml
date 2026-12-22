@@ -191,11 +191,13 @@ jobs:
 
             if (scanConfig !== '') {
               if (policy.mainCodeScanning || scanConfig.length > 2048) throw new Error(failure);
-              const selected = parseRepositoryGatePolicyJson(JSON.stringify({
-                ...JSON.parse(rawPolicy), mainCodeScanning: JSON.parse(scanConfig)
-              }), options);
-              if (!selected.valid) throw new Error(failure);
-              policy = selected.policy;
+              const selected = JSON.parse(scanConfig);
+              const {workflowId, languages} = selected ?? {};
+              if (!selected || Object.keys(selected).length !== 2 || !Number.isSafeInteger(workflowId) || workflowId < 1 ||
+                  !Array.isArray(languages) || languages.length < 1 || languages.length > 32 ||
+                  !languages.every(language => typeof language === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(language)) ||
+                  new Set(languages).size !== languages.length) throw new Error(failure);
+              policy = {...policy, mainCodeScanning: {workflowId, languages}};
             }
             if (!policy.mainCodeScanning) throw new Error(failure);
 
