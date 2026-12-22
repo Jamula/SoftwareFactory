@@ -5121,7 +5121,7 @@ export function computeBoardKpiCards(
         return `SLO: p50 ${slos.ciStrictLessInitial ? "<" : "<="} ${fmtDuration(slos.ciLastRequiredCheckP50Ms)}`;
       }
       if (id === "review-queue") {
-        return `SLO: <= ${fmtDuration(slos.eligibleToMergeP95Ms)} eligible->merge`;
+        return `SLO: p95 <= ${fmtDuration(slos.eligibleToMergeP95Ms)} eligible->merge`;
       }
       if (id === "gate-compliance") {
         const rawRepo =
@@ -5144,7 +5144,7 @@ export function computeBoardKpiCards(
           ? `SLO: >=${floor.minLinePct}%L / >=${floor.minBranchPct}%B · 0 bypasses`
           : "SLO: repo-policy coverage floor · 0 bypasses";
       }
-      return "SLO: $0.00 repo spend · verified hard-stop · 0 bypasses";
+      return "SLO: $0.00 attributable incremental repo spend · verified hard-stop · 0 bypasses";
     };
     return CARD_DEFS.map(([id, label]) => ({
       id,
@@ -5493,7 +5493,7 @@ export function computeBoardKpiCards(
     };
   }
 
-  const mergeSloText = `SLO: <= ${fmtDuration(slos.eligibleToMergeP95Ms)}`;
+  const mergeSloText = `SLO: p95 <= ${fmtDuration(slos.eligibleToMergeP95Ms)} eligible->merge`;
   const changesReqCount = openPullsList.filter(
     (pr) => pr?.reviewStatus === "CHANGES_REQUESTED",
   ).length;
@@ -5519,7 +5519,7 @@ export function computeBoardKpiCards(
           : `${conflictCount} conflicting`,
       statusLabel: "ATTENTION",
       statusTone: "red",
-      sub: `${t.queuedPulls === null ? "Queue unknown" : `${t.queuedPulls} queued`} · ${mergeSloText} eligible->merge`,
+      sub: `${t.queuedPulls === null ? "Queue unknown" : `${t.queuedPulls} queued`} · ${mergeSloText}`,
     };
   } else if (
     t.queuedPulls === null ||
@@ -5533,7 +5533,7 @@ export function computeBoardKpiCards(
       value: t.queuedPulls === null ? "Queue unknown" : `${snapshot.partial === true ? "≥ " : ""}${t.queuedPulls} queued`,
       statusLabel: "UNVERIFIED",
       statusTone: "muted",
-      sub: `${t.approvedPulls === null || hasUnknownReview ? "Approvals unverified" : `${t.approvedPulls} approved`} · ${mergeSloText} merge`,
+      sub: `${t.approvedPulls === null || hasUnknownReview ? "Approvals unverified" : `${t.approvedPulls} approved`} · ${mergeSloText}`,
     };
   } else {
     reviewQueueCard = {
