@@ -46,7 +46,7 @@ jobs:
           package-manager-cache: false
 
       - name: Attest the called workflow revision against the current run attempt
-        id: resolve_factory
+        id: attest_factory
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,11 +58,10 @@ jobs:
           test "$(node --version)" = "v26.13.1"
           node --input-type=module <<'EOF'
           import {execFileSync} from 'node:child_process';
-          import {appendFileSync} from 'node:fs';
 
           const {
             GITHUB_REPOSITORY: repository, GITHUB_REPOSITORY_ID: repositoryId, GITHUB_SHA: head,
-            GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: attempt, GITHUB_OUTPUT: output,
+            GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: attempt,
             FACTORY_REF: pin, JOB_WORKFLOW_REF: workflowRef, JOB_WORKFLOW_SHA: workflowSha
           } = process.env;
           const workflowPath = 'Jamula/SoftwareFactory/.github/workflows/reusable-codeql-shadow-proof.yml';
@@ -84,8 +83,6 @@ jobs:
             const refs = run.referenced_workflows.filter(ref =>
               typeof ref?.path === 'string' && ref.path.startsWith(`${workflowPath}@`));
             if (refs.length !== 1 || refs[0].path !== workflowRef || refs[0].sha !== workflowSha) throw new Error();
-
-            appendFileSync(output, `oid=${refs[0].sha}\n`);
           } catch {
             console.error('CODEQL_PROOF_FACTORY_REVISION_UNVERIFIED');
             process.exitCode = 1;
@@ -96,7 +93,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Jamula/SoftwareFactory
-          ref: ${{ steps.resolve_factory.outputs.oid }}
+          ref: '5a9b8f16a98f8699751363f7d6150c40ec400328'
           path: softwarefactory
           persist-credentials: false
 
@@ -104,21 +101,20 @@ jobs:
         id: proof
         shell: bash
         env:
-          FACTORY_OID: ${{ steps.resolve_factory.outputs.oid }}
+          VERIFIER_OID: '5a9b8f16a98f8699751363f7d6150c40ec400328'
           PROOF_TOKEN: ${{ github.token }}
           CALLER_WORKFLOW_SHA: ${{ github.workflow_sha }}
           SCAN_CONFIG: ${{ inputs.scan_config_json }}
         run: |
           set -euo pipefail
-          if [[ ! "$FACTORY_OID" =~ ^[0-9a-f]{40}$ ]] ||
-              [[ "$(git -C softwarefactory rev-parse HEAD 2>/dev/null)" != "$FACTORY_OID" ]]; then
+          if [[ "$(git -C softwarefactory rev-parse HEAD 2>/dev/null)" != "$VERIFIER_OID" ]]; then
             echo 'CODEQL_PROOF_FACTORY_REVISION_UNVERIFIED' >&2
             exit 1
           fi
           node --input-type=module <<'EOF'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync} from 'node:fs';
-          import {parseRepositoryGatePolicyJson} from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
+          import {isSafeRepoRelativePath, parseRepositoryGatePolicyJson} from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
           import {collectMainCodeScanning} from './softwarefactory/tools/engineering-factory/main-code-scanning.mjs';
 
           const {
@@ -163,6 +159,16 @@ jobs:
             return current?.name === branch && current.protected === true ? current.commit?.sha : null;
           }
 
+          function readFile(path) {
+            const encoded = path.split('/').map(encodeURIComponent).join('/');
+            const file = api(`${root}/contents/${encoded}?ref=${head}`);
+            if (file?.type !== 'file' || file.path !== path || file.encoding !== 'base64' ||
+                typeof file.content !== 'string' || file.content.length > 100000) {
+              throw new Error('CODEQL_PROOF_POLICY_REJECTED');
+            }
+            return Buffer.from(file.content, 'base64').toString('utf8');
+          }
+
           let failure = 'UNTRUSTED_CODEQL_PROOF_CONTEXT';
           try {
             if (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repository) ||
@@ -170,12 +176,15 @@ jobs:
                 !branch || !sha.test(head) || callerSha !== head || !token || readHead() !== head) throw new Error(failure);
 
             failure = 'CODEQL_PROOF_POLICY_REJECTED';
-            const file = api(`${root}/contents/.github/softwarefactory-policy.json?ref=${head}`);
-            if (file?.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string' ||
-                file.content.length > 100000) throw new Error(failure);
-            const rawPolicy = Buffer.from(file.content, 'base64').toString('utf8');
+            const rawPolicy = readFile('.github/softwarefactory-policy.json');
             const options = {expectedRepositoryId: repoId};
-            const deployed = parseRepositoryGatePolicyJson(rawPolicy, options);
+            let deployed = parseRepositoryGatePolicyJson(rawPolicy, options);
+            if (deployed.reason === 'MISSING_BILLING_EVIDENCE') {
+              const quotaRef = JSON.parse(rawPolicy).billingAttribution?.quotaEvidenceRef;
+              if (!isSafeRepoRelativePath(quotaRef)) throw new Error(failure);
+              options.evidenceByRef = {[quotaRef]: JSON.parse(readFile(quotaRef))};
+              deployed = parseRepositoryGatePolicyJson(rawPolicy, options);
+            }
             let policy = deployed.policy;
             if (!deployed.valid || policy.repository !== repository || policy.baseBranch !== branch ||
                 policy.effectivelyDisabled) throw new Error(failure);

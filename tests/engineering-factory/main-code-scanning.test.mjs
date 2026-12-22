@@ -3,7 +3,8 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {parse} from 'yaml';
 import {
-  evaluateShadowPullRequestsForPolicy, isProtectedControlPlanePath, parseRepositoryGatePolicyJson, validateRepositoryGatePolicy
+  evaluateShadowPullRequestsForPolicy, isProtectedControlPlanePath, isSafeRepoRelativePath, parseRepositoryGatePolicyJson,
+  validateRepositoryGatePolicy
 } from '../../tools/engineering-factory/anti-rogue-audit.mjs';
 import {collectMainCodeScanning, verifyMainCodeScanning} from '../../tools/engineering-factory/main-code-scanning.mjs';
 
@@ -269,7 +270,7 @@ test('reusable shadow workflow collects only when opted in and rechecks reposito
 const workflow = name => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
 const proofWorkflow = workflow('reusable-codeql-shadow-proof');
 const proofJob = proofWorkflow.jobs.prove;
-const identityStep = proofJob.steps.find(step => step.id === 'resolve_factory');
+const identityStep = proofJob.steps.find(step => step.id === 'attest_factory');
 const proofStep = proofJob.steps.find(step => step.id === 'proof');
 const factoryPath = 'Jamula/SoftwareFactory/.github/workflows/reusable-codeql-shadow-proof.yml';
 const factoryOid = 'c'.repeat(40);
@@ -289,14 +290,13 @@ test('CodeQL proof is opt-in, manual-only and grants no new legacy permissions',
   const [setup, identity, checkout] = proofJob.steps;
   assert.equal(identity, identityStep);
   assert.equal(identity.env.GH_TOKEN, '${{ github.token }}');
+  assert.match(checkout.with.ref, /^[0-9a-f]{40}$/);
   assert.deepEqual(checkout.with, {
-    repository: 'Jamula/SoftwareFactory', ref: '${{ steps.resolve_factory.outputs.oid }}',
-    path: 'softwarefactory', 'persist-credentials': false
+    repository: 'Jamula/SoftwareFactory', ref: proofStep.env.VERIFIER_OID, path: 'softwarefactory', 'persist-credentials': false
   });
   assert.equal(setup.with['node-version'], '26.13.1');
   for (const {uses} of proofJob.steps.filter(step => step.uses)) assert.match(uses, /@[0-9a-f]{40}$/);
-  assert.equal(proofStep.env.FACTORY_OID, checkout.with.ref);
-  assert.match(proofStep.run.split("<<'EOF'")[0], /git -C softwarefactory rev-parse HEAD.*!= "\$FACTORY_OID"/);
+  assert.match(proofStep.run.split("<<'EOF'")[0], /git -C softwarefactory rev-parse HEAD.*!= "\$VERIFIER_OID"/);
   assert.equal(proofStep.env.PROOF_TOKEN, '${{ github.token }}');
   const legacyWorkflow = workflow('reusable-automode-enqueue');
   assert.equal(legacyWorkflow.permissions['security-events'], undefined);
@@ -310,33 +310,32 @@ const factoryRun = () => ({
 });
 
 function attestFactory({env = {}, load = () => JSON.stringify(factoryRun())} = {}) {
-  const requests = [], outputs = [], errors = [];
+  const requests = [], errors = [];
   const process = {env: {
     GITHUB_REPOSITORY: 'Example/Consumer', GITHUB_REPOSITORY_ID: '123', GITHUB_SHA: head,
     GITHUB_RUN_ID: '789', GITHUB_RUN_ATTEMPT: '2', GITHUB_OUTPUT: 'fixture-output',
     FACTORY_REF: factoryOid, JOB_WORKFLOW_REF: factoryRef, JOB_WORKFLOW_SHA: factoryOid, GH_TOKEN: 'fixture-token',
     ...env
   }};
-  new Function('execFileSync', 'appendFileSync', 'process', 'console', inlineNode(identityStep))(
+  new Function('execFileSync', 'process', 'console', inlineNode(identityStep))(
     (command, args, options) => {
       requests.push([command, ...args, options.stdio]);
       return load();
-    }, (path, output) => outputs.push([path, output]), process, {error: message => errors.push(message)}
+    }, process, {error: message => errors.push(message)}
   );
-  return {requests, outputs, errors, exitCode: process.exitCode};
+  return {requests, errors, exitCode: process.exitCode};
 }
 
 test('CodeQL proof attests the checkout revision from the exact caller run attempt', () => {
   assert.deepEqual(attestFactory(), {
     requests: [['gh', 'api', '--hostname', 'github.com', `${root}/actions/runs/789/attempts/2`, ['ignore', 'pipe', 'pipe']]],
-    outputs: [['fixture-output', `oid=${factoryOid}\n`]], errors: [], exitCode: undefined
+    errors: [], exitCode: undefined
   });
 });
 
 test('CodeQL proof refuses checkout when factory provenance cannot be verified', () => {
   const reject = (result, name, expectedReads = 1) => {
     assert.equal(result.requests.length, expectedReads, name);
-    assert.deepEqual(result.outputs, [], name);
     assert.deepEqual(result.errors, ['CODEQL_PROOF_FACTORY_REVISION_UNVERIFIED'], name);
     assert.equal(result.exitCode, 1, name);
   };
@@ -363,6 +362,10 @@ test('CodeQL proof refuses checkout when factory provenance cannot be verified',
   reject(attestFactory({load: () => '{'}), 'malformed metadata');
 });
 
+const repositoryFile = (path, value) => ({
+  type: 'file', path, encoding: 'base64', content: Buffer.from(JSON.stringify(value)).toString('base64')
+});
+
 function runProof({policy = legacy, env = {}, responses = new Map()} = {}) {
   const data = fixture();
   const branchPath = `${root}/branches/main`;
@@ -387,9 +390,7 @@ function runProof({policy = legacy, env = {}, responses = new Map()} = {}) {
     if (responses.has(path)) return JSON.stringify(responses.get(path)());
     if (path === root) return JSON.stringify({id: 123, full_name: 'Example/Consumer', default_branch: 'main'});
     if (path === branchPath) return JSON.stringify({name: 'main', protected: true, commit: {sha: head}});
-    if (path === policyPath) return JSON.stringify({
-      type: 'file', encoding: 'base64', content: Buffer.from(JSON.stringify(policy)).toString('base64')
-    });
+    if (path === policyPath) return JSON.stringify(repositoryFile('.github/softwarefactory-policy.json', policy));
     if (path === `${root}/${list}`) return JSON.stringify(data.runs);
     if (path === `${root}/${jobsPath}`) return JSON.stringify(data.inventory);
     if (path === `${root}/${analysisPage(1)}`) return JSON.stringify(data.analyses);
@@ -397,11 +398,12 @@ function runProof({policy = legacy, env = {}, responses = new Map()} = {}) {
     assert.ok(check, `Unexpected metadata request: ${path}`);
     return JSON.stringify(check);
   };
-  new Function('execFileSync', 'appendFileSync', 'parseRepositoryGatePolicyJson', 'collectMainCodeScanning', 'process', 'console', inlineNode(proofStep))(
+  new Function('execFileSync', 'appendFileSync', 'isSafeRepoRelativePath', 'parseRepositoryGatePolicyJson',
+    'collectMainCodeScanning', 'process', 'console', inlineNode(proofStep))(
     api, (path, output) => {
       assert.equal(path, process.env.GITHUB_OUTPUT);
       outputs.push(output);
-    }, parseRepositoryGatePolicyJson, collectMainCodeScanning, process, {error: message => errors.push(message)}
+    }, isSafeRepoRelativePath, parseRepositoryGatePolicyJson, collectMainCodeScanning, process, {error: message => errors.push(message)}
   );
   return {reads, outputs, errors, exitCode: process.exitCode};
 }
@@ -447,5 +449,48 @@ test('CodeQL proof fails closed without disclosing denied reads, incomplete evid
     assert.equal(result.exitCode, 1);
     assert.deepEqual(result.outputs, []);
     assert.deepEqual(result.errors, [reason]);
+  }
+});
+
+const quotaRef = 'docs/evidence/quota evidence.json';
+const quotaEndpoint = `${root}/contents/docs/evidence/quota%20evidence.json?ref=${head}`;
+const quotaPolicy = {...legacy, billingAttribution: {
+  usageAttributedToRepository: true, billedAccountIsolated: false, perRepoQuotaVerified: true,
+  zeroOverageHardStopVerified: true, quotaEvidenceRef: quotaRef
+}};
+const quotaReceipt = {
+  schemaVersion: 1, repository: legacy.repository, repositoryId: legacy.repositoryId, evidenceRef: quotaRef,
+  summary: {accepted: true, billedAccountIsolated: false, perRepoQuotaVerified: true, zeroOverageHardStopVerified: true}
+};
+
+test('CodeQL proof validates cited quota evidence at the exact policy head', () => {
+  const responses = new Map([[quotaEndpoint, () => repositoryFile(quotaRef, quotaReceipt)]]);
+  for (const args of [
+    {policy: quotaPolicy},
+    {policy: {...quotaPolicy, mainCodeScanning: configured.mainCodeScanning}, env: {SCAN_CONFIG: ''}}
+  ]) {
+    const result = runProof({...args, responses});
+    assert.equal(result.exitCode, undefined);
+    assert.deepEqual(result.outputs, [`verdict=EXACT_DEFAULT_CODEQL_VERIFIED\nhead_sha=${head}\n`]);
+    assert.deepEqual(result.reads.filter(path => path.includes('/contents/')), [
+      `${root}/contents/.github/softwarefactory-policy.json?ref=${head}`, quotaEndpoint
+    ]);
+  }
+});
+
+test('CodeQL proof rejects missing, invalid or out-of-scope quota evidence before reading analyses', () => {
+  const invalidPath = {...quotaPolicy, billingAttribution: {...quotaPolicy.billingAttribution, quotaEvidenceRef: '../quota.json'}};
+  for (const [policy, read, reason] of [
+    [invalidPath, null, 'CODEQL_PROOF_POLICY_REJECTED'],
+    [quotaPolicy, () => { throw new Error('404 non-public response'); }, 'CODEQL_PROOF_API_READ_FAILED'],
+    [quotaPolicy, () => repositoryFile('docs/other.json', quotaReceipt), 'CODEQL_PROOF_POLICY_REJECTED'],
+    [quotaPolicy, () => repositoryFile(quotaRef, {...quotaReceipt, repositoryId: 124}), 'CODEQL_PROOF_POLICY_REJECTED']
+  ]) {
+    const result = runProof({policy, responses: read ? new Map([[quotaEndpoint, read]]) : new Map()});
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.errors, [reason]);
+    assert.deepEqual(result.outputs, []);
+    assert.ok(result.reads.every(path => !path.includes('/code-scanning/')));
+    assert.equal(result.reads.filter(path => path.includes('/contents/')).length, read ? 2 : 1);
   }
 });
