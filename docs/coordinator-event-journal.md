@@ -70,9 +70,19 @@ Before enabling live hosted workflow-run persistence under [#6](https://github.c
 | Ruleset rule | Required setting | Purpose |
 | --- | --- | --- |
 | **Target ref** | Exact `refs/heads/work-queue` | Isolates machine-managed CAS queue/lease commits from `refs/heads/main` source history and prevents queue updates from retriggering code CI. |
-| **Restrict creations, updates, and deletions** | Scoped orchestrator GitHub App / workflow identity only (zero personal PATs) | Prevents untrusted workflows, pull requests, or personal credentials from forging queue leases or clearing terminal receipts. |
+| **Restrict creations and updates** | Scoped writer App only; no personal PATs | Prevents unapproved actors from creating or changing queue leases. Keep this actor exception separate from the history protections below. |
 | **Block force pushes (`non_fast_forward`)** | Enabled | Guarantees Git-level atomic fast-forward / expected-OID CAS semantics matching software `force: false` (`FORCE_UPDATE_FORBIDDEN`). |
 | **Block deletions (`deletion`)** | Enabled | Preserves monotonic `sequence`, `nextGeneration`, `priorRuns`, and `archivedTerminal` deduplication history across runs. |
 | **Require linear history (`required_linear_history`)** | Enabled | Ensures every accepted CAS state transition is a single-parent commit over the prior 40-hex `expectedRefOid`. |
 | **PR / code status-check exemptions** | Exempt on `refs/heads/work-queue` only (`refs/heads/main` stays fully protected) | Allows sub-second atomic `git/refs/heads/work-queue` CAS commits without human PR gates while keeping `refs/heads/main` behind independent review, CI, and CodeQL. |
+
+On 2026-12-22 UTC, [#393](https://github.com/Jamula/SoftwareFactory/issues/393)
+verified [writer access `30271985`](https://github.com/Jamula/SoftwareFactory/rules/30271985)
+and [history protection `30271982`](https://github.com/Jamula/SoftwareFactory/rules/30271982)
+on this exact ref, with no change to default-branch rules. The isolated writer
+exception does not bypass history protection. The App installation is scoped to
+SoftwareFactory only, but the ref does not yet exist and the App has no hosted
+credential. Verify expected-OID behavior, rollback and retention without
+probing protected settings with unauthorized writes. See the [hosted proof
+boundary](chief-of-staff.md#reproducible-hosted-persistence-proof).
 

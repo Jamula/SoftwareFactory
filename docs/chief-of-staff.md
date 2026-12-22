@@ -342,15 +342,14 @@ hosted persistence or complete `#214` end-to-end. Every runtime output lists
 
 1. `SUPPORTED_HOSTED_EXECUTION_UNVERIFIED`: No live fresh GitHub-hosted
    execution has yet been verified end-to-end without personal infrastructure.
-2. `DURABLE_CAS_WRITER_UNVERIFIED`: No repository-scoped protected ref writer
-   (such as non-force CAS on `refs/heads/work-queue`), ruleset, retention
-   policy, and least-privilege workflow token have been independently verified
-   and authorized. A read-only API lookup on 2026-12-15 returned HTTP 404 for
-   `refs/heads/work-queue`; because 404 cannot distinguish absence from
-   inaccessible token scope, neither the ref nor its writer, protection,
-   retention, or permissions are claimed as verified.
-   Independent read-only observation on 2026-12-19 found the ref still
-   unavailable. Hosted runs `50419511564` and `50450267200` completed from
+2. `DURABLE_CAS_WRITER_UNVERIFIED`: [#393](https://github.com/Jamula/SoftwareFactory/issues/393)
+   now has a SoftwareFactory-only writer App and active exact-ref rulesets.
+   The [operator checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc)
+   records what was installed and verified. A hosted credential, committed
+   ref, CAS-only behavior, retention and stop/rollback evidence are still
+   missing; installation and protection do not satisfy this blocker.
+   Historically, read-only ref lookups on 2026-12-15 and 2026-12-19 returned
+   HTTP 404. Hosted runs `50419511564` and `50450267200` completed from
    `66d9fe4a7968254e2aaff24dc0077ea9a4bf570d`, but both emitted only one-day
    handoff/CAS-staging artifacts with `expectedWorkQueueOid` and `expectedOid`
    set to the all-zero OID and `staged: true`. They therefore demonstrate
@@ -384,11 +383,14 @@ inputs. It does not produce the handoff, perform a ref transition, independently
 attest GitHub evidence, or count as either of the two proof runs. Its opt-in
 is not owner authorization to activate the writer or spend capacity.
 
-The read-only 2026-12-21 ref lookup also returned HTTP 404. Treat it as absent
-for backlog occupancy, not as evidence of a usable store or writer. If the
-writer/ref boundary cannot be verified, keep #214 and cohort admission
-blocked. A write with an uncertain result requires authoritative readback,
-not replay of the write. A stopped or fenced worker remains unable to settle
+The authenticated ref lookup on 2026-12-22 UTC still returned HTTP 404
+after the exact-ref rulesets became active. Treat it as absent for backlog
+occupancy, not as evidence of a usable store or writer. A candidate hosted
+path is GitHub App workload federation for a dedicated protected workflow;
+no policy or private key was configured. Keep the existing proof validator
+read-only and keep #214 and cohort admission blocked until the writer/ref
+boundary is verified. A write with an uncertain result requires authoritative
+readback, not replay. A stopped or fenced worker must remain unable to settle
 work after a fresh hosted run resumes it.
 
 A synthetic serialized handoff or a restart from a local SQLite database is not
@@ -431,7 +433,7 @@ hosted persistence remains unproven and
 grant credentials, dispatch agents, merge, export telemetry, deploy, or incur
 paid usage to make this proof pass.
 
-Read-only repository observation on 2026-12-19 at `main`
+Historical read-only repository observation on 2026-12-19 at `main`
 `41b62acdeb51e9ba7ab7e477b98ec4b3486d9f67` still returns HTTP 404 for
 `refs/heads/work-queue`; active ruleset `28054442` includes only
 `~DEFAULT_BRANCH`; and Actions variables include

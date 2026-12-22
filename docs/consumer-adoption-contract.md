@@ -39,6 +39,12 @@ Shared contract [#13](https://github.com/Jamula/SoftwareFactory/issues/13) (`M03
 - `consumer-onboarding-verifier` (`tools/engineering-factory/consumer-onboarding.mjs`, v1): offline onboarding package, isolation, rollback and dry-run bootstrap verifier.
 
 ## Independent pilot lanes (`CONSUMER_ROLLOUT_ORDER`)
+
+The [M01 rollout checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc)
+records the SoftwareFactory-only queue controls. They do not change the
+consumer order, satisfy first-repository acceptance, or grant access to any
+consumer repository.
+
 - **Customer One — `Jamula/SoftwareFactory` (`M01`, [#10](https://github.com/Jamula/SoftwareFactory/issues/10))**: all `10 / 10` original foundation issues are closed, including owner-closed `#10`, but the recorded readiness receipt remains `accepted: false` with `0 / 3` unattended `copilot-swe-agent[bot]` acceptance cycles. Consumer rollout still requires independently verified M01 exit evidence under `>=98%` line / `>=95%` branch coverage, `Default-Branch-Ruleset` `28054442`, Squash Merge Queue `ALLGREEN`, exact-head review, and `$0` overage hard-stops.
 - **1st Consumer — `Jamula/Spellbook` (`M03.02 P0`, [#11](https://github.com/Jamula/SoftwareFactory/issues/11); `Jamula/Spellbook#103`)**: promoted ahead of FamilyTree as first external consumer pilot (`spellbook-pilot-readiness.mjs`); after `M01` (`#10`) acceptance and closed contract `#13`, preserve stricter `>=97%` app line / `>=90%` branch coverage (`example/spellbook` / `ios-webkit-97-90` offline profile), WebKit, iOS, and release required check producers, formal `APPROVED`-only review, `maxActive: 2` two-agent concurrency cap, and zero production release.
 - **2nd Consumer — `Jamula/FamilyTree` (`M04.01 P1`, [#36](https://github.com/Jamula/SoftwareFactory/issues/36); `Jamula/FamilyTree#128`, `Jamula/FamilyTree#120`)**: follows `M01` (`#10`), `#13`, and `#11` Spellbook acceptance (`familytree-pilot-readiness.mjs`); use synthetic data only during contract verification (`example/family-tree` / `web-genealogy-95-90` offline profile), retain `>=95%/90%` baseline coverage, single-lane concurrency cap (`maxActive: 1`), genealogy private-data isolation, formal `APPROVED`-only review, independent auth/persistence review, and zero product release.

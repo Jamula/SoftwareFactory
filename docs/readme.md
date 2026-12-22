@@ -22,6 +22,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | Document | Audience | Purpose |
 | --- | --- | --- |
 | [Workflow guide](workflows.md) | CI maintainers | Inventory of the current GitHub Actions / `gh-aw` workflows, solo-maintainer `Default-Branch-Ruleset` `28054442` (`0` native approvals; exact-head summary, checks, threads, coverage, no bypass, and Merge Queue retained), and poison-safe CI caching |
+| [M01 rollout checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc) | Operators / owners | Installed writer, exact-ref rules, outer CI saturation, billing and identity evidence, and prerequisites still blocking the hosted proof and cohort |
 | [GitHub Agentic Workflows (`gh-aw`) orchestration](gh-aw-orchestration.md) | Orchestration engineers | `github/gh-aw` (`v1.4.8`) `.md` → `.lock.yml` SHA-256 verification, `safe-outputs`, and `refs/heads/work-queue` non-force git-ref CAS |
 | [GitHub-hosted Copilot pilot](github-hosted-copilot-pilot.md) | Operators / billing owners | `#105` provider-level `$0` overage hard-stops (`1 AI credit = $0.01`), native `copilot-swe-agent[bot]` / Cloud Automations smoke receipts |
 | [Cloud Agent admission gate and unified CLI](cloud-agent-admission.md) | Orchestration engineers | `#7` fail-closed non-estimated AI-credit admission gate, `#194` universal GitHub-native issue claim lock (`#209` `337d25c`), worker ladder (`1→12`), and unified `run.mjs` CLI |

@@ -45,9 +45,15 @@ Native `@copilot` (`copilot-swe-agent[bot]`) opens PRs, runs CI + CodeQL + Copil
 
 ### Exact-head and protected-path live reconciliation (`#204`, 2026-12-15 PT)
 
+**Later disposition:** [#204 was closed on its own protected review evidence](https://github.com/Jamula/SoftwareFactory/issues/204#issuecomment-7863477188).
+This does not retroactively clear earlier merges or clear #323's independent
+review gap under [#325](https://github.com/Jamula/SoftwareFactory/issues/325).
+The [M01 rollout checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc)
+describes the current gate. The assessment below is the historical 2026-12-15 observation.
+
 Read-only reconciliation on 2026-12-15 confirms that the repository-side implementation is hardened: the evaluator rejects stale or missing-head clear reviews, the hosted evaluation and write job bind actions to `headRefOid`, and a protected path requires an independent non-bot human `APPROVED` review on that exact head regardless of whether the PR author is a bot or a human account used by an agent. Focused replay coverage is `100%` line and branch coverage for `tools/engineering-factory/automode-enqueuer.mjs`.
 
-Live platform evidence does **not** yet close `#204`. `Default-Branch-Ruleset` `28054442` is active with stale-dismissal and required-thread-resolution enabled, strict `build-test` / `upload-coverage-javascript` / `windows-aspire-runtime` checks, 98% minimum coverage, zero coverage drop, no bypass actors, squash-only merging, and the `ALLGREEN` native Merge Queue, but it currently requires **0 approvals**. The platform ruleset therefore does not independently enforce the protected-path human-approval requirement.
+At this historical read, live platform evidence did **not** yet close `#204`. `Default-Branch-Ruleset` `28054442` was active with stale-dismissal and required-thread-resolution enabled, strict `build-test` / `upload-coverage-javascript` / `windows-aspire-runtime` checks, 98% minimum coverage, zero coverage drop, no bypass actors, squash-only merging, and the `ALLGREEN` native Merge Queue, but it required **0 approvals**. The platform ruleset did not independently enforce the protected-path human-approval requirement.
 
 The retrospective GitHub records contain zero `APPROVED` reviews for pre-hardening protected-path PRs #207, #208, #209, and #225. #207's Copilot review `6101256850` was on the prior `defac5f…` head rather than final head `df9649d907658ba6d7d5311109dba3558517d7b5`; #208 had exact-head Codex review `6101508576` but no formal approval; #209 and #225 had exact-head Copilot `COMMENTED / Needs a closer look` reviews `6107822091` and `6205560263`, respectively. Later bot-authored #245 had an exact-head owner approval, but that does not prove the required behavior for a human-authored, agent-produced protected-path PR.
 

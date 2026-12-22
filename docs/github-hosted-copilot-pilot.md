@@ -2,6 +2,15 @@
 
 Owner architectural decision, November 26, 2026: SoftwareFactory standardizes on **native GitHub Cloud Agents (`copilot-swe-agent[bot]` / Repository Cloud Automations)** orchestrated by GitHub rather than downloading a `copilot-cli` tarball inside GitHub Actions with a personal token secret. Execution runs off the laptop with zero personal PATs stored in Actions secrets, no custom `factory-copilot-pilot` environment, a mandatory `$0` paid-overage billing hard stop, and preserved exact-head CI and independent review gates.
 
+**Current status:** The [M01 rollout checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc)
+supersedes historical readiness snapshots below. The protected queue writer is
+not the Copilot launch identity. Observed budget settings are not proof of
+effective payer scope, enough repository-attributed included capacity, or
+observed `$0` spend. Assess Premium Requests applicability for the chosen
+billing path; do not fabricate fields in the recorded receipt schemas. Do not
+start a smoke task from this historical runbook without fresh eligibility and
+separate authorization.
+
 ## Native GitHub Cloud Agent architecture (retired DIY Actions CLI pilot)
 
 Per slimmed [#105](https://github.com/Jamula/SoftwareFactory/issues/105), hosted execution uses GitHub's native cloud agent infrastructure:
