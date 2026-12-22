@@ -46,6 +46,8 @@ one loop's success from another loop's pass.
 
 Any moved `HEAD` SHA, stale/dismissed review, unresolved summary-only finding, unknown or estimated AI-credit balance, out-of-lane or protected-path touch, failed `main` check, or stop variable routes deterministically to `blocked` and trips the repository kill switch when required (`anti-rogue-audit.mjs`). Partial PRs use non-closing issue linkage so parent acceptance issues remain open until every exit criterion is evidenced. See [roadmap v2](roadmap.md), [operations](operations.md), and [engineering standards](engineering-standards.md).
 
+The strict-squash shadow reader rechecks the target branch after the final PR and review reads. A stale PR base cannot substitute for the current branch tip; a moved tip, changed protection flag, or unavailable final read denies eligibility. This is a read-only freshness check, not an atomic integration guarantee.
+
 ## Lifecycle state machine, sequence, and data flow diagrams
 
 ### 1. Issue-to-acceptance state machine
