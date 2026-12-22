@@ -79,3 +79,82 @@ test("Live Board supports responsive navigation and preserves controls across re
   assert.deepEqual(unexpectedRequests, []);
   assert.deepEqual(errors, []);
 });
+
+test("Disabled local assistant preserves narrow-screen keyboard access across refresh without chat requests", { timeout: 45_000 }, async (t) => {
+  const snapshot = buildFactoryBoardSnapshot({
+    milestones: [],
+    issues: [],
+    openPulls: [],
+    mergedPulls: [],
+  }, { repo: "Jamula/SoftwareFactory", source: "gh-graphql", generatedAt: new Date().toISOString() });
+  let fetchCount = 0;
+  const server = await startLoopbackBoardServer({
+    fetchSnapshot: async () => {
+      fetchCount += 1;
+      return snapshot;
+    },
+    startPolling: false,
+    standalone: true,
+  });
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
+  const unexpectedRequests = [];
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== new URL(server.url).origin || /^\/api\/chat(?:\/|$)/.test(url.pathname)) {
+      unexpectedRequests.push(route.request().url());
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto(server.url);
+  const panel = page.getByRole("region", { name: "Local Copilot Chat", exact: true });
+  const transcript = panel.getByRole("log", { name: "Ephemeral chat transcript" });
+  const input = panel.getByRole("textbox", { name: "Ask about this repository's public board metadata" });
+  const controls = [
+    panel.getByRole("button", { name: "Clear transcript", exact: true }),
+    input,
+    panel.getByRole("button", { name: "Ask Local Copilot", exact: true }),
+  ];
+
+  for (const refresh of [false, true]) {
+    if (refresh) {
+      const previousFetchCount = fetchCount;
+      const refreshResponse = page.waitForResponse((response) =>
+        response.url() === new URL("/api/refresh", server.url).href && response.request().method() === "POST");
+      await page.getByRole("button", { name: "Refresh now", exact: true }).click();
+      assert.equal((await refreshResponse).ok(), true);
+      assert.ok(fetchCount > previousFetchCount, "ordinary refresh fetched the synthetic snapshot");
+      await page.getByRole("button", { name: "Refresh now", exact: true }).waitFor();
+    }
+    await panel.getByRole("status").getByText(
+      "CHAT_DISABLED: No host-mediated local GitHub Copilot adapter is enabled.", { exact: true },
+    ).waitFor();
+    await transcript.scrollIntoViewIfNeeded();
+    assert.equal(await transcript.isVisible(), true);
+    await transcript.focus();
+    for (const control of controls) {
+      assert.equal(await control.isDisabled(), true);
+      await control.evaluate((element) => element.focus());
+      assert.equal(await transcript.evaluate((element) => element === document.activeElement), true);
+    }
+    await page.keyboard.type("Synthetic read-only question");
+    await page.keyboard.press("Enter");
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await transcript.innerText(), "No transcript is retained outside this open Canvas.");
+    await page.keyboard.press("Tab");
+    assert.equal(await panel.evaluate((element) => element.contains(document.activeElement)), false);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await transcript.evaluate((element) => element === document.activeElement), true);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await panel.evaluate((element) => element.contains(document.activeElement)), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  }
+  assert.deepEqual(unexpectedRequests, []);
+  assert.deepEqual(errors, []);
+});
