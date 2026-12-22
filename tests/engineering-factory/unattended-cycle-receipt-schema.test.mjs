@@ -1303,6 +1303,62 @@ test('the harness fails closed on malformed admission states and receipts', () =
     /preceding clear exact-head evidence/);
 });
 
+test('the harness rejects missing, malformed, and non-hosted cycle sources before counting receipts', () => {
+  for (const source of [
+    undefined, null, '', 'local', 'synthetic', 'shadow',
+    'GitHub-hosted', 'github-hosted ', true, 1, {}, []
+  ]) {
+    const cycle = admittedCycle(1, zeroDigest);
+    if (source === undefined) delete cycle.source;
+    else cycle.source = source;
+    cycle.receiptSha256 = unattendedCycleReceiptSha256(cycle);
+    assert.equal(schemaValid(cycleSchema, cycle), false);
+    assert.deepEqual(evaluateUnattendedCycleManifest({
+      ...manifest,
+      status: 'PARTIAL',
+      accepted: false,
+      cycles: [cycle],
+      cohortAdmissionAttestation: validAdmissionAttestation()
+    }), {
+      shadow: true,
+      liveActivation: false,
+      admitted: false,
+      accepted: false,
+      reason: 'CYCLE_RECEIPT_INVALID'
+    });
+  }
+});
+
+test('the harness rejects inherited and accessor cycle sources without reading them', () => {
+  const cycle = admittedCycle(1, zeroDigest);
+  delete cycle.source;
+  cycle.receiptSha256 = unattendedCycleReceiptSha256(cycle);
+  const partial = {
+    ...manifest,
+    status: 'PARTIAL',
+    accepted: false,
+    cycles: [cycle],
+    cohortAdmissionAttestation: validAdmissionAttestation()
+  };
+  const get = () => {
+    throw new Error('source getter must not execute');
+  };
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, 'source');
+  for (const descriptor of [{value: 'github-hosted'}, {get}]) {
+    let result;
+    try {
+      Object.defineProperty(Object.prototype, 'source', {...descriptor, configurable: true});
+      result = evaluateUnattendedCycleManifest(partial);
+    } finally {
+      if (original) Object.defineProperty(Object.prototype, 'source', original);
+      else delete Object.prototype.source;
+    }
+    assert.equal(result.reason, 'CYCLE_RECEIPT_INVALID');
+  }
+  Object.defineProperty(cycle, 'source', {get, enumerable: true});
+  assert.equal(evaluateUnattendedCycleManifest(partial).reason, 'CYCLE_RECEIPT_INVALID');
+});
+
 test('the harness accepts only the exact complete three-cycle scenario', () => {
   const cycle1 = admittedCycle(1, '0'.repeat(64));
   const cycle2 = admittedCycle(2, cycle1.receiptSha256);
