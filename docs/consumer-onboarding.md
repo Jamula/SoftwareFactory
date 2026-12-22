@@ -123,7 +123,7 @@ Measured synthetic verification (`tests/engineering-factory/consumer-onboarding.
 | --- | --- | --- | --- |
 | **1st (`M03.02 P0`)** | `Jamula/Spellbook` ([#11](https://github.com/Jamula/SoftwareFactory/issues/11); gated on `M01` `#10` + closed `#13` + `Jamula/Spellbook#103`) | `example/spellbook` (`ios-webkit-97-90`) | Stricter `>=97%` app line / `>=90%` branch gate, WebKit, iOS, and release required check producers, formal `APPROVED`-only review, `maxActive: 2` concurrency cap, and zero production release |
 | **2nd (`M04.01 P1`)** | `Jamula/FamilyTree` ([#36](https://github.com/Jamula/SoftwareFactory/issues/36); gated on `M01` `#10` + `#13` + `#11` Spellbook + `Jamula/FamilyTree#128`/`#120`) | `example/family-tree` (`web-genealogy-95-90`) | Genealogy private-data isolation, `>=95%/90%` baseline coverage, `maxActive: 1`, formal `APPROVED`-only review, independent auth/persistence review, and zero production deploy |
-| **3rd (`M05.01 P1`)** | `FamilyHub` ([#12](https://github.com/Jamula/SoftwareFactory/issues/12); gated on `M01` `#10` + `#13` + `#11` Spellbook + consumer readiness issue `#81` in the authoritative FamilyHub repository + explicit migration-freeze lift) | `example/family-hub` (`strict-up-to-date-migration-gated`) | Verified repository identity + hard migration-freeze gate (`migrationFreezeClear: true`), `trunk` strict up-to-date base freshness, formal exact-head `APPROVED` review, and production isolation |
+| **3rd (`M05.01 P1`)** | `FamilyHub` ([#12](https://github.com/Jamula/SoftwareFactory/issues/12); gated on `M01` `#10` + `#13` + `#11` Spellbook + `#36` FamilyTree + consumer readiness issue `#81` in the authoritative FamilyHub repository + explicit migration-freeze lift) | `example/family-hub` (`strict-up-to-date-migration-gated`) | Verified repository identity + hard migration-freeze gate (`migrationFreezeClear: true`), `trunk` strict up-to-date base freshness, formal exact-head `APPROVED` review, and production isolation |
 | **Future** | Greenfield or existing repository | `baseline-95-90` or custom synthetic fixture | Explicit owner approval, unique `repositoryId` and `credentialId`, immutable 40-hex SHA pin, `>=95%/90%` or stricter local gates, `$0` overage hard-stop, and independent `1`-commit rollback |
 
 ## Local contract verification
@@ -183,8 +183,8 @@ null cursor) the sweep starts from the beginning. HTTP `429`, an explicit
 rate-limit `403`, or a structured GraphQL rate-limit error stops the
 backlog batch with `rateLimited: true` and preserves the current cursor and
 successful results; rerun or wait for the next scheduled tick to resume from
-that checkpoint. Pull requests are ignored. It applies exactly one of
-`needs-clarification` and `ready-to-start`, creates labels lazily and preserves
+that checkpoint. Pull requests are ignored. Open issues receive exactly one of
+`needs-clarification` and `ready-to-start`; closed issues have both intake labels removed. It creates labels lazily and preserves
 unrelated labels, body text, issue state, assignees and existing milestones
 (including closed milestones). It never closes issues or dispatches work.
 `ready-to-start` means an open milestone and substantive `Entry Criteria`,
