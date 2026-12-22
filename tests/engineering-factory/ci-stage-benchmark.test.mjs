@@ -1902,7 +1902,7 @@ test('validate.yml, windows-aspire.yml, and shadow-reconcile.yml enforce poison-
   for (const jobId of ['test-coverage', 'linux-aspire-runtime', 'build-test', 'upload-coverage-javascript']) {
     assert.match(validateContent, new RegExp(`^  ${jobId}:$`, 'm'));
   }
-  const validateUses = assertWorkflowPinnedAndSafe(validateContent, 14, 0, 9);
+  const validateUses = assertWorkflowPinnedAndSafe(validateContent, 14, 0, 10);
   assert.equal(
     validateUses.filter(u => u === 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9').length,
     3
@@ -1916,6 +1916,7 @@ test('validate.yml, windows-aspire.yml, and shadow-reconcile.yml enforce poison-
   assert.equal(validateContent.split(npmKeyExpr).length - 1, 4);
   assert.equal(validateContent.split(aspireKeyExpr).length - 1, 2);
   assert.equal(validateContent.includes('npm run test:coverage'), true);
+  assert.match(validateContent, /npx playwright install --with-deps --only-shell chromium\n +npm run test:ui/);
   assert.equal(validateContent.includes('node tools/engineering-factory/verify-dashboard-export.mjs "$archive"'), true);
   assert.equal(validateContent.includes('node tools/engineering-factory/verify-dashboard-metric-receipt.mjs "$data_root"'), true);
   assert.equal(validateContent.includes('node --test'), false);
