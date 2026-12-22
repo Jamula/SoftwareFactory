@@ -426,3 +426,43 @@ test('refresh rejects partial, inconsistent, cross-repository and unavailable Gi
   assert.deepEqual(empty.milestones, []);
   assert.match(renderRoadmapGantt(empty), /No scheduled work/);
 });
+
+test('refresh enforces the requested page size', () => {
+  const issues = Array.from({ length: 101 }, (_, index) => issue(index + 1, 'OPEN', null));
+  const run = (nodes) => collect((connection) => page(connection, connection === 'issues' ? nodes : []));
+  assert.equal(run(issues.slice(0, 100)).issues.length, 100);
+  assert.throws(() => run(issues), { message: 'ROADMAP_GANTT_INVENTORY: issues malformed or changing pagination' });
+});
+
+test('refresh rejects non-data evidence without evaluating getters or proxies', () => {
+  const unexpected = () => assert.fail('evidence hook was evaluated');
+  const proxy = (value) => new Proxy(value, { get: unexpected, ownKeys: unexpected, getPrototypeOf: unexpected });
+  const cases = [
+    ['response proxy', (response) => proxy(response), 'issues repository evidence unavailable'],
+    ['data proxy', (response) => ({ data: proxy(response.data) }), 'issues repository evidence unavailable'],
+    ['repository proxy', (response, repository) => ({ data: { repository: proxy(repository) } }),
+      'issues repository evidence unavailable'],
+    ['page proxy', (response, repository) => { repository.issues = proxy(repository.issues); return response; },
+      'issues malformed or changing pagination'],
+    ['page-info proxy', (response, _, inventory) => { inventory.pageInfo = proxy(inventory.pageInfo); return response; },
+      'issues malformed or changing pagination'],
+    ['array proxy', (response, _, inventory) => { inventory.nodes = proxy(inventory.nodes); return response; },
+      'issues malformed or changing pagination'],
+    ['node getter', (response, _, inventory) => {
+      Object.defineProperty(inventory.nodes[0], 'state', { get: unexpected });
+      return response;
+    }, 'issues malformed or duplicate record'],
+    ['milestone getter', (response, _, inventory) => {
+      Object.defineProperty(inventory.nodes[0].milestone, 'number', { get: unexpected });
+      return response;
+    }, 'invalid issue milestone']
+  ];
+  for (const [name, corrupt, reason] of cases) {
+    const response = page('issues', [issue(1, 'OPEN', 2)]);
+    const repository = response.data.repository;
+    const invalid = corrupt(response, repository, repository.issues);
+    const milestones = page('milestones', [{ number: 2, state: 'OPEN' }]);
+    const message = `ROADMAP_GANTT_INVENTORY: ${reason}`;
+    assert.throws(() => collect((connection) => connection === 'issues' ? invalid : milestones), { message }, name);
+  }
+});
