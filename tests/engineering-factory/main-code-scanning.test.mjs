@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
+import {parse} from 'yaml';
 import {
-  evaluateShadowPullRequestsForPolicy, isProtectedControlPlanePath, validateRepositoryGatePolicy
+  evaluateShadowPullRequestsForPolicy, isProtectedControlPlanePath, parseRepositoryGatePolicyJson, validateRepositoryGatePolicy
 } from '../../tools/engineering-factory/anti-rogue-audit.mjs';
 import {collectMainCodeScanning, verifyMainCodeScanning} from '../../tools/engineering-factory/main-code-scanning.mjs';
 
@@ -263,4 +264,121 @@ test('reusable shadow workflow collects only when opted in and rechecks reposito
   assert.equal(invoke(normalized, {...data, databaseId: 124}), null);
   assert.equal(invoke(normalized, {...data, defaultBranchRef: {name: 'other', target: {oid: head}}}), null);
   assert.equal(invoke(normalized, {...data, defaultBranchRef: {name: 'main', target: {oid: prHead}}}), prHead);
+});
+
+const workflow = name => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+const proofWorkflow = workflow('reusable-codeql-shadow-proof');
+const proofJob = proofWorkflow.jobs.prove;
+const proofStep = proofJob.steps.find(step => step.id === 'proof');
+
+test('CodeQL proof is opt-in, manual-only and grants no new legacy permissions', () => {
+  assert.deepEqual(Object.keys(proofWorkflow.on), ['workflow_call']);
+  const {inputs, outputs} = proofWorkflow.on.workflow_call;
+  assert.deepEqual(Object.keys(inputs).sort(), ['enabled', 'factory_ref', 'scan_config_json']);
+  assert.equal(inputs.enabled.default, false);
+  assert.deepEqual(Object.keys(outputs).sort(), ['head_sha', 'verdict']);
+  assert.equal(proofWorkflow.on.workflow_call.secrets, undefined);
+  assert.deepEqual(proofWorkflow.permissions, {});
+  assert.deepEqual(proofJob.permissions, {actions: 'read', checks: 'read', contents: 'read', 'security-events': 'read'});
+  assert.match(proofJob.if, /inputs\.enabled && github\.event_name == 'workflow_dispatch' && github\.ref_protected && vars\.FACTORY_KILL_SWITCH != 'true'/);
+  const [identity, checkout, setup] = proofJob.steps;
+  assert.ok(identity.run.includes('reusable-codeql-shadow-proof.yml@$FACTORY_REF'));
+  assert.ok(identity.run.includes('test "$JOB_WORKFLOW_SHA" = "$FACTORY_REF"'));
+  assert.deepEqual(checkout.with, {
+    repository: 'Jamula/SoftwareFactory', ref: '${{ job.workflow_sha }}', path: 'softwarefactory', 'persist-credentials': false
+  });
+  assert.equal(setup.with['node-version'], '26.13.1');
+  for (const {uses} of proofJob.steps.filter(step => step.uses)) assert.match(uses, /@[0-9a-f]{40}$/);
+  assert.equal(proofStep.env.PROOF_TOKEN, '${{ github.token }}');
+  const legacyWorkflow = workflow('reusable-automode-enqueue');
+  assert.equal(legacyWorkflow.permissions['security-events'], undefined);
+  assert.equal(legacyWorkflow.jobs['evaluate-shadow'].permissions['security-events'], undefined);
+});
+
+function runProof({policy = legacy, env = {}, responses = new Map()} = {}) {
+  const data = fixture();
+  const branchPath = `${root}/branches/main`;
+  const policyPath = `${root}/contents/.github/softwarefactory-policy.json?ref=${head}`;
+  const reads = [], outputs = [], errors = [];
+  const executable = '/pinned/node';
+  const process = {
+    execPath: executable,
+    env: {
+      GITHUB_REPOSITORY: 'Example/Consumer', GITHUB_REPOSITORY_ID: '123', GITHUB_REF: ref, GITHUB_SHA: head,
+      CALLER_WORKFLOW_SHA: head, PROOF_TOKEN: 'fixture-token', SCAN_CONFIG: JSON.stringify(configured.mainCodeScanning),
+      GITHUB_OUTPUT: 'fixture-output', ...env
+    }
+  };
+  const api = (command, [moduleArg, evalArg, , path], options) => {
+    reads.push(path);
+    assert.equal(command, executable);
+    assert.deepEqual([moduleArg, evalArg], ['--input-type=module', '-e']);
+    assert.deepEqual(options.env, {PROOF_TOKEN: 'fixture-token'});
+    assert.deepEqual(options.stdio, ['ignore', 'pipe', 'pipe']);
+    assert.ok(path === root || path.startsWith(`${root}/`));
+    if (responses.has(path)) return JSON.stringify(responses.get(path)());
+    if (path === root) return JSON.stringify({id: 123, full_name: 'Example/Consumer', default_branch: 'main'});
+    if (path === branchPath) return JSON.stringify({name: 'main', protected: true, commit: {sha: head}});
+    if (path === policyPath) return JSON.stringify({
+      type: 'file', encoding: 'base64', content: Buffer.from(JSON.stringify(policy)).toString('base64')
+    });
+    if (path === `${root}/${list}`) return JSON.stringify(data.runs);
+    if (path === `${root}/${jobsPath}`) return JSON.stringify(data.inventory);
+    if (path === `${root}/${analysisPage(1)}`) return JSON.stringify(data.analyses);
+    const check = data.checks.find(item => path === `${root}/check-runs/${item.id}`);
+    assert.ok(check, `Unexpected metadata request: ${path}`);
+    return JSON.stringify(check);
+  };
+  const source = proofStep.run.split("<<'EOF'\n")[1].split('\nEOF')[0].replace(/^import .+;\n/gm, '');
+  new Function('execFileSync', 'appendFileSync', 'parseRepositoryGatePolicyJson', 'collectMainCodeScanning', 'process', 'console', source)(
+    api, (path, output) => {
+      assert.equal(path, process.env.GITHUB_OUTPUT);
+      outputs.push(output);
+    }, parseRepositoryGatePolicyJson, collectMainCodeScanning, process, {error: message => errors.push(message)}
+  );
+  return {reads, outputs, errors, exitCode: process.exitCode};
+}
+
+test('CodeQL proof emits only a verdict and SHA after re-reading the protected default head', () => {
+  for (const args of [{}, {policy: configured, env: {SCAN_CONFIG: ''}}]) {
+    const result = runProof(args);
+    assert.equal(result.exitCode, undefined);
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.outputs, [`verdict=EXACT_DEFAULT_CODEQL_VERIFIED\nhead_sha=${head}\n`]);
+    assert.equal(result.reads.filter(path => path === `${root}/${analysisPage(1)}`).length, 2);
+    assert.deepEqual(result.reads.slice(-2), [root, `${root}/branches/main`]);
+  }
+});
+
+test('CodeQL proof denies stopped, untrusted or unconfigured requests before reading analyses', () => {
+  for (const args of [
+    {env: {PROOF_TOKEN: ''}}, {env: {CALLER_WORKFLOW_SHA: prHead}}, {env: {GITHUB_REF: 'refs/pull/1/merge'}},
+    {env: {GITHUB_REPOSITORY_ID: '124'}}, {env: {SCAN_CONFIG: ''}},
+    {env: {SCAN_CONFIG: JSON.stringify({...configured.mainCodeScanning, analyses: []})}},
+    {policy: configured}, {policy: {...legacy, mode: 'disabled'}}, {policy: {...legacy, killSwitch: true}},
+    {responses: new Map([[`${root}/branches/main`, () => ({name: 'main', protected: false, commit: {sha: head}})]])},
+    {responses: new Map([[root, () => ({id: 123, full_name: 'Example/Consumer', default_branch: 'trunk'})]])}
+  ]) {
+    const result = runProof(args);
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.outputs, []);
+    assert.ok(result.reads.every(path => !path.includes('/code-scanning/')));
+  }
+});
+
+test('CodeQL proof fails closed without disclosing denied reads, incomplete evidence or head drift', () => {
+  const analysesPath = `${root}/${analysisPage(1)}`;
+  const branchPath = `${root}/branches/main`;
+  let branchReads = 0;
+  for (const [path, response, reason] of [
+    [analysesPath, () => { throw new Error('403 non-public response'); }, 'MAIN_CODE_SCANNING_READ_FAILED'],
+    [analysesPath, () => [], 'CODEQL_PROOF_EVIDENCE_UNVERIFIED'],
+    [branchPath, () => ({name: 'main', protected: true, commit: {sha: ++branchReads === 1 ? head : prHead}}),
+      'MAIN_CODE_SCANNING_REVALIDATION_DRIFT']
+  ]) {
+    const result = runProof({responses: new Map([[path, response]])});
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.outputs, []);
+    assert.deepEqual(result.errors, [reason]);
+  }
 });
