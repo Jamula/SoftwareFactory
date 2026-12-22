@@ -55,7 +55,9 @@ This audit is a sanitized retrospective, not a consumer telemetry receipt or an 
 
 ## SoftwareFactory follow-up: publish and keep ownership (2026-12-22)
 
-**Scope.** Reviewed every record indexed under `Jamula/SoftwareFactory` in the available stores since the repository was created on 2026-11-25: 164 cloud sessions and 164 local sessions, with overlap. Cloud history ended on December 16; local history extended to December 22. Searches and representative turn inspection covered persistence, publication, and integration; at least one candidate turn was available in 158 cloud and 140 local records. The review did not have access to unindexed or inaccessible sessions. These are inventory counts, not counts of distinct people, requests, or failures. Forwarded child messages and automated prompts can repeat a request; direct feedback and GitHub outcomes were checked separately.
+**Scope.** Reviewed every available session record with the case-insensitive repository identity `Jamula/SoftwareFactory` and a creation time from 2026-11-25 through 2026-12-22 21:50:59 UTC. The separate stores showed 164 cloud sessions (latest available record December 16) and 164 local sessions; they overlap and must not be added. In the local store, applying the earlier audit's cutoff (2026-12-21 06:27:57 UTC) reproduces its 96 sessions. The later records add 13 on December 21 after that cutoff and 55 on December 22, for 164.
+
+Searches and representative turn inspection covered persistence, publication, and integration; at least one candidate turn was available in 158 cloud and 140 local records. The review did not have access to unindexed or inaccessible sessions. These are inventory counts, not counts of distinct people, requests, or failures. Forwarded child messages and automated prompts can repeat a request; direct feedback and GitHub outcomes were checked separately.
 
 | What the feedback exposed | What happened and what changes |
 | --- | --- |
