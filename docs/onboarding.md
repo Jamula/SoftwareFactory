@@ -16,6 +16,12 @@ The Sandbox budget reported at that time (`$1` with `prevent_further_usage: fals
 
 **Read-only governance observation (2026-12-22 UTC):** At SoftwareFactory `main` `50af4ac99e087ad3fbaeaeded1ff49a2116364b6`, repository ruleset `28054442` remained active with zero required approving reviews, resolved threads, stale-review dismissal, the three named strict checks, `98%` minimum coverage and zero permitted drop, no bypass actors, and the `ALLGREEN` Squash Merge Queue. Unlike the 2026-12-16 snapshot, its Copilot `review_on_push` was **`true`**. The effective branch-rules API also reported organization ruleset `16162572` with zero required approving reviews and `review_on_push: true`; this is not a substitute for rechecking all effective policy. Both repository variables above were observed as `true`. These point-in-time observations neither grant authorization nor replace exact-head review, consumer-specific gates, or fresh billing evidence.
 
+The later [M01 rollout checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc)
+records the SoftwareFactory-only queue-writer App, exact-ref rules and pending
+hosted proof. Those controls don't apply to consumer repositories or change
+their onboarding order. The first-repository M01 gate remains `accepted: false`
+with `0 / 3` unattended cycles; offline preparation is not activation.
+
 **Policy target vs. observed configuration:** The [workflow guide](workflows.md#effective-main-rulesets-vs-exact-head-merge-gates) reports `review_on_push: false` from its December 16 snapshot; it is not current enforcement evidence. The [engineering standards](engineering-standards.md#mandatory-quality-and-acceptance-gates) prescribe `false` as the SoftwareFactory policy target. The observed `true` is unresolved drift for the owner to reconcile, not a policy change or permission to change settings. Neither value waives independent exact-head review or disposition of inline and summary-only findings.
 
 ![Shared versioned SoftwareFactory core and isolated consumer repository boundaries](images/architecture.svg)
