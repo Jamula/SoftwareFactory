@@ -19,8 +19,7 @@
             295,
             325,
             332,
-            334,
-            348
+            334
           ]
         }
       ]
@@ -461,7 +460,7 @@
     },
     {
       "number": 348,
-      "state": "open",
+      "state": "closed",
       "milestoneNumber": 2
     }
   ]
