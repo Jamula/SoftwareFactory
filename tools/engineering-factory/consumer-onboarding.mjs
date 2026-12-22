@@ -408,6 +408,9 @@ const nonNegMs = value =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && !Object.is(value, -0);
 const pct = value => Number.isFinite(value) && value >= 0 && value <= 100;
 const sha40 = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+export const isTargetGitObjectId = value => typeof value === 'string' &&
+  (value.length === 40 || value.length === 64) &&
+  !/[^0-9a-f]/.test(value) && /[1-9a-f]/.test(value);
 const identity = value => value.toLowerCase();
 const unique = values => new Set(values).size === values.length;
 
@@ -1782,8 +1785,7 @@ export function buildReadOnlyOnboardingPlan(discoveryInput) {
     : (Object.hasOwn(discoveryInput, 'existingFilesTreeSha')
         ? discoveryInput.existingFilesTreeSha
         : null);
-  if (existingFilesTreeSha !== null &&
-      (!sha40(existingFilesTreeSha) || existingFilesTreeSha === '0'.repeat(40))) {
+  if (existingFilesTreeSha !== null && !isTargetGitObjectId(existingFilesTreeSha)) {
     return denyDiscovery('EXISTING_FILES_INVALID');
   }
   const existingEntries = [];
