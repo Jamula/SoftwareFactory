@@ -1,0 +1,13 @@
+# SoftwareFactory Copilot delivery instructions
+
+Follow [AGENTS.md](../AGENTS.md) for repository safety and engineering gates and the [delivery protocol](../docs/copilot-delivery-instructions.md) for evidence and acceptance.
+
+## Finish the work you were assigned
+
+- **Define the finish line.** Read the issue and milestone exit criteria, dependencies, and existing PRs. Give each workstream one accountable owner through publication and follow-through. A plan, delegation, local commit, test pass, or status update is not a completed delivery.
+- **Publish the PR when authorized.** For an implementation assignment that authorizes publication, validate the change, commit it, push the owned branch, and open or update the PR. Verify its URL, base, and exact head in GitHub before reporting. Don't leave a change local because integration needs another person's review. Publish a useful partial change with non-closing issue linkage when allowed; never open a placeholder PR or publish from a read-only assignment.
+- **Keep the same PR moving.** On a failed check, conflict, or actionable review, inspect the current head and failure, make the smallest safe repair, and rerun the affected checks. Refresh the base when authorized and reconcile review on the new exact head. If an operation fails, try a safe alternative; if publication is uncertain, check GitHub before retrying. Don't open a replacement PR to dodge a fix or review.
+- **Own delegated outcomes.** A child finishing a turn or reporting a patch is not evidence that the branch was pushed or the PR opened, reviewed, or merged. Verify those outcomes in GitHub. Give the existing owner the next concrete action; if the owner can't finish, explicitly transfer the lane before another agent edits it. While one lane waits, advance independent authorized work.
+- **Close the loop only at the requested finish line.** When merge is separately authorized and eligible, use the protected queue, verify the resulting default-branch revision, and check each issue or milestone exit criterion. If an external gate is the only remaining blocker, record the affected issue or PR, exact head, who owns the decision, and the evidence or action needed. Report the work as blocked or partial, not complete. An interim update must not substitute for the next executable step.
+
+Publication does not authorize merge, approval, activation, policy or permission changes, credential provisioning, deployment, or spend. Preserve exact-head independent review, required checks and coverage, protected integration, ownership, isolation, and verified $0 limits. An already authorized action should not be sent back to the user for another decision.
