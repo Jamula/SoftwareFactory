@@ -39,42 +39,82 @@ jobs:
       verdict: ${{ steps.proof.outputs.verdict }}
       head_sha: ${{ steps.proof.outputs.head_sha }}
     steps:
-      - name: Verify immutable called workflow identity
-        shell: bash
-        env:
-          FACTORY_REF: ${{ inputs.factory_ref }}
-          JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
-          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: |
-          set -euo pipefail
-          [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]
-          test "$JOB_WORKFLOW_REF" = "Jamula/SoftwareFactory/.github/workflows/reusable-codeql-shadow-proof.yml@$FACTORY_REF"
-          test "$JOB_WORKFLOW_SHA" = "$FACTORY_REF"
-
-      - name: Checkout pinned SoftwareFactory verifier only
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Jamula/SoftwareFactory
-          ref: ${{ job.workflow_sha }}
-          path: softwarefactory
-          persist-credentials: false
-
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.1'
           package-manager-cache: false
 
+      - name: Attest the called workflow revision against the current run attempt
+        id: resolve_factory
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v26.13.1"
+          node --input-type=module <<'EOF'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+
+          const {
+            GITHUB_REPOSITORY: repository, GITHUB_REPOSITORY_ID: repositoryId, GITHUB_SHA: head,
+            GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: attempt, GITHUB_OUTPUT: output,
+            FACTORY_REF: pin, JOB_WORKFLOW_REF: workflowRef, JOB_WORKFLOW_SHA: workflowSha
+          } = process.env;
+          const workflowPath = 'Jamula/SoftwareFactory/.github/workflows/reusable-codeql-shadow-proof.yml';
+          const sha = /^[0-9a-f]{40}$/;
+          const positiveId = /^[1-9][0-9]{0,14}$/;
+          try {
+            if (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repository) ||
+                ![repositoryId, id, attempt].every(value => positiveId.test(value)) ||
+                !sha.test(head) || !sha.test(pin) || workflowRef !== `${workflowPath}@${pin}` ||
+                workflowSha !== pin || !process.env.GH_TOKEN) throw new Error();
+
+            const endpoint = `repos/${repository}/actions/runs/${id}/attempts/${attempt}`;
+            const run = JSON.parse(execFileSync('gh', ['api', '--hostname', 'github.com', endpoint], {
+              encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, maxBuffer: 1024 * 1024
+            }));
+            if (run?.id !== Number(id) || run.run_attempt !== Number(attempt) || run.event !== 'workflow_dispatch' ||
+                run.repository?.id !== Number(repositoryId) || run.repository?.full_name !== repository ||
+                run.head_sha !== head || !Array.isArray(run.referenced_workflows)) throw new Error();
+            const refs = run.referenced_workflows.filter(ref =>
+              typeof ref?.path === 'string' && ref.path.startsWith(`${workflowPath}@`));
+            if (refs.length !== 1 || refs[0].path !== workflowRef || refs[0].sha !== workflowSha) throw new Error();
+
+            appendFileSync(output, `oid=${refs[0].sha}\n`);
+          } catch {
+            console.error('CODEQL_PROOF_FACTORY_REVISION_UNVERIFIED');
+            process.exitCode = 1;
+          }
+          EOF
+
+      - name: Checkout pinned SoftwareFactory verifier only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Jamula/SoftwareFactory
+          ref: ${{ steps.resolve_factory.outputs.oid }}
+          path: softwarefactory
+          persist-credentials: false
+
       - name: Verify native CodeQL evidence on the current protected default head
         id: proof
         shell: bash
         env:
+          FACTORY_OID: ${{ steps.resolve_factory.outputs.oid }}
           PROOF_TOKEN: ${{ github.token }}
           CALLER_WORKFLOW_SHA: ${{ github.workflow_sha }}
           SCAN_CONFIG: ${{ inputs.scan_config_json }}
         run: |
           set -euo pipefail
-          test "$(node --version)" = "v26.13.1"
+          if [[ ! "$FACTORY_OID" =~ ^[0-9a-f]{40}$ ]] ||
+              [[ "$(git -C softwarefactory rev-parse HEAD 2>/dev/null)" != "$FACTORY_OID" ]]; then
+            echo 'CODEQL_PROOF_FACTORY_REVISION_UNVERIFIED' >&2
+            exit 1
+          fi
           node --input-type=module <<'EOF'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync} from 'node:fs';

@@ -269,7 +269,12 @@ test('reusable shadow workflow collects only when opted in and rechecks reposito
 const workflow = name => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
 const proofWorkflow = workflow('reusable-codeql-shadow-proof');
 const proofJob = proofWorkflow.jobs.prove;
+const identityStep = proofJob.steps.find(step => step.id === 'resolve_factory');
 const proofStep = proofJob.steps.find(step => step.id === 'proof');
+const factoryPath = 'Jamula/SoftwareFactory/.github/workflows/reusable-codeql-shadow-proof.yml';
+const factoryOid = 'c'.repeat(40);
+const factoryRef = `${factoryPath}@${factoryOid}`;
+const inlineNode = step => step.run.split("<<'EOF'\n")[1].split('\nEOF')[0].replace(/^import .+;\n/gm, '');
 
 test('CodeQL proof is opt-in, manual-only and grants no new legacy permissions', () => {
   assert.deepEqual(Object.keys(proofWorkflow.on), ['workflow_call']);
@@ -281,18 +286,81 @@ test('CodeQL proof is opt-in, manual-only and grants no new legacy permissions',
   assert.deepEqual(proofWorkflow.permissions, {});
   assert.deepEqual(proofJob.permissions, {actions: 'read', checks: 'read', contents: 'read', 'security-events': 'read'});
   assert.match(proofJob.if, /inputs\.enabled && github\.event_name == 'workflow_dispatch' && github\.ref_protected && vars\.FACTORY_KILL_SWITCH != 'true'/);
-  const [identity, checkout, setup] = proofJob.steps;
-  assert.ok(identity.run.includes('reusable-codeql-shadow-proof.yml@$FACTORY_REF'));
-  assert.ok(identity.run.includes('test "$JOB_WORKFLOW_SHA" = "$FACTORY_REF"'));
+  const [setup, identity, checkout] = proofJob.steps;
+  assert.equal(identity, identityStep);
+  assert.equal(identity.env.GH_TOKEN, '${{ github.token }}');
   assert.deepEqual(checkout.with, {
-    repository: 'Jamula/SoftwareFactory', ref: '${{ job.workflow_sha }}', path: 'softwarefactory', 'persist-credentials': false
+    repository: 'Jamula/SoftwareFactory', ref: '${{ steps.resolve_factory.outputs.oid }}',
+    path: 'softwarefactory', 'persist-credentials': false
   });
   assert.equal(setup.with['node-version'], '26.13.1');
   for (const {uses} of proofJob.steps.filter(step => step.uses)) assert.match(uses, /@[0-9a-f]{40}$/);
+  assert.equal(proofStep.env.FACTORY_OID, checkout.with.ref);
+  assert.match(proofStep.run.split("<<'EOF'")[0], /git -C softwarefactory rev-parse HEAD.*!= "\$FACTORY_OID"/);
   assert.equal(proofStep.env.PROOF_TOKEN, '${{ github.token }}');
   const legacyWorkflow = workflow('reusable-automode-enqueue');
   assert.equal(legacyWorkflow.permissions['security-events'], undefined);
   assert.equal(legacyWorkflow.jobs['evaluate-shadow'].permissions['security-events'], undefined);
+});
+
+const factoryRun = () => ({
+  id: 789, run_attempt: 2, event: 'workflow_dispatch', head_sha: head,
+  repository: {id: 123, full_name: 'Example/Consumer'},
+  referenced_workflows: [{path: factoryRef, sha: factoryOid}]
+});
+
+function attestFactory({env = {}, load = () => JSON.stringify(factoryRun())} = {}) {
+  const requests = [], outputs = [], errors = [];
+  const process = {env: {
+    GITHUB_REPOSITORY: 'Example/Consumer', GITHUB_REPOSITORY_ID: '123', GITHUB_SHA: head,
+    GITHUB_RUN_ID: '789', GITHUB_RUN_ATTEMPT: '2', GITHUB_OUTPUT: 'fixture-output',
+    FACTORY_REF: factoryOid, JOB_WORKFLOW_REF: factoryRef, JOB_WORKFLOW_SHA: factoryOid, GH_TOKEN: 'fixture-token',
+    ...env
+  }};
+  new Function('execFileSync', 'appendFileSync', 'process', 'console', inlineNode(identityStep))(
+    (command, args, options) => {
+      requests.push([command, ...args, options.stdio]);
+      return load();
+    }, (path, output) => outputs.push([path, output]), process, {error: message => errors.push(message)}
+  );
+  return {requests, outputs, errors, exitCode: process.exitCode};
+}
+
+test('CodeQL proof attests the checkout revision from the exact caller run attempt', () => {
+  assert.deepEqual(attestFactory(), {
+    requests: [['gh', 'api', '--hostname', 'github.com', `${root}/actions/runs/789/attempts/2`, ['ignore', 'pipe', 'pipe']]],
+    outputs: [['fixture-output', `oid=${factoryOid}\n`]], errors: [], exitCode: undefined
+  });
+});
+
+test('CodeQL proof refuses checkout when factory provenance cannot be verified', () => {
+  const reject = (result, name, expectedReads = 1) => {
+    assert.equal(result.requests.length, expectedReads, name);
+    assert.deepEqual(result.outputs, [], name);
+    assert.deepEqual(result.errors, ['CODEQL_PROOF_FACTORY_REVISION_UNVERIFIED'], name);
+    assert.equal(result.exitCode, 1, name);
+  };
+  for (const [name, env] of [
+    ['mutable factory pin', {FACTORY_REF: 'main'}],
+    ['different job ref', {JOB_WORKFLOW_REF: `${factoryPath}@refs/heads/main`}],
+    ['different job revision', {JOB_WORKFLOW_SHA: prHead}],
+    ['missing credentials', {GH_TOKEN: ''}]
+  ]) reject(attestFactory({env}), name, 0);
+  for (const [name, patch] of [
+    ['wrong run', {id: 790}],
+    ['wrong run attempt', {run_attempt: 1}],
+    ['nonmanual event', {event: 'pull_request'}],
+    ['wrong caller repository', {repository: {id: 124, full_name: 'Example/Consumer'}}],
+    ['wrong caller head', {head_sha: prHead}],
+    ['missing references', {referenced_workflows: undefined}],
+    ['different workflow', {referenced_workflows: [{path: `Example/Consumer/.github/workflows/other.yml@${factoryOid}`, sha: factoryOid}]}],
+    ['different revision', {referenced_workflows: [{path: factoryRef, sha: prHead}]}],
+    ['ambiguous reference', {referenced_workflows: [
+      {path: factoryRef, sha: factoryOid}, {path: `${factoryPath}@refs/heads/main`, sha: factoryOid}
+    ]}]
+  ]) reject(attestFactory({load: () => JSON.stringify({...factoryRun(), ...patch})}), name);
+  reject(attestFactory({load: () => { throw new Error('403 non-public response'); }}), 'denied metadata');
+  reject(attestFactory({load: () => '{'}), 'malformed metadata');
 });
 
 function runProof({policy = legacy, env = {}, responses = new Map()} = {}) {
@@ -329,8 +397,7 @@ function runProof({policy = legacy, env = {}, responses = new Map()} = {}) {
     assert.ok(check, `Unexpected metadata request: ${path}`);
     return JSON.stringify(check);
   };
-  const source = proofStep.run.split("<<'EOF'\n")[1].split('\nEOF')[0].replace(/^import .+;\n/gm, '');
-  new Function('execFileSync', 'appendFileSync', 'parseRepositoryGatePolicyJson', 'collectMainCodeScanning', 'process', 'console', source)(
+  new Function('execFileSync', 'appendFileSync', 'parseRepositoryGatePolicyJson', 'collectMainCodeScanning', 'process', 'console', inlineNode(proofStep))(
     api, (path, output) => {
       assert.equal(path, process.env.GITHUB_OUTPUT);
       outputs.push(output);
