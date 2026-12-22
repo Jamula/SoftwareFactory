@@ -199,17 +199,24 @@ gh api --paginate repos/{owner}/{repo}/rules/branches/{defaultBranch}
 gh api repos/{owner}/{repo}/branches/{defaultBranch}/protection
 
 # 3. Existing non-tree workflow, policy, CODEOWNERS (.github/CODEOWNERS > CODEOWNERS > docs/CODEOWNERS), and Dependabot (.yml/.yaml) paths
-#    Require .truncated == false; if truncated, fail closed with DISCOVERY_INVENTORY_INCOMPLETE
-gh api 'repos/{owner}/{repo}/git/trees/{defaultBranch}?recursive=1' --jq '{
+#    Bind the tree to the observed default-branch head, then require .sha == treeSha
+#    and .truncated == false. Re-read the branch and reject a changed head or tree
+#    with DISCOVERY_INVENTORY_INCOMPLETE.
+gh api repos/{owner}/{repo}/branches/{defaultBranch} --jq '{headSha: .commit.sha, treeSha: .commit.commit.tree.sha}'
+gh api 'repos/{owner}/{repo}/git/trees/{treeSha}?recursive=1' --jq '{
   truncated: .truncated,
   treeSha: .sha,
   entries: [.tree[] | select(.type != "tree") | select(.path == ".github" or (.path | startswith(".github/")) or .path == ".vscode" or (.path | startswith(".vscode/")) or .path == "CODEOWNERS" or .path == "docs/CODEOWNERS") | {path, mode, type, sha}]
 }'
-# For every generated-path collision, bind content to the same treeSha and a regular blob mode
-# (`100644` / `100755`) before supplying `{path, content, mode}` plus the same
+# Require one native 40- or 64-hex lowercase, nonzero object ID width across the target
+# head, tree and entries. For every generated-path collision, bind content to
+# that tree and a regular blob mode (`100644` / `100755`) before supplying
+# `{path, content, mode}` plus the same
 # `existingFilesTreeSha` to discovery. Fetch unknown or non-regular entries only as path strings;
 # never dereference a symlink from Contents API data.
-gh api repos/{owner}/{repo}/git/blobs/{entryBlobSha} --jq '.content' | base64 -d
+# Check that the exact same-repository blob response has .sha == entryBlobSha
+# and .encoding == "base64" before decoding its content.
+gh api repos/{owner}/{repo}/git/blobs/{entryBlobSha} --jq '{sha, encoding, content}'
 # In an existing-repository snapshot, place both `existingFiles` and the matching
 # `existingFilesTreeSha` inside `discoveredRepository`; never split or duplicate them at the
 # top-level, where the deterministic validator rejects the split provenance.

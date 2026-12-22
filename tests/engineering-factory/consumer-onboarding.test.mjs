@@ -301,8 +301,10 @@ test('verifyWorkflowPin requires immutable dual 40-hex SHAs and least-privilege 
     { ...validPin, uses: `${REUSABLE_WORKFLOW_PREFIX}main` },
     { ...validPin, uses: `${REUSABLE_WORKFLOW_PREFIX}v1.0.0` },
     { ...validPin, uses: `${REUSABLE_WORKFLOW_PREFIX}${'A'.repeat(40)}` },
+    { ...validPin, uses: `${REUSABLE_WORKFLOW_PREFIX}${'a'.repeat(64)}`, reviewedWorkflowSha: 'a'.repeat(64) },
     { ...validPin, reviewedWorkflowSha: 'refs/heads/main' },
     { ...validPin, checkoutRef: '1234567' },
+    { ...validPin, checkoutRef: 'b'.repeat(64), reviewedCheckoutSha: 'b'.repeat(64) },
     { ...validPin, reviewedCheckoutSha: 'v1.0.0' }
   ]) {
     assert.equal(verifyWorkflowPin(badPin).reason, 'PIN_REF_NOT_IMMUTABLE_SHA');
@@ -1406,25 +1408,39 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     }]
   );
 
-  const idempotentRerun = buildReadOnlyOnboardingPlan({
+  const planFromTree = (existingFilesTreeSha, existingFiles) => buildReadOnlyOnboardingPlan({
     ...validMinimal,
     mode: 'existing-repository',
     discoveredRepository: {
       ...completeDiscovered,
-      existingFilesTreeSha: reviewedWorkflowSha,
-      existingFiles: validPlan.plannedFiles.map(file => ({ ...file, mode: '100644' }))
+      existingFilesTreeSha,
+      existingFiles
     }
   });
-  assert.equal(idempotentRerun.valid, true);
-  assert.equal(idempotentRerun.idempotentNoOp, true);
-  assert.equal(idempotentRerun.reviewablePrRequired, false);
-  assert.deepEqual(idempotentRerun.filesToWrite, []);
-  assert.deepEqual(idempotentRerun.rollbackPlan.revertPaths, []);
-  assert.equal(idempotentRerun.rollbackPlan.commitsToRevert, 0);
-  assert.deepEqual(
-    idempotentRerun.rollbackPlan.preservedExistingPaths,
-    validPlan.plannedFiles.map(file => file.path)
-  );
+  const installedFiles = validPlan.plannedFiles.map(file => ({ ...file, mode: '100644' }));
+  for (const treeSha of [reviewedWorkflowSha, 'f'.repeat(64)]) {
+    const idempotentRerun = planFromTree(treeSha, installedFiles);
+    assert.equal(idempotentRerun.valid, true);
+    assert.equal(idempotentRerun.idempotentNoOp, true);
+    assert.equal(idempotentRerun.existingFileAnalysis.treeSha, treeSha);
+    assert.equal(idempotentRerun.reviewablePrRequired, false);
+    assert.deepEqual(idempotentRerun.filesToWrite, []);
+    assert.deepEqual(idempotentRerun.rollbackPlan.revertPaths, []);
+    assert.equal(idempotentRerun.rollbackPlan.commitsToRevert, 0);
+    assert.deepEqual(
+      idempotentRerun.rollbackPlan.preservedExistingPaths,
+      validPlan.plannedFiles.map(file => file.path)
+    );
+    for (const [file, reason] of [
+      [installedFiles[0].path, 'content-unverified'],
+      [{...installedFiles[0], mode: '120000'}, 'non-regular-file'],
+      [{...installedFiles[0], content: 'not the planned caller'}, 'content-mismatch']
+    ]) {
+      const conflict = planFromTree(treeSha, [file]);
+      assert.equal(conflict.reason, 'EXISTING_FILE_CONFLICT');
+      assert.equal(conflict.existingFileAnalysis.conflicts[0].reason, reason);
+    }
+  }
 
   // Unknown, mismatched, case-variant, ancestor, and descendant collisions still fail closed.
   for (const collidingFiles of [
@@ -1523,22 +1539,10 @@ test('buildReadOnlyOnboardingPlan fails closed on >5 mandatory settings, unsafe 
     multipleCollisions.existingFileAnalysis.filesToWritePaths,
     [validPlan.plannedFiles[1].path]
   );
-  assert.equal(
-    buildReadOnlyOnboardingPlan({
-      ...validMinimal,
-      existingFilesTreeSha: 'main',
-      existingFiles: []
-    }).reason,
-    'EXISTING_FILES_INVALID'
-  );
-  assert.equal(
-    buildReadOnlyOnboardingPlan({
-      ...validMinimal,
-      existingFilesTreeSha: '0'.repeat(40),
-      existingFiles: []
-    }).reason,
-    'EXISTING_FILES_INVALID'
-  );
+  for (const treeSha of ['main', '0'.repeat(40), '0'.repeat(64), 'f'.repeat(63),
+    'F'.repeat(64), `${'f'.repeat(40)}\n`]) {
+    assert.equal(planFromTree(treeSha, installedFiles).reason, 'EXISTING_FILES_INVALID');
+  }
 
   // Absent or incomplete existing-repository discovery inventory blocks readiness with explicit blockers
   const missingAllDiscovered = buildReadOnlyOnboardingPlan({
@@ -5800,8 +5804,16 @@ test('prioritizeConsumerOnboardingBacklog triages consumer-native Phase1..Phase4
     { repository: 'example/a..b', repositoryId: 900202, state: 'absent' },
     { repository: 'example/spellbook', repositoryId: 0, state: 'absent' },
     { ...spellbookBacklog.workQueueLeases, refOid: '0'.repeat(40) },
+    { ...spellbookBacklog.workQueueLeases, refOid: 'a'.repeat(64) },
     { ...spellbookBacklog.workQueueLeases, refOid: 'not-sha' },
     { ...spellbookBacklog.workQueueLeases, nowMs: -1 },
+    {
+      ...spellbookBacklog.workQueueLeases,
+      ledger: {
+        ...spellbookBacklog.workQueueLeases.ledger,
+        entries: [{...prQueueEntry, headSha: 'a'.repeat(64), workId: `900202:pr:99:${'a'.repeat(64)}`}]
+      }
+    },
     {
       ...spellbookBacklog.workQueueLeases,
       ledger: {

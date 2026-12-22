@@ -1,6 +1,7 @@
 import {appendFileSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {isTargetGitObjectId} from '../engineering-factory/consumer-onboarding.mjs';
 import {
   evaluateAutonomousStage0,
   planAutonomousStage1Wiring
@@ -230,7 +231,10 @@ export async function collectPublicOnboardingMetadata({
     const classic = liveClassicProtection;
     if (!classic.present && classic.reason) return incomplete();
     const headSha = branchResult.value?.commit?.sha;
-    if (!sha40(headSha) || branchResult.value?.name !== identity.default_branch) {
+    const treeSha = branchResult.value?.commit?.commit?.tree?.sha;
+    if (!isTargetGitObjectId(headSha) || !isTargetGitObjectId(treeSha) ||
+        treeSha.length !== headSha.length ||
+        branchResult.value?.name !== identity.default_branch) {
       return incomplete();
     }
     const rulesetIds = [...new Set(rules
@@ -242,9 +246,14 @@ export async function collectPublicOnboardingMetadata({
       getJson(request, `${root}/rulesets/${id}`).then(result => result.value)));
     const tree = (await getJson(
       request,
-      `${root}/git/trees/${headSha}?recursive=1`
+      `${root}/git/trees/${treeSha}?recursive=1`
     )).value;
-    if (!plain(tree) || tree.truncated !== false || !Array.isArray(tree.tree)) {
+    if (!plain(tree) || tree.sha !== treeSha || tree.truncated !== false ||
+        !Array.isArray(tree.tree) ||
+        tree.tree.some(entry => !plain(entry) ||
+          !['blob', 'tree', 'commit'].includes(entry.type) ||
+          typeof entry.path !== 'string' || entry.path.length === 0 ||
+          !isTargetGitObjectId(entry.sha) || entry.sha.length !== headSha.length)) {
       return incomplete();
     }
     const openIssues = issues.filter(issue => !Object.hasOwn(issue, 'pull_request'));
@@ -267,21 +276,21 @@ export async function collectPublicOnboardingMetadata({
       visibility: 'public',
       defaultBranch: identity.default_branch,
       headSha,
+      treeSha,
       observedAtMs: nowMs,
       protection: normalizeProtection(
         rules, classic, branchResult.value.protected, ruleDetails
       ),
       existingFiles: Object.freeze(tree.tree
-        .filter(entry => entry?.type === 'blob' || entry?.type === 'commit')
+        .filter(entry => entry.type !== 'tree')
         .map(entry => entry.path)
-        .filter(path => typeof path === 'string' && (
+        .filter(path =>
           path.toLowerCase() === 'codeowners' ||
           path.toLowerCase() === 'docs/codeowners' ||
           path.toLowerCase() === '.github' ||
           path.toLowerCase() === '.vscode' ||
           path.toLowerCase().startsWith('.github/') ||
-          path.toLowerCase().startsWith('.vscode/')
-        ))),
+          path.toLowerCase().startsWith('.vscode/'))),
       milestones: Object.freeze(milestones.map(item => Object.freeze({
         number: item.number,
         title: item.title,
@@ -308,9 +317,9 @@ export async function collectPublicOnboardingMetadata({
       })))
     });
     const rerun = (await getJson(request, `${root}/branches/${branch}`)).value;
-    if (rerun?.commit?.sha !== headSha ||
+    if (rerun?.name !== identity.default_branch || rerun.commit?.sha !== headSha ||
+        rerun.commit?.commit?.tree?.sha !== treeSha ||
         !metadata.protection ||
-        metadata.existingFiles.some(path => typeof path !== 'string') ||
         metadata.milestones.some(item => !positive(item.number) ||
           !Number.isSafeInteger(item.openIssues) || item.state !== 'open') ||
         metadata.issues.some(item => !positive(item.number) || item.state !== 'open') ||

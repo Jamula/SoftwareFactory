@@ -22,6 +22,8 @@ const collectPublicOnboardingMetadata = input =>
       input.classicProtectionReaderApproved ?? true
   });
 const HEAD = 'a'.repeat(40);
+const TREE = 'b'.repeat(40);
+const BLOB = 'c'.repeat(40);
 const NOW = 1_800_000_000_000;
 const REPOSITORY = 'synthetic/public-consumer';
 const REPOSITORY_ID = 907_002;
@@ -44,6 +46,12 @@ function collectorRequest({
   truncated = false,
   protectionStatus = 200,
   changedHead = false,
+  changedTree = false,
+  head = HEAD,
+  treeSha = TREE,
+  returnedTreeSha = treeSha,
+  blobSha = BLOB,
+  pullHead = BLOB,
   profileName = 'baseline-95-90'
 } = {}) {
   let branchReads = 0;
@@ -63,7 +71,10 @@ function collectorRequest({
       return response({
         name: 'main',
         protected: true,
-        commit: {sha: changedHead && branchReads > 1 ? 'b'.repeat(40) : HEAD}
+        commit: {
+          sha: changedHead && branchReads > 1 ? 'd'.repeat(40) : head,
+          commit: {tree: {sha: changedTree && branchReads > 1 ? 'e'.repeat(treeSha.length) : treeSha}}
+        }
       });
     }
     if (url.includes('/rules/branches/main?')) {
@@ -105,12 +116,13 @@ function collectorRequest({
           {status: protectionStatus}
         );
     }
-    if (url.includes('/git/trees/')) {
+    if (url.endsWith(`/git/trees/${treeSha}?recursive=1`)) {
       return response({
+        sha: returnedTreeSha,
         truncated,
         tree: [
-          {path: 'src/app.js', type: 'blob'},
-          {path: '.github/CODEOWNERS', type: 'blob'}
+          {path: 'src/app.js', type: 'blob', sha: blobSha},
+          {path: '.github/CODEOWNERS', type: 'blob', sha: blobSha}
         ]
       });
     }
@@ -141,12 +153,12 @@ function collectorRequest({
       }]);
     }
     if (url.includes('/pulls?')) {
-      return response([{
+      return response(pullHead === null ? [] : [{
         number: 4,
         title: 'Metadata',
         state: 'open',
         draft: false,
-        head: {ref: 'feature', sha: 'c'.repeat(40)},
+        head: {ref: 'feature', sha: pullHead},
         base: {ref: 'main'}
       }]);
     }
@@ -273,11 +285,51 @@ test('collector returns a bounded complete public metadata snapshot', async () =
   assert.equal(result.valid, true, result.reason);
   assert.equal(result.metadata.visibility, 'public');
   assert.equal(result.metadata.headSha, HEAD);
+  assert.equal(result.metadata.treeSha, TREE);
   assert.equal(result.metadata.issues.length, 1);
   assert.equal(result.metadata.openPullRequests.length, 1);
   assert.equal(result.metadata.protection.requiredChecks.length, 1);
   assert.deepEqual(result.metadata.existingFiles, ['.github/CODEOWNERS']);
   assert.equal(result.metadata.milestones[0].openIssues, 1);
+});
+
+test('collector binds native 64-hex heads to their exact same-width tree and blob inventory only', async () => {
+  const native = {
+    head: 'a'.repeat(64), treeSha: 'b'.repeat(64), blobSha: 'c'.repeat(64), pullHead: null
+  };
+  const collect = overrides => collectPublicOnboardingMetadata({
+    repository: REPOSITORY, repositoryId: REPOSITORY_ID, nowMs: NOW,
+    request: collectorRequest({...native, ...overrides})
+  });
+  const collected = await collect();
+  assert.equal(collected.reason, 'PUBLIC_METADATA_COLLECTED');
+  assert.equal(collected.metadata.headSha, native.head);
+  assert.equal(collected.metadata.treeSha, native.treeSha);
+  assert.deepEqual(collected.metadata.existingFiles, ['.github/CODEOWNERS']);
+  const result = evaluateCollectedOnboarding({
+    collected, evidenceJson: ownerEvidence(collected), nowMs: NOW,
+    pinnedFactorySha: PUBLISHED_REUSABLE_WORKFLOW_PIN_SHA,
+    stackProfile: 'baseline-95-90', ownerAuthorized: true
+  });
+  assert.equal(result.stage0.reason, 'DISCOVERY_HEAD_INVALID');
+  assert.equal(result.stage1, null);
+
+  for (const overrides of [
+    {head: HEAD},
+    {treeSha: TREE},
+    {returnedTreeSha: 'd'.repeat(64)},
+    {changedTree: true},
+    {blobSha: BLOB},
+    {blobSha: '0'.repeat(64)},
+    {blobSha: 'c'.repeat(63)},
+    {blobSha: 'C'.repeat(64)},
+    {blobSha: `${'c'.repeat(63)}\n`},
+    {pullHead: native.blobSha}
+  ]) {
+    assert.deepEqual(await collect(overrides), {
+      valid: false, ready: false, reason: 'DISCOVERY_INVENTORY_INCOMPLETE'
+    }, JSON.stringify(overrides));
+  }
 });
 
 test('collector fails closed on incomplete or unstable metadata', async () => {
@@ -472,10 +524,10 @@ test('collector handles absent classic protection and rejects incomplete endpoin
       })
       : collectorRequest()(url),
     async url => url.endsWith('/branches/main')
-      ? response({name: 'wrong', protected: true, commit: {sha: HEAD}})
+      ? response({name: 'wrong', protected: true, commit: {sha: HEAD, commit: {tree: {sha: TREE}}}})
       : collectorRequest()(url),
     async url => url.includes('/git/trees/')
-      ? response({truncated: false, tree: null})
+      ? response({sha: TREE, truncated: false, tree: null})
       : collectorRequest()(url),
     async url => url.includes('/branches/main/protection')
       ? response({message: 'Not a recognized protection absence'}, {status: 404})
@@ -939,12 +991,13 @@ test('collector retains all planned-path collision shapes', async () => {
     repositoryId: REPOSITORY_ID,
     request: async url => url.includes('/git/trees/')
       ? response({
+        sha: TREE,
         truncated: false,
         tree: [
-          {path: '.github', type: 'blob'},
-          {path: '.vscode', type: 'commit'},
-          {path: '.GitHub/copilot.yml', type: 'blob'},
-          {path: 'ordinary.txt', type: 'blob'}
+          {path: '.github', type: 'blob', sha: BLOB},
+          {path: '.vscode', type: 'commit', sha: HEAD},
+          {path: '.GitHub/copilot.yml', type: 'blob', sha: BLOB},
+          {path: 'ordinary.txt', type: 'blob', sha: BLOB}
         ]
       })
       : base(url),
