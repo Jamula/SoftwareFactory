@@ -178,7 +178,7 @@ The focused suite verifies the offline fields below. A passing synthetic test is
 Then run the shadow receipt and diagram checks from the same offline walkthrough:
 
 ```bash
-node tools/engineering-factory/run.mjs --smoke
+node tools/engineering-factory/run.mjs --smoke --receipt
 node scripts/render-doc-diagrams.mjs --check
 node --test tests/engineering-factory/doc-diagrams.test.mjs
 ```
