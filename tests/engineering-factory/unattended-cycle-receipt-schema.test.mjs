@@ -1303,6 +1303,32 @@ test('the harness fails closed on malformed admission states and receipts', () =
     /preceding clear exact-head evidence/);
 });
 
+test('the harness rejects missing, malformed, and non-hosted cycle sources before counting receipts', () => {
+  for (const source of [
+    undefined, null, '', 'local', 'synthetic', 'shadow',
+    'GitHub-hosted', 'github-hosted ', true, 1, {}, []
+  ]) {
+    const cycle = admittedCycle(1, zeroDigest);
+    if (source === undefined) delete cycle.source;
+    else cycle.source = source;
+    cycle.receiptSha256 = unattendedCycleReceiptSha256(cycle);
+    assert.equal(schemaValid(cycleSchema, cycle), false);
+    assert.deepEqual(evaluateUnattendedCycleManifest({
+      ...manifest,
+      status: 'PARTIAL',
+      accepted: false,
+      cycles: [cycle],
+      cohortAdmissionAttestation: validAdmissionAttestation()
+    }), {
+      shadow: true,
+      liveActivation: false,
+      admitted: false,
+      accepted: false,
+      reason: 'CYCLE_RECEIPT_INVALID'
+    });
+  }
+});
+
 test('the harness accepts only the exact complete three-cycle scenario', () => {
   const cycle1 = admittedCycle(1, '0'.repeat(64));
   const cycle2 = admittedCycle(2, cycle1.receiptSha256);
