@@ -11,8 +11,11 @@ Project-scoped Copilot CLI Extension Canvas and static Pages bundle providing a 
 | `tools/engineering-factory/factory-board.mjs` | Instrumented, coverage-enforced GitHub metadata fetcher (`gh` GraphQL + bounded paginated REST fallback), snapshot normalizer, polling coordinator, loopback HTTP/SSE server, and browser UI controller (`initFactoryBoardClient`). |
 | `tests/engineering-factory/factory-board.test.mjs` | Headless `node:test` replay, browser controller, and loopback integration suite (`>=98%` line and `>=95%` branch coverage). |
 | `tests/engineering-factory/factory-board-chat.test.mjs` | Focused disabled-by-default Local Canvas chat security, receipt, prompt-injection, CSP, concurrency, and no-persistence coverage. |
+| `tests/browser/factory-board.test.mjs` | Playwright Chromium test of the synthetic loopback board, responsive layout, filters, and refresh state. |
 
 Do not add a `package.json` or `node_modules` directory under `.github/extensions/factory-board/`; the Copilot CLI resolves `@microsoft/copilot-sdk/extension` automatically and reserves `stdout` for JSON-RPC over stdio.
+
+Run the browser check with `npx playwright install --only-shell chromium` followed by `npm run test:ui`. It blocks non-loopback browser requests and uses synthetic snapshots, not live GitHub data. Factory validation runs it on the candidate head; it does not replace the human-only hosted acceptance receipt below.
 
 ## Opening in GitHub Copilot App / Copilot CLI
 
