@@ -44,7 +44,7 @@ These diagrams describe planned capabilities and conditional dependencies, not v
 
 ## Active milestones
 
-**Review baseline (2026-12-21, `main` `cb5b9d17680b8cfe7b258e8a5f2de349c38d92f0`):** GitHub lists 56 issues (20 open, 36 closed), 12 milestones (5 open, 7 archived), and 267 PRs (260 merged, 5 closed without merge, 2 open). **Status snapshot (2026-12-22, `main` `e8f4f8199344403b22ccec22cb370251a2225f20`):** 26 open issues across six open milestones (M01 9, M02 10, M03 3, M04 1, M05 1, Travel 2). Closed-issue and merged-PR totals were not re-counted. No pull request was open at the later read. See the [README project status](../README.md#project-status). All 10 original M01 foundation issues are closed, but the [cycle manifest](evidence/m01-19-cycle-receipts.json) still has `accepted: false` and `0 / 3` non-synthetic accepted cycles. Merged PRs are activity, not the accepted-work count. Historical receipts are preserved as observations of their own revisions, not current gate attestation. See [current architecture and governance observations](architecture.md#workflows-and-effective-main-protection-boundary).
+**Review baseline (2026-12-21, `main` `cb5b9d17680b8cfe7b258e8a5f2de349c38d92f0`):** GitHub listed 56 issues (20 open, 36 closed), 12 milestones (5 open, 7 archived), and 267 PRs (260 merged, 5 closed without merge, 2 open). See the [README project status](../README.md#project-status) for the later backlog snapshot and the [M01 rollout checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc) for gate-by-gate evidence. All 10 original M01 foundation issues are closed, but the [cycle manifest](evidence/m01-19-cycle-receipts.json) still has `accepted: false` and `0 / 3` non-synthetic accepted cycles. Historical receipts describe their own revisions and do not attest current gates.
 
 | ID | Outcome | Entry | Exit | ETA/confidence |
 | --- | --- | --- | --- | --- |
@@ -75,17 +75,18 @@ providers, dispatch, merge or activate anything.
 
 ### Finish the next outcome before opening more work
 
-The next measurable outcome is [#214](https://github.com/Jamula/SoftwareFactory/issues/214):
-two independently attested GitHub-hosted runs, the second reconstructing the
-first's protected persisted handoff and demonstrating stop/restart without
-duplicate ownership. The verifier has already landed ([#320](https://github.com/Jamula/SoftwareFactory/pull/320));
-the missing work is proof on the supported host, not another validator.
-Until the approved writer, durable ref and included-only capacity can be
-verified, record the exact blocker and keep #214 open. Obtain the
-[#279](https://github.com/Jamula/SoftwareFactory/issues/279) billing and identity
+Restore the outer workflow on verified `main` in [#325](https://github.com/Jamula/SoftwareFactory/issues/325)
+and complete the hosted writer boundary in [#393](https://github.com/Jamula/SoftwareFactory/issues/393).
+The App installation and exact-ref rulesets are in place, but the hosted
+credential, queue ref and CAS behavior are not verified. The next operating
+proof is [#214](https://github.com/Jamula/SoftwareFactory/issues/214): two
+independently attested GitHub-hosted runs, the second reconstructing the first's
+protected handoff and demonstrating stop/restart without duplicate ownership.
+The verifier has already landed ([#320](https://github.com/Jamula/SoftwareFactory/pull/320)).
+Prepare [#279](https://github.com/Jamula/SoftwareFactory/issues/279) capacity
 evidence in parallel without starting providers or adding another runtime.
 
-Once #214/#279 clear, use #295 to select the exact three real candidates.
+Once the recovery, capacity, native launch and exact-head CI prerequisites clear, use #295 to select the exact three real candidates.
 The first successful issue is **one of those three**, not a separate pilot
 or a reason to close M01. Keep optional implementation lanes out of this
 critical path. Open a PR only when it closes a named requirement or removes a
@@ -116,8 +117,10 @@ Follow the [live M01 milestone](https://github.com/Jamula/SoftwareFactory/milest
 
 | Order | Issue | Remaining work and required exit evidence |
 | --- | --- | --- |
-| M01.28 | [#214](https://github.com/Jamula/SoftwareFactory/issues/214) | The validators and staging path exist. Prove a protected non-force CAS handoff, reconstruction across two fresh GitHub-hosted runs, and stop/restart without duplicate ownership. Independently attest the runs and reconcile historical review evidence without rewriting it. Requires an approved writer, retention and included capacity for the proof; do not extend the local shadow store. |
-| M01.29 | [#279](https://github.com/Jamula/SoftwareFactory/issues/279) | Billing/installation owner supplies independently verifiable, sanitized evidence: repository 1471342715, exact least-privilege identity, sufficient non-estimated included capacity, and `$0` enforceable overage stops for every applicable GitHub meter. The issue's newer triage separates optional Cloudflare/OCI/Azure work; none can substitute for GitHub cohort evidence. |
+| Entry | [#325](https://github.com/Jamula/SoftwareFactory/issues/325) | Restore exact-main outer workflow evidence after the concurrency queue filled, and separately disposition #323's exact-head review gap. [#357](https://github.com/Jamula/SoftwareFactory/issues/357) closed the reusable checkout finding disposition; continue to verify current security evidence. |
+| M01.28 | [#393](https://github.com/Jamula/SoftwareFactory/issues/393), [#214](https://github.com/Jamula/SoftwareFactory/issues/214), [#364](https://github.com/Jamula/SoftwareFactory/issues/364) | Finish the configured writer's hosted credential, ref-only CAS and retention/stop boundary in #393. After separate approval, prove handoff reconstruction and fenced stop/restart across two fresh GitHub-hosted runs in #214. Independently reconcile the historical #223 review gap in #364; do not rewrite history or extend the local shadow store as a substitute. |
+| M01.29 | [#332](https://github.com/Jamula/SoftwareFactory/issues/332), [#334](https://github.com/Jamula/SoftwareFactory/issues/334), [#279](https://github.com/Jamula/SoftwareFactory/issues/279) | Bind the native launch identity, actual payer, effective `$0` stops for every applicable meter, and sufficient non-estimated included capacity to repository `1471342715`. The observed budget settings do not supply capacity, and the queue writer is not the launch identity. Optional provider runtimes cannot substitute for GitHub cohort evidence. |
+| Native delivery readiness | [#394](https://github.com/Jamula/SoftwareFactory/issues/394), [#395](https://github.com/Jamula/SoftwareFactory/issues/395) | Prove the disabled-at-rest admission-to-worker handoff offline; separately verify a native-agent PR can complete trusted exact-head checks without a normal human approval or rerun. Neither is permission to dispatch nor a counted cycle. |
 | M01.30 | [#295](https://github.com/Jamula/SoftwareFactory/issues/295) | Read-only preflight: verify current `main`, #204 gate, complete PR/claim and queue metadata, budget/stop evidence, exactly three real eligible issues and disjoint lanes. Name concurrent lanes and the review-repair/restart evidence plan. Fewer than three eligible candidates means stay blocked; do not create placeholders, claim issues or dispatch. |
 | M01.31 | [#259](https://github.com/Jamula/SoftwareFactory/issues/259) | After accepted prerequisites and separate cohort `go`, GitHub-hosted Copilot delivers those same three issues. Require overlap of disjoint lanes, review repair with exact-new-head review, and witnessed stop/restart or halt. Each receipt binds claim/run, final head, checks/coverage, review, queue and verified `main`; counts for routine interventions, duplicates, unauthorized writes, bypass and incremental billed spend are zero. |
 | M01.32 | [#261](https://github.com/Jamula/SoftwareFactory/issues/261) | Tracking only: reconcile #195/#305/#204 and the open child evidence, verify the consolidated gate with three accepted receipts, and record `accepted: true` only then. No duplicate implementation or closing PR for a partial receipt. |
