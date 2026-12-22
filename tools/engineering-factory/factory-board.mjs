@@ -38,9 +38,9 @@ import { telemetrySummary } from "./telemetry.mjs";
 const isNodeProxy = (value) => types.isProxy(value);
 
 export const DEFAULT_REPO = "Jamula/SoftwareFactory";
-export const DEFAULT_INTERVAL_SECONDS = 300;
+export const DEFAULT_INTERVAL_SECONDS = 600;
 export const MIN_INTERVAL_SECONDS = 10;
-export const MAX_INTERVAL_SECONDS = 300;
+export const MAX_INTERVAL_SECONDS = 600;
 export const DEFAULT_TIMEOUT_MS = 5000;
 export const DEFAULT_MAX_BYTES = 1_048_576;
 export const MAX_SSE_BUFFER_BYTES = 262_144;
@@ -2654,7 +2654,6 @@ export function sortMilestones(milestones) {
     if (aTier <= 1) {
       if (a.activePulls !== b.activePulls) return b.activePulls - a.activePulls;
       if (aWorking !== bWorking) return bWorking - aWorking;
-      if (a.openIssues !== b.openIssues) return b.openIssues - a.openIssues;
     }
     return compareMilestoneOrderTieBreak(a, b);
   });
@@ -8952,7 +8951,8 @@ export function renderBoardHtml({
           <option value="30">30s</option>
           <option value="60">60s</option>
           <option value="120">120s</option>
-          <option value="300" selected>300s</option>
+          <option value="300">300s</option>
+          <option value="600" selected>10m</option>
         </select>
         <button type="button" id="toggle-pause" aria-pressed="false" disabled>Auto-refresh state unavailable</button>
         <button type="button" id="refresh-now" class="primary">Refresh now</button>
@@ -9487,7 +9487,7 @@ export function createStaticPagesHost(
     }
     if (path === "/api/control") {
       const body = JSON.parse(opts?.body || "{}");
-      if (Number.isSafeInteger(body.intervalSeconds) && body.intervalSeconds >= 10 && body.intervalSeconds <= 300) {
+      if (Number.isSafeInteger(body.intervalSeconds) && body.intervalSeconds >= MIN_INTERVAL_SECONDS && body.intervalSeconds <= MAX_INTERVAL_SECONDS) {
         intervalSeconds = body.intervalSeconds;
       }
       if (typeof body.paused === "boolean") {
@@ -11159,8 +11159,8 @@ export function createFactoryBoardCanvasSpec({ CanvasError, manager }) {
         intervalSeconds: {
           type: "integer",
           minimum: 10,
-          maximum: 300,
-          description: "Initial auto-refresh polling interval in seconds (10 to 300).",
+          maximum: 600,
+          description: "Initial auto-refresh polling interval in seconds (10 to 600). Default is 600 (10 minutes).",
         },
       },
     },
@@ -11186,7 +11186,7 @@ export function createFactoryBoardCanvasSpec({ CanvasError, manager }) {
       },
       {
         name: "set_interval",
-        description: "Update auto-refresh interval in seconds (10 to 300)",
+        description: "Update auto-refresh interval in seconds (10 to 600)",
         inputSchema: {
           type: "object",
           required: ["intervalSeconds"],
@@ -11194,7 +11194,7 @@ export function createFactoryBoardCanvasSpec({ CanvasError, manager }) {
           properties: {
             intervalSeconds: {
               type: "integer",
-              description: "Auto-refresh interval in seconds (10 to 300).",
+              description: "Auto-refresh interval in seconds (10 to 600).",
             },
           },
         },

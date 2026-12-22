@@ -19,7 +19,8 @@ const PLAN = [
   [11, 'M02 - Speed and operability', 1, 7, 'planned'],
   [12, 'M03 - Spellbook', 5, 2, 'blocked'],
   [13, 'M04 - FamilyTree', 7, 2, 'blocked'],
-  [14, 'M05 - FamilyHub', 9, 2, 'blocked']
+  [14, 'M05 - FamilyHub', 9, 2, 'blocked'],
+  [15, 'Travel - independent onboarding', 1, 4, 'blocked']
 ];
 
 const fail = (reason) => { throw new Error(`ROADMAP_GANTT_INVENTORY: ${reason}`); };

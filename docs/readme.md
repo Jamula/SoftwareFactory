@@ -8,7 +8,7 @@ Complete index of all shipped guides under `docs/`, organized by domain. See als
 | --- | --- | --- |
 | [Quickstart](quickstart.md) | Developers | Run the Node `26.13.1`, `.NET 11.0.101` MAF `1.28.0` GA, and `run.mjs` smoke/coverage suites locally |
 | [Architecture](architecture.md) | Engineers | Module boundaries across `tools/engineering-factory/`, `tools/engineering-coordinator/`, `src/SoftwareFactory.Agents/`, and workflows |
-| [Roadmap v2](roadmap.md) | Owners / contributors | `M01` foundations (`10/10` issues closed; live exit still `0/3` recorded cycles), `M02` `.NET 11` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout |
+| [Roadmap v2](roadmap.md) | Owners / contributors | `M01` foundations (`10/10` issues closed; live exit still `0/3` recorded cycles), `M02` `.NET 11` MAF speed, and `M03` Spellbook → `M04` FamilyTree → `M05` FamilyHub rollout. Open-issue status is in the [README project status](../README.md#project-status). |
 | [Engineering standards](engineering-standards.md) | All contributors / operators | Mandatory `98%/95%` coverage, exact-head independent review, Squash Merge Queue gates, velocity SLOs, and Chronicle retrospective rules |
 | [Delivery lifecycle](delivery-lifecycle.md) | Maintainers | End-to-end event-to-acceptance state machine from `gh-aw` ingress to verified `main` |
 | [Copilot delivery protocol](copilot-delivery-instructions.md) | All repositories / owners | Portable issue-to-acceptance instructions for safe follow-through, blockers, and evidence |

@@ -19,7 +19,8 @@
             295,
             325,
             332,
-            334
+            334,
+            357
           ]
         }
       ]
@@ -90,6 +91,21 @@
           ]
         }
       ]
+    },
+    {
+      "label": "Travel - independent onboarding",
+      "rows": [
+        {
+          "label": "Open milestone work",
+          "startDay": 1,
+          "durationDays": 4,
+          "status": "blocked",
+          "issueNumbers": [
+            316,
+            347
+          ]
+        }
+      ]
     }
   ],
   "milestones": [
@@ -139,6 +155,10 @@
     },
     {
       "number": 14,
+      "state": "open"
+    },
+    {
+      "number": 15,
       "state": "open"
     }
   ],
@@ -421,7 +441,7 @@
     {
       "number": 316,
       "state": "open",
-      "milestoneNumber": null
+      "milestoneNumber": 15
     },
     {
       "number": 325,
@@ -456,11 +476,16 @@
     {
       "number": 347,
       "state": "open",
-      "milestoneNumber": null
+      "milestoneNumber": 15
     },
     {
       "number": 348,
       "state": "closed",
+      "milestoneNumber": 2
+    },
+    {
+      "number": 357,
+      "state": "open",
       "milestoneNumber": 2
     }
   ]
