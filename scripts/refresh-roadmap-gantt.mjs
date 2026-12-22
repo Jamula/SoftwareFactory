@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { SOFTWARE_FACTORY_REPOSITORY, SOFTWARE_FACTORY_REPOSITORY_ID } from '../tools/engineering-factory/aspire-hosted-receipt.mjs';
+import { types } from 'node:util';
+import {
+  isDenseDataArray, isPlainDataRecord, SOFTWARE_FACTORY_REPOSITORY, SOFTWARE_FACTORY_REPOSITORY_ID
+} from '../tools/engineering-factory/aspire-hosted-receipt.mjs';
 import { renderRoadmapGantt } from './render-roadmap-gantt.mjs';
 
 const SNAPSHOT = 'docs/roadmap-gantt.json';
@@ -25,6 +28,8 @@ const PLAN = [
 
 const fail = (reason) => { throw new Error(`ROADMAP_GANTT_INVENTORY: ${reason}`); };
 const positive = (number) => Number.isSafeInteger(number) && number > 0;
+const dataRecord = (value) => value !== null && typeof value === 'object' &&
+  !types.isProxy(value) && isPlainDataRecord(value, Object.keys(value));
 const readLocal = (path) => existsSync(path) ? readFileSync(path, 'utf8').replaceAll('\r\n', '\n') : null;
 const serialize = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -52,22 +57,27 @@ function collect(connection, readPage) {
   for (let page = 0; page < MAX_PAGES; page++) {
     let response;
     try { response = readPage(connection, cursor); } catch { fail(`${connection} API request failed`); }
-    const repository = response?.data?.repository;
-    if (response?.errors || repository?.nameWithOwner !== SOFTWARE_FACTORY_REPOSITORY ||
+    const data = dataRecord(response) && response.data;
+    const repository = dataRecord(data) && data.repository;
+    if (!dataRecord(repository) || response.errors || repository.nameWithOwner !== SOFTWARE_FACTORY_REPOSITORY ||
         repository.databaseId !== SOFTWARE_FACTORY_REPOSITORY_ID) fail(`${connection} repository evidence unavailable`);
-    const { nodes, totalCount, pageInfo } = repository[connection] ?? {};
-    if (!Array.isArray(nodes) || !Number.isSafeInteger(totalCount) || totalCount < 0 ||
-        typeof pageInfo?.hasNextPage !== 'boolean' || (total !== undefined && total !== totalCount)) {
+    const inventoryPage = repository[connection];
+    if (!dataRecord(inventoryPage)) fail(`${connection} malformed or changing pagination`);
+    const { nodes, totalCount, pageInfo } = inventoryPage;
+    if (!isDenseDataArray(nodes, 0, PAGE_SIZE) || !Number.isSafeInteger(totalCount) || totalCount < 0 ||
+        !dataRecord(pageInfo) || typeof pageInfo.hasNextPage !== 'boolean' || (total !== undefined && total !== totalCount)) {
       fail(`${connection} malformed or changing pagination`);
     }
     total = totalCount;
     for (const node of nodes) {
-      if (!positive(node?.number) || !['OPEN', 'CLOSED'].includes(node.state) || records.has(node.number)) {
+      if (!dataRecord(node) || !positive(node.number) || !['OPEN', 'CLOSED'].includes(node.state) || records.has(node.number)) {
         fail(`${connection} malformed or duplicate record`);
       }
       const record = { number: node.number, state: node.state.toLowerCase() };
       if (connection === 'issues') {
-        if (node.milestone !== null && !positive(node.milestone?.number)) fail('invalid issue milestone');
+        if (node.milestone !== null && (!dataRecord(node.milestone) || !positive(node.milestone.number))) {
+          fail('invalid issue milestone');
+        }
         record.milestoneNumber = node.milestone?.number ?? null;
       }
       records.set(record.number, record);
