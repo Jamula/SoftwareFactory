@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {
   claimWorkQueueLease, createInMemoryWorkQueueRefStore, reconcileWorkQueueRunStates, renewWorkQueueLease
 } from '../../tools/engineering-coordinator/work-queue-cas.mjs';
@@ -472,6 +475,94 @@ test('creates provenance-bound handoff and resumes cleanly across synthetic cold
   assert.equal(resumed.nonAuthoritativeHintsIgnored.length, 2);
   assert.ok(resumed.nonAuthoritativeHintsIgnored.every(h => h.authoritative === false));
   assert.deepEqual(resumed.ownerDecisionRequests, []);
+});
+
+test('fresh processes reconstruct identical bounded coordinator state from serialized synthetic repository evidence', () => {
+  const resume = resumeFixture();
+  delete resume.handoff;
+  resume.nonAuthoritativeHints = [];
+  const coordination = coordinateFixture();
+  coordination.workItems[2].requiresOwnerApproval = true;
+  const moduleUrl = new URL('../../tools/engineering-coordinator/chief-of-staff.mjs', import.meta.url).href;
+  const source = `
+    import {readFileSync} from 'node:fs';
+    import {
+      createChiefOfStaffHandoff, resumeChiefOfStaffSession,
+      coordinateChiefOfStaff, evaluateChiefOfStaffMilestones
+    } from ${JSON.stringify(moduleUrl)};
+    const evidence = JSON.parse(readFileSync(0, 'utf8'));
+    if (process.argv[1] === 'write') {
+      const created = createChiefOfStaffHandoff(evidence.handoffInput);
+      if (!created.accepted) throw new Error(created.reason);
+      evidence.resume.handoff = created.handoff;
+      delete evidence.handoffInput;
+    }
+    process.stdout.write(JSON.stringify({
+      pid: process.pid,
+      evidence,
+      state: {
+        resume: resumeChiefOfStaffSession(evidence.resume),
+        coordination: coordinateChiefOfStaff(evidence.coordination),
+        milestones: evaluateChiefOfStaffMilestones(evidence.milestones)
+      }
+    }));
+  `;
+  const directory = mkdtempSync(join(tmpdir(), 'chief-of-staff-restart-'));
+  const run = (mode, input) => {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', source, mode], {
+      cwd: directory,
+      env: process.env.SystemRoot ? {SystemRoot: process.env.SystemRoot} : {},
+      input: JSON.stringify(input),
+      encoding: 'utf8',
+      timeout: 10000,
+      maxBuffer: 1024 * 1024
+    });
+    assert.ifError(child.error);
+    assert.equal(child.signal, null);
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stderr, '');
+    return JSON.parse(child.stdout);
+  };
+  try {
+    const written = run('write', {handoffInput: handoffInput(), resume, coordination, milestones: milestoneFixture()});
+    const restarted = run('resume', written.evidence);
+    assert.notEqual(written.pid, process.pid);
+    assert.notEqual(restarted.pid, process.pid);
+    assert.notEqual(restarted.pid, written.pid);
+    assert.deepEqual(restarted.state, written.state);
+    assert.equal(restarted.state.resume.reason, 'SYNTHETIC_RESUME_VERIFIED');
+    assert.equal(restarted.state.resume.sequence, 4);
+    assert.equal(restarted.state.resume.generation, 2);
+    assert.deepEqual(restarted.state.resume.references, makeReferences());
+    assert.deepEqual(Object.keys(restarted.state.resume.reconstructedByKind), kinds);
+    for (const kind of kinds) {
+      assert.deepEqual(restarted.state.resume.reconstructedByKind[kind], makeReferences().filter(ref => ref.kind === kind));
+    }
+    assert.deepEqual(restarted.state.resume.nonAuthoritativeHintsIgnored, []);
+    assert.equal(restarted.state.resume.hostedPersistenceVerified, false);
+    assert.deepEqual(restarted.state.coordination.scheduled.map(item => item.issueNumber), [101]);
+    assert.deepEqual(restarted.state.coordination.deduplicatedDeliveryIds, ['del-1']);
+    assert.deepEqual(restarted.state.coordination.blockedItems, [{id: 3, issueNumber: 102, reason: 'APPROVAL_REQUIRED'}]);
+    assert.equal(restarted.state.coordination.ownerDecisionRequests[0].code, 'APPROVAL_REQUIRED');
+    assert.deepEqual(restarted.state.milestones.milestones.map(item => item.status),
+      ['verified-accepted', 'closed-pending-verification']);
+    assert.equal(restarted.state.milestones.ownerDecisionRequests[0].code, 'MILESTONE_CLOSURE_NOT_ACCEPTED');
+    for (const result of Object.values(restarted.state)) {
+      assert.equal(result.accepted, true);
+      assert.equal(result.shadow, true);
+      assert.equal(result.liveDispatch, false);
+      assert.equal(result.liveMerge, false);
+    }
+    const missing = structuredClone(written.evidence);
+    missing.resume.observations = [];
+    const denied = run('resume', missing).state.resume;
+    assert.equal(denied.accepted, false);
+    assert.equal(denied.reason, 'EVIDENCE_MISSING');
+    assert.equal(denied.ownerDecisionRequests[0].code, 'EVIDENCE_MISSING');
+    assert.equal(denied.hostedPersistenceVerified, false);
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
 });
 
 test('hosted persistence gate binds exact repository, head, owner approval, and $0 capacity without activating', () => {
