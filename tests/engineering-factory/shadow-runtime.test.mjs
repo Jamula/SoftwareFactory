@@ -10,6 +10,7 @@ import {
   plan,
   readInventory,
   reconcileShadowOrchestratorRun,
+  replayShadowIssueMetadata,
   smoke,
   verifyShadowJournalHandoff
 } from '../../tools/engineering-factory/shadow-runtime.mjs';
@@ -42,6 +43,123 @@ test('ownership, active capacity, pending and no ready work',()=>{
   assert.equal(plan(input([])).reason,'NO_READY_WORK');
 });
 const json=x=>new Response(JSON.stringify(x));
+
+const replayIssue=(number,over={})=>({
+  number,state:'open',updatedMs:10,metadataSha256:createHashHex('initial synthetic metadata'),...over
+});
+const replayInput=(issues,checkpoint=null,observedMs=100,over={})=>({
+  enabled:true,stop:false,nowMs:observedMs,checkpoint,
+  evidence:{repositoryId:1471342715,observedMs,complete:true,issues},...over
+});
+const roundTrip=value=>JSON.parse(JSON.stringify(value));
+
+test('offline issue replay resumes all 105 issues from a serialized checkpoint',()=>{
+  const issues=Array.from({length:105},(_,i)=>replayIssue(105-i));
+  const delivered=[];
+  let checkpoint=null;
+  for(let tick=0;tick<11;tick++) {
+    const observedMs=100+Math.max(0,tick-1)*600001;
+    const result=replayShadowIssueMetadata(replayInput(issues,checkpoint,observedMs));
+    const count=Math.min(10,105-tick*10);
+    assert.equal(result.reason,'SHADOW_ISSUE_REPLAY');
+    assert.equal(result.observations.length,count);
+    assert.equal(result.remainingCount,105-tick*10-count);
+    assert.equal(result.evidenceComplete,false);
+    assert.equal(result.liveDispatch,false);
+    assert.equal(result.liveMerge,false);
+    delivered.push(...result.observations.map(issue=>issue.number));
+    checkpoint=roundTrip(result.checkpoint);
+  }
+  assert.deepEqual(delivered,Array.from({length:105},(_,i)=>i+1));
+  const idle=replayShadowIssueMetadata(replayInput(issues,checkpoint,checkpoint.observedMs));
+  assert.equal(idle.reason,'NO_ISSUE_CHANGES');
+  assert.deepEqual(idle.observations,[]);
+  assert.equal(idle.remainingCount,0);
+});
+
+test('offline issue replay reobserves readiness changes, closure and reopening',()=>{
+  const issues=Array.from({length:11},(_,i)=>replayIssue(i+1));
+  const initial=replayShadowIssueMetadata(replayInput(issues));
+  const ready=replayIssue(2,{updatedMs:120,metadataSha256:createHashHex('synthetic readiness changed')});
+  const closed=replayIssue(5,{state:'closed',updatedMs:121});
+  const changed=issues.map(issue=>issue.number===2?ready:issue.number===5?closed:issue);
+  const resumed=replayShadowIssueMetadata(replayInput(changed,roundTrip(initial.checkpoint),200));
+  assert.deepEqual(resumed.observations,[issues[10],ready,closed]);
+  assert.equal(resumed.remainingCount,0);
+  assert.deepEqual(initial.checkpoint.issues.map(row=>row.pendingSinceMs),[...Array(10).fill(null),100]);
+
+  const reopened=replayIssue(5,{updatedMs:220});
+  const next=changed.map(issue=>issue.number===5?reopened:issue);
+  const followUp=replayShadowIssueMetadata(replayInput(next,roundTrip(resumed.checkpoint),300));
+  assert.deepEqual(followUp.observations,[reopened]);
+});
+
+test('offline issue replay rejects unsafe evidence without advancing',()=>{
+  const rows=[replayIssue(1)];
+  const input=replayInput(rows);
+  const {checkpoint}=replayShadowIssueMetadata(input);
+  const newer=replayInput(rows,checkpoint,200);
+  const evidence=over=>({...newer,evidence:{...newer.evidence,...over}});
+  const snapshot=over=>({...newer,checkpoint:{...checkpoint,...over}});
+  const accessor=()=>{assert.fail('replay invoked an accessor');};
+  const getterRows=[replayIssue(1)];
+  Object.defineProperty(getterRows,0,{enumerable:true,get:accessor});
+  const malformedIssue=Object.defineProperty(replayIssue(1),'state',{enumerable:true,get:accessor});
+  const malformedCheckpoint={...checkpoint.issues[0],pendingSinceMs:101};
+  const {proxy,revoke}=Proxy.revocable([],{}); revoke();
+  for(const [id,record,reason] of [
+    ['input proxy',new Proxy(input,{}),'INVALID_REPLAY_INPUT'],
+    ['stopped',{...newer,stop:true},'STOPPED'],
+    ['disabled',{...newer,enabled:false},'STOPPED'],
+    ['invalid clock',{...newer,nowMs:-1},'INVALID_REPLAY_EVIDENCE'],
+    ['missing evidence',{...newer,evidence:undefined},'INVALID_REPLAY_EVIDENCE'],
+    ['unbound repository',evidence({repositoryId:1}),'INVALID_REPLAY_EVIDENCE'],
+    ['invalid observation time',evidence({observedMs:null}),'INVALID_REPLAY_EVIDENCE'],
+    ['partial inventory',evidence({complete:false}),'INCOMPLETE_REPLAY_EVIDENCE'],
+    ['missing tracked issue',evidence({issues:[]}),'INCOMPLETE_REPLAY_EVIDENCE'],
+    ['future observation',evidence({observedMs:201}),'STALE_REPLAY_EVIDENCE'],
+    ['expired observation',{...newer,nowMs:600201},'STALE_REPLAY_EVIDENCE'],
+    ['observation rollback',evidence({observedMs:99}),'STALE_REPLAY_EVIDENCE'],
+    ['issue rollback',evidence({issues:[replayIssue(1,{updatedMs:9})]}),'STALE_REPLAY_EVIDENCE'],
+    ['conflicting state',evidence({issues:[replayIssue(1,{state:'closed'})]}),'CONFLICTING_REPLAY_EVIDENCE'],
+    ['conflicting digest',evidence({issues:[replayIssue(1,{metadataSha256:'a'.repeat(64)})]}),'CONFLICTING_REPLAY_EVIDENCE'],
+    ['conflicting same observation',evidence({observedMs:100,issues:[...rows,replayIssue(2)]}),'CONFLICTING_REPLAY_EVIDENCE'],
+    ['duplicate issue number',evidence({issues:[...rows,...rows]}),'INVALID_REPLAY_EVIDENCE'],
+    ['revoked inventory proxy',evidence({issues:proxy}),'INVALID_REPLAY_EVIDENCE'],
+    ['non-array inventory',evidence({issues:{}}),'INVALID_REPLAY_EVIDENCE'],
+    ['sparse inventory',evidence({issues:Array(1)}),'INVALID_REPLAY_EVIDENCE'],
+    ['inventory accessor',evidence({issues:getterRows}),'INVALID_REPLAY_EVIDENCE'],
+    ['row accessor',evidence({issues:[malformedIssue]}),'INVALID_REPLAY_EVIDENCE'],
+    ['invalid issue number',evidence({issues:[replayIssue(0)]}),'INVALID_REPLAY_EVIDENCE'],
+    ['unknown issue state',evidence({issues:[replayIssue(1,{state:'deleted'})]}),'INVALID_REPLAY_EVIDENCE'],
+    ['missing issue revision',evidence({issues:[replayIssue(1,{updatedMs:null})]}),'INVALID_REPLAY_EVIDENCE'],
+    ['issue revision after observation',evidence({issues:[replayIssue(1,{updatedMs:201})]}),'INVALID_REPLAY_EVIDENCE'],
+    ['non-string digest',evidence({issues:[replayIssue(1,{metadataSha256:0})]}),'INVALID_REPLAY_EVIDENCE'],
+    ['invalid digest',evidence({issues:[replayIssue(1,{metadataSha256:'invalid'})]}),'INVALID_REPLAY_EVIDENCE'],
+    ['omitted restart checkpoint',{...newer,checkpoint:undefined},'INVALID_REPLAY_CHECKPOINT'],
+    ['unknown checkpoint schema',snapshot({schemaVersion:0}),'INVALID_REPLAY_CHECKPOINT'],
+    ['foreign checkpoint',snapshot({repositoryId:1}),'INVALID_REPLAY_CHECKPOINT'],
+    ['invalid checkpoint timestamp',snapshot({observedMs:null}),'INVALID_REPLAY_CHECKPOINT'],
+    ['invalid checkpoint pending time',snapshot({issues:[malformedCheckpoint]}),'INVALID_REPLAY_CHECKPOINT'],
+    ['missing checkpoint pending time',snapshot({issues:rows}),'INVALID_REPLAY_CHECKPOINT']
+  ]) {
+    assert.deepEqual(replayShadowIssueMetadata(record),{
+      shadow:true,evidenceComplete:false,liveDispatch:false,liveMerge:false,
+      reason,observations:[],checkpoint:null
+    },id);
+  }
+});
+
+test('offline issue replay enforces inventory and observation-age bounds',()=>{
+  const issues=Array.from({length:500},(_,i)=>replayIssue(i+1));
+  const atBounds=replayShadowIssueMetadata(replayInput(issues,null,100,{nowMs:600100}));
+  assert.equal(atBounds.reason,'SHADOW_ISSUE_REPLAY');
+  assert.equal(atBounds.remainingCount,490);
+  const tooMany=replayShadowIssueMetadata(replayInput([...issues,replayIssue(501)]));
+  assert.equal(tooMany.reason,'INVALID_REPLAY_EVIDENCE');
+  assert.equal(tooMany.checkpoint,null);
+});
+
 test('public inventory only reads approved repository, filters PRs, sorts and paginates',async()=>{
   const calls=[];
   const first=Array.from({length:100},(_,i)=>({number:200-i,...(i===0?{pull_request:{}}:{})}));

@@ -45,6 +45,28 @@ workflow lane. Preserve the serialized CAS transaction, readiness-event
 coverage and scheduled reconciliation; do not retry into a full queue or
 hand-edit the generated lock.
 
+**Offline issue replay (not connected to the workflow).** `replayShadowIssueMetadata`
+accepts an explicit enable/stop decision, injected clock, and caller-verified
+complete SoftwareFactory inventory of at most 500 open and closed issues. Each
+row contains only the issue number, state, update time and a SHA-256 digest of
+the normalized readiness metadata. The planner returns at most ten observations,
+oldest pending first, and a JSON-serializable checkpoint. Pass `checkpoint: null`
+only for an intentional initial scan. Resume with the last checkpoint; retain it
+if the planner rejects evidence, and only save its successor together with the
+observations it accounts for. A newer revision of an already-seen issue is
+replayed, including closure and reopening. Partial inventories, missing tracked
+issues, stale revisions, and conflicting versions are rejected rather than
+discarded. Inventories more than ten minutes old need to be refreshed before
+replay can resume. The latest inventory wins for a still-pending issue; this is
+not a historical event log or proof of readiness, admission, or acceptance.
+
+The offline caller supplies complete evidence and owns the checkpoint. Neither
+assertion proves hosted provenance or durability. The planner reads and writes
+no provider state, produces no live actions, and does not change the existing
+triggers, heartbeat or CAS path. Keep hosted recovery gated on verified
+cross-run checkpoint handling ([#214](https://github.com/Jamula/SoftwareFactory/issues/214))
+and an independently reviewed trigger change ([#325](https://github.com/Jamula/SoftwareFactory/issues/325)).
+
 ---
 
 ## 3. Git-Ref CAS Work Queue & Crash Recovery (`tools/engineering-coordinator/work-queue-cas.mjs`)
