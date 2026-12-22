@@ -498,6 +498,43 @@ test('Windows rejects junctions and file symlinks without following them', {skip
   }
 });
 
+for (const {name, metadataDenied} of [
+  {name: 'stop preserves source open permission errors', metadataDenied: false},
+  {name: 'stop preserves metadata errors after source open denial', metadataDenied: true}
+]) test(name, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sf-stop-permission-'));
+  try {
+    const config = JSON.parse(await readFile(new URL('../../tools/cloudflare-ai/wrangler.softwarefactory.example.jsonc', import.meta.url)));
+    config.account_id = 'a'.repeat(32);
+    config.vars.LIVE_ENABLED = 'true';
+    const target = {worker: config.name, repository: config.vars.REPOSITORY, id: config.vars.REPOSITORY_ID, account: config.account_id};
+    const path = join(dir, 'config.json'), original = JSON.stringify(config);
+    await writeFile(path, original);
+    const open = fs.promises.open, stat = fs.promises.lstat;
+    const openError = Object.assign(new Error('source open denied'), {code: 'EACCES'});
+    const metadataError = Object.assign(new Error('source metadata denied'), {code: 'EACCES'});
+    t.mock.method(fs.promises, 'open', async (name, ...args) => {
+      if (name === path) throw openError;
+      return open(name, ...args);
+    });
+    t.mock.method(fs.promises, 'lstat', async (name, ...args) => {
+      if (name === path && metadataDenied) throw metadataError;
+      return stat(name, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(stopFile(path, target), error => error === (metadataDenied ? metadataError : openError));
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await readdir(dir), ['config.json']);
+    assert.equal(await readFile(path, 'utf8'), original);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
 test('stop preserves access errors for unreadable source and unwritable output',
   {skip: typeof process.getuid !== 'function' || process.getuid() === 0}, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'sf-stop-readonly-'));
