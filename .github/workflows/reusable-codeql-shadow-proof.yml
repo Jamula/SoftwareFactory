@@ -1,0 +1,214 @@
+name: Reusable exact-default CodeQL shadow proof
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: Reviewed immutable SoftwareFactory SHA, matching the uses pin.
+        required: true
+        type: string
+      enabled:
+        description: Explicit opt-in for this proof only.
+        default: false
+        type: boolean
+      scan_config_json:
+        description: Proof-only workflowId and languages JSON when the default-branch policy has not opted into mainCodeScanning.
+        default: ''
+        type: string
+    outputs:
+      verdict:
+        description: EXACT_DEFAULT_CODEQL_VERIFIED only after successful protected-head revalidation.
+        value: ${{ jobs.prove.outputs.verdict }}
+      head_sha:
+        description: Verified current caller default-branch commit SHA.
+        value: ${{ jobs.prove.outputs.head_sha }}
+
+permissions: {}
+
+jobs:
+  prove:
+    if: ${{ inputs.enabled && github.event_name == 'workflow_dispatch' && github.ref_protected && vars.FACTORY_KILL_SWITCH != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      security-events: read
+    outputs:
+      verdict: ${{ steps.proof.outputs.verdict }}
+      head_sha: ${{ steps.proof.outputs.head_sha }}
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+
+      - name: Attest the called workflow revision against the current run attempt
+        id: attest_factory
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v26.13.1"
+          node --input-type=module <<'EOF'
+          import {execFileSync} from 'node:child_process';
+
+          const {
+            GITHUB_REPOSITORY: repository, GITHUB_REPOSITORY_ID: repositoryId, GITHUB_SHA: head,
+            GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: attempt,
+            FACTORY_REF: pin, JOB_WORKFLOW_REF: workflowRef, JOB_WORKFLOW_SHA: workflowSha
+          } = process.env;
+          const workflowPath = 'Jamula/SoftwareFactory/.github/workflows/reusable-codeql-shadow-proof.yml';
+          const sha = /^[0-9a-f]{40}$/;
+          const positiveId = /^[1-9][0-9]{0,14}$/;
+          try {
+            if (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repository) ||
+                ![repositoryId, id, attempt].every(value => positiveId.test(value)) ||
+                !sha.test(head) || !sha.test(pin) || workflowRef !== `${workflowPath}@${pin}` ||
+                workflowSha !== pin || !process.env.GH_TOKEN) throw new Error();
+
+            const endpoint = `repos/${repository}/actions/runs/${id}/attempts/${attempt}`;
+            const run = JSON.parse(execFileSync('gh', ['api', '--hostname', 'github.com', endpoint], {
+              encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, maxBuffer: 1024 * 1024
+            }));
+            if (run?.id !== Number(id) || run.run_attempt !== Number(attempt) || run.event !== 'workflow_dispatch' ||
+                run.repository?.id !== Number(repositoryId) || run.repository?.full_name !== repository ||
+                run.head_sha !== head || !Array.isArray(run.referenced_workflows)) throw new Error();
+            const refs = run.referenced_workflows.filter(ref =>
+              typeof ref?.path === 'string' && ref.path.startsWith(`${workflowPath}@`));
+            if (refs.length !== 1 || refs[0].path !== workflowRef || refs[0].sha !== workflowSha) throw new Error();
+          } catch {
+            console.error('CODEQL_PROOF_FACTORY_REVISION_UNVERIFIED');
+            process.exitCode = 1;
+          }
+          EOF
+
+      - name: Checkout pinned SoftwareFactory verifier only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Jamula/SoftwareFactory
+          ref: '5a9b8f16a98f8699751363f7d6150c40ec400328'
+          path: softwarefactory
+          persist-credentials: false
+
+      - name: Verify native CodeQL evidence on the current protected default head
+        id: proof
+        shell: bash
+        env:
+          VERIFIER_OID: '5a9b8f16a98f8699751363f7d6150c40ec400328'
+          PROOF_TOKEN: ${{ github.token }}
+          CALLER_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          SCAN_CONFIG: ${{ inputs.scan_config_json }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git -C softwarefactory rev-parse HEAD 2>/dev/null)" != "$VERIFIER_OID" ]]; then
+            echo 'CODEQL_PROOF_FACTORY_REVISION_UNVERIFIED' >&2
+            exit 1
+          fi
+          node --input-type=module <<'EOF'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {isSafeRepoRelativePath, parseRepositoryGatePolicyJson} from './softwarefactory/tools/engineering-factory/anti-rogue-audit.mjs';
+          import {collectMainCodeScanning} from './softwarefactory/tools/engineering-factory/main-code-scanning.mjs';
+
+          const {
+            GITHUB_REPOSITORY: repository, GITHUB_REPOSITORY_ID: id, GITHUB_REF: ref, GITHUB_SHA: head,
+            CALLER_WORKFLOW_SHA: callerSha, PROOF_TOKEN: token, SCAN_CONFIG: scanConfig
+          } = process.env;
+          const repoId = Number(id);
+          const branch = ref?.slice('refs/heads/'.length);
+          const root = `repos/${repository}`;
+          const sha = /^[0-9a-f]{40}$/;
+
+          // Keep the shared collector synchronous without an unpinned HTTP client or raw API logs.
+          const rest = `
+            const res = await fetch('https://api.github.com/' + process.argv[1], {
+              redirect: 'error', signal: AbortSignal.timeout(10000),
+              headers: {
+                authorization: 'Bearer ' + process.env.PROOF_TOKEN,
+                accept: 'application/vnd.github+json',
+                'x-github-api-version': '2022-11-28',
+                'cache-control': 'no-cache'
+              }
+            });
+            if (!res.ok) process.exit(1);
+            process.stdout.write(await res.text());
+          `;
+          function api(path) {
+            if (!path.startsWith(`${root}/`) && path !== root) throw new Error('CODEQL_PROOF_SCOPE_MISMATCH');
+            try {
+              return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', rest, path], {
+                env: {PROOF_TOKEN: token}, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+                maxBuffer: 16 * 1024 * 1024, timeout: 15000
+              }));
+            } catch {
+              throw new Error('CODEQL_PROOF_API_READ_FAILED');
+            }
+          }
+
+          function readHead() {
+            const repo = api(root);
+            if (repo?.id !== repoId || repo.full_name !== repository || repo.default_branch !== branch) return null;
+            const current = api(`${root}/branches/${encodeURIComponent(branch)}`);
+            return current?.name === branch && current.protected === true ? current.commit?.sha : null;
+          }
+
+          function readFile(path) {
+            const encoded = path.split('/').map(encodeURIComponent).join('/');
+            const file = api(`${root}/contents/${encoded}?ref=${head}`);
+            if (file?.type !== 'file' || file.path !== path || file.encoding !== 'base64' ||
+                typeof file.content !== 'string' || file.content.length > 100000) {
+              throw new Error('CODEQL_PROOF_POLICY_REJECTED');
+            }
+            return Buffer.from(file.content, 'base64').toString('utf8');
+          }
+
+          let failure = 'UNTRUSTED_CODEQL_PROOF_CONTEXT';
+          try {
+            if (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repository) ||
+                !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(repoId) || !ref?.startsWith('refs/heads/') ||
+                !branch || !sha.test(head) || callerSha !== head || !token || readHead() !== head) throw new Error(failure);
+
+            failure = 'CODEQL_PROOF_POLICY_REJECTED';
+            const rawPolicy = readFile('.github/softwarefactory-policy.json');
+            const options = {expectedRepositoryId: repoId};
+            let deployed = parseRepositoryGatePolicyJson(rawPolicy, options);
+            if (deployed.reason === 'MISSING_BILLING_EVIDENCE') {
+              const quotaRef = JSON.parse(rawPolicy).billingAttribution?.quotaEvidenceRef;
+              if (!isSafeRepoRelativePath(quotaRef)) throw new Error(failure);
+              options.evidenceByRef = {[quotaRef]: JSON.parse(readFile(quotaRef))};
+              deployed = parseRepositoryGatePolicyJson(rawPolicy, options);
+            }
+            let policy = deployed.policy;
+            if (!deployed.valid || policy.repository !== repository || policy.baseBranch !== branch ||
+                policy.effectivelyDisabled) throw new Error(failure);
+
+            if (scanConfig !== '') {
+              if (policy.mainCodeScanning || scanConfig.length > 2048) throw new Error(failure);
+              const selected = JSON.parse(scanConfig);
+              const {workflowId, languages} = selected ?? {};
+              if (!selected || Object.keys(selected).length !== 2 || !Number.isSafeInteger(workflowId) || workflowId < 1 ||
+                  !Array.isArray(languages) || languages.length < 1 || languages.length > 32 ||
+                  !languages.every(language => typeof language === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(language)) ||
+                  new Set(languages).size !== languages.length) throw new Error(failure);
+              policy = {...policy, mainCodeScanning: {workflowId, languages}};
+            }
+            if (!policy.mainCodeScanning) throw new Error(failure);
+
+            failure = 'CODEQL_PROOF_EVIDENCE_UNVERIFIED';
+            if (!collectMainCodeScanning(api, readHead, policy, head)) throw new Error(failure);
+
+            failure = 'CODEQL_PROOF_OUTPUT_FAILED';
+            appendFileSync(process.env.GITHUB_OUTPUT, `verdict=EXACT_DEFAULT_CODEQL_VERIFIED\nhead_sha=${head}\n`);
+          } catch (error) {
+            const known = ['CODEQL_PROOF_API_READ_FAILED', 'MAIN_CODE_SCANNING_READ_FAILED', 'MAIN_CODE_SCANNING_REVALIDATION_DRIFT'];
+            console.error(known.includes(error?.message) ? error.message : failure);
+            process.exitCode = 1;
+          }
+          EOF
