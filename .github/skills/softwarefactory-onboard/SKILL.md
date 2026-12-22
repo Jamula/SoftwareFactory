@@ -199,24 +199,53 @@ gh api --paginate repos/{owner}/{repo}/rules/branches/{defaultBranch}
 gh api repos/{owner}/{repo}/branches/{defaultBranch}/protection
 
 # 3. Existing non-tree workflow, policy, CODEOWNERS (.github/CODEOWNERS > CODEOWNERS > docs/CODEOWNERS), and Dependabot (.yml/.yaml) paths
-#    Bind the tree to the observed default-branch head, then require .sha == treeSha
-#    and .truncated == false. Re-read the branch and reject a changed head or tree
-#    with DISCOVERY_INVENTORY_INCOMPLETE.
-gh api repos/{owner}/{repo}/branches/{defaultBranch} --jq '{headSha: .commit.sha, treeSha: .commit.commit.tree.sha}'
-gh api 'repos/{owner}/{repo}/git/trees/{treeSha}?recursive=1' --jq '{
-  truncated: .truncated,
-  treeSha: .sha,
-  entries: [.tree[] | select(.type != "tree") | select(.path == ".github" or (.path | startswith(".github/")) or .path == ".vscode" or (.path | startswith(".vscode/")) or .path == "CODEOWNERS" or .path == "docs/CODEOWNERS") | {path, mode, type, sha}]
-}'
-# Require one native 40- or 64-hex lowercase, nonzero object ID width across the target
-# head, tree and entries. For every generated-path collision, bind content to
-# that tree and a regular blob mode (`100644` / `100755`) before supplying
-# `{path, content, mode}` plus the same
-# `existingFilesTreeSha` to discovery. Fetch unknown or non-regular entries only as path strings;
+#    Set target_repository and default_branch from the verified identity in step 1.
+#    Stay within the remaining Stage 0 time budget. Validate the complete raw tree response
+#    (at most 2 MiB), including directories and off-inventory entries, before filtering.
+node --input-type=module -e '
+  import { execFileSync } from "node:child_process";
+  const [repository, branch] = process.argv.slice(1);
+  const root = `repos/${repository}`;
+  const read = endpoint => JSON.parse(execFileSync("gh",
+    ["api", "--hostname", "github.com", `${root}/${endpoint}`],
+    { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }));
+  const readBranch = () => {
+    const data = read(`branches/${encodeURIComponent(branch)}`);
+    return { name: data?.name, headSha: data?.commit?.sha, treeSha: data?.commit?.commit?.tree?.sha };
+  };
+  const oid = (value, width) => typeof value === "string" && value.length === width &&
+    (width === 40 || width === 64) && !/[^0-9a-f]/.test(value) && /[1-9a-f]/.test(value);
+  const requireEvidence = valid => {
+    if (!valid) throw new Error("DISCOVERY_INVENTORY_INCOMPLETE");
+  };
+  try {
+    requireEvidence(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) && branch?.length > 0);
+    const { name, headSha, treeSha } = readBranch();
+    const width = headSha?.length;
+    requireEvidence(name === branch && oid(headSha, width) && oid(treeSha, width));
+    const raw = read(`git/trees/${treeSha}?recursive=1`);
+    requireEvidence(raw?.sha === treeSha && raw.truncated === false && Array.isArray(raw.tree) &&
+      raw.tree.every(entry => oid(entry?.sha, width) &&
+        typeof entry.path === "string" && entry.path.length > 0 &&
+        typeof entry.type === "string" && entry.type.length > 0));
+    const reread = readBranch();
+    requireEvidence(reread.name === name && reread.headSha === headSha && reread.treeSha === treeSha);
+    const inventoryPath = /^(?:\.(?:github|vscode)(?:\/|$)|(?:docs\/)?CODEOWNERS$)/i;
+    const entries = raw.tree.filter(entry => entry.type !== "tree" && inventoryPath.test(entry.path))
+      .map(({ path, mode, type, sha }) => ({ path, mode, type, sha }));
+    console.log(JSON.stringify({ headSha, treeSha, truncated: raw.truncated, entries }));
+  } catch {
+    console.error("DISCOVERY_INVENTORY_INCOMPLETE");
+    process.exitCode = 1;
+  }
+' -- "$target_repository" "$default_branch" || exit 1
+# For every generated-path collision, bind content to that tree and a regular
+# blob mode (`100644` / `100755`) before supplying `{path, content, mode}` plus the
+# same `existingFilesTreeSha` to discovery. Record unknown or non-regular entries as path strings;
 # never dereference a symlink from Contents API data.
 # Check that the exact same-repository blob response has .sha == entryBlobSha
 # and .encoding == "base64" before decoding its content.
-gh api repos/{owner}/{repo}/git/blobs/{entryBlobSha} --jq '{sha, encoding, content}'
+gh api --hostname github.com "repos/$target_repository/git/blobs/$entryBlobSha" --jq '{sha, encoding, content}'
 # In an existing-repository snapshot, place both `existingFiles` and the matching
 # `existingFilesTreeSha` inside `discoveredRepository`; never split or duplicate them at the
 # top-level, where the deterministic validator rejects the split provenance.
