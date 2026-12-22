@@ -13,7 +13,6 @@
           "status": "blocked",
           "issueNumbers": [
             214,
-            259,
             261,
             279,
             295,
@@ -41,8 +40,7 @@
             211,
             278,
             280,
-            315,
-            328
+            315
           ]
         }
       ]
@@ -370,7 +368,7 @@
     },
     {
       "number": 259,
-      "state": "open",
+      "state": "closed",
       "milestoneNumber": 2
     },
     {
@@ -435,7 +433,7 @@
     },
     {
       "number": 328,
-      "state": "open",
+      "state": "closed",
       "milestoneNumber": 11
     },
     {

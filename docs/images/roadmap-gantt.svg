@@ -4,7 +4,7 @@
 <rect width="480" height="1042" rx="12" fill="#f4f7fa"/>
 <g font-family="Arial, sans-serif" fill="#183047">
 <text x="20" y="36" font-size="24" font-weight="700" text-anchor="start">SoftwareFactory roadmap</text>
-<text x="20" y="59" font-size="14" font-weight="400" text-anchor="start">Issue snapshot: 2026-12-22 (25 open, 39 closed)</text>
+<text x="20" y="59" font-size="14" font-weight="400" text-anchor="start">Issue snapshot: 2026-12-22 (23 open, 41 closed)</text>
 <text x="20" y="89" font-size="17" font-weight="700" text-anchor="start">Work status legend</text>
 <rect x="20" y="100" width="12" height="12" rx="3" fill="#b42318"/>
 <text x="38" y="111" font-size="14" font-weight="400" text-anchor="start">Blocked</text>
@@ -32,10 +32,10 @@
 <text x="20" y="322" font-size="14" font-weight="400" text-anchor="start">Days 1-4 | Blocked</text>
 <rect x="20" y="332" width="440" height="8" rx="3" fill="#e1eaf7"/>
 <rect x="20.00" y="332" width="176.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="354" font-size="14" font-weight="400" text-anchor="start">#214 (open) #259 (open)</text>
-<text x="20" y="373" font-size="14" font-weight="400" text-anchor="start">#261 (open) #279 (open)</text>
-<text x="20" y="392" font-size="14" font-weight="400" text-anchor="start">#295 (open) #325 (open)</text>
-<text x="20" y="411" font-size="14" font-weight="400" text-anchor="start">#332 (open) #334 (open)</text>
+<text x="20" y="354" font-size="14" font-weight="400" text-anchor="start">#214 (open) #261 (open)</text>
+<text x="20" y="373" font-size="14" font-weight="400" text-anchor="start">#279 (open) #295 (open)</text>
+<text x="20" y="392" font-size="14" font-weight="400" text-anchor="start">#325 (open) #332 (open)</text>
+<text x="20" y="411" font-size="14" font-weight="400" text-anchor="start">#334 (open)</text>
 <rect x="12" y="421" width="456" height="54" rx="3" fill="#e1eaf7"/>
 <text x="20" y="440" font-size="17" font-weight="700" text-anchor="start">M02 - Speed and</text>
 <text x="20" y="462" font-size="17" font-weight="700" text-anchor="start">operability</text>
@@ -47,7 +47,7 @@
 <text x="20" y="563" font-size="14" font-weight="400" text-anchor="start">#202 (open) #203 (open)</text>
 <text x="20" y="582" font-size="14" font-weight="400" text-anchor="start">#205 (open) #211 (open)</text>
 <text x="20" y="601" font-size="14" font-weight="400" text-anchor="start">#278 (open) #280 (open)</text>
-<text x="20" y="620" font-size="14" font-weight="400" text-anchor="start">#315 (open) #328 (open)</text>
+<text x="20" y="620" font-size="14" font-weight="400" text-anchor="start">#315 (open)</text>
 <rect x="12" y="630" width="456" height="32" rx="3" fill="#e1eaf7"/>
 <text x="20" y="649" font-size="17" font-weight="700" text-anchor="start">M03 - Spellbook</text>
 <text x="20" y="678" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
