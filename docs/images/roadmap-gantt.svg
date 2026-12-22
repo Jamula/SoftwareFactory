@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="480" height="1061" viewBox="0 0 480 1061" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="1042" viewBox="0 0 480 1042" role="img" aria-labelledby="title desc">
 <title id="title">SoftwareFactory roadmap</title>
 <desc id="desc">Relative-day work schedule grouped by roadmap lane, with GitHub issue states and unscheduled open issues.</desc>
-<rect width="480" height="1061" rx="12" fill="#f4f7fa"/>
+<rect width="480" height="1042" rx="12" fill="#f4f7fa"/>
 <g font-family="Arial, sans-serif" fill="#183047">
 <text x="20" y="36" font-size="24" font-weight="700" text-anchor="start">SoftwareFactory roadmap</text>
-<text x="20" y="59" font-size="14" font-weight="400" text-anchor="start">Issue snapshot: 2026-12-21 (25 open, 37 closed)</text>
+<text x="20" y="59" font-size="14" font-weight="400" text-anchor="start">Issue snapshot: 2026-12-22 (25 open, 39 closed)</text>
 <text x="20" y="89" font-size="17" font-weight="700" text-anchor="start">Work status legend</text>
 <rect x="20" y="100" width="12" height="12" rx="3" fill="#b42318"/>
 <text x="38" y="111" font-size="14" font-weight="400" text-anchor="start">Blocked</text>
@@ -35,43 +35,42 @@
 <text x="20" y="354" font-size="14" font-weight="400" text-anchor="start">#214 (open) #259 (open)</text>
 <text x="20" y="373" font-size="14" font-weight="400" text-anchor="start">#261 (open) #279 (open)</text>
 <text x="20" y="392" font-size="14" font-weight="400" text-anchor="start">#295 (open) #325 (open)</text>
-<text x="20" y="411" font-size="14" font-weight="400" text-anchor="start">#332 (open) #333 (open)</text>
-<text x="20" y="430" font-size="14" font-weight="400" text-anchor="start">#334 (open)</text>
-<rect x="12" y="440" width="456" height="54" rx="3" fill="#e1eaf7"/>
-<text x="20" y="459" font-size="17" font-weight="700" text-anchor="start">M02 - Speed and</text>
-<text x="20" y="481" font-size="17" font-weight="700" text-anchor="start">operability</text>
-<text x="20" y="510" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
-<text x="20" y="531" font-size="14" font-weight="400" text-anchor="start">Days 1-7 | Planned</text>
-<rect x="20" y="541" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="20.00" y="541" width="308.00" height="8" rx="3" fill="#475467"/>
-<text x="20" y="563" font-size="14" font-weight="400" text-anchor="start">#196 (open) #197 (open)</text>
-<text x="20" y="582" font-size="14" font-weight="400" text-anchor="start">#202 (open) #203 (open)</text>
-<text x="20" y="601" font-size="14" font-weight="400" text-anchor="start">#205 (open) #211 (open)</text>
-<text x="20" y="620" font-size="14" font-weight="400" text-anchor="start">#278 (open) #280 (open)</text>
-<text x="20" y="639" font-size="14" font-weight="400" text-anchor="start">#315 (open) #328 (open)</text>
-<rect x="12" y="649" width="456" height="32" rx="3" fill="#e1eaf7"/>
-<text x="20" y="668" font-size="17" font-weight="700" text-anchor="start">M03 - Spellbook</text>
-<text x="20" y="697" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
-<text x="20" y="718" font-size="14" font-weight="400" text-anchor="start">Days 5-6 | Blocked</text>
-<rect x="20" y="728" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="196.00" y="728" width="88.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="750" font-size="14" font-weight="400" text-anchor="start">#11 (open) #193 (open)</text>
-<text x="20" y="769" font-size="14" font-weight="400" text-anchor="start">#230 (open)</text>
-<rect x="12" y="779" width="456" height="32" rx="3" fill="#e1eaf7"/>
-<text x="20" y="798" font-size="17" font-weight="700" text-anchor="start">M04 - FamilyTree</text>
-<text x="20" y="827" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
-<text x="20" y="848" font-size="14" font-weight="400" text-anchor="start">Days 7-8 | Blocked</text>
-<rect x="20" y="858" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="284.00" y="858" width="88.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="880" font-size="14" font-weight="400" text-anchor="start">#36 (open)</text>
-<rect x="12" y="890" width="456" height="32" rx="3" fill="#e1eaf7"/>
-<text x="20" y="909" font-size="17" font-weight="700" text-anchor="start">M05 - FamilyHub</text>
-<text x="20" y="938" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
-<text x="20" y="959" font-size="14" font-weight="400" text-anchor="start">Days 9-10 | Blocked</text>
-<rect x="20" y="969" width="440" height="8" rx="3" fill="#e1eaf7"/>
-<rect x="372.00" y="969" width="88.00" height="8" rx="3" fill="#b42318"/>
-<text x="20" y="991" font-size="14" font-weight="400" text-anchor="start">#12 (open)</text>
-<text x="20" y="1020" font-size="17" font-weight="700" text-anchor="start">Unscheduled open issues</text>
-<text x="20" y="1042" font-size="14" font-weight="400" text-anchor="start">#316</text>
+<text x="20" y="411" font-size="14" font-weight="400" text-anchor="start">#332 (open) #334 (open)</text>
+<rect x="12" y="421" width="456" height="54" rx="3" fill="#e1eaf7"/>
+<text x="20" y="440" font-size="17" font-weight="700" text-anchor="start">M02 - Speed and</text>
+<text x="20" y="462" font-size="17" font-weight="700" text-anchor="start">operability</text>
+<text x="20" y="491" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
+<text x="20" y="512" font-size="14" font-weight="400" text-anchor="start">Days 1-7 | Planned</text>
+<rect x="20" y="522" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="20.00" y="522" width="308.00" height="8" rx="3" fill="#475467"/>
+<text x="20" y="544" font-size="14" font-weight="400" text-anchor="start">#196 (open) #197 (open)</text>
+<text x="20" y="563" font-size="14" font-weight="400" text-anchor="start">#202 (open) #203 (open)</text>
+<text x="20" y="582" font-size="14" font-weight="400" text-anchor="start">#205 (open) #211 (open)</text>
+<text x="20" y="601" font-size="14" font-weight="400" text-anchor="start">#278 (open) #280 (open)</text>
+<text x="20" y="620" font-size="14" font-weight="400" text-anchor="start">#315 (open) #328 (open)</text>
+<rect x="12" y="630" width="456" height="32" rx="3" fill="#e1eaf7"/>
+<text x="20" y="649" font-size="17" font-weight="700" text-anchor="start">M03 - Spellbook</text>
+<text x="20" y="678" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
+<text x="20" y="699" font-size="14" font-weight="400" text-anchor="start">Days 5-6 | Blocked</text>
+<rect x="20" y="709" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="196.00" y="709" width="88.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="731" font-size="14" font-weight="400" text-anchor="start">#11 (open) #193 (open)</text>
+<text x="20" y="750" font-size="14" font-weight="400" text-anchor="start">#230 (open)</text>
+<rect x="12" y="760" width="456" height="32" rx="3" fill="#e1eaf7"/>
+<text x="20" y="779" font-size="17" font-weight="700" text-anchor="start">M04 - FamilyTree</text>
+<text x="20" y="808" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
+<text x="20" y="829" font-size="14" font-weight="400" text-anchor="start">Days 7-8 | Blocked</text>
+<rect x="20" y="839" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="284.00" y="839" width="88.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="861" font-size="14" font-weight="400" text-anchor="start">#36 (open)</text>
+<rect x="12" y="871" width="456" height="32" rx="3" fill="#e1eaf7"/>
+<text x="20" y="890" font-size="17" font-weight="700" text-anchor="start">M05 - FamilyHub</text>
+<text x="20" y="919" font-size="16" font-weight="700" text-anchor="start">Open milestone work</text>
+<text x="20" y="940" font-size="14" font-weight="400" text-anchor="start">Days 9-10 | Blocked</text>
+<rect x="20" y="950" width="440" height="8" rx="3" fill="#e1eaf7"/>
+<rect x="372.00" y="950" width="88.00" height="8" rx="3" fill="#b42318"/>
+<text x="20" y="972" font-size="14" font-weight="400" text-anchor="start">#12 (open)</text>
+<text x="20" y="1001" font-size="17" font-weight="700" text-anchor="start">Unscheduled open issues</text>
+<text x="20" y="1023" font-size="14" font-weight="400" text-anchor="start">#316 #347</text>
 </g>
 </svg>
