@@ -27,6 +27,12 @@ const digest = 'b'.repeat(64);
 const kinds = ['priority', 'milestone', 'ownership', 'dependency', 'blocker',
   'decision', 'evidence', 'approval'];
 
+const assertSyntheticPlanDenial = (t, result, reason) => t.test(`synthetic plan denial: ${reason}`, () => {
+  assert.equal(result.accepted, false);
+  assert.equal(result.reason, reason);
+  assert.deepEqual(result.scheduled, []);
+});
+
 const makeReferences = () => kinds.map((kind, index) => ({
   kind, id: index + 1, source: 'issue', sourceId: index + 11, digest
 }));
@@ -2389,7 +2395,7 @@ test('coordinateChiefOfStaff handles duplicate, conflicting, stale, and cross-re
   assert.equal(conflict.ownerDecisionRequests[0].code, 'DELIVERY_CONFLICT');
 });
 
-test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expiry, and non-overlapping ownership', () => {
+test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expiry, and non-overlapping ownership', async t => {
   const base = coordinateFixture();
   const makeClaim = patch => ({
     workId: 'w-1', repositoryId: 7, issueNumber: 101, lane: 'api', ownedPaths: ['src/api'],
@@ -2399,12 +2405,12 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
 
   assert.equal(coordinateChiefOfStaff({...base, claims: [null]}).reason, 'INVALID_CLAIM');
   assert.equal(coordinateChiefOfStaff({...base, claims: [makeClaim({repositoryId: 8})]}).reason, 'REPOSITORY_MISMATCH');
-  assert.equal(coordinateChiefOfStaff({
+  await assertSyntheticPlanDenial(t, coordinateChiefOfStaff({
     ...base, claims: [
       makeClaim({workId: 'w-1', issueNumber: 101, lane: 'a', ownedPaths: ['src/a']}),
       makeClaim({workId: 'w-2', issueNumber: 101, lane: 'b', ownedPaths: ['src/b']})
     ]
-  }).reason, 'DUPLICATE_ACTIVE_ISSUE_CLAIM');
+  }), 'DUPLICATE_ACTIVE_ISSUE_CLAIM');
   assert.equal(coordinateChiefOfStaff({
     ...base, claims: [makeClaim({workId: 'w-1'}), makeClaim({workId: 'w-2', issueNumber: 103, ownedPaths: ['src/other']})]
   }).reason, 'DUPLICATE_ACTIVE_LANE_CLAIM');
@@ -2521,15 +2527,15 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
     state: 'active', dependencies: [], requiresOwnerApproval: false,
     reviewState: 'not-applicable', expectedPrHeadSha: null, prHeadSha: null, authorLogin: 'dev-c', expectedGeneration: 0
   };
-  assert.equal(coordinateChiefOfStaff({
+  await assertSyntheticPlanDenial(t, coordinateChiefOfStaff({
     ...base,
     workItems: [...base.workItems, activeWorkItem]
-  }).reason, 'ACTIVE_WORK_MISSING_CLAIM');
-  assert.equal(coordinateChiefOfStaff({
+  }), 'ACTIVE_WORK_MISSING_CLAIM');
+  await assertSyntheticPlanDenial(t, coordinateChiefOfStaff({
     ...base,
     claims: [makeClaim({workId: 'w-mismatch', issueNumber: 201, lane: 'ops', ownedPaths: ['infra'], leaseExpiresAtMs: 1500})],
     workItems: [...base.workItems, activeWorkItem]
-  }).reason, 'ACTIVE_WORK_CLAIM_MISMATCH');
+  }), 'ACTIVE_WORK_CLAIM_MISMATCH');
   assert.equal(coordinateChiefOfStaff({
     ...base,
     claims: [makeClaim({workId: 'w-mismatch-path', issueNumber: 201, lane: 'infra', ownedPaths: ['infra/other'], leaseExpiresAtMs: 1500})],
@@ -2561,7 +2567,7 @@ test('coordinateChiefOfStaff enforces durable claim fencing, native claims, expi
   }).reason, 'ACTIVE_WORK_CLAIM_MISMATCH');
 });
 
-test('coordinateChiefOfStaff enforces human-only exact-head approvals, review boundaries, and DAG integrity', () => {
+test('coordinateChiefOfStaff enforces human-only exact-head approvals, review boundaries, and DAG integrity', async t => {
   const base = coordinateFixture();
   const makeApproval = patch => ({
     approvalId: 'apr-1', repositoryId: 7, action: 'coordinate-work', subjectId: 101,
@@ -2570,9 +2576,9 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
   });
 
   assert.equal(coordinateChiefOfStaff({...base, approvals: [null]}).reason, 'INVALID_APPROVAL');
-  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({repositoryId: 8})]}).reason,
+  await assertSyntheticPlanDenial(t, coordinateChiefOfStaff({...base, approvals: [makeApproval({repositoryId: 8})]}),
     'REPOSITORY_MISMATCH');
-  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approvedAtMs: 1001})]}).reason,
+  await assertSyntheticPlanDenial(t, coordinateChiefOfStaff({...base, approvals: [makeApproval({approvedAtMs: 1001})]}),
     'FUTURE_APPROVAL_TIMESTAMP');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approvedAtMs: 899})]}).reason,
     'STALE_APPROVAL');
@@ -2583,7 +2589,7 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
     'NON_HUMAN_APPROVAL_FORBIDDEN');
   assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'stranger'})]}).reason,
     'UNAUTHORIZED_APPROVER');
-  assert.equal(coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'Repo-Owner', authorLogin: 'repo-owner'})]}).reason,
+  await assertSyntheticPlanDenial(t, coordinateChiefOfStaff({...base, approvals: [makeApproval({approver: 'Repo-Owner', authorLogin: 'repo-owner'})]}),
     'SELF_APPROVAL_FORBIDDEN');
   // Forged approval authorLogin and case-only differences cannot bypass self-approval against the work item's authorLogin.
   assert.equal(coordinateChiefOfStaff({
@@ -2648,8 +2654,11 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
     ],
     workItems: [{...base.workItems[1], dependencies: [], requiresOwnerApproval: true}]
   });
-  assert.equal(revFirst.accepted, true);
-  assert.deepEqual(revFirst.blockedItems, [{id: 2, issueNumber: 101, reason: 'APPROVAL_REVOKED'}]);
+  await t.test('synthetic item denial: APPROVAL_REVOKED', () => {
+    assert.equal(revFirst.accepted, true);
+    assert.deepEqual(revFirst.scheduled, []);
+    assert.deepEqual(revFirst.blockedItems, [{id: 2, issueNumber: 101, reason: 'APPROVAL_REVOKED'}]);
+  });
   const duplicateMatching = coordinateChiefOfStaff({
     ...base,
     approvals: [
@@ -2787,8 +2796,7 @@ test('coordinateChiefOfStaff enforces human-only exact-head approvals, review bo
     ...base,
     workItems: [{...base.workItems[0], prHeadSha: altHead}, ...base.workItems.slice(1)]
   });
-  assert.equal(staleAccepted.accepted, false);
-  assert.equal(staleAccepted.reason, 'STALE_ACCEPTED_HEAD');
+  await assertSyntheticPlanDenial(t, staleAccepted, 'STALE_ACCEPTED_HEAD');
   assert.equal(staleAccepted.ownerDecisionRequests[0].code, 'STALE_ACCEPTED_HEAD');
   assert.equal(staleAccepted.ownerDecisionRequests[0].headSha, altHead);
   const missingAcceptedPr = coordinateChiefOfStaff({
