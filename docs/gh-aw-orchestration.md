@@ -34,6 +34,17 @@ SoftwareFactory standardizes `M01` outer orchestration on **GitHub Agentic Workf
   3. `agent` is permanently false and depends on `evaluate`, so no Copilot or budgeted inference runs. The compiler detector remains pinned and required to skip, and `conclusion` cannot create the detection-run issue.
   4. The workflow-level ref-scoped, non-cancelling group with the maximum FIFO queue serializes the complete evaluate-to-persist cycle across event deliveries. `safe_outputs` and `conclusion` remain staged/read-only. No live dispatch, merge, approval, or protected control-plane write is authorized by this migration.
 
+**Observed queue saturation (2026-12-22 UTC):** The [outer run on `9252f6c`](https://github.com/Jamula/SoftwareFactory/actions/runs/51190013742)
+was rejected before any job started because its concurrency queue was full.
+The [GitHub `queue: max` limit](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+is 100 pending runs per group. A subsequent read found 94 pending runs, 88
+triggered by issue events and 87 on the predecessor head. Job conditions do
+not prevent workflow-level queue admission. Use [#325](https://github.com/Jamula/SoftwareFactory/issues/325)
+to address event fan-out and recover current-main evidence in the existing
+workflow lane. Preserve the serialized CAS transaction, readiness-event
+coverage and scheduled reconciliation; do not retry into a full queue or
+hand-edit the generated lock.
+
 ---
 
 ## 3. Git-Ref CAS Work Queue & Crash Recovery (`tools/engineering-coordinator/work-queue-cas.mjs`)

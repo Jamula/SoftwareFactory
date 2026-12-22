@@ -29,6 +29,14 @@ GitHub Copilot Cloud Automations and Automation Groups currently require `reposi
 
 ## `$0` Billing hard-stops and non-estimated AI Credit admission gate (`#105`, `#138`)
 
+For the live evidence lanes, see [#334](https://github.com/Jamula/SoftwareFactory/issues/334)
+for effective stops and [#279](https://github.com/Jamula/SoftwareFactory/issues/279)
+for repository-attributed included capacity. The [operator checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc)
+records observed settings, not evaluator inputs. A legacy meter's absence or an
+account-wide balance cannot fill a required receipt field; keep admission
+blocked until the chosen payer and meter applicability are proven and the
+receipt contract can represent that evidence accurately.
+
 - **Why `gh-aw` soft caps are insufficient alone:** `github/gh-aw` `max-ai-credits` / `max-daily-ai-credits` (`ghAwCaps.maxAiCredits` and `ghAwCaps.maxDailyAiCredits`) are supplemental soft caps only because `gh-aw` can substitute a per-run estimate when historical usage cannot be read.
 - **Mandatory verified accounting:** `evaluateCloudAgentAdmission` rejects missing, stale (`nowMs < observedAtMs` or `nowMs - observedAtMs > maxQuotaAgeMs`, default `60,000` ms, bounded `<= 300,000` ms), negative, non-integer, zero-run-credit, or estimated accounting (`accountingSource !== 'verified'` or `isEstimated !== false`) with `reason: 'BUDGET_UNKNOWN'` and `admissionCode: 'ACCOUNTING_ESTIMATED_OR_MISSING'`.
 - **Exact integer currency math (`1 AIC = $0.01`):** AI Credits convert with exact integer arithmetic (`AI_CREDIT_USD_CENTS = 1`, `aiCreditsToUsdCents(credits)` where `1` AI credit equals `1` USD cent / `$0.01`).

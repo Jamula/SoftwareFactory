@@ -54,6 +54,13 @@ deployment evidence separate from M01 and consumer issue-to-main receipts.
 
 ## M01 unattended delivery
 
+See the [M01 rollout checkpoint](operations.md#m01-rollout-checkpoint-2026-12-22-utc)
+for the current configuration and blockers. The installed writer App and active
+ref rules are configuration evidence only; [#393](https://github.com/Jamula/SoftwareFactory/issues/393)
+must verify the writer boundary before T1. Keep the disabled launch handoff
+([#394](https://github.com/Jamula/SoftwareFactory/issues/394)) and native PR CI
+([#395](https://github.com/Jamula/SoftwareFactory/issues/395)) separate from T4 acceptance.
+
 | Case / issue | Given / when | Pass condition and rejection case | Existing starting point |
 | --- | --- | --- | --- |
 | M01-T1 [#214](https://github.com/Jamula/SoftwareFactory/issues/214) | After separate approval, run on the trusted default branch; stop the first worker and start a distinct fresh GitHub-hosted run, with no local process or chat available. | Re-read the same committed handoff OID and reconstruct all eight reference kinds from authoritative metadata. Observe the fenced transition, no duplicate worker or unauthorized write, and independent source attestation. Reject same-run/artifact-only replay, stale generation, moved head, mismatched writer/repo, or revoked approval. A valid offline receipt does not mark hosted persistence verified. | [Chief-of-staff tests](../tests/engineering-coordinator/chief-of-staff.test.mjs), [CAS tests](../tests/engineering-coordinator/work-queue-cas.test.mjs) |
