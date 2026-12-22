@@ -4,7 +4,7 @@
 <rect width="480" height="1061" rx="12" fill="#f4f7fa"/>
 <g font-family="Arial, sans-serif" fill="#183047">
 <text x="20" y="36" font-size="24" font-weight="700" text-anchor="start">SoftwareFactory roadmap</text>
-<text x="20" y="59" font-size="14" font-weight="400" text-anchor="start">Issue snapshot: 2026-12-21 (25 open, 37 closed)</text>
+<text x="20" y="59" font-size="14" font-weight="400" text-anchor="start">Issue snapshot: 2026-12-22 (26 open, 38 closed)</text>
 <text x="20" y="89" font-size="17" font-weight="700" text-anchor="start">Work status legend</text>
 <rect x="20" y="100" width="12" height="12" rx="3" fill="#b42318"/>
 <text x="38" y="111" font-size="14" font-weight="400" text-anchor="start">Blocked</text>
@@ -35,8 +35,8 @@
 <text x="20" y="354" font-size="14" font-weight="400" text-anchor="start">#214 (open) #259 (open)</text>
 <text x="20" y="373" font-size="14" font-weight="400" text-anchor="start">#261 (open) #279 (open)</text>
 <text x="20" y="392" font-size="14" font-weight="400" text-anchor="start">#295 (open) #325 (open)</text>
-<text x="20" y="411" font-size="14" font-weight="400" text-anchor="start">#332 (open) #333 (open)</text>
-<text x="20" y="430" font-size="14" font-weight="400" text-anchor="start">#334 (open)</text>
+<text x="20" y="411" font-size="14" font-weight="400" text-anchor="start">#332 (open) #334 (open)</text>
+<text x="20" y="430" font-size="14" font-weight="400" text-anchor="start">#348 (open)</text>
 <rect x="12" y="440" width="456" height="54" rx="3" fill="#e1eaf7"/>
 <text x="20" y="459" font-size="17" font-weight="700" text-anchor="start">M02 - Speed and</text>
 <text x="20" y="481" font-size="17" font-weight="700" text-anchor="start">operability</text>
@@ -72,6 +72,6 @@
 <rect x="372.00" y="969" width="88.00" height="8" rx="3" fill="#b42318"/>
 <text x="20" y="991" font-size="14" font-weight="400" text-anchor="start">#12 (open)</text>
 <text x="20" y="1020" font-size="17" font-weight="700" text-anchor="start">Unscheduled open issues</text>
-<text x="20" y="1042" font-size="14" font-weight="400" text-anchor="start">#316</text>
+<text x="20" y="1042" font-size="14" font-weight="400" text-anchor="start">#316 #347</text>
 </g>
 </svg>
