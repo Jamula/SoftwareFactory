@@ -431,6 +431,9 @@ export async function readPullSignals(number, expectedHead, request=fetch, scope
     liveDispatch:false,liveMerge:false};
 }
 
+const validBranchSnapshot = (branch, name) =>
+  branch?.name === name && typeof branch.protected === 'boolean' && sha(branch.commit?.sha);
+
 /** Read bounded, exact-head PR, ruleset, file, review-history and check metadata for shadow squash evaluation. */
 export async function readCandidatePullMetadata(intent, {
   request = fetch,
@@ -453,6 +456,7 @@ export async function readCandidatePullMetadata(intent, {
   const pullUrl = `${root}/pulls/${intent.number}`;
   const reviewsUrl = `${root}/pulls/${intent.number}/reviews?per_page=100&page=1`;
   const encodedBranch = encodeBranch(scope.branch);
+  const branchUrl = `${root}/branches/${encodedBranch}`;
   const initialRes = await readJson(pullUrl, request);
   if (!initialRes.ok) return failedCandidate(initialRes.reason);
   const initial = normalizeCandidatePull(initialRes.value, intent.number, scope);
@@ -468,7 +472,7 @@ export async function readCandidatePullMetadata(intent, {
   }
 
   const [branchRes, rulesRes, legacyRes, filesRes, reviewsRes, headChecksRes, baseChecksRes] = await Promise.all([
-    readJson(`${root}/branches/${encodedBranch}`, request),
+    readJson(branchUrl, request),
     readJson(`${root}/rules/branches/${encodedBranch}`, request),
     readLegacyProtection(`${root}/branches/${encodedBranch}/protection`, request),
     readJson(`${root}/pulls/${intent.number}/files?per_page=100&page=1`, request),
@@ -480,7 +484,7 @@ export async function readCandidatePullMetadata(intent, {
     if (!res.ok) return failedCandidate(res.reason, {...binding, head: intent.expectedHead, base: intent.expectedBase});
   }
   const branchData = branchRes.value;
-  if (branchData?.name !== scope.branch || typeof branchData?.protected !== 'boolean' || !sha(branchData?.commit?.sha)) {
+  if (!validBranchSnapshot(branchData, scope.branch)) {
     return failedCandidate('BRANCH_UNKNOWN', {...binding, head: intent.expectedHead, base: intent.expectedBase});
   }
   if (branchData.commit.sha !== intent.expectedBase) {
@@ -520,6 +524,14 @@ export async function readCandidatePullMetadata(intent, {
       finalPull.pull.baseCompatible !== initial.pull.baseCompatible) {
     return failedCandidate('PULL_STATE_CHANGED', {...binding, head: intent.expectedHead, base: intent.expectedBase});
   }
+  // A PR read can still report the old base after the target branch has advanced.
+  const finalBranch = await readJson(branchUrl, request);
+  if (!finalBranch.ok) return failedCandidate(finalBranch.reason, {...binding, head: intent.expectedHead, base: intent.expectedBase});
+  const finalBranchData = finalBranch.value;
+  if (!validBranchSnapshot(finalBranchData, scope.branch) || finalBranchData.protected !== branchData.protected)
+    return failedCandidate('BRANCH_UNKNOWN', {...binding, head: intent.expectedHead, base: intent.expectedBase});
+  if (finalBranchData.commit.sha !== intent.expectedBase)
+    return failedCandidate('SCOPE_OR_HEAD_CHANGED', {...binding, head: intent.expectedHead, base: finalBranchData.commit.sha});
   return {
     shadow: true,
     evidenceComplete: true,

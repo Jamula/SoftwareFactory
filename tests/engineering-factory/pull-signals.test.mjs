@@ -329,6 +329,25 @@ test('reads complete exact-head candidate metadata, normalizes rulesets and mult
  });
  assert.equal(withQueue.nativeQueue,true);
 
+ const branchUrl='https://api.github.com/repos/Jamula/SoftwareFactory/branches/main';
+ const branchAtBase={name:'main',protected:true,commit:{sha:base}};
+ for (const [finalBranch,reason,observedBase] of [
+  [()=>response({...branchAtBase,commit:{sha:stale}}),'SCOPE_OR_HEAD_CHANGED',stale],
+  [()=>response({...branchAtBase,protected:false}),'BRANCH_UNKNOWN',base],
+  [()=>response({}),'BRANCH_UNKNOWN',base],
+  [()=>new Response(null,{status:503}),'READ_FAILED',base]
+ ]) {
+  let branchReads=0;
+  const result=await readCandidatePullMetadata(intent,{
+   request:candidateFetch({[branchUrl]:()=>++branchReads===1?response(branchAtBase):finalBranch()}),
+   policyChecks,hostedReviewGate:hostedGateReceipt,noBypass:noBypassReceipt
+  });
+  assert.equal(branchReads,2);
+  assert.equal(result.reason,reason);
+  assert.equal(result.evidenceComplete,false);
+  assert.equal(result.base,observedBase);
+ }
+
  assert.equal((await readCandidatePullMetadata(null)).reason,'INTENT_UNKNOWN');
  assert.equal((await readCandidatePullMetadata(intent,{policyChecks:[{name:'',appId:1}]})).reason,'INTENT_UNKNOWN');
  assert.equal((await readCandidatePullMetadata(intent,{
