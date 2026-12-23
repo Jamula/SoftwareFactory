@@ -45,6 +45,14 @@ const ORCHESTRATOR_EVENTS = new Set([
   'schedule','workflow_dispatch','issues','pull_request_target','workflow_run','push'
 ]);
 const DEFAULT_RECOVERY_RETRY_MS = 3600000;
+const ISSUE_REPLAY_MAX_ISSUES = 500;
+const ISSUE_REPLAY_BATCH_SIZE = 10;
+const ISSUE_REPLAY_MAX_AGE_MS = 600000;
+const ISSUE_REPLAY_KEYS = new Set(['enabled','stop','nowMs','evidence','checkpoint']);
+const ISSUE_EVIDENCE_KEYS = new Set(['repositoryId','observedMs','complete','issues']);
+const ISSUE_CHECKPOINT_KEYS = new Set(['schemaVersion','repositoryId','observedMs','issues']);
+const ISSUE_ROW_KEYS = new Set(['number','state','updatedMs','metadataSha256']);
+const ISSUE_CHECKPOINT_ROW_KEYS = new Set([...ISSUE_ROW_KEYS,'pendingSinceMs']);
 
 function isStrictPlainMap(value, allowedKeys) {
   if(value===null || typeof value!=='object' || types.isProxy(value) || Array.isArray(value) ||
@@ -80,6 +88,7 @@ function resolveInventoryScope(options) {
 const dense = a => Array.isArray(a) && Object.keys(a).length===a.length &&
   Array.from({length:a.length},(_,i)=>Object.hasOwn(a,i)).every(Boolean);
 const positive = n => Number.isSafeInteger(n) && n > 0;
+const timestamp = n => Number.isSafeInteger(n) && n >= 0;
 const pathOk = p => typeof p === 'string' && /^[a-zA-Z0-9_. /-]+$/.test(p) &&
   !p.split('/').some(s => !s || s === '.' || s === '..');
 const overlap = (a,b) => a===b || a.startsWith(b+'/') || b.startsWith(a+'/');
@@ -196,6 +205,86 @@ export function smoke() {
     {id:2,priority:1,state:'approved',dependencies:[],paths:['src/web']},
     {id:3,priority:0,state:'approved',dependencies:[1],paths:['src/integration']}
   ]});
+}
+
+function readIssueReplayRows(record, checkpoint) {
+  const {issues,observedMs}=record;
+  if(types.isProxy(issues) || !Array.isArray(issues) || issues.length>ISSUE_REPLAY_MAX_ISSUES ||
+     Reflect.ownKeys(issues).length!==issues.length+1) return null;
+  const keys=checkpoint?ISSUE_CHECKPOINT_ROW_KEYS:ISSUE_ROW_KEYS;
+  const rows=new Map();
+  for(let i=0;i<issues.length;i++) {
+    const descriptor=Object.getOwnPropertyDescriptor(issues,String(i));
+    if(!descriptor?.enumerable || !Object.hasOwn(descriptor,'value') ||
+       !isStrictPlainMap(descriptor.value,keys)) return null;
+    const {number,state,updatedMs,metadataSha256,pendingSinceMs}=descriptor.value;
+    if(!positive(number) || rows.has(number) || (state!=='open' && state!=='closed') ||
+       !timestamp(updatedMs) || updatedMs>observedMs ||
+       typeof metadataSha256!=='string' || !HEX64_RE.test(metadataSha256)) return null;
+    if(checkpoint && pendingSinceMs!==null &&
+       (!timestamp(pendingSinceMs) || pendingSinceMs>observedMs)) return null;
+    rows.set(number,{number,state,updatedMs,metadataSha256,pendingSinceMs});
+  }
+  return rows;
+}
+
+/** Plan a batch from caller-verified synthetic metadata; never read or persist provider state. */
+export function replayShadowIssueMetadata(input) {
+  const deny=reason=>({
+    shadow:true,evidenceComplete:false,liveDispatch:false,liveMerge:false,
+    reason,observations:[],checkpoint:null
+  });
+  if(!isStrictPlainMap(input,ISSUE_REPLAY_KEYS)) return deny('INVALID_REPLAY_INPUT');
+  if(input.enabled!==true || input.stop!==false) return deny('STOPPED');
+  const {nowMs,evidence,checkpoint}=input;
+  if(!timestamp(nowMs) || !isStrictPlainMap(evidence,ISSUE_EVIDENCE_KEYS) ||
+     evidence.repositoryId!==DEFAULT_SCOPE.repositoryId || !timestamp(evidence.observedMs)) {
+    return deny('INVALID_REPLAY_EVIDENCE');
+  }
+  if(evidence.complete!==true) return deny('INCOMPLETE_REPLAY_EVIDENCE');
+  const {observedMs,repositoryId}=evidence;
+  if(observedMs>nowMs || nowMs-observedMs>ISSUE_REPLAY_MAX_AGE_MS) return deny('STALE_REPLAY_EVIDENCE');
+  const current=readIssueReplayRows(evidence,false);
+  if(current===null) return deny('INVALID_REPLAY_EVIDENCE');
+
+  let previous=new Map();
+  if(checkpoint!==null) {
+    if(!isStrictPlainMap(checkpoint,ISSUE_CHECKPOINT_KEYS) || checkpoint.schemaVersion!==1 ||
+       checkpoint.repositoryId!==repositoryId || !timestamp(checkpoint.observedMs)) {
+      return deny('INVALID_REPLAY_CHECKPOINT');
+    }
+    if(checkpoint.observedMs>observedMs) return deny('STALE_REPLAY_EVIDENCE');
+    previous=readIssueReplayRows(checkpoint,true);
+    if(previous===null) return deny('INVALID_REPLAY_CHECKPOINT');
+    for(const number of previous.keys()) {
+      if(!current.has(number)) return deny('INCOMPLETE_REPLAY_EVIDENCE');
+    }
+  }
+
+  const issues=[...current.values()].sort((a,b)=>a.number-b.number);
+  for(const issue of issues) {
+    const prior=previous.get(issue.number);
+    if(prior && issue.updatedMs<prior.updatedMs) return deny('STALE_REPLAY_EVIDENCE');
+    const unchanged=prior && issue.updatedMs===prior.updatedMs;
+    if((unchanged && (issue.state!==prior.state || issue.metadataSha256!==prior.metadataSha256)) ||
+       (!unchanged && checkpoint!==null && observedMs===checkpoint.observedMs)) {
+      return deny('CONFLICTING_REPLAY_EVIDENCE');
+    }
+    issue.pendingSinceMs=unchanged?prior.pendingSinceMs:prior?.pendingSinceMs??observedMs;
+  }
+  const pending=issues.filter(issue=>issue.pendingSinceMs!==null)
+    .sort((a,b)=>a.pendingSinceMs-b.pendingSinceMs || a.number-b.number);
+  const observations=pending.slice(0,ISSUE_REPLAY_BATCH_SIZE).map(issue=>{
+    issue.pendingSinceMs=null;
+    const {number,state,updatedMs,metadataSha256}=issue;
+    return {number,state,updatedMs,metadataSha256};
+  });
+  return {
+    ...deny(observations.length?'SHADOW_ISSUE_REPLAY':'NO_ISSUE_CHANGES'),
+    observations,
+    remainingCount:pending.length-observations.length,
+    checkpoint:{schemaVersion:1,repositoryId,observedMs,issues}
+  };
 }
 
 export async function reconcileShadowOrchestratorRun(env,options={}) {
